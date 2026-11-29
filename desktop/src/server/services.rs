@@ -25,7 +25,7 @@ pub struct Services {
     pub transcriber: Box<dyn Transcriber>,
     /// A new mouse on the desktop, there while it's kept.
     pub mouse: Box<dyn Fn() -> std::io::Result<Box<dyn Mouse>> + Send + Sync>,
-    /// One for each touchpad connection.
+    /// One for each air mouse connection.
     pub pacer: Box<dyn Fn() -> Pacer + Send + Sync>,
     pub hostname: String,
 }
