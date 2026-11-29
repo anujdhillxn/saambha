@@ -154,7 +154,7 @@ settings! {
     deny_cooldown: u64 = |_, _| 300,
     /// Where the kernel makes virtual input devices: the apps' mouse is one.
     uinput_path: PathBuf = |_, _| PathBuf::from("/dev/uinput"),
-    /// The touchpad's moves are held back by as much as the network bunches them (see mouse::Pacer):
+    /// The air mouse's moves are held back by as much as the network bunches them (see mouse::Pacer):
     /// seconds of recent moves that tell how much that is, and the most they're held back.
     mouse_jitter_window: f64 = |_, _| 1.0,
     mouse_max_delay: f64 = |_, _| 0.15,

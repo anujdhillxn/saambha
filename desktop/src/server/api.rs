@@ -27,7 +27,7 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tower::ServiceExt;
 
 use crate::server::auth::{Refused, bearer_token, is_local};
-use crate::server::mouse::play;
+use crate::server::mouse::Player;
 use crate::server::services::{Services, VoiceError};
 
 type Shared = State<Arc<Services>>;
@@ -44,7 +44,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/command", post(command))
         .route("/reset", post(reset))
         .route("/status", get(status))
-        .route("/mouse", get(touchpad))
+        .route("/mouse", get(air_mouse))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
         .layer(middleware::from_fn_with_state(services.clone(), require_paired_device))
         .layer(middleware::from_fn(log_request))
@@ -180,9 +180,9 @@ async fn status(State(s): Shared) -> Json<Value> {
     Json(json!({ "ok": true, "has_session": s.assistant.has_session() }))
 }
 
-/// The apps' touchpad: moves, clicks and scrolls a mouse on the desktop while it's connected. Each
+/// The apps' air mouse: moves, clicks and scrolls a mouse on the desktop while it's connected. Each
 /// message says when it happened on the device ("t", in ms), so it's played at that pace.
-async fn touchpad(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, upgrade: WebSocketUpgrade) -> Response {
+async fn air_mouse(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| move_the_mouse(s, from.ip().to_canonical(), socket))
 }
 
@@ -193,8 +193,8 @@ fn describe(error: &std::io::Error) -> String {
 }
 
 async fn move_the_mouse(s: Arc<Services>, from: IpAddr, mut socket: WebSocket) {
-    let mut mouse = match (s.mouse)() {
-        Ok(mouse) => mouse,
+    let mut player = match (s.mouse)() {
+        Ok(mouse) => Player::new(mouse),
         Err(e) => {
             log::warn!("MOUSE: can't make a mouse: {e}");
             let close = CloseFrame { code: 1011, reason: format!("Can't control the mouse: {}", describe(&e)).into() };
@@ -218,7 +218,7 @@ async fn move_the_mouse(s: Arc<Services>, from: IpAddr, mut socket: WebSocket) {
     // What's left to play when it disconnects is played first.
     while let Some((play_at, message)) = to_play.recv().await {
         tokio::time::sleep_until((start + Duration::from_secs_f64(play_at.max(0.0))).into()).await;
-        if let Err(e) = play(mouse.as_mut(), &message) {
+        if let Err(e) = player.play(&message) {
             log::warn!("MOUSE: {e}");
         }
     }
@@ -289,7 +289,7 @@ pub mod tests {
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
     use crate::server::history::ChatHistory;
     use crate::server::logs::LogFile;
-    use crate::server::mouse::{Mouse, Pacer};
+    use crate::server::mouse::{Button, Mouse, Pacer};
     use crate::server::status::Status;
     use crate::server::voice::narrator::Speaker;
     use crate::server::voice::whisper::Transcriber;
@@ -364,7 +364,7 @@ pub mod tests {
         }
     }
 
-    /// What the touchpad's mouse was told to do, whether it's on the desktop, and the error it fails with.
+    /// What the air mouse's mouse was told to do, whether it's on the desktop, and the error it fails with.
     #[derive(Default)]
     pub struct Desk {
         pub done: Mutex<Vec<(String, Instant)>>,
@@ -386,8 +386,12 @@ pub mod tests {
             self.did(format!("move {dx} {dy}"))
         }
 
-        fn click(&mut self, right: bool) -> std::io::Result<()> {
-            self.did(format!("click {}", if right { "right" } else { "left" }))
+        fn press(&mut self, button: Button) -> std::io::Result<()> {
+            self.did(format!("press {button:?}"))
+        }
+
+        fn release(&mut self, button: Button) -> std::io::Result<()> {
+            self.did(format!("release {button:?}"))
         }
 
         fn scroll(&mut self, notches: i32) -> std::io::Result<()> {
@@ -698,7 +702,7 @@ pub mod tests {
 
     type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-    async fn touchpad(address: SocketAddr, token: Option<&str>) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    async fn air_mouse(address: SocketAddr, token: Option<&str>) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut request = format!("ws://{address}/mouse").into_client_request().unwrap();
         if let Some(token) = token {
@@ -724,28 +728,28 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_touchpad_moves_clicks_and_scrolls_the_mouse_while_its_there() {
+    async fn the_air_mouse_moves_clicks_drags_and_scrolls_the_mouse_while_its_there() {
         let w = world();
         let token = paired(&w);
-        let mut socket = touchpad(serve_as(&w, lan()).await, Some(&token)).await.unwrap();
+        let mut socket = air_mouse(serve_as(&w, lan()).await, Some(&token)).await.unwrap();
 
-        for message in [json!({"type": "move", "dx": 12, "dy": -3, "t": 1000}), json!({"type": "click", "button": "left", "t": 1010}),
-                        json!({"type": "click", "button": "right", "t": 1020}), json!({"type": "scroll", "notches": -2, "t": 1030}),
-                        json!({"type": "teleport"}), json!({"type": "move", "dx": "far"})] {
+        for message in [json!({"type": "move", "dx": 12, "dy": -3, "t": 1000}), json!({"type": "press", "button": "right", "t": 1010}),
+                        json!({"type": "release", "button": "right", "t": 1020}), json!({"type": "scroll", "notches": -2, "t": 1030}),
+                        json!({"type": "press", "button": "left", "t": 1040}), json!({"type": "teleport"}), json!({"type": "move", "dx": "far"})] {
             send(&mut socket, message).await;
         }
-        assert!(wait_until(|| w.desk.done().len() == 4).await);
+        assert!(wait_until(|| w.desk.done().len() == 5).await);
         assert!(w.desk.there.load(Ordering::SeqCst));
         drop(socket);
 
         assert!(wait_until(|| !w.desk.there.load(Ordering::SeqCst)).await);
-        assert_eq!(w.desk.done(), ["move 12 -3", "click left", "click right", "scroll -2"]);
+        assert_eq!(w.desk.done(), ["move 12 -3", "press Right", "release Right", "scroll -2", "press Left", "release Left"]);
     }
 
     #[tokio::test]
     async fn bunched_moves_are_played_at_the_pace_they_happened() {
         let w = world();
-        let mut socket = touchpad(serve_as(&w, local()).await, None).await.unwrap();
+        let mut socket = air_mouse(serve_as(&w, local()).await, None).await.unwrap();
 
         for t in (0..100).step_by(20) {
             // sent together, though they happened 20ms apart
@@ -759,19 +763,19 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_touchpad_needs_a_paired_device() {
+    async fn the_air_mouse_needs_a_paired_device() {
         let w = world();
 
-        assert!(touchpad(serve_as(&w, lan()).await, Some("nope")).await.is_err());
+        assert!(air_mouse(serve_as(&w, lan()).await, Some("nope")).await.is_err());
         assert!(w.desk.done().is_empty());
     }
 
     #[tokio::test]
-    async fn the_touchpad_says_why_there_is_no_mouse() {
+    async fn the_air_mouse_says_why_there_is_no_mouse() {
         use futures_util::StreamExt;
         let w = world();
         *w.desk.error.lock().unwrap() = Some(libc::EACCES);
-        let mut socket = touchpad(serve_as(&w, local()).await, None).await.unwrap();
+        let mut socket = air_mouse(serve_as(&w, local()).await, None).await.unwrap();
 
         let closed = socket.next().await.unwrap().unwrap();
 

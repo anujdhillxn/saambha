@@ -305,7 +305,7 @@ async fn the_hotkey_on_this_machine_needs_no_token() {
 }
 
 #[tokio::test]
-async fn without_a_mouse_device_the_touchpad_says_why() {
+async fn without_a_mouse_device_the_air_mouse_says_why() {
     let s = saambha("claude").await;
 
     let error = (s.services.mouse)().err().unwrap();

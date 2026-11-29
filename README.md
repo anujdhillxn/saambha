@@ -48,7 +48,9 @@ adb install -r android/mobile/build/outputs/apk/debug/mobile-debug.apk   # or we
 
 The app finds the server on your Wi-Fi when it opens. The first time, click **Allow** in the popup that opens on the desktop. To unpair a device, remove it from `desktop/devices.json`.
 
-**Mouse** turns the screen into a touchpad for the desktop: slide to move, tap to click, hold (or tap with two fingers) to right-click, slide two fingers or turn the watch's crown to scroll.
+On the watch, the Saambha tile and the **Ask Saambha** complication (long-press the watch face → Edit) open it straight into listening.
+
+**Mouse** makes the phone or watch an air mouse for the desktop: point the phone, or the arm wearing the watch, to move the pointer. The screen has the left and right buttons (hold one to drag); the phone has a wheel between them, and the watch's crown scrolls. The watch expects to be worn on the right wrist with the crown towards the elbow.
 
 ## Skills
 
