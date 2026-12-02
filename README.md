@@ -1,39 +1,46 @@
 # Saambha
 
-Voice-controlled Linux desktop assistant. Speak a command, an AI agent executes it.
+Because having bloated software is no longer an excuse in the era of AI.
 
-```
-desktop/   the app (Rust): the server the apps and hotkey talk to, and the dot and chat panel (GTK 4)
-agent/     the agent's workspace: its prompt (system-prompt.md) and guards
-android/   the phone and watch apps (Kotlin): core, mobile, wear
-scripts/   setup (start.sh runs it), the HTTPS certificates, and the hotkey
-```
+Saambha is an AI agent that runs your Linux desktop. Tell it what you want done, by voice, by typing, or from your phone or watch, and it does it on your computer: opens apps, plays music, changes settings, sets reminders, answers questions. It learns new skills as you go, and turns your phone and watch into a touchpad for the desktop.
 
 ## Setup
 
 ```bash
-./start.sh   # sets up whatever is missing (system packages, .env, certificates, mouse access, the app, speech, what the harness needs), then starts Saambha
+./start.sh
 ```
 
-Saambha then runs in the background (the `saambha` systemd user service) and starts when you log in. A small dot floats above your windows (drag it anywhere), the mascot in it posed as what Saambha is doing, grey while the local model is cold; clicking it opens the chat, with the detailed logs a button away.
+This installs whatever is missing and starts Saambha. It keeps running in the background and starts again when you log in. Run `./start.sh` again after changing your settings.
 
-Put secrets and your settings in `desktop/.env` (see `desktop/.env.sample`). Any setting in `desktop/src/server/settings.rs` can be overridden there as `SAAMBHA_<NAME>`. After changing them, run `./start.sh` again. To run it in a terminal instead: `systemctl --user stop saambha`, then `desktop/target/release/saambha`.
+## Using it
 
-## Harness
+- **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**.
+- **Hotkey:** bind `scripts/saambha-trigger.sh` to a keyboard shortcut, press it and speak.
+- **Settings and secrets** go in `desktop/.env`; see `desktop/.env.sample`.
 
-Commands run through an agent harness, `SAAMBHA_HARNESS`:
+## Choosing the AI
 
-- `claude` (default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
-- `builtin`: Saambha's own, in the app, with a local model in Ollama, `SAAMBHA_BUILTIN_MODEL` (default `saambha-gemma4:e4b`): `start.sh` sets it up, and Saambha unloads it while something heavy (a game, a render) runs.
-- `pi`: [pi](https://pi.dev), with `SAAMBHA_PI_MODEL`. For a hosted model, log in once: run `pi`, then `/login`. For a local one, use `ollama/saambha-<model>` (e.g. `ollama/saambha-gemma4:e4b`): `start.sh` sets it up in Ollama, and Saambha unloads it while something heavy (a game, a render) runs.
+Set `SAAMBHA_HARNESS` in `desktop/.env`:
 
-## Hotkey
+- `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `start.sh` sets it up; switch models from the chat.
+- `claude` (the default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
+- `pi`: [pi](https://pi.dev), with `SAAMBHA_PI_MODEL`. Log in once: run `pi`, then `/login`.
 
-Bind `scripts/saambha-trigger.sh` to a keyboard shortcut (e.g. `Super+C`).
+### How they compare
+
+Saambha with its own agent, next to pi and Claude Code as you'd run them yourself, measured the same way. The replies are timed against a stand-in model that answers at once, so only each app's own time shows.
+
+| | Saambha (builtin) | pi | Claude Code |
+|---|---|---|---|
+| Install | 8 MB | 370 MB (with its own Node) | 250 MB |
+| Launch to first reply | 0.07 s | 0.26 s | 0.26 s |
+| Each reply after that | 2 ms | 1 ms | 19 ms |
+| Memory, idle | 37 MB | 78 MB | 174 MB |
+| CPU, idle | 0% | 1% of a core | 1% of a core |
 
 ## Phone and watch apps
 
-Build (needs JDK 17 + Android SDK, and `desktop/ca.pem` from `start.sh`):
+Build them (needs JDK 17 and the Android SDK):
 
 ```bash
 cd android && ./gradlew assembleDebug
@@ -47,19 +54,8 @@ adb connect <ip>:<port>
 adb install -r android/mobile/build/outputs/apk/debug/mobile-debug.apk   # or wear/.../wear-debug.apk
 ```
 
-The app finds the server on your Wi-Fi when it opens. The first time, click **Allow** in the popup that opens on the desktop. To unpair a device, remove it from `desktop/devices.json`.
-
-**Mouse** turns the screen into a touchpad for the desktop: slide to move, tap to click, hold (or tap with two fingers) to right-click, slide two fingers or turn the watch's crown to scroll.
+Open the app on the same Wi-Fi and click **Allow** on the desktop the first time (to unpair a device, remove it from `desktop/devices.json`). **Mouse** turns the screen into a touchpad: slide to move, tap to click, hold to right-click, two fingers (or the watch's crown) to scroll.
 
 ## Skills
 
-Skills live in their own git repo, not in this one: one folder per skill, each with a `SKILL.md` (frontmatter with `name` and `description`, then instructions) and any scripts it needs. To connect yours, clone it and point `SAAMBHA_SKILLS_DIR` in `desktop/.env` at it (default: `~/saambha-skills`), then run `./start.sh` again.
-
-Rules that apply to every request go in `agent/system-prompt.md`.
-
-## Tests
-
-```bash
-cd desktop && cargo test
-cd android && ./gradlew :core:testDebugUnitTest
-```
+Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `SAAMBHA_SKILLS_DIR` in `desktop/.env` at it, and run `./start.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.
