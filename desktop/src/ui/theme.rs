@@ -87,8 +87,6 @@ pub const EDGE: i32 = SPACE_XL;
 /// Between the items in a row.
 pub const GAP: i32 = SPACE_M;
 pub const ICON: i32 = 16;
-/// The status light by the title.
-pub const LIGHT: i32 = 9;
 /// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
 /// nothing more between them: any two side by side are twice this apart.
 pub const ICON_PAD: i32 = SPACE_S;
@@ -115,20 +113,19 @@ pub const RADIUS_CONTROL: i32 = 10;
 /// A bubble's corner toward who said it.
 pub const RADIUS_TAIL: i32 = SPACE_XS;
 
-pub const TEXT_TITLE: i32 = 15;
 pub const TEXT_BODY: i32 = 13;
 pub const TEXT_SMALL: i32 = 12;
 pub const TEXT_TINY: i32 = 11;
 
 /// The lengths, by the names the stylesheet uses them by.
-const LENGTHS: [(&str, i32); 30] = [
+const LENGTHS: [(&str, i32); 28] = [
     ("space-xxs", SPACE_XXS), ("space-xs", SPACE_XS), ("space-s", SPACE_S), ("space-m", SPACE_M), ("space-l", SPACE_L),
-    ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("light", LIGHT), ("icon-pad", ICON_PAD), ("bar", BAR),
+    ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("icon-pad", ICON_PAD), ("bar", BAR),
     ("bar-inset", BAR_INSET), ("list-inset", LIST_INSET), ("row-inset", ROW_INSET), ("field-x", FIELD_X), ("field-y", FIELD_Y),
     ("sidebar-width", SIDEBAR_WIDTH), ("conversation-width", CONVERSATION_WIDTH), ("panel-tallest", PANEL_TALLEST),
     ("radius-card", RADIUS_CARD), ("radius-bubble", RADIUS_BUBBLE), ("radius-field", RADIUS_FIELD),
     ("radius-control", RADIUS_CONTROL), ("radius-tail", RADIUS_TAIL),
-    ("text-title", TEXT_TITLE), ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
+    ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
     ("hairline", 1),
 ];
 

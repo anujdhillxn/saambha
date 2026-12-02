@@ -44,25 +44,7 @@ window.overlay {
 .conversations > row:selected { background-color: @control_hover; color: @text; }
 .conversations .when { margin-top: 0; }
 
-.light {
-  min-width: var(--light);
-  min-height: var(--light);
-  border-radius: 50%;
-  transition: background-color 500ms, box-shadow 500ms;
-}
-.light.ready { background-color: @ready; box-shadow: 0 0 8px @ready; }
-.light.cold { background-color: @cold; box-shadow: 0 0 8px @cold; }
-.light.listening { background-color: @listening; box-shadow: 0 0 8px @listening; }
-.light.working { background-color: @working; box-shadow: 0 0 8px @working; }
-.light.asking { background-color: @asking; box-shadow: 0 0 8px @asking; }
-.title {
-  font-size: var(--text-title);
-  font-weight: 600;
-}
-.line {
-  font-size: var(--text-small);
-  color: @text_muted;
-}
+.title { font-weight: 600; }
 
 .card button {
   min-width: 0;

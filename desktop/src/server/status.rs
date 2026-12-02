@@ -15,19 +15,6 @@ pub enum State {
     Asking,
 }
 
-impl State {
-    /// Its name in the stylesheet.
-    pub fn name(self) -> &'static str {
-        match self {
-            State::Ready => "ready",
-            State::Cold => "cold",
-            State::Listening => "listening",
-            State::Working => "working",
-            State::Asking => "asking",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     /// Why the local model isn't loaded, e.g. "Loading the model".

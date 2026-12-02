@@ -27,7 +27,7 @@ pub struct Panel {
     /// Whether the conversations are listed, kept for next time.
     listing: Saved<bool>,
     resized: Box<dyn Fn()>,
-    light: gtk::Box,
+    title: gtk::Label,
     line: gtk::Label,
     pairing: gtk::Box,
     asking: gtk::Label,
@@ -58,15 +58,12 @@ impl Panel {
         sidebar.append(&bar(&[gtk::Label::builder().label("Conversations").css_classes(["sidebar-title"]).build().upcast()]));
         sidebar.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&conversations).build());
 
-        let light = gtk::Box::builder().css_classes(["light", "cold"]).build();
-        let title = gtk::Label::builder().label("Saambha").css_classes(["title"]).build();
-        // Beside the title rather than under it, so the bar keeps its height; it takes the room between.
-        let line = fitted(gtk::Label::builder().css_classes(["line"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
+        let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
         let logs_button = icon_button(icon::LOGS, "Detailed logs");
         let new_button = icon_button(icon::NEW, "New conversation");
         let close_button = icon_button(icon::CLOSE, "Close");
-        let header = bar(&[list_button.clone().upcast(), light.clone().upcast(), title.upcast(), line.clone().upcast(),
+        let header = bar(&[list_button.clone().upcast(), title.clone().upcast(),
                            logs_button.clone().upcast(), new_button.clone().upcast(), close_button.clone().upcast()]);
 
         let asking = fitted(gtk::Label::builder().hexpand(true).xalign(0.0).wrap(true).build());
@@ -104,7 +101,9 @@ impl Panel {
         let models_popup = gtk::Popover::builder().child(&models).css_classes(["models"]).position(gtk::PositionType::Top)
             .halign(gtk::Align::End).has_arrow(false).build();
         models_popup.set_parent(&model);
-        let meta = gtk::Box::builder().spacing(theme::SPACE_L).halign(gtk::Align::End).build();
+        let line = fitted(gtk::Label::builder().css_classes(["meta"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
+        let meta = gtk::Box::builder().spacing(theme::SPACE_L).build();
+        meta.append(&line);
         meta.append(&context);
         meta.append(&model);
         let footer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["footer"]).spacing(theme::SPACE_S).build();
@@ -121,7 +120,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), light, line, pairing, asking, stop, chat, scroller, text, context, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, line, pairing, asking, stop, chat, scroller, text, context, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: RefCell::new(None),
         });
         panel.show_listing();
@@ -191,12 +190,11 @@ impl Panel {
         });
     }
 
-    /// Shows [status] (else keeps what's shown), the conversations, the current one, and how much of the
-    /// model's context it leaves.
+    /// Shows [status] (else keeps what's shown), the conversations, the current one and its title, and
+    /// how much of the model's context it leaves.
     pub fn show(&self, status: Option<&Activity>) {
         if let Some(status) = status {
             let (state, line) = status.look();
-            self.light.set_css_classes(&["light", state.name()]);
             self.line.set_label(if state == State::Ready { "" } else { &line });
             self.pairing.set_visible(status.pairing.is_some());
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
@@ -205,8 +203,11 @@ impl Panel {
         let conversations = self.server.conversations();
         let current = self.server.session();
         self.show_conversations(&conversations, current.as_deref());
-        let entries = current.and_then(|session| conversations.into_iter().find(|c| c.session == session));
-        self.show_chat(entries.map(|c| c.entries).unwrap_or_default());
+        let conversation = current.and_then(|session| conversations.into_iter().find(|c| c.session == session));
+        let title = conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into());
+        self.title.set_label(&title);
+        self.title.set_tooltip_text(Some(&title));
+        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default());
         let context = self.server.context();
         if let Some(context) = context {
             let (used, level) = chat::context(context);

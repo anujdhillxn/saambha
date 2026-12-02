@@ -45,7 +45,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 7] = [
+    let checks: [(&str, Check); 8] = [
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
         ("each_headers_items_share_its_centre_line", each_headers_items_share_its_centre_line),
@@ -53,6 +53,7 @@ fn main() {
         ("content_starts_on_the_edge", content_starts_on_the_edge),
         ("the_headers_line_up_across_the_panel", the_headers_line_up_across_the_panel),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
+        ("the_header_names_the_conversation", the_header_names_the_conversation),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -274,6 +275,14 @@ fn the_models_pop_up_over_the_panel(world: &World) -> Result<(), String> {
 
 /// Every problem under [widget]: children overlapping in a row or column, poking out of what holds
 /// them (but what scrolls, which is bigger than its window on purpose), and text cut off.
+fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
+    let title = find(&main_widget(world), "title").unwrap().downcast::<gtk::Label>().unwrap().label();
+    if title != "play some music" {
+        return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
+    }
+    Ok(())
+}
+
 fn walk(widget: &gtk::Widget, card: &gtk::Widget, problems: &mut Vec<String>) {
     let children = shown_children(widget);
     let outer = bounds(widget, card);
