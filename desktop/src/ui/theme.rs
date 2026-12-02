@@ -89,11 +89,12 @@ pub const GAP: i32 = SPACE_M;
 pub const ICON: i32 = 16;
 /// The status light by the title.
 pub const LIGHT: i32 = 9;
-/// Around an icon in its button.
+/// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
+/// nothing more between them: any two side by side are twice this apart.
 pub const ICON_PAD: i32 = SPACE_S;
 /// The headers' height.
 pub const BAR: i32 = 52;
-/// The headers' sides: an icon button's glyph then sits on EDGE.
+/// The headers' sides: their first and last things then sit on EDGE.
 pub const BAR_INSET: i32 = EDGE - ICON_PAD;
 /// The conversations list's sides, and each row's: a name then starts on EDGE.
 pub const LIST_INSET: i32 = SPACE_M;

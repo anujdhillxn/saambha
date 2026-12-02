@@ -18,12 +18,12 @@ window.overlay {
   background-color: @surface_deep;
   border-right: var(--hairline) solid @border;
 }
-/* The headers: one height, everything on its centre line (see bar() in panel.rs). */
+/* The headers: one height, everything on its centre line and evenly spaced (see bar() in panel.rs). */
 .bar {
   min-height: var(--bar);
   padding: 0 var(--bar-inset);
 }
-.sidebar .bar { padding: 0 var(--edge); }
+.bar > :not(button) { margin: 0 var(--icon-pad); }
 .sidebar-title {
   font-size: var(--text-small);
   font-weight: 600;
@@ -83,7 +83,7 @@ window.overlay {
 .card button.icon { padding: var(--icon-pad); background: none; }
 .card button.icon:hover { background: @control; }
 .card button.icon.on { color: @accent; }
-.card button.icon.primary { padding: var(--space-m); background: @accent; }
+.card button.icon.primary { min-width: var(--icon); padding: var(--space-m); background: @accent; }
 .card button.icon.primary:hover { background: @accent_hover; }
 
 .pairing {

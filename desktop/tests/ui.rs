@@ -1,7 +1,7 @@
 //! The chat panel as GTK lays it out with the real stylesheet, with something in every part (a
 //! conversation with details, the conversations list, a status line, a device asking to pair, the
 //! models to switch to), checked for what a person would notice: things overlapping or poking out of what
-//! holds them, text cut off, a header's items off its centre line, icons crossing or unevenly spaced,
+//! holds them, text cut off, a header's items off its centre line or unevenly spaced (by what they draw),
 //! content off the edge everything else starts on, and a size other than the one its placement assumes.
 //!
 //! It needs a display (CI runs it under xvfb-run) and GTK's main thread, so it's a program of its own:
@@ -49,7 +49,7 @@ fn main() {
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
         ("each_headers_items_share_its_centre_line", each_headers_items_share_its_centre_line),
-        ("icons_dont_cross_and_are_evenly_spaced", icons_dont_cross_and_are_evenly_spaced),
+        ("each_headers_items_are_evenly_spaced", each_headers_items_are_evenly_spaced),
         ("content_starts_on_the_edge", content_starts_on_the_edge),
         ("the_headers_line_up_across_the_panel", the_headers_line_up_across_the_panel),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
@@ -181,31 +181,17 @@ fn each_headers_items_share_its_centre_line(world: &World) -> Result<(), String>
     report(problems)
 }
 
-fn icons_dont_cross_and_are_evenly_spaced(world: &World) -> Result<(), String> {
+fn each_headers_items_are_evenly_spaced(world: &World) -> Result<(), String> {
     let mut problems = Vec::new();
+    let gap = 2.0 * theme::ICON_PAD as f32;
     for bar in all(&world.card, "bar") {
-        let mut icons: Vec<(gtk::Widget, graphene::Rect)> = shown_children(&bar).into_iter()
-            .filter(|item| item.has_css_class("icon"))
-            .filter_map(|button| button.first_child())
-            .map(|glyph| { let at = bounds(&glyph, &world.card); (glyph, at) })
-            .collect();
-        icons.sort_by(|a, b| a.1.x().total_cmp(&b.1.x()));
-        for (i, (a, a_box)) in icons.iter().enumerate() {
-            for (b, b_box) in &icons[i + 1..] {
-                if overlap(a_box, b_box) {
-                    problems.push(format!("the icons of {} and {} cross", name(&a.parent().unwrap()), name(&b.parent().unwrap())));
-                }
+        let items: Vec<(String, graphene::Rect)> = shown_children(&bar).iter().map(|item| (name(item), drawn(item, &world.card))).collect();
+        for pair in items.windows(2) {
+            let ((a, a_box), (b, b_box)) = (&pair[0], &pair[1]);
+            let apart = b_box.x() - (a_box.x() + a_box.width());
+            if (apart - gap).abs() > EPSILON {
+                problems.push(format!("{a} and {b} are {apart} apart, not {gap}"));
             }
-        }
-        // The icons side by side (no other item between them) are as far apart as each other.
-        let items = shown_children(&bar);
-        let side_by_side: Vec<f32> = items.windows(2)
-            .filter(|pair| pair.iter().all(|item| item.has_css_class("icon")))
-            .map(|pair| bounds(&pair[1].first_child().unwrap(), &world.card).x()
-                - (bounds(&pair[0].first_child().unwrap(), &world.card).x() + theme::ICON as f32))
-            .collect();
-        if side_by_side.iter().any(|gap| (gap - side_by_side[0]).abs() > EPSILON) {
-            problems.push(format!("the gaps between the icons side by side differ: {side_by_side:?}"));
         }
     }
     report(problems)
@@ -225,7 +211,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
         }
     };
     on("the header's first icon", glyphs.first().unwrap().x(), left);
-    on("the header's last icon", glyphs.last().unwrap().x() + theme::ICON as f32, right);
+    on("the header's last icon", glyphs.last().unwrap().x() + glyphs.last().unwrap().width(), right);
     for bubble in all(&world.card, "reply").into_iter().chain(all(&world.card, "when").into_iter().filter(|w| w.parent().is_some_and(|p| p.has_css_class("chat")))) {
         on(&format!("{} (from the left)", name(&bubble)), bounds(&bubble, &world.card).x(), left);
     }
@@ -298,7 +284,7 @@ fn walk(widget: &gtk::Widget, card: &gtk::Widget, problems: &mut Vec<String>) {
             problems.push(format!("{} ({}) pokes out of {} ({})", name(child), show(&inner), name(widget), show(&outer)));
         }
         if let Some(label) = child.downcast_ref::<gtk::Label>() {
-            let (_, natural, _, _) = label.measure(gtk::Orientation::Horizontal, -1);
+            let natural = label.layout().pixel_size().0;
             let cut = (label.width() as f32) + EPSILON < natural as f32 && label.ellipsize() == gtk::pango::EllipsizeMode::None && !label.wraps();
             if cut {
                 problems.push(format!("{} is cut off: {} wide, its text {natural}", name(child), label.width()));
@@ -376,6 +362,14 @@ fn main_widget(world: &World) -> gtk::Widget {
 
 fn main_side(world: &World) -> graphene::Rect {
     bounds(&main_widget(world), &world.card)
+}
+
+/// What [widget] shows: an icon button's glyph (as wide as its ink), anything else's own box.
+fn drawn(widget: &gtk::Widget, card: &gtk::Widget) -> graphene::Rect {
+    match widget.first_child().filter(|_| widget.has_css_class("icon")) {
+        Some(glyph) => bounds(&glyph, card),
+        None => bounds(widget, card),
+    }
 }
 
 fn bounds(widget: &impl IsA<gtk::Widget>, card: &gtk::Widget) -> graphene::Rect {

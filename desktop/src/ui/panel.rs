@@ -322,9 +322,10 @@ impl Panel {
     }
 }
 
-/// A header: the sidebar's and the conversation's are one height, with [parts] on its centre line.
+/// A header: the sidebar's and the conversation's are one height, with [parts] on its centre line. They
+/// come with their own room around them (theme::ICON_PAD), so none goes between.
 fn bar(parts: &[gtk::Widget]) -> gtk::Box {
-    let bar = gtk::Box::builder().css_classes(["bar"]).spacing(theme::GAP).build();
+    let bar = gtk::Box::builder().css_classes(["bar"]).build();
     for part in parts {
         part.set_valign(gtk::Align::Center);
         bar.append(part);
