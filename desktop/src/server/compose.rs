@@ -7,19 +7,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gtk::glib;
 use tokio::net::TcpListener;
 
+use crate::server::agent::builtin::chat::OpenAiChat;
+use crate::server::agent::builtin::tools::Tools;
+use crate::server::agent::builtin::Builtin;
 use crate::server::agent::claude_code::ClaudeCode;
 use crate::server::agent::pi::{self, Pi};
-use crate::server::agent::sessions::SessionStore;
+use crate::server::agent::sessions::{self, SessionStore};
 use crate::server::agent::{Assistant, Harness};
 use crate::server::api;
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
 use crate::server::history::ChatHistory;
 use crate::server::logs::LogFile;
 use crate::server::model::activity::{self, HeavyTaskDetector};
+use crate::server::model::ModelChoice;
 use crate::server::model::ollama::OllamaClient;
 use crate::server::model::warden::ModelWarden;
 use crate::server::mouse::{Mouse, Pacer, VirtualMouse};
-use crate::server::services::Services;
+use crate::server::services::{LocalModels, Services};
 use crate::server::settings::Settings;
 use crate::server::status::Status;
 use crate::server::voice::narrator::Narrator;
@@ -29,11 +33,19 @@ fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).expect("a time after 1970").as_secs_f64()
 }
 
-/// The agent harness named by settings.harness.
-pub fn harness(settings: &Settings) -> Result<Arc<dyn Assistant>, String> {
+/// The model the harness named by settings.harness starts with.
+pub fn model(settings: &Settings) -> Arc<ModelChoice> {
+    Arc::new(ModelChoice::new(match settings.harness.as_str() {
+        "builtin" => &settings.builtin_model,
+        "pi" => &settings.pi_model,
+        _ => &settings.claude_model,
+    }))
+}
+
+/// The agent harness named by settings.harness, running [model].
+pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn Assistant>, String> {
     let base = |name| Harness {
         name,
-        binary: if name == "pi" { settings.pi_bin.clone() } else { settings.claude_bin.clone() },
         workspace: settings.workspace.clone(),
         system_prompt_file: settings.system_prompt_file(),
         // $names the system prompt can use
@@ -42,33 +54,49 @@ pub fn harness(settings: &Settings) -> Result<Arc<dyn Assistant>, String> {
             ("skills_dir".into(), settings.skills_dir.to_string_lossy().into()),
             ("app".into(), crate::server::settings::root().to_string_lossy().into()),
         ],
-        model: if name == "pi" { settings.pi_model.clone() } else { settings.claude_model.clone() },
+        model: model.clone(),
         effort: settings.effort.clone(),
         sessions: SessionStore::new(settings.session_file.clone(), settings.session_ttl as f64, now),
         timeout: Duration::from_secs(settings.agent_timeout),
         lock: tokio::sync::Mutex::new(()),
     };
     match settings.harness.as_str() {
+        "builtin" => Ok(Arc::new(Builtin {
+            base: base("builtin"),
+            chat: Arc::new(OpenAiChat::new(&settings.ollama_url)),
+            tools: Tools::new(settings.workspace.clone(), glib::home_dir(), std::env::temp_dir()),
+            skills_dir: settings.skills_dir.clone(),
+            session_dir: settings.builtin_session_dir.clone(),
+            new_session_id: Box::new(sessions::uuid),
+            context_window: settings.ollama_context as usize,
+        })),
         "pi" => Ok(Arc::new(Pi {
             base: base("pi"),
+            binary: settings.pi_bin.clone(),
             skills_dir: settings.skills_dir.clone(),
             extensions: settings.pi_extensions(),
             session_dir: settings.pi_session_dir.clone(),
-            new_session_id: Box::new(pi::uuid),
+            new_session_id: Box::new(sessions::uuid),
         })),
-        "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), &settings.skills_dir)?)),
-        other => Err(format!("Unknown harness {other:?}: use \"pi\" or \"claude\"")),
+        "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir)?)),
+        other => Err(format!("Unknown harness {other:?}: use \"builtin\", \"pi\" or \"claude\"")),
     }
 }
 
-/// The local Ollama model pi uses (pi_model "ollama/<model>"), if it does.
+/// The local Ollama model the harness uses, if it does: the builtin harness's, or pi's "ollama/<model>".
 fn ollama_model(settings: &Settings) -> Option<&str> {
-    settings.pi_model.strip_prefix("ollama/").filter(|_| settings.harness == "pi")
+    match settings.harness.as_str() {
+        "builtin" => Some(&settings.builtin_model),
+        "pi" => settings.pi_model.strip_prefix("ollama/"),
+        _ => None,
+    }
 }
 
-/// For a local model: keeps it loaded except while something heavy runs.
-fn model_warden(settings: &Settings, assistant: Arc<dyn Assistant>, status: Arc<Status>) -> Option<Arc<ModelWarden>> {
-    let model = ollama_model(settings)?;
+/// For a local model: keeps it loaded except while something heavy runs, following a switch of
+/// [model] (the builtin harness's).
+fn model_warden(settings: &Settings, model: &Arc<ModelChoice>, assistant: Arc<dyn Assistant>, status: Arc<Status>) -> Option<Arc<ModelWarden>> {
+    let local = ollama_model(settings)?;
+    let model = if settings.harness == "builtin" { model.clone() } else { Arc::new(ModelChoice::new(local)) };
     let (gpu_mb, ram_mb, load) = (settings.heavy_gpu_mb, settings.heavy_min_free_ram_mb, settings.heavy_cpu_load);
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let detector = HeavyTaskDetector::new(vec![
@@ -100,8 +128,15 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     };
     let speaking = status.clone();
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
+    let model = model(settings);
+    let local_models = (settings.harness == "builtin").then(|| LocalModels {
+        ollama: Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10))),
+        keep: Box::new(|model| crate::server::settings::keep_in_env_file(&crate::server::settings::root().join(".env"), "SAAMBHA_BUILTIN_MODEL", model)),
+    });
     Ok(Arc::new(Services {
-        assistant: harness(settings)?,
+        assistant: harness(settings, &model)?,
+        model,
+        local_models,
         pairing: Pairing::new(devices.clone(), ask, settings.deny_cooldown as f64, now),
         devices,
         speaker: Arc::new(Narrator::new(&settings.piper_bin, &settings.piper_voice, &settings.aplay_bin, move |on| speaking.set_speaking(on))),
@@ -117,7 +152,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
 
 /// Starts serving on the current runtime: the services, which the dot shows and asks things of too.
 pub async fn start(settings: &Settings) -> Result<Arc<Services>, String> {
-    if let Some(model) = ollama_model(settings) {
+    if let Some(model) = ollama_model(settings).filter(|_| settings.harness == "pi") {
         let models = glib::home_dir().join(".pi/agent/models.json");
         pi::ensure_ollama_model(&models, &settings.ollama_url, model, settings.ollama_context)
             .map_err(|e| format!("Can't tell pi about {model}: {e}"))?;
@@ -128,7 +163,7 @@ pub async fn start(settings: &Settings) -> Result<Arc<Services>, String> {
     let listener = TcpListener::bind(address).await.map_err(|e| format!("Can't serve on port {}: {e}", settings.port))?;
     log::info!("Starting on https://[::]:{} with the {} harness", settings.port, settings.harness);
     tokio::spawn(api::serve(listener, tls, api::router(services.clone())));
-    if let Some(warden) = model_warden(settings, services.assistant.clone(), services.status.clone()) {
+    if let Some(warden) = model_warden(settings, &services.model, services.assistant.clone(), services.status.clone()) {
         warden.start(Duration::from_secs(settings.heavy_check_interval));
     }
     Ok(services)
@@ -151,12 +186,15 @@ mod tests {
     }
 
     #[test]
-    fn both_harnesses_are_there_and_no_others() {
+    fn the_three_harnesses_are_there_and_no_others() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert!(harness(&settings(&dir, &[("HARNESS", "pi")])).is_ok());
-        assert!(harness(&settings(&dir, &[("HARNESS", "claude")])).is_ok());
-        assert_eq!(harness(&settings(&dir, &[("HARNESS", "codex")])).err(), Some("Unknown harness \"codex\": use \"pi\" or \"claude\"".into()));
+        for name in ["builtin", "pi", "claude"] {
+            let settings = settings(&dir, &[("HARNESS", name)]);
+            assert!(harness(&settings, &model(&settings)).is_ok(), "{name}");
+        }
+        let codex = settings(&dir, &[("HARNESS", "codex")]);
+        assert_eq!(harness(&codex, &model(&codex)).err(), Some("Unknown harness \"codex\": use \"builtin\", \"pi\" or \"claude\"".into()));
     }
 
     #[test]
@@ -164,7 +202,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let skills = dir.path().join("my-skills");
 
-        harness(&settings(&dir, &[("HARNESS", "claude"), ("SKILLS_DIR", skills.to_str().unwrap())])).unwrap();
+        let settings = settings(&dir, &[("HARNESS", "claude"), ("SKILLS_DIR", skills.to_str().unwrap())]);
+        harness(&settings, &model(&settings)).unwrap();
 
         assert_eq!(std::fs::read_link(dir.path().join(".claude/skills")).unwrap(), PathBuf::from("../my-skills"));
     }
@@ -172,15 +211,15 @@ mod tests {
     #[test]
     fn the_model_warden_is_only_for_a_local_model() {
         let dir = tempfile::tempdir().unwrap();
-        for (harness, model, warden) in [("pi", "ollama/gemma4:e4b", true), ("pi", "anthropic/claude-haiku-5-5", false),
-                                          ("claude", "ollama/gemma4:e4b", false)] {
-            let settings = settings(&dir, &[("HARNESS", harness), ("PI_MODEL", model)]);
+        for (harness, model, local) in [("builtin", "gemma4:e4b", Some("gemma4:e4b")), ("pi", "ollama/gemma4:e4b", Some("gemma4:e4b")),
+                                        ("pi", "anthropic/claude-haiku-5-5", None), ("claude", "ollama/gemma4:e4b", None)] {
+            let settings = settings(&dir, &[("HARNESS", harness), ("BUILTIN_MODEL", model), ("PI_MODEL", model)]);
             let services = services(&settings).unwrap();
 
-            let built = model_warden(&settings, services.assistant.clone(), services.status.clone());
+            let built = model_warden(&settings, &services.model, services.assistant.clone(), services.status.clone());
 
-            assert_eq!(built.is_some(), warden, "{harness} {model}");
-            assert_eq!(ollama_model(&settings), warden.then_some("gemma4:e4b"));
+            assert_eq!(built.is_some(), local.is_some(), "{harness} {model}");
+            assert_eq!(ollama_model(&settings), local);
         }
     }
 
@@ -189,7 +228,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(&dir, &[("HARNESS", "pi"), ("PI_BIN", &crate::server::agent::tests::fake("pi"))]);
 
-        harness(&settings).unwrap().ask("hi", &|_| {}).await;
+        harness(&settings, &model(&settings)).unwrap().ask("hi", &|_| {}).await;
 
         let calls = std::fs::read_to_string(dir.path().join("pi_calls.jsonl")).unwrap();
         let expected = format!("Work in {}, skills in {}.", dir.path().display(), dir.path().join("skills").display());

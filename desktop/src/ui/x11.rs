@@ -122,6 +122,19 @@ fn intern(window: &gtk::Window, name: &CStr) -> c_long {
     unsafe { (x.XInternAtom)(display, name.as_ptr(), xlib::False) as c_long }
 }
 
+/// Where [window]'s top-left corner is on the screen: the window manager can put a window elsewhere
+/// than it was asked to (GNOME has put the stage at the top of the screen, over its bar).
+pub fn origin(window: &gtk::Window) -> (i32, i32) {
+    let (x, display, xid) = handles(window);
+    let (mut left, mut top, mut child) = (0, 0, 0);
+    // SAFETY: a live display and window.
+    unsafe {
+        let root = (x.XDefaultRootWindow)(display);
+        (x.XTranslateCoordinates)(display, xid, root, 0, 0, &mut left, &mut top, &mut child);
+    }
+    (left, top)
+}
+
 /// Puts [window]'s top-left corner at ([left], [top]) on the screen.
 pub fn move_to(window: &gtk::Window, left: i32, top: i32) {
     let (x, display, xid) = handles(window);

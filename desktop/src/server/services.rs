@@ -8,14 +8,28 @@ use crate::server::agent::{Assistant, Event};
 use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::server::history::ChatHistory;
 use crate::server::logs::LogFile;
+use crate::server::model::ModelChoice;
+use crate::server::model::ollama::Ollama;
 use crate::server::mouse::{Mouse, Pacer};
 use crate::server::reply::{Reply, parse};
 use crate::server::status::Status;
 use crate::server::voice::narrator::Speaker;
 use crate::server::voice::whisper::Transcriber;
 
+/// Keeps a model switched to for the next start.
+pub type KeepModel = Box<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
+
+/// The local models the harness can be switched to: only the builtin harness's can.
+pub struct LocalModels {
+    pub ollama: Arc<dyn Ollama>,
+    pub keep: KeepModel,
+}
+
 pub struct Services {
     pub assistant: Arc<dyn Assistant>,
+    /// The model the harness runs.
+    pub model: Arc<ModelChoice>,
+    pub local_models: Option<LocalModels>,
     pub devices: Arc<DeviceRegistry>,
     pub pairing: Pairing,
     pub speaker: Arc<dyn Speaker>,
@@ -54,7 +68,8 @@ impl Services {
         let response = self.assistant.ask(text, &on_event).await;
         log::info!("RESPONSE: {response:?}");
         let reply = parse(&response);
-        self.history.add(text, &reply.summary, &reply.details); // before the change that tells the panel to show it
+        // before the change that tells the panel to show it
+        self.history.add(text, &reply.summary, &reply.details, &self.assistant.session().unwrap_or_default());
         self.status.set_task(None);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
@@ -93,9 +108,44 @@ impl Services {
         Ok((text, reply))
     }
 
-    /// Forgets the conversation, and marks where the new one starts in the history.
+    /// Forgets the conversation: the next command starts a new one.
     pub fn new_conversation(&self) {
         self.assistant.reset();
-        self.history.start_conversation();
+    }
+
+    /// Carries on the conversation of [session] (see history::Conversation) with the next command.
+    pub fn resume(&self, session: &str) {
+        log::info!("Resuming the conversation {session}");
+        self.assistant.resume(session);
+    }
+
+    /// The local models the harness can be switched to: those made for Saambha ("saambha-<model>",
+    /// with the context window settings.ollama_context that compaction counts on).
+    pub async fn models(&self) -> Vec<String> {
+        let Some(local) = &self.local_models else { return Vec::new() };
+        match local.ollama.installed_models().await {
+            Ok(models) => models.into_iter().filter(|model| model.starts_with("saambha-")).collect(),
+            Err(e) => {
+                log::warn!("Can't list Ollama's models: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Switches the harness to the local [model], unloading the one it ran, and keeps the choice for the
+    /// next start.
+    pub async fn switch_model(&self, model: &str) {
+        let (Some(local), old) = (&self.local_models, self.model.get()) else { return };
+        if old == model {
+            return;
+        }
+        self.model.set(model);
+        log::info!("Switched the model from {old} to {model}");
+        if let Err(e) = local.ollama.unload(&old).await {
+            log::warn!("Can't unload {old}: {e}");
+        }
+        if let Err(e) = (local.keep)(model) {
+            log::error!("Can't keep {model} for the next start: {e}");
+        }
     }
 }

@@ -9,8 +9,9 @@
 //!
 //! It runs the real models, so it costs usage and takes a while, and only when asked:
 //!     cargo test --test models -- --run
-//! compares the configured claude_model and pi_model at the configured effort (SAAMBHA_EFFORT=low to
-//! change it); `--models claude:claude-haiku-5-5,pi:ollama/saambha-gemma4:e4b` picks others (an Ollama
+//! compares the configured claude_model, builtin_model and pi_model at the configured effort
+//! (SAAMBHA_EFFORT=low to change it); `--models claude:claude-haiku-5-5,builtin:saambha-gemma4:e4b`
+//! picks others (an Ollama
 //! model has to be pulled already), `--runs 1` for a quick look, `--only <task>` for one task.
 
 use std::collections::{BTreeMap, HashMap};
@@ -256,6 +257,7 @@ fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Set
     for (name, value) in [("HARNESS", harness.to_string()), (&format!("{harness}_MODEL").to_uppercase(), model.to_string()),
                           ("WORKSPACE", workspace.to_string_lossy().into()), ("SKILLS_DIR", workspace.join("skills").to_string_lossy().into()),
                           ("SESSION_FILE", dir.join("session_id").to_string_lossy().into()),
+                          ("BUILTIN_SESSION_DIR", dir.join("sessions").to_string_lossy().into()),
                           ("PI_SESSION_DIR", dir.join("pi-sessions").to_string_lossy().into())] {
         vars.insert(format!("SAAMBHA_{name}"), value);
     }
@@ -273,14 +275,14 @@ fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Set
     settings
 }
 
-/// Every file under [folder], but the chat history and pi's sessions (the live server's).
+/// Every file under [folder], but the chat history and the harnesses' sessions (the live server's).
 fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(dir) = folders.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path == settings.history_file || path.starts_with(&settings.pi_session_dir) {
+            if path == settings.history_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.pi_session_dir) {
                 continue;
             }
             if path.is_dir() {
@@ -337,7 +339,7 @@ fn main() {
     }).unwrap();
     let models: Vec<(String, String)> = match option("--models") {
         Some(chosen) => chosen.split(',').map(|pair| pair.split_once(':').map(|(h, m)| (h.into(), m.into())).unwrap()).collect(),
-        None => vec![("claude".into(), user.claude_model.clone()), ("pi".into(), user.pi_model.clone())],
+        None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("pi".into(), user.pi_model.clone())],
     };
     let only = option("--only");
     let data = user.history_file.parent().unwrap().to_path_buf();
@@ -350,13 +352,13 @@ fn main() {
         let label = format!("{harness}:{model}");
         // Loaded once first, so the first command isn't timed loading it.
         let warm = tempfile::tempdir().unwrap();
-        let warmed = compose::harness(&settings_for(harness, model, &workspace, warm.path())).unwrap();
+        let warmed = { let settings = settings_for(harness, model, &workspace, warm.path()); compose::harness(&settings, &compose::model(&settings)).unwrap() };
         runtime.block_on(warmed.ask("Say OK.", &|_| {}));
         for (task, run) in tasks().into_iter().filter(|(task, _)| only.as_deref().is_none_or(|o| o == *task)) {
             for n in 1..=runs {
                 let session = tempfile::tempdir().unwrap();
                 let settings = settings_for(harness, model, &workspace, session.path());
-                let mut agent = Agent { harness: compose::harness(&settings).unwrap(), replies: Vec::new() };
+                let mut agent = Agent { harness: compose::harness(&settings, &compose::model(&settings)).unwrap(), replies: Vec::new() };
                 let before = snapshot(&data, &user);
                 let outcome = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(600), run(&mut agent)).await });
                 let changed = put_back(&data, &before, &user);

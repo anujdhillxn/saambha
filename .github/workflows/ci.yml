@@ -20,7 +20,7 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev meson ninja-build
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev meson ninja-build xvfb
       - uses: actions/cache@v4
         with:
           path: ~/.local/lib/libgtk4-layer-shell*
@@ -34,7 +34,7 @@ jobs:
         with:
           workspaces: desktop
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: xvfb-run -a cargo test # a display for tests/ui.rs
 
   android:
     runs-on: ubuntu-24.04

@@ -108,20 +108,20 @@ async fn world() -> Option<World> {
     let pi = Pi {
         base: Harness {
             name: "pi",
-            binary: wrapper.to_string_lossy().into(),
             workspace: workspace.clone(),
             system_prompt_file: app().join("../agent/system-prompt.md"),
             prompt_vars: Vec::new(),
-            model: "ollama/fake-model".into(),
+            model: std::sync::Arc::new(saambha::server::model::ModelChoice::new("ollama/fake-model")),
             effort: "off".into(),
             sessions: SessionStore::new(dir.path().join("session_id"), 3600.0, now),
             timeout: Duration::from_secs(60),
             lock: tokio::sync::Mutex::new(()),
         },
+        binary: wrapper.to_string_lossy().into(),
         skills_dir: workspace.join("skills"),
         extensions: vec![app().join("../agent/.pi/guard.ts")],
         session_dir: dir.path().join("pi-sessions"),
-        new_session_id: Box::new(saambha::server::agent::pi::uuid),
+        new_session_id: Box::new(saambha::server::agent::sessions::uuid),
     };
     Some(World { pi, requests, dir })
 }

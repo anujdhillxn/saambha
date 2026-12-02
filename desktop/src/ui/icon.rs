@@ -3,7 +3,8 @@
 use gtk::cairo;
 use gtk::prelude::*;
 
-const SIZE: i32 = 16;
+use crate::ui::theme;
+
 
 /// Polylines, each a list of points.
 pub type Strokes = &'static [&'static [(f64, f64)]];
@@ -11,12 +12,13 @@ pub type Strokes = &'static [&'static [(f64, f64)]];
 pub const LOGS: Strokes = &[&[(5.0, 6.0), (19.0, 6.0)], &[(5.0, 12.0), (19.0, 12.0)], &[(5.0, 18.0), (14.0, 18.0)]];
 pub const NEW: Strokes = &[&[(12.0, 5.0), (12.0, 19.0)], &[(5.0, 12.0), (19.0, 12.0)]];
 pub const CLOSE: Strokes = &[&[(6.0, 12.0), (18.0, 12.0)]];
+pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
 pub const SEND: Strokes = &[&[(12.0, 19.0), (12.0, 5.0)], &[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)]];
 
 pub fn new(strokes: Strokes) -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).can_target(false).build();
+    let area = gtk::DrawingArea::builder().content_width(theme::ICON).content_height(theme::ICON).can_target(false).build();
     area.set_draw_func(move |area, cr, _, _| {
-        let unit = f64::from(SIZE) / 24.0;
+        let unit = f64::from(theme::ICON) / 24.0;
         cr.scale(unit, unit);
         for stroke in strokes {
             for (i, &(x, y)) in stroke.iter().enumerate() {

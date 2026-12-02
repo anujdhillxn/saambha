@@ -24,6 +24,7 @@ Put secrets and your settings in `desktop/.env` (see `desktop/.env.sample`). Any
 Commands run through an agent harness, `SAAMBHA_HARNESS`:
 
 - `claude` (default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
+- `builtin`: Saambha's own, in the app, with a local model in Ollama, `SAAMBHA_BUILTIN_MODEL` (default `saambha-gemma4:e4b`): `start.sh` sets it up, and Saambha unloads it while something heavy (a game, a render) runs.
 - `pi`: [pi](https://pi.dev), with `SAAMBHA_PI_MODEL`. For a hosted model, log in once: run `pi`, then `/login`. For a local one, use `ollama/saambha-<model>` (e.g. `ollama/saambha-gemma4:e4b`): `start.sh` sets it up in Ollama, and Saambha unloads it while something heavy (a game, a render) runs.
 
 ## Hotkey

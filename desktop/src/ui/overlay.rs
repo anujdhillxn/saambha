@@ -49,15 +49,16 @@ pub fn make_dot(window: &gtk::Window) {
     }
 }
 
-/// Puts the dot [margins] from the stage's edges. Once it's realized.
-pub fn place_dot(window: &gtk::Window, margins: Margins) {
+/// Puts the dot [margins] from the [stage]'s edges. Once both are realized.
+pub fn place_dot(window: &gtk::Window, stage: &gtk::Window, margins: Margins) {
     if layer_shell::is_supported() {
         for (edge, margin) in EDGES.into_iter().zip(margins) {
             layer_shell::set_margin(window, edge, margin);
         }
     } else {
-        let area = x11::free_area(window);
-        x11::move_to(window, area.x() + margins[0], area.y() + margins[1]);
+        // From where the stage is, not where it was asked to be, so the panel lines up with the dot.
+        let (left, top) = x11::origin(stage);
+        x11::move_to(window, left + margins[0], top + margins[1]);
     }
 }
 

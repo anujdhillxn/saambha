@@ -16,7 +16,7 @@ use saambha::server::logs::{self, Logger};
 use saambha::server::settings::{self, Settings};
 use saambha::server::compose;
 use saambha::ui::desktop::Desktop;
-use saambha::ui::saved::SavedPlace;
+use saambha::ui::saved::Saved;
 use saambha::ui::server::Server;
 use saambha::ui::{overlay, theme};
 
@@ -75,7 +75,7 @@ fn main() -> glib::ExitCode {
     let state_dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| glib::home_dir().join(".local/state"));
-    let saved = state_dir.join("saambha").join("dot.json");
+    let state_dir = state_dir.join("saambha");
 
     let app = gtk::Application::builder()
         .application_id("dev.saambha.desktop")
@@ -84,18 +84,13 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| style());
     let desktop = Rc::new(RefCell::new(None)); // held while the app runs
     app.connect_activate(move |app| {
-        let started = Desktop::start(app, server.clone(), SavedPlace::new(saved.clone()));
+        let (dot, conversations) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")));
+        let started = Desktop::start(app, server.clone(), dot, conversations);
         desktop.replace(Some(started));
     });
     app.run_with_args(&[&args[0]])
 }
 
 fn style() {
-    let display = gdk::Display::default().expect("a display");
-    let settings = gtk::Settings::for_display(&display);
-    settings.set_gtk_theme_name(Some("Adwaita")); // the same look on every desktop
-    settings.set_gtk_application_prefer_dark_theme(true);
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(&theme::stylesheet());
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    theme::apply(&gdk::Display::default().expect("a display"));
 }
