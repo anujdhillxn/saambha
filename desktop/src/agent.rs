@@ -1,11 +1,13 @@
 //! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code or pi), in
 //! the workspace, one command at a time, continuing its session across commands until it expires or is
-//! reset.
+//! reset; the model it runs; and its reply, read into what's spoken and what's only shown.
 
 pub mod builtin;
 pub mod claude_code;
+pub mod model;
 pub mod pi;
 pub mod process;
+pub mod reply;
 pub mod sessions;
 
 use std::path::PathBuf;
@@ -14,8 +16,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::server::BoxFuture;
-use crate::server::model::ModelChoice;
+use crate::BoxFuture;
+use crate::agent::model::ModelChoice;
 use process::RunResult;
 use sessions::SessionStore;
 
@@ -207,12 +209,12 @@ pub mod tests {
 
     /// The real agent workspace, in the repo.
     pub fn real_workspace() -> PathBuf {
-        crate::server::settings::root().parent().unwrap().join("agent")
+        crate::settings::root().parent().unwrap().join("agent")
     }
 
     /// A fake agent CLI from tests/fakes (see each one's header).
     pub fn fake(name: &str) -> String {
-        crate::server::settings::root().join("tests/fakes").join(name).to_string_lossy().into_owned()
+        crate::settings::root().join("tests/fakes").join(name).to_string_lossy().into_owned()
     }
 
     /// A throwaway workspace, with the sample skills in workspace/skills, where the fake CLIs log their
@@ -240,7 +242,7 @@ pub mod tests {
         fn default() -> Fakes {
             let dir = tempfile::tempdir().unwrap();
             let workspace = dir.path().join("workspace");
-            copy_dir(&crate::server::settings::root().join("tests/fixtures/skills"), &workspace.join("skills"));
+            copy_dir(&crate::settings::root().join("tests/fixtures/skills"), &workspace.join("skills"));
             std::fs::write(dir.path().join("system-prompt.md"), "Be Saambha in $workspace.\n").unwrap();
             Fakes { dir, workspace }
         }

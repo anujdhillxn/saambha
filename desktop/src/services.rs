@@ -4,17 +4,17 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use crate::server::agent::{Assistant, Event};
+use crate::agent::{Assistant, Event};
 use crate::server::auth::{DeviceRegistry, Pairing};
-use crate::server::history::ChatHistory;
-use crate::server::logs::LogFile;
-use crate::server::model::ModelChoice;
-use crate::server::model::ollama::Ollama;
+use crate::history::ChatHistory;
+use crate::logs::LogFile;
+use crate::agent::model::ModelChoice;
+use crate::agent::model::ollama::Ollama;
 use crate::server::mouse::{Mouse, Pacer};
-use crate::server::reply::{Reply, parse};
-use crate::server::status::{Status, Step};
-use crate::server::voice::narrator::Speaker;
-use crate::server::voice::whisper::Transcriber;
+use crate::agent::reply::{Reply, parse};
+use crate::status::{Status, Step};
+use crate::voice_output::narrator::Speaker;
+use crate::voice_input::whisper::Transcriber;
 
 /// Keeps a model switched to for the next start.
 pub type KeepModel = Box<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;

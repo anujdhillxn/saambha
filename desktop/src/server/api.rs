@@ -28,7 +28,7 @@ use tower::ServiceExt;
 
 use crate::server::auth::{Refused, bearer_token, is_local};
 use crate::server::mouse::play;
-use crate::server::services::{Services, VoiceError};
+use crate::services::{Services, VoiceError};
 
 type Shared = State<Arc<Services>>;
 
@@ -284,18 +284,18 @@ pub mod tests {
     use axum::http::Method;
 
     use super::*;
-    use crate::server::BoxFuture;
-    use crate::server::agent::{Assistant, Event, EventHandler};
+    use crate::BoxFuture;
+    use crate::agent::{Assistant, Event, EventHandler};
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
-    use crate::server::history::ChatHistory;
-    use crate::server::logs::LogFile;
-    use crate::server::model::ModelChoice;
-    use crate::server::model::ollama::Ollama;
+    use crate::history::ChatHistory;
+    use crate::logs::LogFile;
+    use crate::agent::model::ModelChoice;
+    use crate::agent::model::ollama::Ollama;
     use crate::server::mouse::{Mouse, Pacer};
-    use crate::server::services::LocalModels;
-    use crate::server::status::{Status, Step};
-    use crate::server::voice::narrator::Speaker;
-    use crate::server::voice::whisper::Transcriber;
+    use crate::services::LocalModels;
+    use crate::status::{Status, Step};
+    use crate::voice_output::narrator::Speaker;
+    use crate::voice_input::whisper::Transcriber;
 
     const LAN: [u8; 4] = [192, 168, 0, 12];
 

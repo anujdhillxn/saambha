@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use saambha::server::agent::pi::{Pi, with_ollama_model};
-use saambha::server::agent::sessions::SessionStore;
-use saambha::server::agent::{Assistant, Event, Harness};
+use saambha::agent::pi::{Pi, with_ollama_model};
+use saambha::agent::sessions::SessionStore;
+use saambha::agent::{Assistant, Event, Harness};
 use serde_json::{Value, json};
 
 type Requests = Arc<Mutex<Vec<Value>>>;
@@ -111,7 +111,7 @@ async fn world() -> Option<World> {
             workspace: workspace.clone(),
             system_prompt_file: app().join("../agent/system-prompt.md"),
             prompt_vars: Vec::new(),
-            model: std::sync::Arc::new(saambha::server::model::ModelChoice::new("ollama/fake-model")),
+            model: std::sync::Arc::new(saambha::agent::model::ModelChoice::new("ollama/fake-model")),
             effort: "off".into(),
             sessions: SessionStore::new(dir.path().join("session_id"), 3600.0, now),
             timeout: Duration::from_secs(60),
@@ -121,7 +121,7 @@ async fn world() -> Option<World> {
         skills_dir: workspace.join("skills"),
         extensions: vec![app().join("../agent/.pi/guard.ts")],
         session_dir: dir.path().join("pi-sessions"),
-        new_session_id: Box::new(saambha::server::agent::sessions::uuid),
+        new_session_id: Box::new(saambha::agent::sessions::uuid),
     };
     Some(World { pi, requests, dir })
 }

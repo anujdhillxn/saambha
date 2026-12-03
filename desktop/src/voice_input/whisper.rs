@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use tokio::process::Command;
 
-use crate::server::BoxFuture;
+use crate::BoxFuture;
 
 pub trait Transcriber: Send + Sync {
     /// What's said in the recording at [audio] (WAV, or anything whisper.cpp reads).
@@ -48,7 +48,7 @@ impl Transcriber for Whisper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::agent::tests::fake;
+    use crate::agent::tests::fake;
 
     fn whisper(dir: &tempfile::TempDir) -> Whisper {
         Whisper { binary: fake("whisper-cli").into(), model: dir.path().join("model.bin") }

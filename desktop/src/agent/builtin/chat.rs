@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::server::BoxFuture;
+use crate::BoxFuture;
 
 #[derive(Debug, PartialEq)]
 pub struct ChatError {

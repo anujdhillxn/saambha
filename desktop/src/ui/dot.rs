@@ -10,7 +10,7 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{cairo, glib};
 
-use crate::server::status::State;
+use crate::status::State;
 use crate::ui::motion::{Ease, Tween};
 use crate::ui::pose;
 use crate::ui::theme::{self, Rgba};

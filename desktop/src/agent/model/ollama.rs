@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::server::BoxFuture;
+use crate::BoxFuture;
 
 pub trait Ollama: Send + Sync {
     fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>>;

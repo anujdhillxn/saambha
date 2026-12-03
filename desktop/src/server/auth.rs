@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use gtk::glib;
 use serde::{Deserialize, Serialize};
 
-use crate::server::BoxFuture;
+use crate::BoxFuture;
 
 /// This machine: 127.0.0.1 or ::1 (the rest of 127.0.0.0/8 stands in for other devices in the tests).
 pub fn is_local(ip: IpAddr) -> bool {

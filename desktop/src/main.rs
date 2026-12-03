@@ -12,9 +12,9 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use saambha::server::logs::{self, Logger};
-use saambha::server::settings::{self, Settings};
-use saambha::server::compose;
+use saambha::logs::{self, Logger};
+use saambha::settings::{self, Settings};
+use saambha::compose;
 use saambha::ui::desktop::Desktop;
 use saambha::ui::saved::Saved;
 use saambha::ui::server::Server;

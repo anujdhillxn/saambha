@@ -5,7 +5,7 @@
 
 use gtk::gdk;
 
-use crate::server::status::State;
+use crate::status::State;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba {

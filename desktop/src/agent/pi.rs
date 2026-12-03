@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, step, why_it_failed};
+use crate::BoxFuture;
+use crate::agent::{Assistant, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, step, why_it_failed};
 
 pub struct Pi {
     pub base: Harness,
@@ -160,7 +160,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::server::agent::tests::{Fakes, fake, harness, real_workspace};
+    use crate::agent::tests::{Fakes, fake, harness, real_workspace};
 
     fn pi(fakes: &Fakes) -> Pi {
         let n = Arc::new(AtomicUsize::new(0));
