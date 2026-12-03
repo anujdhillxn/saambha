@@ -27,6 +27,7 @@ pub enum Edge {
 pub enum Keyboard {
     None = 0,
     Exclusive = 1,
+    OnDemand = 2, // the keyboard while focused, so other windows can take it by a click
 }
 
 #[link(name = "gtk4-layer-shell")]

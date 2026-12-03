@@ -15,7 +15,8 @@ pub enum Row {
     /// The steps taken on the way to the reply.
     Steps(Vec<String>),
     Reply(String),
-    Details(String),
+    /// A reply's details, and when it was (to change them by).
+    Details(String, f64),
 }
 
 /// When something was said, in [now]'s time zone: the time today, else the date too.
@@ -64,9 +65,11 @@ pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
         if !entry.steps.is_empty() {
             rows.push(Row::Steps(entry.steps.clone()));
         }
-        rows.push(Row::Reply(entry.reply.clone()));
+        if !entry.reply.is_empty() { // a typed command's reply may only show, not say
+            rows.push(Row::Reply(entry.reply.clone()));
+        }
         if !entry.details.is_empty() {
-            rows.push(Row::Details(entry.details.clone()));
+            rows.push(Row::Details(entry.details.clone(), entry.time));
         }
         last = Some(entry.time);
     }
@@ -122,7 +125,7 @@ mod tests {
 
         assert_eq!(rows(&entries, &now()), [
             Row::When("15:05".into()), Row::Said("merge or rebase".into()), Row::Reply("Merge keeps both.".into()),
-            Row::Details("Merge adds a commit.".into()),
+            Row::Details("Merge adds a commit.".into(), at(15, 5, 10)),
         ]);
     }
 

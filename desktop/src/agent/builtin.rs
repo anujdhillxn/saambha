@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
+use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
 use chat::Chat;
 use tools::Tools;
 
@@ -77,15 +77,17 @@ impl Builtin {
         Conversation { path: self.session_dir.join(format!("{session}.jsonl")) }
     }
 
-    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
-        let session = self.base.sessions.load().unwrap_or_else(|| (self.new_session_id)());
+    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> Answer {
+        let before = self.base.sessions.load();
+        let session = before.clone().unwrap_or_else(|| (self.new_session_id)());
+        on_event(Event::Session(session.clone()));
         let conversation = self.conversation(&session);
         let reply = tokio::time::timeout(self.base.timeout, self.converse(&conversation, text, on_event)).await
             .unwrap_or_else(|_| {
                 log::error!("{} timed out after {}s", self.base.name, self.base.timeout.as_secs());
-                TIMEOUT_REPLY.into()
+                Answer::Saambha(TIMEOUT_REPLY.into())
             });
-        self.base.sessions.save(&session);
+        self.base.sessions.keep(before.as_deref(), &session);
         reply
     }
 
@@ -133,7 +135,7 @@ impl Builtin {
     /// Asks the model, runs the tools it calls, and asks again until it answers. Each step is saved
     /// whole (the model's message with what its tools gave back), so a timeout leaves the conversation
     /// as it was after the last.
-    async fn converse(&self, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> String {
+    async fn converse(&self, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> Answer {
         let user = json!({"role": "user", "content": text});
         conversation.append(std::slice::from_ref(&user));
         let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
@@ -146,7 +148,7 @@ impl Builtin {
                 Ok(message) => message,
                 Err(why) => {
                     log::error!("The model failed: {why}");
-                    return format!("Sorry, something went wrong: {why}");
+                    return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
                 }
             };
             let said = message["content"].as_str().unwrap_or_default().trim().to_string();
@@ -158,11 +160,11 @@ impl Builtin {
             if calls.is_empty() {
                 conversation.append(&step);
                 return match said {
-                    said if !said.is_empty() => said,
-                    _ if acted => DONE_REPLY.into(),
+                    said if !said.is_empty() => Answer::Agent(said),
+                    _ if acted => Answer::Saambha(DONE_REPLY.into()),
                     _ => {
                         log::warn!("The model ended without a word or a command");
-                        SILENT_REPLY.into()
+                        Answer::Saambha(SILENT_REPLY.into())
                     }
                 };
             }
@@ -185,7 +187,7 @@ impl Builtin {
 }
 
 impl Assistant for Builtin {
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String> {
+    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
             self.ask_locked(text, on_event).await
@@ -299,7 +301,7 @@ mod tests {
         }
     }
 
-    async fn ask(builtin: &Builtin, text: &str) -> (String, Vec<Event>) {
+    async fn ask(builtin: &Builtin, text: &str) -> (Answer, Vec<Event>) {
         let events = Mutex::new(Vec::new());
         let reply = builtin.ask(text, &|e| events.lock().unwrap().push(e)).await;
         (reply, events.into_inner().unwrap())
@@ -311,8 +313,8 @@ mod tests {
 
         let (reply, events) = ask(&builtin(&fakes, Arc::default()), "hello").await;
 
-        assert_eq!(reply, "You said: hello");
-        assert_eq!(events, [Event::Text("You said: hello".into())]);
+        assert_eq!(reply, Answer::Agent("You said: hello".into()));
+        assert_eq!(events, [Event::Session("session-1".into()), Event::Text("You said: hello".into())]);
     }
 
     #[tokio::test]
@@ -339,8 +341,8 @@ mod tests {
 
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "play some music").await;
 
-        assert_eq!(reply, "Playing music");
-        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into())]);
+        assert_eq!(reply, Answer::Agent("Playing music".into()));
+        assert_eq!(events, [Event::Session("session-1".into()), Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into())]);
         let skill = &chat.last_messages()[3];
         assert_eq!((&skill["role"], &skill["tool_call_id"]), (&json!("tool"), &json!("call_0")));
         assert!(skill["content"].as_str().unwrap().contains("playerctl"));
@@ -354,8 +356,8 @@ mod tests {
 
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "move the sound").await;
 
-        assert_eq!(reply, "Switched it");
-        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
+        assert_eq!(reply, Answer::Agent("Switched it".into()));
+        assert_eq!(events, [Event::Session("session-1".into()), Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
         assert_eq!(chat.last_messages()[3]["content"], "91");
     }
 
@@ -388,7 +390,7 @@ mod tests {
         let chat = Arc::new(FakeChat::default());
         chat.calls("I will switch it.", &[("bash", json!({"command": "true"}))]).says("");
 
-        assert_eq!(ask(&builtin(&fakes, chat), "move the sound").await.0, DONE_REPLY);
+        assert_eq!(ask(&builtin(&fakes, chat), "move the sound").await.0, Answer::Saambha(DONE_REPLY.into()));
     }
 
     #[tokio::test]
@@ -397,7 +399,7 @@ mod tests {
         let chat = Arc::new(FakeChat::default());
         chat.says("  ");
 
-        assert_eq!(ask(&builtin(&fakes, chat), "Play Tension").await.0, SILENT_REPLY);
+        assert_eq!(ask(&builtin(&fakes, chat), "Play Tension").await.0, Answer::Saambha(SILENT_REPLY.into()));
     }
 
     #[tokio::test]
@@ -406,7 +408,7 @@ mod tests {
         let chat = Arc::new(FakeChat::default());
         chat.fails("model \"m\" not found", false);
 
-        assert_eq!(ask(&builtin(&fakes, chat.clone()), "hello").await.0, "Sorry, something went wrong: model \"m\" not found");
+        assert_eq!(ask(&builtin(&fakes, chat.clone()), "hello").await.0, Answer::Saambha("Sorry, something went wrong: model \"m\" not found".into()));
         assert_eq!(chat.requests.lock().unwrap().len(), 1);
     }
 
@@ -419,7 +421,7 @@ mod tests {
         chat.fails("connection refused", true).fails("503 Service Unavailable", true).says("Back");
         let start = tokio::time::Instant::now();
 
-        assert_eq!(ask(&builtin, "hello").await.0, "Back");
+        assert_eq!(ask(&builtin, "hello").await.0, Answer::Agent("Back".into()));
         assert_eq!(start.elapsed().as_secs(), 2 + 4);
     }
 
@@ -433,7 +435,7 @@ mod tests {
             chat.fails("connection refused", true);
         }
 
-        assert_eq!(ask(&builtin, "hello").await.0, "Sorry, something went wrong: connection refused");
+        assert_eq!(ask(&builtin, "hello").await.0, Answer::Saambha("Sorry, something went wrong: connection refused".into()));
         assert_eq!(chat.requests.lock().unwrap().len(), 4);
     }
 
@@ -458,7 +460,7 @@ mod tests {
         let conversation = long_session(&fakes, 8);
         chat.says("## Facts and preferences\n- locker 4821");
 
-        assert_eq!(ask(&builtin, "the last").await.0, "You said: the last");
+        assert_eq!(ask(&builtin, "the last").await.0, Answer::Agent("You said: the last".into()));
 
         let summarizing = chat.messages(0);
         assert!(summarizing[1]["content"].as_str().unwrap().starts_with("<conversation>\n[User]: ask 0 word"));
@@ -480,7 +482,7 @@ mod tests {
         let conversation = long_session(&fakes, 8);
         chat.fails("model \"m\" not found", false);
 
-        assert_eq!(ask(&builtin, "the last").await.0, "You said: the last");
+        assert_eq!(ask(&builtin, "the last").await.0, Answer::Agent("You said: the last".into()));
 
         assert_eq!(chat.last_messages().len(), 1 + 8 * 2 + 1);
         assert_eq!(conversation.load().len(), 8 * 2 + 2);
@@ -568,9 +570,9 @@ mod tests {
         builtin.base.timeout = Duration::from_millis(300);
         chat.hang.store(true, Ordering::SeqCst);
 
-        assert_eq!(ask(&builtin, "hello").await.0, TIMEOUT_REPLY);
+        assert_eq!(ask(&builtin, "hello").await.0, Answer::Saambha(TIMEOUT_REPLY.into()));
         chat.hang.store(false, Ordering::SeqCst);
-        assert_eq!(ask(&builtin, "again").await.0, "You said: again");
+        assert_eq!(ask(&builtin, "again").await.0, Answer::Agent("You said: again".into()));
 
         assert_eq!(chat.last_messages()[1..], [json!({"role": "user", "content": "hello"}), json!({"role": "user", "content": "again"})]);
     }

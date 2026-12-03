@@ -1,5 +1,6 @@
 //! The dot and the chat panel: GTK, on the main thread.
 
+pub mod blocks;
 pub mod chat;
 pub mod markdown;
 pub mod desktop;

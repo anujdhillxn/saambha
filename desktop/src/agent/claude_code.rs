@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -20,16 +20,21 @@ const ALLOWED: &str = "Bash,Skill,WebSearch,Read,Edit";
 pub struct ClaudeCode {
     pub base: Harness,
     pub binary: String,
+    /// Where Claude Code keeps its sessions' transcripts, for how much of the context they fill.
+    pub transcripts: PathBuf,
 }
 
 impl ClaudeCode {
     /// Fails if the workspace's .claude/skills is a real folder rather than the link to [skills_dir].
     pub fn new(base: Harness, binary: String, skills_dir: &Path) -> Result<ClaudeCode, String> {
         link_skills(&base.workspace, skills_dir)?;
-        Ok(ClaudeCode { base, binary })
+        // Claude Code names a project's folder by its path, each character but letters and digits a dash.
+        let project: String = base.workspace.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let transcripts = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude/projects").join(project);
+        Ok(ClaudeCode { base, binary, transcripts })
     }
 
-    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
+    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> Answer {
         let session = self.base.sessions.load();
         let mut outcome = self.run(text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
@@ -38,11 +43,11 @@ impl ClaudeCode {
             self.base.sessions.clear();
             outcome = self.run(text, None, on_event).await;
         }
-        outcome.unwrap_or_else(|why| format!("Sorry, something went wrong: {why}"))
+        outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
     /// The reply, or why it failed.
-    async fn run(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Result<String, String> {
+    async fn run(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Result<Answer, String> {
         let effort = if self.base.effort == "off" { "low" } else { &self.base.effort }; // Claude Code can't turn it off
         let model = self.base.model.get();
         let mut cmd: Vec<String> = [
@@ -65,6 +70,11 @@ impl ClaudeCode {
         let mut reply = String::new();
         let mut succeeded = false;
         let run = self.base.run(&cmd, &mut |event: &Value| match event["type"].as_str() {
+            Some("system") => {
+                if let Some(id) = event["session_id"].as_str() {
+                    on_event(Event::Session(id.to_string()));
+                }
+            }
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
@@ -88,24 +98,31 @@ impl ClaudeCode {
                 if !result.is_empty() {
                     reply = result.to_string();
                 }
-                if let Some(session) = event["session_id"].as_str() {
-                    self.base.sessions.save(session);
+                if let Some(id) = event["session_id"].as_str() {
+                    on_event(Event::Session(id.to_string()));
+                    self.base.sessions.keep(session, id);
+                }
+                // the model's context window, kept for context()
+                let window = event["modelUsage"].as_object().and_then(|models| models.values().filter_map(|m| m["contextWindow"].as_u64()).max());
+                if let Some(window) = window {
+                    let _ = std::fs::create_dir_all(&self.transcripts);
+                    let _ = std::fs::write(self.transcripts.join("saambha-context-window"), window.to_string());
                 }
             }
             _ => {}
         }).await;
         if run.timed_out {
-            return Ok(TIMEOUT_REPLY.to_string());
+            return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
         }
         if succeeded && run.code == Some(0) {
-            return Ok(reply);
+            return Ok(Answer::Agent(reply));
         }
         Err(why_it_failed("claude", &run)) // e.g. not logged in: claude says why on stderr
     }
 }
 
 impl Assistant for ClaudeCode {
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String> {
+    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
             self.ask_locked(text, on_event).await
@@ -122,6 +139,23 @@ impl Assistant for ClaudeCode {
 
     fn resume(&self, session: &str) {
         self.base.resume(session);
+    }
+
+    /// From the session's transcript: what its last request to the model sent, of the model's window (as
+    /// the last run reported it).
+    fn context(&self) -> Option<Context> {
+        let session = self.base.session()?;
+        let reported: Option<usize> = std::fs::read_to_string(self.transcripts.join("saambha-context-window")).ok()
+            .and_then(|window| window.trim().parse().ok());
+        let transcript = std::fs::read_to_string(self.transcripts.join(format!("{session}.jsonl"))).ok()?;
+        transcript.lines().rev().find_map(|line| {
+            let usage = &serde_json::from_str::<Value>(line).ok()?["message"]["usage"];
+            let tokens = |name: &str| usage[name].as_u64();
+            let used = tokens("input_tokens")? + tokens("cache_creation_input_tokens").unwrap_or(0) + tokens("cache_read_input_tokens").unwrap_or(0);
+            // until a run reports the window: the usual one, or the large one if it's already past that
+            let window = reported.unwrap_or(if used > 200_000 { 1_000_000 } else { 200_000 });
+            Some(Context { used: used as usize, window })
+        })
     }
 
     fn busy(&self) -> bool {
@@ -180,8 +214,8 @@ mod tests {
 
         let reply = claude(&fakes).ask("what time is it", &|e| events.lock().unwrap().push(e)).await;
 
-        assert_eq!(reply, "You said: what time is it");
-        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text("You said: what time is it".into())]);
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
+        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()), Event::Session("sess-1".into())]);
     }
 
     #[tokio::test]
@@ -256,7 +290,7 @@ mod tests {
 
         let reply = claude.ask("second", &|_| {}).await;
 
-        assert_eq!(reply, "You said: second");
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: second"}"#.into()));
         let [_, failed, retried] = fakes.calls("claude").try_into().unwrap();
         assert!(failed.args.iter().any(|a| a == "--resume"));
         assert!(!retried.args.iter().any(|a| a == "--resume"));
@@ -269,7 +303,7 @@ mod tests {
         let claude = claude(&fakes);
         fakes.set_mode("claude", "fail");
 
-        assert_eq!(claude.ask("hello", &|_| {}).await, "Sorry, something went wrong: Not logged in. Please run /login");
+        assert_eq!(claude.ask("hello", &|_| {}).await, Answer::Saambha("Sorry, something went wrong: Not logged in. Please run /login".into()));
         assert!(!claude.session().is_some());
     }
 
@@ -278,7 +312,7 @@ mod tests {
         let fakes = Fakes::default();
         let claude = ClaudeCode::new(harness(&fakes, "claude", "m", "off"), "/nowhere/claude".into(), &fakes.workspace.join("skills")).unwrap();
 
-        assert!(claude.ask("hello", &|_| {}).await.starts_with("Sorry, something went wrong: can't run /nowhere/claude"));
+        assert!(matches!(claude.ask("hello", &|_| {}).await, Answer::Saambha(why) if why.starts_with("Sorry, something went wrong: can't run /nowhere/claude")));
     }
 
     #[tokio::test]
@@ -291,7 +325,7 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), claude.ask("hello", &|_| {})).await;
 
-        assert_eq!(reply.as_deref(), Ok(TIMEOUT_REPLY));
+        assert_eq!(reply, Ok(Answer::Saambha(TIMEOUT_REPLY.into())));
     }
 
     #[tokio::test]

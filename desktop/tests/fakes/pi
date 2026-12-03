@@ -65,7 +65,7 @@ if [ "$mode" != error ]; then
             echo '{"type": "tool_execution_end", "toolCallId": "call_2", "toolName": "bash", "result": {}, "isError": false}'
             if [ "$mode" = narrate-mute ]; then assistant '[]'; else assistant '[{"type": "text", "text": "Switched it"}]'; fi
             ;;
-        *) assistant "$(jq -nc --arg m "You said: $message" '[{type: "text", text: $m}]')" ;;
+        *) assistant "$(jq -nc --arg m "$(jq -nc --arg p "You said: $message" '{say: $p}')" '[{type: "text", text: $m}]')" ;;
     esac
 fi
 echo '{"type": "agent_end", "messages": []}'

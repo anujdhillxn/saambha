@@ -16,6 +16,22 @@ pub trait Timers: Send + Sync {
     fn list(&self) -> Vec<(String, bool)>;
     /// Turns [name]'s timer on or off.
     fn set(&self, name: &str, on: bool) -> Result<(), String>;
+    /// Runs [name] now, off its schedule.
+    fn run(&self, _name: &str) -> Result<(), String> {
+        Err("no timer to run".into())
+    }
+    /// What [name] is for, when it runs, and what it runs.
+    fn about(&self, _name: &str) -> About {
+        About::default()
+    }
+}
+
+/// A task's description, schedule (e.g. "Every 10 minutes") and command, as its timer has them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub description: String,
+    pub schedule: String,
+    pub command: String,
 }
 
 /// A task, for the list.
@@ -27,6 +43,7 @@ pub struct Task {
     /// Its conversation, once it has run.
     pub session: Option<String>,
     pub running: bool,
+    pub about: About,
 }
 
 pub type MakeAssistant = Box<dyn Fn(&Path) -> Result<Arc<dyn Assistant>, String> + Send + Sync>;
@@ -83,6 +100,7 @@ impl Tasks {
             on: on.remove(&name),
             session: self.session(&name),
             running: agents.get(&name).is_some_and(|agent| agent.busy()),
+            about: self.timers.about(&name),
             name,
         }).collect()
     }
@@ -90,27 +108,73 @@ impl Tasks {
     pub fn set_on(&self, name: &str, on: bool) -> Result<(), String> {
         self.timers.set(name, on)
     }
+
+    pub fn run_now(&self, name: &str) -> Result<(), String> {
+        self.timers.run(name)
+    }
 }
 
-/// The timers, as systemd user units.
-pub struct Systemd;
+/// The timers, as systemd user units named <prefix><name>.timer, their files in [units].
+pub struct Systemd {
+    pub prefix: String,
+    pub units: PathBuf,
+}
+
+/// The value of [key]= in a unit file's [text].
+fn unit_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')).map(str::trim)
+}
+
+/// A timer's OnCalendar= for people: "*:0/10" is "Every 10 minutes", "*-*-* 13:00" "Daily at 13:00".
+pub fn schedule(calendar: &str) -> String {
+    if let Some(minutes) = calendar.strip_prefix("*:0/").or_else(|| calendar.strip_prefix("*:*/")) {
+        return format!("Every {minutes} minutes");
+    }
+    if calendar == "hourly" || calendar == "*:00" || calendar == "*:0" {
+        return "Hourly".into();
+    }
+    if let Some(time) = calendar.strip_prefix("*-*-* ") {
+        return format!("Daily at {time}");
+    }
+    calendar.to_string()
+}
 
 impl Timers for Systemd {
     fn list(&self) -> Vec<(String, bool)> {
         let out = std::process::Command::new("systemctl")
-            .args(["--user", "list-unit-files", "saambha-task-*.timer", "--no-legend"])
+            .args(["--user", "list-unit-files", &format!("{}*.timer", self.prefix), "--no-legend"])
             .output();
         let Ok(out) = out else { return Vec::new() };
         String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
             let mut fields = line.split_whitespace();
-            let name = fields.next()?.strip_prefix("saambha-task-")?.strip_suffix(".timer")?;
+            let name = fields.next()?.strip_prefix(self.prefix.as_str())?.strip_suffix(".timer")?;
             Some((name.to_string(), fields.next() == Some("enabled")))
         }).collect()
     }
 
+    fn run(&self, name: &str) -> Result<(), String> {
+        // --no-block: it runs as long as it takes, not while we wait
+        let status = std::process::Command::new("systemctl")
+            .args(["--user", "start", "--no-block", &format!("{}{name}.service", self.prefix)])
+            .status().map_err(|e| e.to_string())?;
+        status.success().then_some(()).ok_or_else(|| format!("systemctl failed: {status}"))
+    }
+
+    fn about(&self, name: &str) -> About {
+        let read = |kind| std::fs::read_to_string(self.units.join(format!("{}{name}.{kind}", self.prefix))).unwrap_or_default();
+        let (timer, service) = (read("timer"), read("service"));
+        let command = unit_value(&service, "ExecStart").unwrap_or_default();
+        About {
+            description: unit_value(&service, "Description").unwrap_or_default().to_string(),
+            schedule: unit_value(&timer, "OnCalendar").map(schedule).unwrap_or_default(),
+            // what follows `saambha task <name>`, else the whole command (e.g. a script that runs it)
+            command: command.split_once(&format!(" task {name} ")).map_or(command, |(_, asked)| asked).to_string(),
+        }
+    }
+
     fn set(&self, name: &str, on: bool) -> Result<(), String> {
         let status = std::process::Command::new("systemctl")
-            .args(["--user", if on { "enable" } else { "disable" }, "--now", &format!("saambha-task-{name}.timer")])
+            .args(["--user", if on { "enable" } else { "disable" }, "--now", &format!("{}{name}.timer", self.prefix)])
             .status().map_err(|e| e.to_string())?;
         status.success().then_some(()).ok_or_else(|| format!("systemctl failed: {status}"))
     }
@@ -144,6 +208,24 @@ mod tests {
 
         let names: Vec<_> = list.iter().map(|t| (t.name.as_str(), t.on, t.session.as_deref())).collect();
         assert_eq!(names, [("by-hand", None, Some("sess-2")), ("job-search", Some(true), Some("sess-1")), ("paused", Some(false), None)]);
+    }
+
+    #[test]
+    fn schedules_read_as_words() {
+        assert_eq!(schedule("*:0/10"), "Every 10 minutes");
+        assert_eq!(schedule("*-*-* 13:00"), "Daily at 13:00");
+        assert_eq!(schedule("Mon *-*-* 09:00"), "Mon *-*-* 09:00");
+    }
+
+    #[test]
+    fn a_task_is_described_by_its_units() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("t-jobs.timer"), "[Timer]\nOnCalendar=*:0/10\n").unwrap();
+        std::fs::write(dir.path().join("t-jobs.service"), "[Unit]\nDescription=Find jobs\n[Service]\nExecStart=/bin/saambha task jobs Look for jobs\n").unwrap();
+
+        let about = Systemd { prefix: "t-".into(), units: dir.path().into() }.about("jobs");
+
+        assert_eq!(about, About { description: "Find jobs".into(), schedule: "Every 10 minutes".into(), command: "Look for jobs".into() });
     }
 
     #[test]

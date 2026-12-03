@@ -176,13 +176,13 @@ async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRej
         let reply = tokio::spawn(async move { s.run_task(&task, &text).await }).await
             .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The task failed"))?
             .map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
-        return Ok(Json(json!({ "input": request.text.trim(), "text": reply.summary, "details": reply.details })));
+        return Ok(Json(json!({ "input": request.text.trim(), "text": reply.summary, "details": crate::agent::reply::as_text(&reply.details), "ui": crate::agent::reply::component(&reply.details), "next": reply.next })));
     }
     s.speaker.stop();
     let speak = request.speak.as_deref().unwrap_or("desktop") == "desktop";
     let (input, typed) = (text.clone(), request.typed);
     let reply = tokio::spawn(async move { s.run_command(&text, speak, typed).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
-    Ok(Json(json!({ "input": input, "text": reply.summary, "details": reply.details })))
+    Ok(Json(json!({ "input": input, "text": reply.summary, "details": crate::agent::reply::as_text(&reply.details), "ui": crate::agent::reply::component(&reply.details), "next": reply.next })))
 }
 
 async fn reset(State(s): Shared) -> Json<Value> {
@@ -322,7 +322,7 @@ pub mod tests {
 
     use super::*;
     use crate::BoxFuture;
-    use crate::agent::{Assistant, Event, EventHandler};
+    use crate::agent::{Answer, Assistant, Event, EventHandler};
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
     use crate::history::ChatHistory;
     use crate::logs::LogFile;
@@ -340,7 +340,7 @@ pub mod tests {
     pub struct FakeAssistant {
         pub asked: Mutex<Vec<String>>,
         session: Mutex<Option<String>>,
-        /// Else "You said: ...".
+        /// Else {"say": "You said: ..."}.
         pub reply: Mutex<Option<String>>,
         /// What the dot showed while it worked.
         pub tasks: Mutex<Vec<Option<String>>>,
@@ -350,19 +350,20 @@ pub mod tests {
     }
 
     impl Assistant for FakeAssistant {
-        fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String> {
+        fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
             Box::pin(async move {
                 let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().task);
                 self.tasks.lock().unwrap().extend(shown());
                 self.asked.lock().unwrap().push(text.into());
-                self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into());
+                let session = self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into()).clone();
+                on_event(Event::Session(session));
                 let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
                 on_event(Event::ToolUse("skill spotify".into()));
                 self.tasks.lock().unwrap().extend(shown());
                 self.steps.lock().unwrap().extend(steps());
                 on_event(Event::Text(format!("You said: {text}")));
                 self.steps.lock().unwrap().extend(steps());
-                self.reply.lock().unwrap().clone().unwrap_or(format!("You said: {text}"))
+                Answer::Agent(self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string()))
             })
         }
 
@@ -540,6 +541,9 @@ pub mod tests {
         let restarted_with = restarts.clone();
         let keep = kept.clone();
         let services = Arc::new(Services {
+            skills_dir: std::env::temp_dir().join("saambha-test-skills"),
+            on_done_timeout: std::time::Duration::from_secs(5),
+            reply_tries: 2,
             assistant: assistant.clone(),
             model: Arc::new(ModelChoice::new("saambha-gemma4:e4b")),
             local_models: Some(LocalModels {
@@ -686,7 +690,7 @@ pub mod tests {
 
         let reply = call(&w, Method::POST, "/command", Some(json!({"text": "  play music  "})), lan(), Some(&token)).await;
 
-        assert_eq!(reply, (StatusCode::OK, json!({"input": "play music", "text": "You said: play music", "details": ""})));
+        assert_eq!(reply, (StatusCode::OK, json!({"input": "play music", "text": "You said: play music", "details": "", "ui": null, "next": ""})));
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["play music"]);
         assert_eq!(*w.speaker.spoken.lock().unwrap(), ["You said: play music"]);
         assert_eq!(w.speaker.stops.load(Ordering::SeqCst), 1); // cuts off the previous reply first
@@ -698,13 +702,45 @@ pub mod tests {
     #[tokio::test]
     async fn only_the_summary_is_spoken_and_the_details_stay_in_the_chat() {
         let w = world();
-        *w.assistant.reply.lock().unwrap() = Some("Merge keeps both. More in the details.<details>The long version.</details>".into());
+        *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Merge keeps both.", "next": "Show me an example", "reply": {"type": "text", "text": "The long version."}}).to_string());
 
         let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "merge or rebase"})), local(), None).await;
 
-        assert_eq!(reply["text"], "Merge keeps both. More in the details.");
-        assert_eq!(*w.speaker.spoken.lock().unwrap(), ["Merge keeps both. More in the details."]);
-        assert_eq!(w.services.history.entries()[0].details, "The long version.");
+        assert_eq!(reply["text"], "Merge keeps both.");
+        assert_eq!(reply["details"], "The long version."); // as text, for the phone
+        assert_eq!(reply["ui"], json!({"type": "text", "text": "The long version."}));
+        assert_eq!(reply["next"], "Show me an example");
+        assert_eq!(w.services.history.entries()[0].next, "Show me an example");
+        assert_eq!(*w.speaker.spoken.lock().unwrap(), ["Merge keeps both."]);
+        assert_eq!(w.services.history.entries()[0].details, r#"{"type":"text","text":"The long version."}"#);
+    }
+
+    #[tokio::test]
+    async fn ticking_a_card_runs_its_on_done_with_the_card() {
+        let w = world();
+        std::fs::create_dir_all(&w.services.skills_dir).unwrap();
+        let (script, out) = (w.services.skills_dir.join("mark.sh"), w.services.skills_dir.join("ticked.json"));
+        std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();
+        let card = crate::agent::reply::Component::Card { title: "A".into(), done: Some(true), on_done: vec!["sh".into(), script.display().to_string()],
+            subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(), children: Vec::new() };
+
+        w.services.card_ticked(card).await;
+
+        let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!((ticked["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_isnt_valid_goes_back_to_the_agent_with_why() {
+        let w = world();
+        *w.assistant.reply.lock().unwrap() = Some("Just text.".into());
+
+        let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local(), None).await;
+
+        let asked = w.assistant.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3); // the command, then twice told what's wrong
+        assert!(asked[1].contains("couldn't be shown: it isn't a valid reply"), "{}", asked[1]);
+        assert_eq!(reply["text"], "Just text."); // kept as text in the end
     }
 
     #[tokio::test]

@@ -1,48 +1,372 @@
-//! The agent's reply in two parts: the summary, spoken aloud, and details, only shown in the chat.
+//! The agent's reply: one JSON document, {"say": "...", "reply": <component>, "next": "..."}. "say" is spoken
+//! aloud (spoken requests only); "reply" is drawn in the chat from the standard components below; "next"
+//! is what the user would likely send next, offered in the empty command field. Markdown is only ever
+//! the text of a component, never the reply itself. A reply that isn't valid is sent back to the agent
+//! with what's wrong (see check), and replies from before this format are read as they were written.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
+    /// Spoken aloud, and the reply's line in the chat.
     pub summary: String,
+    /// Only shown in the chat: the "reply" component as JSON (in older replies, markdown).
     pub details: String,
+    /// The command offered next, that Tab fills in.
+    pub next: String,
 }
 
-/// [text] as the agent writes it: the details inside <details> tags, the summary around them. A model
-/// that leaves the tags out has written only a summary.
-pub fn parse(text: &str) -> Reply {
-    let Some((before, rest)) = text.split_once("<details>") else {
-        return Reply { summary: text.trim().to_string(), details: String::new() };
+/// The reply as the agent writes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub say: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Component>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next: String,
+}
+
+/// A standard UI component. Those with children nest any others.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Component {
+    /// Markdown: bold, italics, `code`, links, headings, lists, quotes.
+    Text { text: String },
+    /// A tile: a title (a link if [link]), what it is, its fields, tags, some markdown and more inside.
+    /// With [done] (true or false), it has a box to tick it done: ticking it changes [done] in the reply
+    /// itself, as the history keeps it (see set_done).
+    /// [on_done] is run, if given, each time it's ticked or unticked (see hook).
+    Card {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        done: Option<bool>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        on_done: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        subtitle: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        link: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        fields: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        body: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        children: Vec<Component>,
+    },
+    /// [children] in rows of [columns].
+    Grid {
+        #[serde(default = "two")]
+        columns: u32,
+        children: Vec<Component>,
+    },
+    /// [children] one under the other, or side by side if [direction] is "horizontal".
+    Stack {
+        #[serde(default)]
+        direction: Direction,
+        children: Vec<Component>,
+    },
+    /// Rows of cells (markdown) under the [columns]' headings.
+    Table { columns: Vec<String>, rows: Vec<Vec<String>> },
+    /// A bulleted list: each item text (markdown) or a component.
+    List { items: Vec<Item> },
+    /// Names and their values, side by side.
+    Fields { fields: BTreeMap<String, String> },
+    /// A small coloured label.
+    Badge {
+        text: String,
+        #[serde(default)]
+        tone: Tone,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    #[default]
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Neutral,
+    Good,
+    Warn,
+    Bad,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Item {
+    Text(String),
+    Component(Component),
+}
+
+/// The most columns a grid has: more won't fit the panel.
+const MAX_COLUMNS: u32 = 4;
+/// The longest "next": it's one line in the command field.
+const MAX_NEXT_CHARS: usize = 200;
+
+fn two() -> u32 {
+    2
+}
+
+/// [text] as the agent wrote it, if it's a valid reply, else what's wrong with it, to tell the agent. A
+/// ```json fence around it is let through.
+pub fn check(text: &str, skills: &Path) -> Result<Reply, String> {
+    let json = unfenced(text.trim());
+    let document: Document = serde_json::from_str(json).map_err(|e| format!("it isn't a valid reply: {e}"))?;
+    if document.say.is_empty() && document.reply.is_none() {
+        return Err("it has neither \"say\" nor \"reply\"".into());
+    }
+    if document.next.contains('\n') || document.next.chars().count() > MAX_NEXT_CHARS {
+        return Err("\"next\" is one short line: the command the user would likely send next".into());
+    }
+    if let Some(reply) = &document.reply {
+        reply.check(skills)?;
+    }
+    let details = document.reply.as_ref().map(|reply| serde_json::to_string(reply).expect("a component as JSON")).unwrap_or_default();
+    Ok(Reply { summary: document.say, details, next: document.next.trim().to_string() })
+}
+
+/// A reply that's text, not JSON (Saambha's own, like "Stopped.", or the agent's, once it has been told
+/// how to fix it and still didn't): it's said, and shown as text.
+pub fn plain(text: &str) -> Reply {
+    Reply { summary: text.trim().to_string(), details: String::new(), next: String::new() }
+}
+
+/// The component [details] holds, if it's one (older replies' details are markdown).
+pub fn component(details: &str) -> Option<Component> {
+    details.trim_start().starts_with('{').then(|| serde_json::from_str(details).ok()).flatten()
+}
+
+/// What [details] says, as text, for where components can't be drawn (the phone, the watch).
+pub fn as_text(details: &str) -> String {
+    component(details).map_or_else(|| details.to_string(), |c| c.text())
+}
+
+/// What a card's [on_done] runs: a script in [skills] (the skills folder), or python3, sh or bash running
+/// one, with any arguments after; else why it can't, so an old reply can't run just anything.
+pub fn hook(on_done: &[String], skills: &Path) -> Result<Vec<String>, String> {
+    let script = match on_done.first().map(String::as_str) {
+        Some("python3" | "sh" | "bash") => on_done.get(1),
+        _ => on_done.first(),
     };
-    let (details, after) = rest.split_once("</details>").unwrap_or((rest, ""));
-    Reply { summary: format!("{before}{after}").trim().to_string(), details: details.trim().to_string() }
+    let inside = script.and_then(|script| std::fs::canonicalize(script).ok())
+        .zip(std::fs::canonicalize(skills).ok())
+        .is_some_and(|(script, skills): (PathBuf, PathBuf)| script.starts_with(skills) && script.is_file());
+    if !inside {
+        return Err(format!("a card's \"on_done\" {on_done:?} doesn't run a script in the skills folder ({})", skills.display()));
+    }
+    Ok(on_done.to_vec())
+}
+
+/// The card at [path] in [details], if there is one.
+pub fn card_at(details: &str, path: &[usize]) -> Option<Component> {
+    let mut at = component(details)?;
+    for &i in path {
+        at = match at {
+            Component::Grid { mut children, .. } | Component::Stack { mut children, .. } | Component::Card { mut children, .. } => {
+                (i < children.len()).then(|| children.swap_remove(i))?
+            }
+            Component::List { mut items } => match (i < items.len()).then(|| items.swap_remove(i))? {
+                Item::Component(c) => c,
+                Item::Text(_) => return None,
+            },
+            _ => return None,
+        };
+    }
+    matches!(at, Component::Card { .. }).then_some(at)
+}
+
+/// [details] with the card at [path] ticked [done], if there's a card there that can be. A path is the
+/// index of each child on the way down: of a grid's, stack's or card's children, or a list's items.
+pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
+    let mut root = component(details)?;
+    let mut at = &mut root;
+    for &i in path {
+        at = match at {
+            Component::Grid { children, .. } | Component::Stack { children, .. } | Component::Card { children, .. } => children.get_mut(i)?,
+            Component::List { items } => match items.get_mut(i)? {
+                Item::Component(c) => c,
+                Item::Text(_) => return None,
+            },
+            _ => return None,
+        };
+    }
+    match at {
+        Component::Card { done: Some(was), .. } => *was = done,
+        _ => return None,
+    }
+    Some(serde_json::to_string(&root).expect("a component as JSON"))
+}
+
+fn unfenced(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("```") else { return text };
+    let rest = rest.strip_prefix("json").unwrap_or(rest);
+    rest.trim().strip_suffix("```").unwrap_or(rest).trim()
+}
+
+impl Component {
+    /// Whether it makes sense beyond its shape: what serde can't tell.
+    fn check(&self, skills: &Path) -> Result<(), String> {
+        match self {
+            Component::Grid { columns, children } => {
+                if *columns == 0 || *columns > MAX_COLUMNS {
+                    return Err(format!("a grid has {columns} columns: give it 1 to {MAX_COLUMNS}"));
+                }
+                children.iter().try_for_each(|c| c.check(skills))
+            }
+            Component::Table { columns, rows } => {
+                match rows.iter().position(|row| row.len() != columns.len()) {
+                    Some(i) => Err(format!("row {} of a table has {} cells, but it has {} columns", i + 1, rows[i].len(), columns.len())),
+                    None => Ok(()),
+                }
+            }
+            Component::Card { on_done, done, children, .. } => {
+                if !on_done.is_empty() {
+                    if done.is_none() {
+                        return Err("a card has \"on_done\" but no \"done\": give it \"done\": false to tick".into());
+                    }
+                    hook(on_done, skills)?;
+                }
+                children.iter().try_for_each(|c| c.check(skills))
+            }
+            Component::Stack { children, .. } => children.iter().try_for_each(|c| c.check(skills)),
+            Component::List { items } => items.iter().try_for_each(|item| match item {
+                Item::Component(c) => c.check(skills),
+                Item::Text(_) => Ok(()),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// It as plain text.
+    pub fn text(&self) -> String {
+        let fields = |fields: &BTreeMap<String, String>| fields.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>();
+        let parts: Vec<String> = match self {
+            Component::Text { text } => vec![text.clone()],
+            Component::Card { title, subtitle, link, fields: f, tags, body, children, .. } => {
+                let mut parts = vec![[title.as_str(), subtitle].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")];
+                parts.extend([link.clone(), tags.join(", "), body.clone()]);
+                parts.extend(fields(f));
+                parts.extend(children.iter().map(Component::text));
+                parts
+            }
+            Component::Grid { children, .. } | Component::Stack { children, .. } => children.iter().map(Component::text).collect(),
+            Component::Table { columns, rows } => std::iter::once(columns.join(" | ")).chain(rows.iter().map(|row| row.join(" | "))).collect(),
+            Component::List { items } => items.iter().map(|item| match item {
+                Item::Text(text) => format!("- {text}"),
+                Item::Component(c) => format!("- {}", c.text()),
+            }).collect(),
+            Component::Fields { fields: f } => fields(f),
+            Component::Badge { text, .. } => vec![text.clone()],
+        };
+        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn reply(summary: &str, details: &str) -> Reply {
-        Reply { summary: summary.into(), details: details.into() }
+    fn check_(text: &str) -> Result<Reply, String> {
+        check(text, Path::new("/nonexistent"))
     }
 
     #[test]
-    fn a_summary_alone() {
-        assert_eq!(parse("  Done, Starboy's playing. "), reply("Done, Starboy's playing.", ""));
+    fn on_done_runs_only_a_script_in_the_skills_folder() {
+        let skills = tempfile::tempdir().unwrap();
+        std::fs::write(skills.path().join("mark.py"), "").unwrap();
+        let script = skills.path().join("mark.py").display().to_string();
+        let card = |on_done: serde_json::Value| format!(r#"{{"reply": {{"type": "card", "title": "A", "done": false, "on_done": {on_done}}}}}"#);
+
+        assert!(check(&card(serde_json::json!(["python3", script])), skills.path()).is_ok());
+        assert!(check(&card(serde_json::json!([script, "--flag"])), skills.path()).is_ok());
+        assert!(check(&card(serde_json::json!(["rm", "-rf", "/"])), skills.path()).unwrap_err().contains("doesn't run a script in the skills folder"));
+        assert!(check(&card(serde_json::json!(["python3", "/etc/passwd"])), skills.path()).is_err());
+        let undone = format!(r#"{{"reply": {{"type": "card", "title": "A", "on_done": ["python3", "{script}"]}}}}"#);
+        assert!(check(&undone, skills.path()).unwrap_err().contains("no \"done\""));
     }
 
     #[test]
-    fn the_details_come_after_the_summary() {
-        let text = "Merge keeps both, rebase rewrites. More in the details.\n<details>\nMerge adds a commit.\n\nRebase replays.\n</details>";
+    fn the_card_at_a_path() {
+        let details = r#"{"type":"stack","children":[{"type":"text","text":"x"},{"type":"grid","children":[{"type":"card","title":"A"},{"type":"card","title":"B"}]}]}"#;
 
-        assert_eq!(parse(text), reply("Merge keeps both, rebase rewrites. More in the details.", "Merge adds a commit.\n\nRebase replays."));
+        assert!(matches!(card_at(details, &[1, 1]), Some(Component::Card { title, .. }) if title == "B"));
+        assert_eq!(card_at(details, &[0]), None);
     }
 
     #[test]
-    fn details_left_open_run_to_the_end() {
-        assert_eq!(parse("Done.\n<details>It took two tries."), reply("Done.", "It took two tries."));
+    fn say_alone() {
+        assert_eq!(check_(r#"{"say": "Done, Starboy's playing."}"#), Ok(Reply { summary: "Done, Starboy's playing.".into(), details: String::new(), next: String::new() }));
     }
 
     #[test]
-    fn the_summary_is_whatever_is_around_the_details() {
-        assert_eq!(parse("<details>The long version.</details>\nThe short one."), reply("The short one.", "The long version."));
+    fn show_is_kept_as_its_json() {
+        let reply = check_(r#"```json
+{"say": "Two picks.", "reply": {"type": "grid", "children": [{"type": "card", "title": "DRW", "tags": ["quant"]}]}}
+```"#).unwrap();
+
+        assert_eq!(reply.summary, "Two picks.");
+        assert_eq!(component(&reply.details), Some(Component::Grid { columns: 2, children: vec![Component::Card {
+            title: "DRW".into(), done: None, on_done: Vec::new(), subtitle: String::new(), link: String::new(), fields: BTreeMap::new(), tags: vec!["quant".into()],
+            body: String::new(), children: Vec::new() }] }));
+    }
+
+    #[test]
+    fn what_is_wrong_is_said() {
+        assert!(check_("Done, it's playing.").unwrap_err().contains("isn't a valid reply"));
+        assert!(check_(r#"{"reply": {"type": "carousel"}}"#).unwrap_err().contains("unknown variant `carousel`"));
+        assert!(check_(r#"{"reply": {"type": "card"}}"#).unwrap_err().contains("missing field `title`"));
+        assert!(check_(r#"{"say": "Hi", "mood": "happy"}"#).unwrap_err().contains("unknown field `mood`"));
+        assert_eq!(check_("{}").unwrap_err(), "it has neither \"say\" nor \"reply\"");
+        assert_eq!(check_(r#"{"reply": {"type": "table", "columns": ["a", "b"], "rows": [["1", "2"], ["3"]]}}"#).unwrap_err(),
+                   "row 2 of a table has 1 cells, but it has 2 columns");
+        assert_eq!(check_(r#"{"reply": {"type": "stack", "children": [{"type": "grid", "columns": 9, "children": []}]}}"#).unwrap_err(),
+                   "a grid has 9 columns: give it 1 to 4");
+    }
+
+    #[test]
+    fn next_is_offered_as_one_line() {
+        assert_eq!(check_(r#"{"reply": {"type": "text", "text": "Option A or B."}, "next": "Go with A"}"#).unwrap().next, "Go with A");
+        assert!(check_(r#"{"say": "Hi", "next": "one\ntwo"}"#).unwrap_err().contains("one short line"));
+    }
+
+    #[test]
+    fn list_items_are_text_or_components() {
+        assert!(check_(r#"{"reply": {"type": "list", "items": ["one", {"type": "badge", "text": "two", "tone": "good"}]}}"#).is_ok());
+    }
+
+    #[test]
+    fn a_card_is_ticked_in_the_reply_itself() {
+        let details = r#"{"type":"grid","children":[{"type":"card","title":"A"},{"type":"card","title":"B","done":false}]}"#;
+
+        assert_eq!(set_done(details, &[1], true).as_deref(),
+                   Some(r#"{"type":"grid","columns":2,"children":[{"type":"card","title":"A"},{"type":"card","title":"B","done":true}]}"#));
+        assert_eq!(set_done(details, &[0], true), None); // not tickable
+        assert_eq!(set_done(details, &[5], true), None);
+    }
+
+    #[test]
+    fn details_from_before_are_markdown() {
+        assert_eq!(component("Merge adds a commit."), None);
+        assert_eq!(as_text("Merge adds a commit."), "Merge adds a commit.");
+    }
+
+    #[test]
+    fn as_text_for_the_phone() {
+        let details = r#"{"type": "stack", "children": [{"type": "text", "text": "Picks:"}, {"type": "table", "columns": ["Role", "Where"], "rows": [["SWE", "London"]]}]}"#;
+
+        assert_eq!(as_text(details), "Picks:\nRole | Where\nSWE | London");
     }
 }

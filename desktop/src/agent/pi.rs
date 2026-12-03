@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Assistant, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, step, why_it_failed};
+use crate::agent::{Answer, Assistant, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, step, why_it_failed};
 
 pub struct Pi {
     pub base: Harness,
@@ -54,14 +54,16 @@ pub fn ensure_ollama_model(path: &Path, url: &str, model: &str, context: u64) ->
 }
 
 impl Pi {
-    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
-        let session = self.base.sessions.load().unwrap_or_else(|| (self.new_session_id)());
+    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> Answer {
+        let before = self.base.sessions.load();
+        let session = before.clone().unwrap_or_else(|| (self.new_session_id)());
+        on_event(Event::Session(session.clone()));
         let reply = self.run(text, &session, on_event).await;
-        self.base.sessions.save(&session);
+        self.base.sessions.keep(before.as_deref(), &session);
         reply
     }
 
-    async fn run(&self, text: &str, session: &str, on_event: EventHandler<'_>) -> String {
+    async fn run(&self, text: &str, session: &str, on_event: EventHandler<'_>) -> Answer {
         let mut cmd: Vec<String> = vec![
             self.binary.clone(), "--mode".into(), "json".into(), "--print".into(),
             "--model".into(), self.base.model.get(),
@@ -107,7 +109,7 @@ impl Pi {
             _ => {}
         }).await;
         if run.timed_out {
-            return TIMEOUT_REPLY.into();
+            return Answer::Saambha(TIMEOUT_REPLY.into());
         }
         if run.code != Some(0) && reply.is_empty() && error.is_none() {
             // e.g. not logged in: pi says why on stderr ("No API key found for anthropic.")
@@ -116,20 +118,20 @@ impl Pi {
         match error {
             Some(why) if reply.is_empty() => {
                 log::error!("pi failed: {why}");
-                format!("Sorry, something went wrong: {why}")
+                Answer::Saambha(format!("Sorry, something went wrong: {why}"))
             }
-            _ if !reply.is_empty() => reply,
-            _ if acted => DONE_REPLY.into(),
+            _ if !reply.is_empty() => Answer::Agent(reply),
+            _ if acted => Answer::Saambha(DONE_REPLY.into()),
             _ => {
                 log::warn!("pi's model ended without a word or a command");
-                SILENT_REPLY.into()
+                Answer::Saambha(SILENT_REPLY.into())
             }
         }
     }
 }
 
 impl Assistant for Pi {
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String> {
+    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
             self.ask_locked(text, on_event).await
@@ -174,7 +176,7 @@ mod tests {
         }
     }
 
-    async fn ask(pi: &Pi, text: &str) -> (String, Vec<Event>) {
+    async fn ask(pi: &Pi, text: &str) -> (Answer, Vec<Event>) {
         let events = Mutex::new(Vec::new());
         let reply = pi.ask(text, &|e| events.lock().unwrap().push(e)).await;
         (reply, events.into_inner().unwrap())
@@ -186,8 +188,8 @@ mod tests {
 
         let (reply, events) = ask(&pi(&fakes), "play music").await;
 
-        assert_eq!(reply, "You said: play music");
-        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text("You said: play music".into())]);
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: play music"}"#.into()));
+        assert_eq!(events, [Event::Session("session-1".into()), Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: play music"}"#.into())]);
     }
 
     #[tokio::test]
@@ -197,7 +199,7 @@ mod tests {
 
         let (reply, events) = ask(&pi(&fakes), "move the sound").await;
 
-        assert_eq!(reply, "Switched it");
+        assert_eq!(reply, Answer::Agent("Switched it".into()));
         assert!(events.contains(&Event::Text("I will set the default sink to 91.".into()))); // shown as it works
         assert!(events.contains(&Event::ToolUse("bash: pactl set-default-sink 91".into())));
     }
@@ -207,7 +209,7 @@ mod tests {
         let fakes = Fakes::default();
         fakes.set_mode("pi", "narrate-mute");
 
-        assert_eq!(ask(&pi(&fakes), "move the sound").await.0, DONE_REPLY);
+        assert_eq!(ask(&pi(&fakes), "move the sound").await.0, Answer::Saambha(DONE_REPLY.into()));
     }
 
     #[tokio::test]
@@ -215,7 +217,7 @@ mod tests {
         let fakes = Fakes::default();
         fakes.set_mode("pi", "mute");
 
-        assert_eq!(ask(&pi(&fakes), "Play Tension").await.0, SILENT_REPLY);
+        assert_eq!(ask(&pi(&fakes), "Play Tension").await.0, Answer::Saambha(SILENT_REPLY.into()));
     }
 
     #[tokio::test]
@@ -241,7 +243,7 @@ mod tests {
     async fn a_message_starting_with_a_dash_is_not_an_option() {
         let fakes = Fakes::default();
 
-        assert_eq!(ask(&pi(&fakes), "--help me").await.0, "You said: --help me");
+        assert_eq!(ask(&pi(&fakes), "--help me").await.0, Answer::Agent(r#"{"say":"You said: --help me"}"#.into()));
     }
 
     #[tokio::test]
@@ -276,9 +278,9 @@ mod tests {
         let pi = pi(&fakes);
 
         fakes.set_mode("pi", "error");
-        assert_eq!(ask(&pi, "hello").await.0, "Sorry, something went wrong: Connection error.");
+        assert_eq!(ask(&pi, "hello").await.0, Answer::Saambha("Sorry, something went wrong: Connection error.".into()));
         fakes.set_mode("pi", "retry");
-        assert_eq!(ask(&pi, "hello").await.0, "You said: hello");
+        assert_eq!(ask(&pi, "hello").await.0, Answer::Agent(r#"{"say":"You said: hello"}"#.into()));
     }
 
     #[tokio::test]
@@ -286,7 +288,7 @@ mod tests {
         let fakes = Fakes::default();
         fakes.set_mode("pi", "no-auth");
 
-        assert_eq!(ask(&pi(&fakes), "hello").await.0, "Sorry, something went wrong: No API key found for anthropic.");
+        assert_eq!(ask(&pi(&fakes), "hello").await.0, Answer::Saambha("Sorry, something went wrong: No API key found for anthropic.".into()));
     }
 
     #[tokio::test]
@@ -298,7 +300,7 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), ask(&pi, "hello")).await.unwrap().0;
 
-        assert_eq!(reply, TIMEOUT_REPLY);
+        assert_eq!(reply, Answer::Saambha(TIMEOUT_REPLY.into()));
     }
 
     #[test]

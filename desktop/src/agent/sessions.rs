@@ -44,6 +44,17 @@ impl SessionStore {
         }
     }
 
+    /// Saves [session], the one a command ran in, unless another was opened while it ran (it was
+    /// [before] when it started): the next command goes to the conversation that's open.
+    pub fn keep(&self, before: Option<&str>, session: &str) {
+        let now = std::fs::read_to_string(&self.path).ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty());
+        if now.as_deref() == before {
+            self.save(session);
+        } else {
+            log::info!("Another conversation was opened while {session} ran: staying on it");
+        }
+    }
+
     pub fn clear(&self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -101,6 +112,19 @@ mod tests {
 
         assert_eq!(sessions.load(), None);
         assert!(!dir.path().join("saambha/session_id").exists());
+    }
+
+    #[test]
+    fn a_run_keeps_its_session_unless_another_was_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = store(&dir, Arc::new(AtomicU64::new(now())));
+
+        sessions.keep(None, "new");
+        assert_eq!(sessions.load().as_deref(), Some("new"));
+
+        sessions.save("opened");
+        sessions.keep(Some("new"), "new");
+        assert_eq!(sessions.load().as_deref(), Some("opened"));
     }
 
     #[test]

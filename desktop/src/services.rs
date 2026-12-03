@@ -4,14 +4,14 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use crate::agent::{Assistant, Event};
+use crate::agent::{Answer, Assistant, Event, EventHandler};
 use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::agent::model::ModelChoice;
 use crate::agent::model::ollama::Ollama;
 use crate::server::mouse::{Mouse, Pacer};
-use crate::agent::reply::{Reply, parse};
+use crate::agent::reply::{self, Reply};
 use crate::status::{Status, Step};
 use crate::voice_output::narrator::Speaker;
 use crate::voice_input::whisper::Transcriber;
@@ -51,6 +51,12 @@ pub struct Services {
     pub hostname: String,
     /// Commands run on a schedule, each in a conversation of its own.
     pub tasks: crate::tasks::Tasks,
+    /// Where the skills are: the only scripts a card's on_done may run.
+    pub skills_dir: std::path::PathBuf,
+    /// How long a card's on_done may run.
+    pub on_done_timeout: std::time::Duration,
+    /// Times a reply that isn't valid goes back to the agent to fix.
+    pub reply_tries: u64,
     /// Told to stop the commands running.
     pub stop: tokio::sync::Notify,
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
@@ -72,40 +78,43 @@ impl Services {
         log::info!("INPUT: {text:?}");
         self.status.set_task(Some("Thinking".into()));
         let status = self.status.clone();
-        // A step is done once the agent moves on: to its next step, or to saying something.
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
         let taken = steps.clone();
+        // A new conversation's session is only known once the harness starts it.
+        let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(self.assistant.session()));
+        let in_session = ran_in.clone();
         let on_event = move |event: Event| {
             let mut steps = taken.lock().unwrap();
-            if let Some(last) = steps.last_mut() {
-                last.done = true;
-            }
+            // A step is done once the agent moves on: to its next step, or to saying something.
+            let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
             match event {
-                Event::Text(text) => log::info!("STREAM text: {text:?}"),
+                Event::Session(session) => return *in_session.lock().unwrap() = Some(session),
+                Event::Text(text) => {
+                    log::info!("STREAM text: {text:?}");
+                    move_on();
+                }
                 Event::ToolUse(tool) => {
                     log::info!("STREAM tool: {tool}");
+                    move_on();
                     status.set_task(Some(format!("Running {tool}")));
                     steps.push(Step { what: tool, done: false });
                 }
             }
-            status.set_steps(steps.clone());
+            status.set_steps(steps.clone(), in_session.lock().unwrap().clone());
         };
         // Typed commands are marked, so the agent answers them in full instead of as speech.
         let asked = if !typed { text.to_string() } else { format!("[typed] {text}") };
-        // Stopping drops the agent's run, which kills its process.
-        let response = tokio::select! {
-            response = self.assistant.ask(&asked, &on_event) => response,
-            () = self.stop.notified() => {
-                log::info!("Stopped by the user");
-                "Stopped.".to_string()
-            }
-        };
-        log::info!("RESPONSE: {response:?}");
-        let reply = parse(&response);
+        let answer = self.ask(&*self.assistant, &asked, &on_event).await;
+        let ran_in = || ran_in.lock().unwrap().clone();
+        let reply = self.checked(&*self.assistant, answer, &on_event, || self.assistant.session() == ran_in()).await;
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
-        // before the change that tells the panel to show it
-        self.history.add(text, &reply.summary, &reply.details, &self.assistant.session().unwrap_or_default(), steps);
-        self.status.set_steps(Vec::new());
+        // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
+        // session (it failed first, say on a usage limit) has no conversation to keep it in.
+        match ran_in() {
+            Some(session) => self.history.add(text, &reply, &session, steps),
+            None => log::warn!("Not keeping the exchange in the history: it has no session"),
+        }
+        self.status.set_steps(Vec::new(), None);
         self.status.set_task(None);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
@@ -118,14 +127,84 @@ impl Services {
         let agent = self.tasks.agent(name)?;
         log::info!("TASK {name}: {text:?}");
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        let response = tokio::select! {
-            response = agent.ask(&asked, &|_| {}) => response,
-            () = self.stop.notified() => "Stopped.".to_string(),
-        };
-        log::info!("TASK {name} RESPONSE: {response:?}");
-        let reply = parse(&response);
-        self.history.add(text, &reply.summary, &reply.details, &agent.session().unwrap_or_default(), Vec::new());
+        let answer = self.ask(&*agent, &asked, &|_| {}).await;
+        let reply = self.checked(&*agent, answer, &|_| {}, || true).await;
+        match agent.session() {
+            Some(session) => self.history.add(text, &reply, &session, Vec::new()),
+            None => log::warn!("Not keeping task {name}'s run in the history: it has no session"),
+        }
         Ok(reply)
+    }
+
+    /// [agent]'s answer to [text], unless it's stopped first (which kills its run).
+    async fn ask(&self, agent: &dyn Assistant, text: &str, on_event: EventHandler<'_>) -> Answer {
+        let answer = tokio::select! {
+            answer = agent.ask(text, on_event) => answer,
+            () = self.stop.notified() => {
+                log::info!("Stopped by the user");
+                Answer::Saambha("Stopped.".into())
+            }
+        };
+        log::info!("RESPONSE: {answer:?}");
+        answer
+    }
+
+    /// The reply [answer] is. One that isn't valid goes back to the agent with what's wrong, up to
+    /// reply_tries times while its conversation is still the open one ([same_conversation]); if it's still
+    /// not valid, it's shown as text.
+    async fn checked(&self, agent: &dyn Assistant, mut answer: Answer, on_event: EventHandler<'_>,
+                     same_conversation: impl Fn() -> bool) -> Reply {
+        let mut tries = self.reply_tries;
+        loop {
+            let text = match answer {
+                Answer::Saambha(text) => return reply::plain(&text),
+                Answer::Agent(text) => text,
+            };
+            let why = match reply::check(&text, &self.skills_dir) {
+                Ok(reply) => return reply,
+                Err(why) => why,
+            };
+            if tries == 0 || !same_conversation() {
+                log::warn!("Showing a reply that isn't valid as text: {why}");
+                return reply::plain(&text);
+            }
+            tries -= 1;
+            log::warn!("The reply isn't valid, asking again: {why}");
+            let again = format!("[typed] [Saambha] Your last reply couldn't be shown: {why}. Send it again as only the JSON \
+                                 document the system prompt describes, nothing before or after it.");
+            answer = self.ask(agent, &again, on_event).await;
+        }
+    }
+
+    /// Runs [card]'s on_done, if it has one, now that it's ticked [done]: the card (as JSON, with "done"
+    /// as it is now) goes to the script on its input.
+    pub async fn card_ticked(&self, card: reply::Component) {
+        let reply::Component::Card { on_done, .. } = &card else { return };
+        if on_done.is_empty() {
+            return;
+        }
+        let command = match reply::hook(on_done, &self.skills_dir) {
+            Ok(command) => command,
+            Err(why) => return log::warn!("Not running a card's on_done: {why}"),
+        };
+        log::info!("Card ticked: running {command:?}");
+        let input = serde_json::to_vec(&card).expect("a card as JSON");
+        let run = async {
+            let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(&self.skills_dir)
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+                .kill_on_drop(true).spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                stdin.write_all(&input).await?;
+            }
+            child.wait_with_output().await
+        };
+        match tokio::time::timeout(self.on_done_timeout, run).await {
+            Ok(Ok(out)) if out.status.success() => log::info!("on_done: {}", String::from_utf8_lossy(&out.stdout).trim()),
+            Ok(Ok(out)) => log::warn!("on_done failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()),
+            Ok(Err(e)) => log::warn!("on_done couldn't run: {e}"),
+            Err(_) => log::warn!("on_done took over {}s, stopped it", self.on_done_timeout.as_secs()),
+        }
     }
 
     /// Stops the commands running, and any speech.

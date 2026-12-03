@@ -31,6 +31,8 @@ pub struct Activity {
     pub task: Option<String>,
     /// The steps the agent has taken on the command it's working on.
     pub steps: Vec<Step>,
+    /// The conversation (session) those steps are in, once it has one.
+    pub working_in: Option<String>,
     pub speaking: bool,
     /// The device waiting to be allowed, e.g. "Pixel Watch 4 (192.168.0.12)".
     pub pairing: Option<String>,
@@ -93,8 +95,11 @@ impl Status {
         self.activity.send_modify(|a| a.task = task);
     }
 
-    pub fn set_steps(&self, steps: Vec<Step>) {
-        self.activity.send_modify(|a| a.steps = steps);
+    pub fn set_steps(&self, steps: Vec<Step>, working_in: Option<String>) {
+        self.activity.send_modify(|a| {
+            a.steps = steps;
+            a.working_in = working_in;
+        });
     }
 
     pub fn set_speaking(&self, speaking: bool) {
@@ -142,6 +147,7 @@ mod tests {
             listening: false,
             task: Some("Running skill spotify".into()),
             steps: Vec::new(),
+            working_in: None,
             speaking: true,
             pairing: None,
         };

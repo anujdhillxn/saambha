@@ -14,7 +14,7 @@ use axum::Json;
 use axum::extract::State;
 use saambha::agent::pi::{Pi, with_ollama_model};
 use saambha::agent::sessions::SessionStore;
-use saambha::agent::{Assistant, Event, Harness};
+use saambha::agent::{Answer, Assistant, Event, Harness};
 use serde_json::{Value, json};
 
 type Requests = Arc<Mutex<Vec<Value>>>;
@@ -139,7 +139,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 impl World {
-    async fn ask(&self, text: &str) -> (String, Vec<Event>) {
+    async fn ask(&self, text: &str) -> (Answer, Vec<Event>) {
         let events = Mutex::new(Vec::new());
         let reply = self.pi.ask(text, &|e| events.lock().unwrap().push(e)).await;
         (reply, events.into_inner().unwrap())
@@ -160,7 +160,7 @@ impl World {
 async fn a_reply() {
     let Some(w) = world().await else { return };
 
-    assert_eq!(w.ask("hello").await.0, "You said: hello");
+    assert_eq!(w.ask("hello").await.0, Answer::Agent("You said: hello".into()));
 }
 
 #[tokio::test]
@@ -194,7 +194,7 @@ async fn using_a_skill() {
 
     let (reply, events) = w.ask("play some music").await;
 
-    assert_eq!(reply, "Playing music");
+    assert_eq!(reply, Answer::Agent("Playing music".into()));
     assert!(events.contains(&Event::ToolUse("skill spotify".into())), "{events:?}");
     assert!(w.tool_results()[0].contains("playerctl")); // the model read the skill's SKILL.md
 }

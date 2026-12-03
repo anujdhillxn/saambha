@@ -28,6 +28,8 @@ pub enum Event {
     Text(String),
     /// A step it takes, a tool it runs, as [step] tells it.
     ToolUse(String),
+    /// The conversation (session) it runs in, once known.
+    Session(String),
 }
 
 pub type EventHandler<'a> = &'a (dyn Fn(Event) + Send + Sync);
@@ -41,7 +43,7 @@ pub struct Context {
 
 pub trait Assistant: Send + Sync {
     /// Runs [text] as a command: the agent's reply. Tells [on_event] what it's doing as it works.
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String>;
+    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
     /// Forgets the conversation: the next command starts a new one.
     fn reset(&self);
     /// The conversation's session, which the next command continues, if there is one.
@@ -54,6 +56,15 @@ pub trait Assistant: Send + Sync {
     }
     /// Whether a command is running right now.
     fn busy(&self) -> bool;
+}
+
+/// What a command came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// The agent's reply, as it wrote it.
+    Agent(String),
+    /// Saambha's word when the agent has none: why it failed, or that it was stopped.
+    Saambha(String),
 }
 
 pub const TIMEOUT_REPLY: &str = "Sorry, that took too long. Please try again.";
