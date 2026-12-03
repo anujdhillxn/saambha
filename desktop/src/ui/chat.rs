@@ -61,7 +61,9 @@ pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
         if last.is_none_or(|last| entry.time - last >= RUN_GAP_S) {
             rows.push(Row::When(when(entry.time, now)));
         }
-        rows.push(Row::Said(entry.said.clone()));
+        if !entry.by_task {
+            rows.push(Row::Said(entry.said.clone()));
+        }
         if !entry.steps.is_empty() {
             rows.push(Row::Steps(entry.steps.clone()));
         }
@@ -152,6 +154,19 @@ mod tests {
         assert_eq!(context(Context { used: 8192, window: 16384 }), ("8K/16K".into(), "filling"));
         assert_eq!(context(Context { used: 12288, window: 16384 }), ("12K/16K".into(), "full"));
         assert_eq!(context(Context { used: 20000, window: 16384 }), ("19.5K/16K".into(), "full"));
+    }
+
+    #[test]
+    fn a_tasks_own_runs_show_only_their_replies() {
+        let entries = [
+            Entry { by_task: true, ..exchange(at(15, 5, 10), "Run the job-search skill", "Two picks") },
+            exchange(at(15, 6, 10), "tell me more", "DRW is a trading firm"),
+        ];
+
+        assert_eq!(rows(&entries, &now()), [
+            Row::When("15:05".into()), Row::Reply("Two picks".into()),
+            Row::Said("tell me more".into()), Row::Reply("DRW is a trading firm".into()),
+        ]);
     }
 
     #[test]
