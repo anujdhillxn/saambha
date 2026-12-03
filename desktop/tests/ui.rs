@@ -226,7 +226,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
         let at = bounds(&bubble, &world.card);
         on(&format!("{} (from the right)", name(&bubble)), at.x() + at.width(), right);
     }
-    let entry = bounds(&first_of::<gtk::Entry>(&world.card).unwrap(), &world.card);
+    let entry = bounds(&find(&world.card, "field").unwrap(), &world.card);
     on("the text box", entry.x(), left);
     let send = bounds(&button(&world.card, "Send").unwrap(), &world.card);
     on("the send button", send.x() + send.width(), right);

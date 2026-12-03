@@ -143,9 +143,13 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         model,
         local_models,
         claude_models,
+        stop: tokio::sync::Notify::new(),
         restart: Box::new(|args| {
             use std::os::unix::process::CommandExt;
-            let mut command = std::process::Command::new(std::env::current_exe().expect("this program's path"));
+            // Once rebuilt, this program's file is a new one: /proc/self/exe names the old, " (deleted)".
+            let exe = std::env::current_exe().expect("this program's path");
+            let exe = exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map_or(exe.clone(), std::path::PathBuf::from);
+            let mut command = std::process::Command::new(exe);
             for var in crate::settings::FLAG_VARS.get().into_iter().flatten() {
                 command.env_remove(var);
             }

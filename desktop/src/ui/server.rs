@@ -70,6 +70,11 @@ impl Server {
         self.services.speaker.stop();
     }
 
+    /// Stops the commands running, and any speech.
+    pub fn stop(&self) {
+        self.services.stop_commands();
+    }
+
     /// Runs [text] as a command; the reply shows in the history (it isn't spoken).
     pub async fn send_command(&self, text: &str) {
         let (services, text) = (self.services.clone(), text.to_string());

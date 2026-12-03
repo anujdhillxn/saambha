@@ -1,6 +1,7 @@
 //! The dot and the chat panel: GTK, on the main thread.
 
 pub mod chat;
+pub mod markdown;
 pub mod desktop;
 pub mod dot;
 pub mod icon;

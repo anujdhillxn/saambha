@@ -161,6 +161,19 @@ popover.models > contents {
 .card entry:focus-within { border-color: @accent; }
 .card entry > text > placeholder { color: @text_faint; }
 
+/* The command field: a text view (Shift+Enter for a new line), looking like the entries. */
+.card .field {
+  padding: var(--field-y) var(--field-x);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-field);
+  background: @control;
+  transition: border-color 150ms;
+}
+.card .field:focus-within { border-color: @accent; }
+.card .field textview,
+.card .field textview > text { background: transparent; color: inherit; }
+.card .field .placeholder { color: @text_faint; }
+
 textview.log,
 textview.log > text {
   background-color: @surface_deep;
