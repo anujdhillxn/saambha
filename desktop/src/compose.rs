@@ -24,7 +24,7 @@ use crate::agent::model::ModelChoice;
 use crate::agent::model::ollama::OllamaClient;
 use crate::agent::model::warden::ModelWarden;
 use crate::server::mouse::{Mouse, Pacer, VirtualMouse};
-use crate::services::{LocalModels, Services};
+use crate::services::{ClaudeModels, LocalModels, Services};
 use crate::settings::Settings;
 use crate::status::Status;
 use crate::voice_output::narrator::Narrator;
@@ -134,10 +134,23 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         ollama: Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10))),
         keep: Box::new(|model| crate::settings::keep_in_env_file(&crate::settings::root().join(".env"), "SAAMBHA_BUILTIN_MODEL", model)),
     });
+    let claude_models = (settings.harness == "claude").then(|| ClaudeModels {
+        models: settings.claude_models.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect(),
+        keep: Box::new(|model| crate::settings::keep_in_env_file(&crate::settings::root().join(".env"), "SAAMBHA_CLAUDE_MODEL", model)),
+    });
     Ok(Arc::new(Services {
         assistant: harness(settings, &model)?,
         model,
         local_models,
+        claude_models,
+        restart: Box::new(|args| {
+            use std::os::unix::process::CommandExt;
+            let mut command = std::process::Command::new(std::env::current_exe().expect("this program's path"));
+            for var in crate::settings::FLAG_VARS.get().into_iter().flatten() {
+                command.env_remove(var);
+            }
+            log::error!("Can't restart: {}", command.args(&args).exec());
+        }),
         pairing: Pairing::new(devices.clone(), ask, settings.deny_cooldown as f64, now),
         devices,
         speaker: Arc::new(Narrator::new(&settings.piper_bin, &settings.piper_voice, &settings.aplay_bin, move |on| speaking.set_speaking(on))),

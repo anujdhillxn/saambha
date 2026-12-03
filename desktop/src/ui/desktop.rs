@@ -37,6 +37,8 @@ pub struct Desktop {
     app: gtk::Application,
     server: Server,
     saved: Saved<Point>,
+    /// Whether to open the panel once the dot is placed (Saambha was started on a conversation).
+    open_at_start: std::cell::Cell<bool>,
     dot_window: gtk::Window,
     dot: DotView,
     stage: gtk::Window,
@@ -69,8 +71,8 @@ struct Press {
 impl Desktop {
     /// Puts the dot and its stage on the screen.
     /// Where the dot was left is kept in [saved]; whether the panel lists the conversations, in
-    /// [conversations].
-    pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>) -> Rc<Self> {
+    /// [conversations]. With [open], the panel opens once the dot is placed.
+    pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>, open: bool) -> Rc<Self> {
         let look = Look { state: Activity::default().look().0, speaking: false };
         let dot = DotView::new(look, false);
         let dot_window = overlay_window(app, dot.widget(), Some((dot::BOX, dot::BOX)));
@@ -96,6 +98,7 @@ impl Desktop {
                 app: app.clone(),
                 server,
                 saved,
+                open_at_start: std::cell::Cell::new(open),
                 dot_window,
                 dot,
                 stage,
@@ -269,6 +272,9 @@ impl Desktop {
         self.state.borrow_mut().screen = screen;
         self.close_panel();
         self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
+        if self.open_at_start.take() {
+            self.open_panel();
+        }
     }
 
     fn place_dot_window(&self, rect: Rect) {

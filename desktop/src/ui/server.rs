@@ -73,7 +73,7 @@ impl Server {
     /// Runs [text] as a command; the reply shows in the history (it isn't spoken).
     pub async fn send_command(&self, text: &str) {
         let (services, text) = (self.services.clone(), text.to_string());
-        let _ = self.runtime.spawn(async move { services.run_command(&text, false).await }).await;
+        let _ = self.runtime.spawn(async move { services.run_command(&text, false, true).await }).await;
     }
 
     pub fn new_conversation(&self) {

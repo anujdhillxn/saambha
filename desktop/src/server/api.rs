@@ -44,6 +44,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/command", post(command))
         .route("/reset", post(reset))
         .route("/status", get(status))
+        .route("/restart", post(restart))
         .route("/mouse", get(touchpad))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
         .layer(middleware::from_fn_with_state(services.clone(), require_paired_device))
@@ -155,6 +156,9 @@ struct CommandRequest {
     /// "desktop": speak the reply here; "none": the app speaks it.
     #[serde(default)]
     speak: Option<String>,
+    /// Typed, not spoken (e.g. `saambha ask`): answered in full, not made for speech.
+    #[serde(default)]
+    typed: bool,
 }
 
 /// A text command from a client that does its own speech recognition (the apps).
@@ -166,14 +170,31 @@ async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRej
     }
     s.speaker.stop();
     let speak = request.speak.as_deref().unwrap_or("desktop") == "desktop";
-    let input = text.clone();
-    let reply = tokio::spawn(async move { s.run_command(&text, speak).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
-    Ok(Json(json!({ "input": input, "text": reply.summary })))
+    let (input, typed) = (text.clone(), request.typed);
+    let reply = tokio::spawn(async move { s.run_command(&text, speak, typed).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
+    Ok(Json(json!({ "input": input, "text": reply.summary, "details": reply.details })))
 }
 
 async fn reset(State(s): Shared) -> Json<Value> {
     s.new_conversation();
     Json(json!({ "ok": true, "message": "Session reset" }))
+}
+
+#[derive(Deserialize)]
+struct RestartRequest {
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+/// Starts Saambha over with new command-line flags (`saambha restart ...`), once it's idle: only from
+/// this machine.
+async fn restart(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<RestartRequest>, JsonRejection>) -> Result<Json<Value>, Refusal> {
+    if !crate::server::auth::is_local(from.ip()) {
+        return Err(error(StatusCode::FORBIDDEN, "Only from this machine"));
+    }
+    let args = body(request)?.args;
+    tokio::spawn(async move { s.restart_when_idle(args).await });
+    Ok(Json(json!({ "ok": true, "message": "Restarting once idle" })))
 }
 
 async fn status(State(s): Shared) -> Json<Value> {
@@ -460,6 +481,8 @@ pub mod tests {
         pub ollama: Arc<FakeOllama>,
         /// The models kept for the next start.
         pub kept: Arc<Mutex<Vec<String>>>,
+        /// The flags Saambha was restarted with.
+        pub restarts: Arc<Mutex<Vec<Vec<String>>>>,
         pub dir: tempfile::TempDir,
     }
 
@@ -485,6 +508,8 @@ pub mod tests {
             clock()
         } };
         let (ollama, kept) = (Arc::new(FakeOllama::default()), Arc::new(Mutex::new(Vec::new())));
+        let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+        let restarted_with = restarts.clone();
         let keep = kept.clone();
         let services = Arc::new(Services {
             assistant: assistant.clone(),
@@ -496,6 +521,7 @@ pub mod tests {
                     Ok(())
                 }),
             }),
+            claude_models: None,
             devices: devices.clone(),
             pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
             speaker: speaker.clone(),
@@ -512,8 +538,9 @@ pub mod tests {
             }),
             pacer: Box::new(|| Pacer::new(1.0, 0.15)),
             hostname: "desktop".into(),
+            restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
         });
-        World { services, assistant, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, dir }
+        World { services, assistant, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, restarts, dir }
     }
 
     /// A request as from [from], with [token] if given: its status and JSON reply.
@@ -610,13 +637,23 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_typed_command_is_marked_for_the_agent() {
+        let w = world();
+        let token = paired(&w);
+
+        call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none", "typed": true})), lan(), Some(&token)).await;
+
+        assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] hi"]);
+    }
+
+    #[tokio::test]
     async fn a_command_replies_and_speaks_on_the_desktop() {
         let w = world();
         let token = paired(&w);
 
         let reply = call(&w, Method::POST, "/command", Some(json!({"text": "  play music  "})), lan(), Some(&token)).await;
 
-        assert_eq!(reply, (StatusCode::OK, json!({"input": "play music", "text": "You said: play music"})));
+        assert_eq!(reply, (StatusCode::OK, json!({"input": "play music", "text": "You said: play music", "details": ""})));
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["play music"]);
         assert_eq!(*w.speaker.spoken.lock().unwrap(), ["You said: play music"]);
         assert_eq!(w.speaker.stops.load(Ordering::SeqCst), 1); // cuts off the previous reply first
@@ -729,6 +766,31 @@ pub mod tests {
 
         assert_eq!(call(&w, Method::DELETE, "/listen", None, local(), None).await.0, StatusCode::OK);
         assert!(!w.services.status.activity().listening);
+    }
+
+    #[tokio::test]
+    async fn a_restart_waits_for_the_command_to_finish() {
+        let w = world();
+        w.services.status.set_task(Some("Thinking".into()));
+
+        let reply = call(&w, Method::POST, "/restart", Some(json!({"args": ["--prompt", "carry on"]})), local(), None).await;
+        assert_eq!(reply.0, StatusCode::OK);
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(w.restarts.lock().unwrap().is_empty());
+
+        w.services.status.set_task(None);
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert_eq!(*w.restarts.lock().unwrap(), [vec!["--prompt".to_string(), "carry on".into()]]);
+    }
+
+    #[tokio::test]
+    async fn only_this_machine_can_restart() {
+        let w = world();
+        let token = paired(&w);
+
+        let reply = call(&w, Method::POST, "/restart", Some(json!({"args": []})), lan(), Some(&token)).await;
+
+        assert_eq!(reply.0, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
