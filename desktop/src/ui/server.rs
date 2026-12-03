@@ -83,6 +83,17 @@ impl Server {
         now
     }
 
+    /// Compacts the open conversation, in the background.
+    pub fn compact(&self) {
+        let services = self.services.clone();
+        self.runtime.spawn(async move { services.compact().await });
+    }
+
+    /// The share of the model's context past which a conversation is compacted.
+    pub fn auto_compact(&self) -> f64 {
+        self.services.auto_compact
+    }
+
     pub fn session(&self) -> Option<String> {
         self.services.assistant.session()
     }
