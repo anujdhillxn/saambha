@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use crate::agent::{Assistant, DONE_REPLY, Event, EventHandler, SILENT_REPLY, TIMEOUT_REPLY};
+use crate::agent::{Answer, Assistant, Event, EventHandler};
 use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
@@ -53,6 +53,10 @@ pub struct Services {
     pub tasks: crate::tasks::Tasks,
     /// Where the skills are: the only scripts a card's on_done may run.
     pub skills_dir: std::path::PathBuf,
+    /// How long a card's on_done may run.
+    pub on_done_timeout: std::time::Duration,
+    /// Times a reply that isn't valid goes back to the agent to fix.
+    pub reply_tries: u64,
     /// Told to stop the commands running.
     pub stop: tokio::sync::Notify,
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
@@ -74,26 +78,24 @@ impl Services {
         log::info!("INPUT: {text:?}");
         self.status.set_task(Some("Thinking".into()));
         let status = self.status.clone();
-        // A step is done once the agent moves on: to its next step, or to saying something.
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
         let taken = steps.clone();
-        // The conversation it runs in: a new one has its session once the harness starts it.
+        // A new conversation's session is only known once the harness starts it.
         let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(self.assistant.session()));
         let in_session = ran_in.clone();
         let on_event = move |event: Event| {
-            if let Event::Session(session) = event {
-                *in_session.lock().unwrap() = Some(session);
-                return;
-            }
             let mut steps = taken.lock().unwrap();
-            if let Some(last) = steps.last_mut() {
-                last.done = true;
-            }
+            // A step is done once the agent moves on: to its next step, or to saying something.
+            let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
             match event {
-                Event::Text(text) => log::info!("STREAM text: {text:?}"),
-                Event::Session(_) => unreachable!("taken above"),
+                Event::Session(session) => return *in_session.lock().unwrap() = Some(session),
+                Event::Text(text) => {
+                    log::info!("STREAM text: {text:?}");
+                    move_on();
+                }
                 Event::ToolUse(tool) => {
                     log::info!("STREAM tool: {tool}");
+                    move_on();
                     status.set_task(Some(format!("Running {tool}")));
                     steps.push(Step { what: tool, done: false });
                 }
@@ -102,25 +104,14 @@ impl Services {
         };
         // Typed commands are marked, so the agent answers them in full instead of as speech.
         let asked = if !typed { text.to_string() } else { format!("[typed] {text}") };
-        // Stopping drops the agent's run, which kills its process.
-        let response = tokio::select! {
-            response = self.assistant.ask(&asked, &on_event) => response,
-            () = self.stop.notified() => {
-                log::info!("Stopped by the user");
-                "Stopped.".to_string()
-            }
-        };
-        log::info!("RESPONSE: {response:?}");
-        let started_in = ran_in.lock().unwrap().clone();
-        let assistant = self.assistant.clone();
-        let reply = self.checked(&*self.assistant, response, &on_event, || started_in.is_none() || assistant.session() == started_in).await;
+        let answer = self.ask(&*self.assistant, &asked, &on_event).await;
+        let ran_in = || ran_in.lock().unwrap().clone();
+        let reply = self.checked(&*self.assistant, answer, &on_event, || self.assistant.session() == ran_in()).await;
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
-        // before the change that tells the panel to show it. A run that never got a session (it failed
-        // before the harness started one, say on a usage limit) isn't kept: there'd be nothing to resume.
-        // In the conversation it ran in, whichever is open now.
-        let ran_in = ran_in.lock().unwrap().clone().or_else(|| self.assistant.session());
-        match ran_in {
-            Some(session) => self.history.add_reply(text, &reply, &session, steps),
+        // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
+        // session (it failed first, say on a usage limit) has no conversation to keep it in.
+        match ran_in() {
+            Some(session) => self.history.add(text, &reply, &session, steps),
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
@@ -136,50 +127,57 @@ impl Services {
         let agent = self.tasks.agent(name)?;
         log::info!("TASK {name}: {text:?}");
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        let response = tokio::select! {
-            response = agent.ask(&asked, &|_| {}) => response,
-            () = self.stop.notified() => "Stopped.".to_string(),
-        };
-        log::info!("TASK {name} RESPONSE: {response:?}");
-        let reply = self.checked(&*agent, response, &|_| {}, || true).await;
+        let answer = self.ask(&*agent, &asked, &|_| {}).await;
+        let reply = self.checked(&*agent, answer, &|_| {}, || true).await;
         match agent.session() {
-            Some(session) => self.history.add_reply(text, &reply, &session, Vec::new()),
+            Some(session) => self.history.add(text, &reply, &session, Vec::new()),
             None => log::warn!("Not keeping task {name}'s run in the history: it has no session"),
         }
         Ok(reply)
     }
 
-    /// The reply [response] is, once the agent has made it valid: told what's wrong with it, it gets two
-    /// more tries, while its conversation is still the one it asks in ([same_conversation]). Saambha's own
-    /// replies (a failure, "Stopped.") and one still not valid are kept as text.
-    async fn checked(&self, agent: &dyn Assistant, mut response: String, on_event: EventHandler<'_>,
-                     same_conversation: impl Fn() -> bool) -> Reply {
-        for tries_left in (0..=2).rev() {
-            if saambhas(&response) {
-                return reply::plain(&response);
+    /// [agent]'s answer to [text], unless it's stopped first (which kills its run).
+    async fn ask(&self, agent: &dyn Assistant, text: &str, on_event: EventHandler<'_>) -> Answer {
+        let answer = tokio::select! {
+            answer = agent.ask(text, on_event) => answer,
+            () = self.stop.notified() => {
+                log::info!("Stopped by the user");
+                Answer::Saambha("Stopped.".into())
             }
-            let why = match reply::check(&response, &self.skills_dir) {
+        };
+        log::info!("RESPONSE: {answer:?}");
+        answer
+    }
+
+    /// The reply [answer] is. One that isn't valid goes back to the agent with what's wrong, up to
+    /// reply_tries times while its conversation is still the open one ([same_conversation]); if it's still
+    /// not valid, it's shown as text.
+    async fn checked(&self, agent: &dyn Assistant, mut answer: Answer, on_event: EventHandler<'_>,
+                     same_conversation: impl Fn() -> bool) -> Reply {
+        let mut tries = self.reply_tries;
+        loop {
+            let text = match answer {
+                Answer::Saambha(text) => return reply::plain(&text),
+                Answer::Agent(text) => text,
+            };
+            let why = match reply::check(&text, &self.skills_dir) {
                 Ok(reply) => return reply,
                 Err(why) => why,
             };
-            if tries_left == 0 || !same_conversation() {
-                log::warn!("Keeping a reply that isn't valid as text: {why}");
-                return reply::plain(&response);
+            if tries == 0 || !same_conversation() {
+                log::warn!("Showing a reply that isn't valid as text: {why}");
+                return reply::plain(&text);
             }
+            tries -= 1;
             log::warn!("The reply isn't valid, asking again: {why}");
             let again = format!("[typed] [Saambha] Your last reply couldn't be shown: {why}. Send it again as only the JSON \
                                  document the system prompt describes, nothing before or after it.");
-            response = tokio::select! {
-                response = agent.ask(&again, on_event) => response,
-                () = self.stop.notified() => "Stopped.".to_string(),
-            };
-            log::info!("RESPONSE: {response:?}");
+            answer = self.ask(agent, &again, on_event).await;
         }
-        unreachable!("the last try returns")
     }
 
     /// Runs [card]'s on_done, if it has one, now that it's ticked [done]: the card (as JSON, with "done"
-    /// as it is now) goes to the script on its input. Waits for it, but not past 30s.
+    /// as it is now) goes to the script on its input.
     pub async fn card_ticked(&self, card: reply::Component) {
         let reply::Component::Card { on_done, .. } = &card else { return };
         if on_done.is_empty() {
@@ -201,11 +199,11 @@ impl Services {
             }
             child.wait_with_output().await
         };
-        match tokio::time::timeout(std::time::Duration::from_secs(30), run).await {
+        match tokio::time::timeout(self.on_done_timeout, run).await {
             Ok(Ok(out)) if out.status.success() => log::info!("on_done: {}", String::from_utf8_lossy(&out.stdout).trim()),
             Ok(Ok(out)) => log::warn!("on_done failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()),
             Ok(Err(e)) => log::warn!("on_done couldn't run: {e}"),
-            Err(_) => log::warn!("on_done took over 30s, stopped it"),
+            Err(_) => log::warn!("on_done took over {}s, stopped it", self.on_done_timeout.as_secs()),
         }
     }
 
@@ -313,9 +311,3 @@ impl Services {
         }
     }
 }
-
-/// Whether [response] is Saambha's own, not the agent's: why it failed, or that it was stopped.
-fn saambhas(response: &str) -> bool {
-    response.starts_with("Sorry, something went wrong") || [TIMEOUT_REPLY, DONE_REPLY, SILENT_REPLY, "Stopped."].contains(&response)
-}
-

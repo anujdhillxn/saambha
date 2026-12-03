@@ -141,6 +141,8 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     });
     Ok(Arc::new(Services {
         skills_dir: settings.skills_dir.clone(),
+        on_done_timeout: Duration::from_secs(settings.on_done_timeout),
+        reply_tries: settings.reply_tries,
         assistant: harness(settings, &model)?,
         model,
         local_models,

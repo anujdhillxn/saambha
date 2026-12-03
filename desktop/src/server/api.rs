@@ -322,7 +322,7 @@ pub mod tests {
 
     use super::*;
     use crate::BoxFuture;
-    use crate::agent::{Assistant, Event, EventHandler};
+    use crate::agent::{Answer, Assistant, Event, EventHandler};
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
     use crate::history::ChatHistory;
     use crate::logs::LogFile;
@@ -350,19 +350,20 @@ pub mod tests {
     }
 
     impl Assistant for FakeAssistant {
-        fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String> {
+        fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
             Box::pin(async move {
                 let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().task);
                 self.tasks.lock().unwrap().extend(shown());
                 self.asked.lock().unwrap().push(text.into());
-                self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into());
+                let session = self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into()).clone();
+                on_event(Event::Session(session));
                 let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
                 on_event(Event::ToolUse("skill spotify".into()));
                 self.tasks.lock().unwrap().extend(shown());
                 self.steps.lock().unwrap().extend(steps());
                 on_event(Event::Text(format!("You said: {text}")));
                 self.steps.lock().unwrap().extend(steps());
-                self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string())
+                Answer::Agent(self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string()))
             })
         }
 
@@ -541,6 +542,8 @@ pub mod tests {
         let keep = kept.clone();
         let services = Arc::new(Services {
             skills_dir: std::env::temp_dir().join("saambha-test-skills"),
+            on_done_timeout: std::time::Duration::from_secs(5),
+            reply_tries: 2,
             assistant: assistant.clone(),
             model: Arc::new(ModelChoice::new("saambha-gemma4:e4b")),
             local_models: Some(LocalModels {

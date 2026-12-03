@@ -138,8 +138,8 @@ window.overlay {
 .ui-table { padding: var(--space-s) 0; }
 .ui-bullet { color: @text_muted; }
 .ui-badge {
-  padding: 1px var(--space-s);
-  border-radius: 999px;
+  padding: var(--space-xxs) var(--space-s);
+  border-radius: var(--radius-control);
   font-size: var(--text-tiny);
   background-color: @control_hover;
 }

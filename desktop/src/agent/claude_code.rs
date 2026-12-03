@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::{Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -34,7 +34,7 @@ impl ClaudeCode {
         Ok(ClaudeCode { base, binary, transcripts })
     }
 
-    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
+    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> Answer {
         let session = self.base.sessions.load();
         let mut outcome = self.run(text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
@@ -43,11 +43,11 @@ impl ClaudeCode {
             self.base.sessions.clear();
             outcome = self.run(text, None, on_event).await;
         }
-        outcome.unwrap_or_else(|why| format!("Sorry, something went wrong: {why}"))
+        outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
     /// The reply, or why it failed.
-    async fn run(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Result<String, String> {
+    async fn run(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Result<Answer, String> {
         let effort = if self.base.effort == "off" { "low" } else { &self.base.effort }; // Claude Code can't turn it off
         let model = self.base.model.get();
         let mut cmd: Vec<String> = [
@@ -112,17 +112,17 @@ impl ClaudeCode {
             _ => {}
         }).await;
         if run.timed_out {
-            return Ok(TIMEOUT_REPLY.to_string());
+            return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
         }
         if succeeded && run.code == Some(0) {
-            return Ok(reply);
+            return Ok(Answer::Agent(reply));
         }
         Err(why_it_failed("claude", &run)) // e.g. not logged in: claude says why on stderr
     }
 }
 
 impl Assistant for ClaudeCode {
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String> {
+    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
             self.ask_locked(text, on_event).await
@@ -214,7 +214,7 @@ mod tests {
 
         let reply = claude(&fakes).ask("what time is it", &|e| events.lock().unwrap().push(e)).await;
 
-        assert_eq!(reply, r#"{"say":"You said: what time is it"}"#);
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
         assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()), Event::Session("sess-1".into())]);
     }
 
@@ -290,7 +290,7 @@ mod tests {
 
         let reply = claude.ask("second", &|_| {}).await;
 
-        assert_eq!(reply, r#"{"say":"You said: second"}"#);
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: second"}"#.into()));
         let [_, failed, retried] = fakes.calls("claude").try_into().unwrap();
         assert!(failed.args.iter().any(|a| a == "--resume"));
         assert!(!retried.args.iter().any(|a| a == "--resume"));
@@ -303,7 +303,7 @@ mod tests {
         let claude = claude(&fakes);
         fakes.set_mode("claude", "fail");
 
-        assert_eq!(claude.ask("hello", &|_| {}).await, "Sorry, something went wrong: Not logged in. Please run /login");
+        assert_eq!(claude.ask("hello", &|_| {}).await, Answer::Saambha("Sorry, something went wrong: Not logged in. Please run /login".into()));
         assert!(!claude.session().is_some());
     }
 
@@ -312,7 +312,7 @@ mod tests {
         let fakes = Fakes::default();
         let claude = ClaudeCode::new(harness(&fakes, "claude", "m", "off"), "/nowhere/claude".into(), &fakes.workspace.join("skills")).unwrap();
 
-        assert!(claude.ask("hello", &|_| {}).await.starts_with("Sorry, something went wrong: can't run /nowhere/claude"));
+        assert!(matches!(claude.ask("hello", &|_| {}).await, Answer::Saambha(why) if why.starts_with("Sorry, something went wrong: can't run /nowhere/claude")));
     }
 
     #[tokio::test]
@@ -325,7 +325,7 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), claude.ask("hello", &|_| {})).await;
 
-        assert_eq!(reply.as_deref(), Ok(TIMEOUT_REPLY));
+        assert_eq!(reply, Ok(Answer::Saambha(TIMEOUT_REPLY.into())));
     }
 
     #[tokio::test]

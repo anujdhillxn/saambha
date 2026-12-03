@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct Reply {
     /// Spoken aloud, and the reply's line in the chat.
     pub summary: String,
-    /// Only shown in the chat: the "reply" component as JSON (or, in replies from before, markdown).
+    /// Only shown in the chat: the "reply" component as JSON (in older replies, markdown).
     pub details: String,
     /// The command offered next, that Tab fills in.
     pub next: String,
@@ -60,7 +60,7 @@ pub enum Component {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         children: Vec<Component>,
     },
-    /// [children] in rows of [columns] (one, when the panel is too narrow for more).
+    /// [children] in rows of [columns].
     Grid {
         #[serde(default = "two")]
         columns: u32,
@@ -111,6 +111,11 @@ pub enum Item {
     Component(Component),
 }
 
+/// The most columns a grid has: more won't fit the panel.
+const MAX_COLUMNS: u32 = 4;
+/// The longest "next": it's one line in the command field.
+const MAX_NEXT_CHARS: usize = 200;
+
 fn two() -> u32 {
     2
 }
@@ -123,7 +128,7 @@ pub fn check(text: &str, skills: &Path) -> Result<Reply, String> {
     if document.say.is_empty() && document.reply.is_none() {
         return Err("it has neither \"say\" nor \"reply\"".into());
     }
-    if document.next.contains('\n') || document.next.chars().count() > 200 {
+    if document.next.contains('\n') || document.next.chars().count() > MAX_NEXT_CHARS {
         return Err("\"next\" is one short line: the command the user would likely send next".into());
     }
     if let Some(reply) = &document.reply {
@@ -139,7 +144,7 @@ pub fn plain(text: &str) -> Reply {
     Reply { summary: text.trim().to_string(), details: String::new(), next: String::new() }
 }
 
-/// The component [details] holds, if it's one (else it's markdown, from before).
+/// The component [details] holds, if it's one (older replies' details are markdown).
 pub fn component(details: &str) -> Option<Component> {
     details.trim_start().starts_with('{').then(|| serde_json::from_str(details).ok()).flatten()
 }
@@ -216,8 +221,8 @@ impl Component {
     fn check(&self, skills: &Path) -> Result<(), String> {
         match self {
             Component::Grid { columns, children } => {
-                if *columns == 0 || *columns > 4 {
-                    return Err(format!("a grid has {columns} columns: give it 1 to 4"));
+                if *columns == 0 || *columns > MAX_COLUMNS {
+                    return Err(format!("a grid has {columns} columns: give it 1 to {MAX_COLUMNS}"));
                 }
                 children.iter().try_for_each(|c| c.check(skills))
             }

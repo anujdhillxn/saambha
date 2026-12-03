@@ -178,6 +178,10 @@ settings! {
     skills_dir: PathBuf = |_, home: &Path| home.join("saambha-skills"),
     /// Seconds a command may take.
     agent_timeout: u64 = |_, _| 120,
+    /// Times a reply that isn't valid goes back to the agent, told what's wrong, before it's shown as text.
+    reply_tries: u64 = |_, _| 2,
+    /// Seconds a card's on_done (run when it's ticked) may take.
+    on_done_timeout: u64 = |_, _| 30,
     /// The builtin harness's Ollama model, unloaded during heavy tasks; scripts/install.sh makes
     /// "saambha-<model>" from "<model>" with ollama_context.
     builtin_model: String = |_, _| "saambha-gemma4:e4b".to_string(),

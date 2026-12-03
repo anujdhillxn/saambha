@@ -24,6 +24,7 @@ use gtk::glib;
 use saambha::agent::Assistant;
 use saambha::agent::pi::with_ollama_model;
 use saambha::compose;
+use saambha::agent::Answer;
 use saambha::agent::reply::{self as replies, as_text, plain};
 use saambha::settings::{self, Settings};
 use serde_json::{Value, json};
@@ -53,8 +54,11 @@ impl Agent {
     /// The reply's summary: what's spoken.
     async fn ask(&mut self, text: &str) -> String {
         let start = Instant::now();
-        let raw = self.harness.ask(text, &|_| {}).await;
-        let mut reply = replies::check(&raw, std::path::Path::new("/nonexistent")).unwrap_or_else(|_| plain(&raw)); // a model that doesn't keep to the format shows in what's checked
+        // A reply that doesn't keep to the format is taken as text, and shows as such in what's checked.
+        let mut reply = match self.harness.ask(text, &|_| {}).await {
+            Answer::Agent(raw) => replies::check(&raw, std::path::Path::new("/nonexistent")).unwrap_or_else(|_| plain(&raw)),
+            Answer::Saambha(text) => plain(&text),
+        };
         reply.details = as_text(&reply.details);
         self.replies.push(Reply { said: text.into(), text: reply.summary.clone(), details: reply.details, seconds: start.elapsed().as_secs_f64() });
         reply.summary
