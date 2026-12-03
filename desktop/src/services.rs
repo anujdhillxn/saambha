@@ -25,11 +25,18 @@ pub struct LocalModels {
     pub keep: KeepModel,
 }
 
+/// The Claude models the claude harness can be switched to, and how to keep the choice.
+pub struct ClaudeModels {
+    pub models: Vec<String>,
+    pub keep: KeepModel,
+}
+
 pub struct Services {
     pub assistant: Arc<dyn Assistant>,
     /// The model the harness runs.
     pub model: Arc<ModelChoice>,
     pub local_models: Option<LocalModels>,
+    pub claude_models: Option<ClaudeModels>,
     pub devices: Arc<DeviceRegistry>,
     pub pairing: Pairing,
     pub speaker: Arc<dyn Speaker>,
@@ -42,6 +49,8 @@ pub struct Services {
     /// One for each touchpad connection.
     pub pacer: Box<dyn Fn() -> Pacer + Send + Sync>,
     pub hostname: String,
+    /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
+    pub restart: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,7 +63,8 @@ pub enum VoiceError {
 
 impl Services {
     /// Runs [text] as a command: the agent's reply, kept in the history and, if [speak], spoken here.
-    pub async fn run_command(&self, text: &str, speak: bool) -> Reply {
+    /// [typed] commands were typed, not spoken, and get a full answer instead of one made for speech.
+    pub async fn run_command(&self, text: &str, speak: bool, typed: bool) -> Reply {
         log::info!("INPUT: {text:?}");
         self.status.set_task(Some("Thinking".into()));
         let status = self.status.clone();
@@ -76,7 +86,9 @@ impl Services {
             }
             status.set_steps(steps.clone());
         };
-        let response = self.assistant.ask(text, &on_event).await;
+        // Typed commands are marked, so the agent answers them in full instead of as speech.
+        let asked = if !typed { text.to_string() } else { format!("[typed] {text}") };
+        let response = self.assistant.ask(&asked, &on_event).await;
         log::info!("RESPONSE: {response:?}");
         let reply = parse(&response);
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
@@ -117,7 +129,7 @@ impl Services {
         if text.is_empty() {
             return Err(VoiceError::Silent);
         }
-        let reply = self.run_command(&text, true).await;
+        let reply = self.run_command(&text, true, false).await;
         Ok((text, reply))
     }
 
@@ -132,9 +144,23 @@ impl Services {
         self.assistant.resume(session);
     }
 
+    /// Starts Saambha over with [args] once no command is running (so the one that asked can finish its
+    /// reply), and a moment more for the reply to be kept.
+    pub async fn restart_when_idle(&self, args: Vec<String>) {
+        log::info!("Restarting with {args:?} once idle");
+        while self.status.activity().task.is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        (self.restart)(args);
+    }
+
     /// The local models the harness can be switched to: those made for Saambha ("saambha-<model>",
     /// with the context window settings.ollama_context that compaction counts on).
     pub async fn models(&self) -> Vec<String> {
+        if let Some(claude) = &self.claude_models {
+            return claude.models.clone();
+        }
         let Some(local) = &self.local_models else { return Vec::new() };
         match local.ollama.installed_models().await {
             Ok(models) => models.into_iter().filter(|model| model.starts_with("saambha-")).collect(),
@@ -148,6 +174,18 @@ impl Services {
     /// Switches the harness to the local [model], unloading the one it ran, and keeps the choice for the
     /// next start.
     pub async fn switch_model(&self, model: &str) {
+        if let Some(claude) = &self.claude_models {
+            let old = self.model.get();
+            if old == model || !claude.models.iter().any(|m| m == model) {
+                return;
+            }
+            self.model.set(model);
+            log::info!("Switched the model from {old} to {model}");
+            if let Err(e) = (claude.keep)(model) {
+                log::error!("Can't keep {model} for the next start: {e}");
+            }
+            return;
+        }
         let (Some(local), old) = (&self.local_models, self.model.get()) else { return };
         if old == model {
             return;

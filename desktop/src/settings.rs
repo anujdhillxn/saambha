@@ -39,6 +39,30 @@ pub fn keep_in_env_file(path: &Path, key: &str, value: &str) -> std::io::Result<
     std::fs::write(path, lines.join("\n") + "\n")
 }
 
+/// The SAAMBHA_<NAME>s this run's command line set, left out when Saambha restarts itself with new flags.
+pub static FLAG_VARS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// SAAMBHA_<NAME>s and their values.
+pub type Overrides = Vec<(String, String)>;
+
+/// Settings given on the command line as --name value or --name=value (e.g. --claude-model opus), as
+/// their SAAMBHA_<NAME> overrides, and the other arguments.
+pub fn from_args(args: &[String]) -> Result<(Overrides, Vec<String>), String> {
+    let (mut set, mut rest, mut args) = (Vec::new(), Vec::new(), args.iter());
+    while let Some(arg) = args.next() {
+        let Some(flag) = arg.strip_prefix("--") else {
+            rest.push(arg.clone());
+            continue;
+        };
+        let (name, value) = match flag.split_once('=') {
+            Some((name, value)) => (name, value.to_string()),
+            None => (flag, args.next().ok_or_else(|| format!("--{flag} needs a value"))?.clone()),
+        };
+        set.push((format!("SAAMBHA_{}", name.replace('-', "_").to_uppercase()), value));
+    }
+    Ok((set, rest))
+}
+
 /// A setting's value, read from its SAAMBHA_<NAME> override.
 trait Value: Sized {
     fn parse(raw: &str, home: &Path) -> Option<Self>;
@@ -162,6 +186,14 @@ settings! {
     effort: String = |_, _| "off".to_string(),
     claude_bin: String = |_, home: &Path| which("claude", home),
     claude_model: String = |_, _| "claude-haiku-5-5".to_string(),
+    /// A conversation (session id) to resume, with the chat panel open, at start: e.g.
+    /// `saambha --open-conversation <id>`, or set in the service's environment across a restart.
+    open_conversation: String = |_, _| String::new(),
+    /// A command to run at start, typed (in the open conversation if there is one): e.g. after a restart,
+    /// `saambha --open-conversation <id> --prompt "carry on"` lets the agent continue its work.
+    prompt: String = |_, _| String::new(),
+    /// The Claude models the chat panel can switch to, comma-separated (aliases like "sonnet" work too).
+    claude_models: String = |_, _| "claude-haiku-5-5,sonnet,opus".to_string(),
     /// Speech, and the voice it speaks in (scripts/speech.sh installs both).
     piper_bin: PathBuf = |_, home: &Path| home.join(".local/share/saambha/piper/piper"),
     piper_voice: PathBuf = |_, home: &Path| home.join(".local/share/piper-voices/en_US-lessac-medium.onnx"),
@@ -282,6 +314,16 @@ mod tests {
         let new = dir.path().join("new.env");
         keep_in_env_file(&new, "SAAMBHA_EFFORT", "low").unwrap();
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "SAAMBHA_EFFORT=low\n");
+    }
+
+    #[test]
+    fn settings_on_the_command_line_are_overrides() {
+        let args = ["--claude-model", "opus", "settings", "--harness=pi"].map(String::from);
+        assert_eq!(from_args(&args), Ok((
+            vec![("SAAMBHA_CLAUDE_MODEL".into(), "opus".into()), ("SAAMBHA_HARNESS".into(), "pi".into())],
+            vec!["settings".into()],
+        )));
+        assert_eq!(from_args(&["--effort".into()]), Err("--effort needs a value".into()));
     }
 
     #[test]

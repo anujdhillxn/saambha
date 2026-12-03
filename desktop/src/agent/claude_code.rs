@@ -12,7 +12,10 @@ use serde_json::Value;
 use crate::BoxFuture;
 use crate::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
 
-const TOOLS: &str = "Bash,Skill,WebSearch";
+const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
+/// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
+/// the workspace's .claude/settings.json (elsewhere it's refused, as nobody is there to ask).
+const ALLOWED: &str = "Bash,Skill,WebSearch,Read,Edit";
 
 pub struct ClaudeCode {
     pub base: Harness,
@@ -48,7 +51,7 @@ impl ClaudeCode {
             "--model", &model,
             "--effort", effort,
             "--tools", TOOLS, // the only ones it has
-            "--allowedTools", TOOLS, // and they run without asking
+            "--allowedTools", ALLOWED, // and these run without asking
             "--setting-sources", "project",
             "--strict-mcp-config",
             "--system-prompt", &self.base.system_prompt(),
@@ -192,8 +195,8 @@ mod tests {
         assert_eq!(call.after("--model"), "test-model");
         assert_eq!(call.after("--effort"), "low"); // its least, for "off"
         assert_eq!(call.after("--system-prompt"), "Be Saambha in /workspace.");
-        assert_eq!(call.after("--tools"), "Bash,Skill,WebSearch");
-        assert_eq!(call.after("--allowedTools"), "Bash,Skill,WebSearch");
+        assert_eq!(call.after("--tools"), "Bash,Skill,WebSearch,WebFetch,Read,Edit");
+        assert_eq!(call.after("--allowedTools"), "Bash,Skill,WebSearch,Read,Edit");
     }
 
     #[tokio::test]

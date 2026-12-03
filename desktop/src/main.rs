@@ -28,6 +28,16 @@ fn main() -> glib::ExitCode {
         [("GSK_RENDERER", "cairo"), ("GDK_DEBUG", "gl-disable"), ("GDK_DISABLE", "gl")].map(|(k, v)| (k.into(), v.into())).into();
     // Settings and secrets, in the environment for the agent's tools (e.g. the Spotify skill) too.
     let root = settings::root();
+    // Settings on the command line win over the environment and .env.
+    let (overrides, args) = settings::from_args(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(2);
+    });
+    let _ = settings::FLAG_VARS.set(overrides.iter().map(|(name, _)| name.clone()).collect());
+    for (name, value) in overrides {
+        // SAFETY: no other threads yet.
+        unsafe { std::env::set_var(name, value) };
+    }
     environment.extend(settings::env_file(&root.join(".env"), |_| false));
     for (name, value) in environment {
         if std::env::var_os(&name).is_none() {
@@ -39,15 +49,51 @@ fn main() -> glib::ExitCode {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str) {
+    match args.first().map(String::as_str) {
         None => {}
         Some("settings") => {
             print!("{}", settings.shell());
             return glib::ExitCode::SUCCESS;
         }
+        Some("restart") => {
+            // The running Saambha starts over with the flags given after "restart", once it's idle.
+            let flags: Vec<String> = std::env::args().skip(1).skip_while(|arg| arg != "restart").skip(1).collect();
+            let body = serde_json::json!({ "args": flags }).to_string();
+            let sent = std::process::Command::new("curl")
+                .args(["-sSf", "-o", "/dev/null", "--cacert"]).arg(root.join("ca.pem"))
+                .args(["-H", "Content-Type: application/json", "-d", &body])
+                .arg(format!("https://127.0.0.1:{}/restart", settings.port))
+                .status();
+            if !sent.is_ok_and(|s| s.success()) {
+                eprintln!("Couldn't reach Saambha: is it running?");
+                std::process::exit(1);
+            }
+            println!("Saambha restarts once it's idle.");
+            return glib::ExitCode::SUCCESS;
+        }
+        Some("ask") if args.len() > 1 => {
+            // A typed command to the running Saambha, its answer printed here.
+            let body = serde_json::json!({ "text": args[1..].join(" "), "speak": "none", "typed": true }).to_string();
+            let out = std::process::Command::new("curl")
+                .args(["-sS", "--max-time", "600", "--cacert"]).arg(root.join("ca.pem"))
+                .args(["-H", "Content-Type: application/json", "-d", &body])
+                .arg(format!("https://127.0.0.1:{}/command", settings.port))
+                .output();
+            let reply = out.ok().filter(|o| o.status.success())
+                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+            let Some(reply) = reply else {
+                eprintln!("Couldn't reach Saambha: is it running?");
+                std::process::exit(1);
+            };
+            let field = |name| reply[name].as_str().unwrap_or_default().to_string();
+            match reply.get("text") {
+                Some(_) => println!("{}", [field("text"), field("details")].join("\n\n").trim()),
+                None => { eprintln!("{reply}"); std::process::exit(1) }
+            }
+            return glib::ExitCode::SUCCESS;
+        }
         Some(_) => {
-            eprintln!("Usage: saambha [settings]");
+            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
     }
@@ -83,12 +129,22 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|_| style());
     let desktop = Rc::new(RefCell::new(None)); // held while the app runs
+    let (open_conversation, prompt) = (settings.open_conversation.clone(), settings.prompt.clone());
     app.connect_activate(move |app| {
         let (dot, conversations) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")));
-        let started = Desktop::start(app, server.clone(), dot, conversations);
+        // Started on a conversation (e.g. a restart in the middle of one): resume it, with the chat open.
+        let open = !open_conversation.is_empty();
+        if open {
+            server.resume(&open_conversation);
+        }
+        let started = Desktop::start(app, server.clone(), dot, conversations, open);
+        if !prompt.is_empty() {
+            let (server, prompt) = (server.clone(), prompt.clone());
+            glib::spawn_future_local(async move { server.send_command(&prompt).await });
+        }
         desktop.replace(Some(started));
     });
-    app.run_with_args(&[&args[0]])
+    app.run_with_args(&[std::env::args().next().unwrap_or_default()])
 }
 
 fn style() {
