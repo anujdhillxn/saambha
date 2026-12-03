@@ -130,6 +130,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let speaking = status.clone();
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
     let model = model(settings);
+    let task_model = model.clone();
     let local_models = (settings.harness == "builtin").then(|| LocalModels {
         ollama: Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10))),
         keep: Box::new(|model| crate::settings::keep_in_env_file(&crate::settings::root().join(".env"), "SAAMBHA_BUILTIN_MODEL", model)),
@@ -143,6 +144,14 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         model,
         local_models,
         claude_models,
+        tasks: crate::tasks::Tasks::new(settings.tasks_dir.clone(), {
+            let (settings, model) = (settings.clone(), task_model);
+            Box::new(move |session_file| {
+                // Its own session, kept as long as the task is
+                let settings = Settings { session_file: session_file.into(), session_ttl: u64::MAX / 2, ..settings.clone() };
+                harness(&settings, &model)
+            })
+        }, Box::new(crate::tasks::Systemd)),
         stop: tokio::sync::Notify::new(),
         restart: Box::new(|args| {
             use std::os::unix::process::CommandExt;

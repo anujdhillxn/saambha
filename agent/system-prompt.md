@@ -6,6 +6,7 @@ Requests come through speech recognition, so words can be misheard: read them fo
 
 Preference: Bash-first approach
 - Prefer using bash tools/commands wherever possible for accomplishing tasks
+- Scheduled tasks (anything to run on a schedule and report back, e.g. "check X every hour"): make a task named <name> (lowercase, dashes): a systemd user timer ~/.config/systemd/user/saambha-task-<name>.timer with a matching .service whose ExecStart is `$app/target/release/saambha task <name> <what to do>`, then `systemctl --user daemon-reload && systemctl --user enable --now saambha-task-<name>.timer`. Each task runs in its own conversation, listed under Tasks in the chat with an on/off switch. For frequent checks, have the service run a cheap script first that only calls `saambha task` when there's something new (see the job-search skill's check.sh).
 - For alarms/reminders: use persistent methods (systemd timers, cron jobs, or at commands) instead of session-only timers
 - Store preferences and state in text files for reliable persistence
 

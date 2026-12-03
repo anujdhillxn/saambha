@@ -49,6 +49,8 @@ pub struct Services {
     /// One for each touchpad connection.
     pub pacer: Box<dyn Fn() -> Pacer + Send + Sync>,
     pub hostname: String,
+    /// Commands run on a schedule, each in a conversation of its own.
+    pub tasks: crate::tasks::Tasks,
     /// Told to stop the commands running.
     pub stop: tokio::sync::Notify,
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
@@ -109,6 +111,21 @@ impl Services {
             self.speaker.speak(&reply.summary);
         }
         reply
+    }
+
+    /// Runs [text] as the task [name], in its own conversation: the reply, kept in the history.
+    pub async fn run_task(&self, name: &str, text: &str) -> Result<Reply, String> {
+        let agent = self.tasks.agent(name)?;
+        log::info!("TASK {name}: {text:?}");
+        let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
+        let response = tokio::select! {
+            response = agent.ask(&asked, &|_| {}) => response,
+            () = self.stop.notified() => "Stopped.".to_string(),
+        };
+        log::info!("TASK {name} RESPONSE: {response:?}");
+        let reply = parse(&response);
+        self.history.add(text, &reply.summary, &reply.details, &agent.session().unwrap_or_default(), Vec::new());
+        Ok(reply)
     }
 
     /// Stops the commands running, and any speech.

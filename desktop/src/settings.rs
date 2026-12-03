@@ -161,6 +161,8 @@ settings! {
     key_file: PathBuf = |root: &Path, _| root.join("key.pem"),
     devices_file: PathBuf = |root: &Path, _| root.join("devices.json"),
     session_file: PathBuf = |_, home: &Path| home.join(".config/saambha/session_id"),
+    /// Each task's conversation (see tasks.rs).
+    tasks_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/tasks"),
     /// Seconds without use before the conversation starts over.
     session_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel.

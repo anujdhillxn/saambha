@@ -43,6 +43,7 @@ window.overlay {
 .conversations > row:hover { background-color: @control; }
 .conversations > row:selected { background-color: @control_hover; color: @text; }
 .conversations .when { margin-top: 0; }
+.conversations .unread { color: @accent; font-size: var(--text-small); }
 
 .title { font-weight: 600; }
 

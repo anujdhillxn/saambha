@@ -73,27 +73,16 @@ fn main() -> glib::ExitCode {
         }
         Some("ask") if args.len() > 1 => {
             // A typed command to the running Saambha, its answer printed here.
-            let body = serde_json::json!({ "text": args[1..].join(" "), "speak": "none", "typed": true }).to_string();
-            let out = std::process::Command::new("curl")
-                .args(["-sS", "--max-time", "600", "--cacert"]).arg(root.join("ca.pem"))
-                .args(["-H", "Content-Type: application/json", "-d", &body])
-                .arg(format!("https://127.0.0.1:{}/command", settings.port))
-                .output();
-            let reply = out.ok().filter(|o| o.status.success())
-                .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
-            let Some(reply) = reply else {
-                eprintln!("Couldn't reach Saambha: is it running?");
-                std::process::exit(1);
-            };
-            let field = |name| reply[name].as_str().unwrap_or_default().to_string();
-            match reply.get("text") {
-                Some(_) => println!("{}", [field("text"), field("details")].join("\n\n").trim()),
-                None => { eprintln!("{reply}"); std::process::exit(1) }
-            }
-            return glib::ExitCode::SUCCESS;
+            let body = serde_json::json!({ "text": args[1..].join(" "), "speak": "none", "typed": true });
+            return command(&root, settings.port, body);
+        }
+        Some("task") if args.len() > 2 => {
+            // A command run as the task args[1], in its own conversation (see tasks.rs).
+            let body = serde_json::json!({ "text": args[2..].join(" "), "speak": "none", "typed": true, "task": args[1] });
+            return command(&root, settings.port, body);
         }
         Some(_) => {
-            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | restart [--setting-name value ...]]");
+            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | task <name> <command> | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
     }
@@ -145,6 +134,28 @@ fn main() -> glib::ExitCode {
         desktop.replace(Some(started));
     });
     app.run_with_args(&[std::env::args().next().unwrap_or_default()])
+}
+
+/// Sends [body] to the running Saambha's /command, printing the answer.
+fn command(root: &std::path::Path, port: u16, body: serde_json::Value) -> glib::ExitCode {
+    let out = std::process::Command::new("curl")
+        .args(["-sS", "--max-time", "900", "--cacert"]).arg(root.join("ca.pem"))
+        .args(["-H", "Content-Type: application/json", "-d", &body.to_string()])
+        .arg(format!("https://127.0.0.1:{port}/command"))
+        .output();
+    let reply = out.ok().filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
+    let Some(reply) = reply else {
+        eprintln!("Couldn't reach Saambha: is it running?");
+        std::process::exit(1);
+    };
+    let field = |name| reply[name].as_str().unwrap_or_default().to_string();
+    if reply.get("text").is_none() {
+        eprintln!("{}", field("detail"));
+        std::process::exit(1);
+    }
+    println!("{}", [field("text"), field("details")].join("\n\n").trim());
+    glib::ExitCode::SUCCESS
 }
 
 fn style() {
