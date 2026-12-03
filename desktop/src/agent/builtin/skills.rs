@@ -69,7 +69,7 @@ mod tests {
     use super::*;
 
     fn fixtures() -> PathBuf {
-        crate::server::settings::root().join("tests/fixtures/skills")
+        crate::settings::root().join("tests/fixtures/skills")
     }
 
     #[test]

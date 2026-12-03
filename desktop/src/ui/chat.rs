@@ -3,8 +3,8 @@
 
 use gtk::glib::DateTime;
 
-use crate::server::agent::Context;
-use crate::server::history::{Conversation, Entry};
+use crate::agent::Context;
+use crate::history::{Conversation, Entry};
 
 const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
 

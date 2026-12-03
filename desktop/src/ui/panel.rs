@@ -8,8 +8,8 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{glib, pango};
 
-use crate::server::history::{Conversation, Entry};
-use crate::server::status::{Activity, State, Step};
+use crate::history::{Conversation, Entry};
+use crate::status::{Activity, State, Step};
 use crate::ui::chat::{self, Row};
 use crate::ui::icon;
 use crate::ui::saved::Saved;

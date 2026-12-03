@@ -11,9 +11,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use saambha::server::services::Services;
-use saambha::server::settings::Settings;
-use saambha::server::{api, compose};
+use saambha::services::Services;
+use saambha::settings::Settings;
+use saambha::compose;
+use saambha::server::api;
 use serde_json::{Value, json};
 
 const LAN: [u8; 4] = [127, 0, 0, 2];

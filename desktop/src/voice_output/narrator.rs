@@ -88,7 +88,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::server::agent::tests::fake;
+    use crate::agent::tests::fake;
 
     struct Spoken {
         dir: tempfile::TempDir,

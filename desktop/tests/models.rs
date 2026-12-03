@@ -21,11 +21,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gtk::glib;
-use saambha::server::agent::Assistant;
-use saambha::server::agent::pi::with_ollama_model;
-use saambha::server::compose;
-use saambha::server::reply::parse;
-use saambha::server::settings::{self, Settings};
+use saambha::agent::Assistant;
+use saambha::agent::pi::with_ollama_model;
+use saambha::compose;
+use saambha::agent::reply::parse;
+use saambha::settings::{self, Settings};
 use serde_json::{Value, json};
 
 /// Words: about 15 seconds spoken.
@@ -132,7 +132,7 @@ fn sound_output_words() -> Option<Vec<String>> {
     Some(words)
 }
 
-type Task = for<'a> fn(&'a mut Agent) -> saambha::server::BoxFuture<'a, Outcome>;
+type Task = for<'a> fn(&'a mut Agent) -> saambha::BoxFuture<'a, Outcome>;
 
 fn tasks() -> Vec<(&'static str, Task)> {
     vec![

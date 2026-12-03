@@ -1,6 +1,6 @@
 // pi extension (loaded with `pi -e`): blocks sudo and rm -rf in the bash tool.
 // Claude Code gets the same rules from .claude/settings.json, the builtin harness from
-// desktop/src/server/agent/builtin/tools.rs.
+// desktop/src/agent/builtin/tools.rs.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const RULES: [RegExp, string][] = [

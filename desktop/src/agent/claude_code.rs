@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
+use crate::BoxFuture;
+use crate::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch";
 
@@ -160,7 +160,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::server::agent::tests::{Fakes, fake, harness};
+    use crate::agent::tests::{Fakes, fake, harness};
 
     fn claude_with(fakes: &Fakes, base: Harness) -> ClaudeCode {
         ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills")).unwrap()
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn the_real_workspace_has_the_guard_and_none_of_claude_codes_developer_tooling() {
-        let settings: Value = serde_json::from_str(&std::fs::read_to_string(crate::server::agent::tests::real_workspace().join(".claude/settings.json")).unwrap()).unwrap();
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(crate::agent::tests::real_workspace().join(".claude/settings.json")).unwrap()).unwrap();
 
         assert!(settings.to_string().contains("sudo is not allowed"));
         assert_eq!((settings["autoMemoryEnabled"].as_bool(), settings["disableBundledSkills"].as_bool()), (Some(false), Some(true)));

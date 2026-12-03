@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use gtk::cairo;
 
-use crate::server::status::State;
+use crate::status::State;
 
 /// The side of the square the SVGs are drawn on.
 const GRID: f64 = 1024.0;

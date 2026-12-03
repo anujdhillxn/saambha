@@ -150,11 +150,11 @@ mod tests {
         let path = dir.path().join("saambha.log");
         let logger = Logger::new(LevelFilter::Info, Some((path.clone(), 2000, 2)), false);
 
-        record(&logger, log::Level::Info, "saambha::server::app", "INPUT: hello");
+        record(&logger, log::Level::Info, "saambha::services", "INPUT: hello");
 
         let [line] = lines(&path).try_into().unwrap();
-        assert!(line.ends_with(" INFO saambha::server::app: INPUT: hello"), "{line}");
-        assert_eq!(line.len() - " INFO saambha::server::app: INPUT: hello".len(), "2026-11-13 16:23:17,581".len());
+        assert!(line.ends_with(" INFO saambha::services: INPUT: hello"), "{line}");
+        assert_eq!(line.len() - " INFO saambha::services: INPUT: hello".len(), "2026-11-13 16:23:17,581".len());
     }
 
     #[test]

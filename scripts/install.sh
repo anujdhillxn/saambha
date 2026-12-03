@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sets up what Saambha needs on this machine, only what's missing, so start.sh runs it every time.
 # Installs what the configured harness needs (SAAMBHA_HARNESS / SAAMBHA_PI_MODEL in .env, see
-# src/server/settings.rs).
+# src/settings.rs).
 set -euo pipefail
 cd "$(dirname "$0")/../desktop"
 

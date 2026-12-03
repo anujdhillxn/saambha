@@ -22,7 +22,7 @@ use crate::ui::panel::Panel;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
 use crate::ui::theme;
-use crate::server::status::Activity;
+use crate::status::Activity;
 
 const EDGE: i32 = theme::SPACE_M; // the dot's first distance from the screen's corner
 const MARGIN: i32 = theme::SPACE_M; // the panel's least distance from the screen's edges

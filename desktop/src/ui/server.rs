@@ -6,10 +6,10 @@ use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-use crate::server::agent::Context;
-use crate::server::history::Conversation;
-use crate::server::services::Services;
-use crate::server::status::Activity;
+use crate::agent::Context;
+use crate::history::Conversation;
+use crate::services::Services;
+use crate::status::Activity;
 
 #[derive(Clone)]
 pub struct Server {

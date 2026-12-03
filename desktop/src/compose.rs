@@ -1,4 +1,5 @@
-//! The server's composition root: the only place that wires the real implementations together.
+//! The composition root for everything but the UI (main.rs wires that): the only place that wires the
+//! real implementations together.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -7,27 +8,27 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gtk::glib;
 use tokio::net::TcpListener;
 
-use crate::server::agent::builtin::chat::OpenAiChat;
-use crate::server::agent::builtin::tools::Tools;
-use crate::server::agent::builtin::Builtin;
-use crate::server::agent::claude_code::ClaudeCode;
-use crate::server::agent::pi::{self, Pi};
-use crate::server::agent::sessions::{self, SessionStore};
-use crate::server::agent::{Assistant, Harness};
+use crate::agent::builtin::chat::OpenAiChat;
+use crate::agent::builtin::tools::Tools;
+use crate::agent::builtin::Builtin;
+use crate::agent::claude_code::ClaudeCode;
+use crate::agent::pi::{self, Pi};
+use crate::agent::sessions::{self, SessionStore};
+use crate::agent::{Assistant, Harness};
 use crate::server::api;
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
-use crate::server::history::ChatHistory;
-use crate::server::logs::LogFile;
-use crate::server::model::activity::{self, HeavyTaskDetector};
-use crate::server::model::ModelChoice;
-use crate::server::model::ollama::OllamaClient;
-use crate::server::model::warden::ModelWarden;
+use crate::history::ChatHistory;
+use crate::logs::LogFile;
+use crate::agent::model::activity::{self, HeavyTaskDetector};
+use crate::agent::model::ModelChoice;
+use crate::agent::model::ollama::OllamaClient;
+use crate::agent::model::warden::ModelWarden;
 use crate::server::mouse::{Mouse, Pacer, VirtualMouse};
-use crate::server::services::{LocalModels, Services};
-use crate::server::settings::Settings;
-use crate::server::status::Status;
-use crate::server::voice::narrator::Narrator;
-use crate::server::voice::whisper::Whisper;
+use crate::services::{LocalModels, Services};
+use crate::settings::Settings;
+use crate::status::Status;
+use crate::voice_output::narrator::Narrator;
+use crate::voice_input::whisper::Whisper;
 
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).expect("a time after 1970").as_secs_f64()
@@ -52,7 +53,7 @@ pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn 
         prompt_vars: vec![
             ("workspace".into(), settings.workspace.to_string_lossy().into()),
             ("skills_dir".into(), settings.skills_dir.to_string_lossy().into()),
-            ("app".into(), crate::server::settings::root().to_string_lossy().into()),
+            ("app".into(), crate::settings::root().to_string_lossy().into()),
         ],
         model: model.clone(),
         effort: settings.effort.clone(),
@@ -131,7 +132,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let model = model(settings);
     let local_models = (settings.harness == "builtin").then(|| LocalModels {
         ollama: Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10))),
-        keep: Box::new(|model| crate::server::settings::keep_in_env_file(&crate::server::settings::root().join(".env"), "SAAMBHA_BUILTIN_MODEL", model)),
+        keep: Box::new(|model| crate::settings::keep_in_env_file(&crate::settings::root().join(".env"), "SAAMBHA_BUILTIN_MODEL", model)),
     });
     Ok(Arc::new(Services {
         assistant: harness(settings, &model)?,
@@ -226,7 +227,7 @@ mod tests {
     #[tokio::test]
     async fn the_prompt_names_the_real_workspace_and_skills() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(&dir, &[("HARNESS", "pi"), ("PI_BIN", &crate::server::agent::tests::fake("pi"))]);
+        let settings = settings(&dir, &[("HARNESS", "pi"), ("PI_BIN", &crate::agent::tests::fake("pi"))]);
 
         harness(&settings, &model(&settings)).unwrap().ask("hi", &|_| {}).await;
 

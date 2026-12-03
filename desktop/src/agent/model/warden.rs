@@ -3,8 +3,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::server::model::ModelChoice;
-use crate::server::model::ollama::Ollama;
+use crate::agent::model::ModelChoice;
+use crate::agent::model::ollama::Ollama;
 
 /// Every interval: while [heavy_task] reports something, unload [model] (unless a command is using it,
 /// see [busy]); once nothing heavy has run for [resume_after] seconds, load it again and keep it loaded.
@@ -98,7 +98,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::server::BoxFuture;
+    use crate::BoxFuture;
 
     #[derive(Default)]
     struct FakeOllama {

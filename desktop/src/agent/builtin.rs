@@ -1,4 +1,4 @@
-//! Saambha's own harness, in the server, doing what Saambha needs of pi as pi does it: the model gets
+//! Saambha's own harness, in this process, doing what Saambha needs of pi as pi does it: the model gets
 //! Saambha's prompt, the skills and the tools (read, bash, edit, write), and is asked again with what
 //! its tools did until it answers. Each session's conversation is kept in session_dir, one JSON line per
 //! message, so it survives a restart, and is compacted as it nears the model's context window.
@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
+use crate::BoxFuture;
+use crate::agent::{Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
 use chat::Chat;
 use tools::Tools;
 
@@ -225,7 +225,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::server::agent::tests::{Fakes, harness};
+    use crate::agent::tests::{Fakes, harness};
     use chat::ChatError;
 
     /// A model that says what it's scripted to, then "You said: <the last thing the user said>"; or, set
