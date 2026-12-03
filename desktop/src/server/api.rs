@@ -28,7 +28,7 @@ use tower::ServiceExt;
 
 use crate::server::auth::{Refused, bearer_token, is_local};
 use crate::server::mouse::play;
-use crate::services::{Services, VoiceError};
+use crate::services::{Services, Source, VoiceError};
 
 type Shared = State<Arc<Services>>;
 
@@ -180,8 +180,8 @@ async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRej
     }
     s.speaker.stop();
     let speak = request.speak.as_deref().unwrap_or("desktop") == "desktop";
-    let (input, typed) = (text.clone(), request.typed);
-    let reply = tokio::spawn(async move { s.run_command(&text, speak, typed).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
+    let (input, source) = (text.clone(), if request.typed { Source::Typed } else { Source::Spoken });
+    let reply = tokio::spawn(async move { s.run_command(&text, speak, source).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
     Ok(Json(json!({ "input": input, "text": reply.summary, "details": crate::agent::reply::as_text(&reply.details), "ui": crate::agent::reply::component(&reply.details), "next": reply.next })))
 }
 
@@ -731,6 +731,16 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn what_saambha_sends_itself_is_answered_as_typed_and_kept_as_its_own() {
+        let w = world();
+
+        w.services.run_command("carry on", false, Source::Saambha).await;
+
+        assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] carry on"]);
+        assert!(w.services.history.entries()[0].automatic);
+    }
+
+    #[tokio::test]
     async fn a_reply_that_isnt_valid_goes_back_to_the_agent_with_why() {
         let w = world();
         *w.assistant.reply.lock().unwrap() = Some("Just text.".into());
@@ -860,7 +870,7 @@ pub mod tests {
         assert_eq!(reply.0, StatusCode::OK);
         assert!(w.assistant.asked.lock().unwrap()[0].ends_with("] find jobs"), "{:?}", w.assistant.asked.lock().unwrap());
         assert!(w.speaker.spoken.lock().unwrap().is_empty());
-        assert!(w.services.history.entries().iter().any(|e| e.said == "find jobs" && e.by_task));
+        assert!(w.services.history.entries().iter().any(|e| e.said == "find jobs" && e.automatic));
 
         let bad = call(&w, Method::POST, "/command", Some(json!({"text": "x", "task": "../etc"})), local(), None).await;
         assert_eq!(bad.0, StatusCode::BAD_REQUEST);
