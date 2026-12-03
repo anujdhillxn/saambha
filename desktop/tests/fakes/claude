@@ -32,7 +32,7 @@ if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
     exit 1
 fi
 
-reply="You said: $prompt"
+reply=$(jq -nc --arg p "You said: $prompt" '{say: $p}') # a reply as the system prompt asks: JSON
 echo '{"type": "system", "subtype": "init"}'
 echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "spotify"}}]}}'
 jq -nc --arg r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r}]}}'

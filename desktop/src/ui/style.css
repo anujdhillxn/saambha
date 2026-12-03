@@ -43,6 +43,16 @@ window.overlay {
 .conversations > row:hover { background-color: @control; }
 .conversations > row:selected { background-color: @control_hover; color: @text; }
 .conversations .when { margin-top: 0; }
+/* What a task is, above its chat: set off from it as the footer is, by a hairline. */
+.pinned {
+  padding: var(--space-xs) var(--edge) var(--space-m);
+  border-bottom: var(--hairline) solid @border;
+}
+.task-about {
+  padding: var(--space-m) var(--row-inset);
+  border-radius: var(--radius-control);
+  background-color: @control;
+}
 .conversations .unread { color: @accent; font-size: var(--text-small); }
 
 .title { font-weight: 600; }
@@ -66,6 +76,7 @@ window.overlay {
 .card button.icon { padding: var(--icon-pad); background: none; }
 .card button.icon:hover { background: @control; }
 .card button.icon.on { color: @accent; }
+.card button.icon.toggle, .card button.icon.toggle:hover { color: @text; opacity: 1; } /* as its task's name */
 .card button.icon.primary { min-width: var(--icon); padding: var(--space-m); background: @accent; }
 .card button.icon.primary:hover { background: @accent_hover; }
 
@@ -111,6 +122,30 @@ window.overlay {
   font-size: var(--text-body);
   color: @text_muted;
 }
+/* A reply's components (see blocks.rs). */
+.ui { animation: rise 250ms ease-out; }
+.ui-card {
+  padding: var(--space-m) var(--row-inset);
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+  background-color: @control;
+}
+.ui-title { font-weight: 600; }
+.ui-card.done { opacity: 0.5; } /* marked done */
+.ui-card.done .ui-title { text-decoration: line-through; }
+.ui-subtitle, .ui-name, .ui-heading { font-size: var(--text-small); color: @text_muted; }
+.ui-heading { font-weight: 600; }
+.ui-table { padding: var(--space-s) 0; }
+.ui-bullet { color: @text_muted; }
+.ui-badge {
+  padding: 1px var(--space-s);
+  border-radius: 999px;
+  font-size: var(--text-tiny);
+  background-color: @control_hover;
+}
+.ui-badge.good { background-color: alpha(@ready, 0.2); }
+.ui-badge.warn { background-color: alpha(@asking, 0.2); }
+.ui-badge.bad { background-color: alpha(@stop, 0.2); }
 .said.pending { opacity: 0.6; } /* sent, not answered yet */
 .steps {
   padding: var(--field-y) var(--field-x);

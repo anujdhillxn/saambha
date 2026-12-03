@@ -15,6 +15,8 @@ pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 1
 pub const CLOSE: Strokes = &[&[(5.5, 12.0), (18.5, 12.0)]];
 pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
 pub const DONE: Strokes = &[&[(4.0, 12.0), (9.5, 17.5), (20.0, 7.0)]];
+pub const EXPAND: Strokes = &[&[(5.5, 9.0), (12.0, 15.5), (18.5, 9.0)]];
+pub const COLLAPSE: Strokes = &[&[(5.5, 15.0), (12.0, 8.5), (18.5, 15.0)]];
 pub const SEND: Strokes = &[&[(12.0, 19.0), (12.0, 5.0)], &[(5.5, 11.5), (12.0, 5.0), (18.5, 11.5)]];
 
 const GRID: f64 = 24.0;
@@ -60,7 +62,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [LOGS, NEW, CLOSE, CONVERSATIONS, DONE, SEND] {
+        for strokes in [LOGS, NEW, CLOSE, CONVERSATIONS, DONE, EXPAND, COLLAPSE, SEND] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }

@@ -140,6 +140,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         keep: Box::new(|model| crate::settings::keep_in_env_file(&crate::settings::root().join(".env"), "SAAMBHA_CLAUDE_MODEL", model)),
     });
     Ok(Arc::new(Services {
+        skills_dir: settings.skills_dir.clone(),
         assistant: harness(settings, &model)?,
         model,
         local_models,
@@ -151,7 +152,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
                 let settings = Settings { session_file: session_file.into(), session_ttl: u64::MAX / 2, ..settings.clone() };
                 harness(&settings, &model)
             })
-        }, Box::new(crate::tasks::Systemd)),
+        }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
         stop: tokio::sync::Notify::new(),
         restart: Box::new(|args| {
             use std::os::unix::process::CommandExt;

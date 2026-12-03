@@ -55,9 +55,11 @@ pub fn ensure_ollama_model(path: &Path, url: &str, model: &str, context: u64) ->
 
 impl Pi {
     async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
-        let session = self.base.sessions.load().unwrap_or_else(|| (self.new_session_id)());
+        let before = self.base.sessions.load();
+        let session = before.clone().unwrap_or_else(|| (self.new_session_id)());
+        on_event(Event::Session(session.clone()));
         let reply = self.run(text, &session, on_event).await;
-        self.base.sessions.save(&session);
+        self.base.sessions.keep(before.as_deref(), &session);
         reply
     }
 
@@ -186,8 +188,8 @@ mod tests {
 
         let (reply, events) = ask(&pi(&fakes), "play music").await;
 
-        assert_eq!(reply, "You said: play music");
-        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text("You said: play music".into())]);
+        assert_eq!(reply, r#"{"say":"You said: play music"}"#);
+        assert_eq!(events, [Event::Session("session-1".into()), Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: play music"}"#.into())]);
     }
 
     #[tokio::test]
@@ -241,7 +243,7 @@ mod tests {
     async fn a_message_starting_with_a_dash_is_not_an_option() {
         let fakes = Fakes::default();
 
-        assert_eq!(ask(&pi(&fakes), "--help me").await.0, "You said: --help me");
+        assert_eq!(ask(&pi(&fakes), "--help me").await.0, r#"{"say":"You said: --help me"}"#);
     }
 
     #[tokio::test]
@@ -278,7 +280,7 @@ mod tests {
         fakes.set_mode("pi", "error");
         assert_eq!(ask(&pi, "hello").await.0, "Sorry, something went wrong: Connection error.");
         fakes.set_mode("pi", "retry");
-        assert_eq!(ask(&pi, "hello").await.0, "You said: hello");
+        assert_eq!(ask(&pi, "hello").await.0, r#"{"say":"You said: hello"}"#);
     }
 
     #[tokio::test]

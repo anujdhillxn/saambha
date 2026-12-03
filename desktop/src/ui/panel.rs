@@ -9,17 +9,25 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 
 use crate::history::{Conversation, Entry};
-use crate::status::{Activity, State, Step};
+use crate::status::{Activity, Step};
 use crate::ui::chat::{self, Row};
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
 use crate::ui::theme;
 
-/// A task as listed: its name, session, last time, whether its timer is on, and whether it's running.
-type TaskRow = (String, Option<String>, Option<f64>, Option<bool>, bool);
+/// A task as listed: its name, session, last time, whether its timer is on, whether it's running, and its
+/// description.
+type TaskRow = (String, Option<String>, Option<f64>, Option<bool>, bool, String);
 
-const BUBBLE_CHARS: i32 = 40; // a bubble's widest, roughly
+/// The task a conversation is: its name, and what it is, for the card atop the chat.
+type TaskCard = (String, crate::tasks::About);
+
+/// What the chat shows: the conversation's exchanges, and its task's card if it's a task's.
+type Shown = (Vec<Entry>, Option<TaskCard>);
+
+const BUBBLE_CHARS: i32 = 40;
+const PLACEHOLDER: &str = "Type a command"; // a bubble's widest, roughly
 
 pub struct Panel {
     server: Server,
@@ -31,7 +39,6 @@ pub struct Panel {
     listing: Saved<bool>,
     resized: Box<dyn Fn()>,
     title: gtk::Label,
-    line: gtk::Label,
     pairing: gtk::Box,
     asking: gtk::Label,
     stop: gtk::Button,
@@ -39,9 +46,21 @@ pub struct Panel {
     /// The steps of the command being worked on, at the end of the chat.
     working: gtk::Box,
     working_on: RefCell<Vec<Step>>,
+    /// What's going on, as last told: its steps show only in the conversation they're in.
+    activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
+    /// Above the chat, not scrolled with it: what the task is, when the conversation is a task's.
+    pinned: gtk::Box,
+    /// Beside a task's name in the header: shows or hides its card.
+    toggle: gtk::Button,
+    /// The tasks whose card is folded away, kept across restarts.
+    collapsed: Saved<std::collections::HashSet<String>>,
     /// What's typed: Enter sends it, Shift+Enter starts a new line.
     text: gtk::TextView,
+    /// Shown in [text] while it's empty: the command the last reply offered (Tab takes it), else a hint.
+    placeholder: gtk::Label,
+    /// The command the last reply offered, if it did.
+    next: RefCell<String>,
     /// Pictures pasted into the command, sent with it: their files, and their thumbnails above the entry.
     attached: RefCell<Vec<std::path::PathBuf>>,
     attachments: gtk::Box,
@@ -60,7 +79,9 @@ pub struct Panel {
     seen_file: Saved<std::collections::HashMap<String, f64>>,
     /// The conversations listed, in order: their session, title and last time.
     listed: RefCell<Vec<(String, String, f64)>>,
-    shown: RefCell<Option<Vec<Entry>>>,
+    shown: Rc<RefCell<Option<Shown>>>,
+    /// A task opened that has no conversation yet (it hasn't run): its card shows over a new conversation.
+    viewing: RefCell<Option<String>>,
 }
 
 impl Panel {
@@ -72,22 +93,34 @@ impl Panel {
         let conversations = gtk::ListBox::builder().css_classes(["conversations"]).build();
         conversations.set_placeholder(Some(&gtk::Label::builder().label("No conversations yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let sidebar = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["sidebar"]).width_request(theme::SIDEBAR_WIDTH)
+            .hexpand(false) // its width, however its rows expand: opening it mustn't narrow the conversation
             .visible(listing.load().unwrap_or(true)).build();
         let tasks = gtk::ListBox::builder().css_classes(["conversations"]).build();
         let tasks_section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
         tasks_section.append(&bar(&[gtk::Label::builder().label("Tasks").css_classes(["sidebar-title"]).build().upcast()]));
         tasks_section.append(&tasks);
         sidebar.append(&tasks_section);
-        sidebar.append(&bar(&[gtk::Label::builder().label("Conversations").css_classes(["sidebar-title"]).build().upcast()]));
+        let new_button = icon_button(icon::NEW, "New conversation");
+        sidebar.append(&bar(&[gtk::Label::builder().label("Conversations").css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build().upcast(),
+                              new_button.clone().upcast()]));
         sidebar.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&conversations).build());
 
         let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
         let logs_button = icon_button(icon::LOGS, "Detailed logs");
-        let new_button = icon_button(icon::NEW, "New conversation");
         let close_button = icon_button(icon::CLOSE, "Close");
-        let header = bar(&[list_button.clone().upcast(), title.clone().upcast(),
-                           logs_button.clone().upcast(), new_button.clone().upcast(), close_button.clone().upcast()]);
+        // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room:
+        // the box it's in takes what's left of the header.
+        title.set_hexpand(false);
+        title.set_max_width_chars(-1);
+        let toggle = icon_button(icon::COLLAPSE, "Hide the task's details");
+        toggle.set_visible(false);
+        toggle.add_css_class("toggle");
+        let named = gtk::Box::builder().hexpand(true).build();
+        named.append(&title);
+        named.append(&toggle);
+        let header = bar(&[list_button.clone().upcast(), named.upcast(),
+                           logs_button.clone().upcast(), close_button.clone().upcast()]);
 
         let asking = fitted(gtk::Label::builder().hexpand(true).xalign(0.0).wrap(true).build());
         let deny = gtk::Button::with_label("Deny");
@@ -108,8 +141,10 @@ impl Panel {
 
         let stop = gtk::Button::builder().label("Stop").halign(gtk::Align::Center).visible(false).build();
         let text = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
-        let placeholder = gtk::Label::builder().label("Type a command").css_classes(["placeholder"]).xalign(0.0)
-            .halign(gtk::Align::Start).valign(gtk::Align::Start).can_target(false).build();
+        // As wide as the field, whatever it says (an offered command can be long): cut short past that.
+        let placeholder = gtk::Label::builder().label(PLACEHOLDER).css_classes(["placeholder"]).xalign(0.0)
+            .halign(gtk::Align::Fill).valign(gtk::Align::Start).can_target(false)
+            .ellipsize(pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).build();
         text.buffer().connect_changed(glib::clone!(#[weak] placeholder, move |buffer| placeholder.set_visible(buffer.char_count() == 0)));
         let field = gtk::Overlay::builder().child(&gtk::ScrolledWindow::builder()
             .child(&text).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
@@ -120,6 +155,7 @@ impl Panel {
             scroller.set_max_content_height(line_height);
         }
         field.add_overlay(&placeholder);
+        let suggested = placeholder.clone();
         field.add_css_class("field");
         field.set_hexpand(true);
         let send_button = icon_button(icon::SEND, "Send");
@@ -129,7 +165,7 @@ impl Panel {
         compose.append(&field);
         compose.append(&send_button);
         let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-        let context = gtk::Label::builder().css_classes(["meta"]).visible(false).build();
+        let context = gtk::Label::builder().css_classes(["meta"]).xalign(0.0).hexpand(true).visible(false).build();
         // Offering nothing to switch to until the models are listed (see show_models).
         let (model_name, model_arrow) = (gtk::Label::new(None), gtk::Label::builder().label("▾").visible(false).build());
         let model_parts = gtk::Box::builder().spacing(theme::SPACE_XS).build();
@@ -141,10 +177,10 @@ impl Panel {
         let models_popup = gtk::Popover::builder().child(&models).css_classes(["models"]).position(gtk::PositionType::Top)
             .halign(gtk::Align::End).has_arrow(false).build();
         models_popup.set_parent(&model);
-        let line = fitted(gtk::Label::builder().css_classes(["meta"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let meta = gtk::Box::builder().spacing(theme::SPACE_L).build();
-        meta.append(&line);
         meta.append(&context);
+        model.set_hexpand(true);
+        model.set_halign(gtk::Align::End); // on the right, with or without the context count
         meta.append(&model);
         let footer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["footer"]).spacing(theme::SPACE_S).build();
         let attachments = gtk::Box::builder().spacing(theme::GAP).visible(false).build();
@@ -153,7 +189,8 @@ impl Panel {
         }
 
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
-        for part in [header.upcast_ref::<gtk::Widget>(), pairing.upcast_ref(), scroller.upcast_ref(), footer.upcast_ref()] {
+        let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
+        for part in [header.upcast_ref::<gtk::Widget>(), pairing.upcast_ref(), pinned.upcast_ref(), scroller.upcast_ref(), footer.upcast_ref()] {
             main.append(part);
         }
         let card = gtk::Box::builder().css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
@@ -161,8 +198,8 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, line, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), scroller, text, attached: RefCell::new(Vec::new()), attachments, context, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: RefCell::new(None),
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, model, model_name,
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
@@ -175,18 +212,37 @@ impl Panel {
         }));
         close_button.connect_clicked(move |_| close());
         logs_button.connect_clicked(move |_| logs());
+        panel.toggle.connect_clicked(glib::clone!(#[weak] panel, move |_| {
+            let Some(name) = panel.shown.borrow().as_ref().and_then(|(_, about)| about.as_ref().map(|(name, _)| name.clone())) else { return };
+            let mut collapsed = panel.collapsed.load().unwrap_or_default();
+            if !collapsed.remove(&name) {
+                collapsed.insert(name.clone());
+            }
+            panel.collapsed.save(&collapsed);
+            panel.fold(&name);
+        }));
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
+            panel.viewing.replace(None);
             panel.server.new_conversation();
             panel.show(None);
             panel.focus();
         }));
         panel.tasks.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
             let task = panel.tasks_listed.borrow().get(row.index() as usize).map(|(name, session, last, ..)| (name.clone(), session.clone(), *last));
-            let Some((name, Some(session), last)) = task else { return };
-            panel.seen.borrow_mut().insert(name, last.unwrap_or(0.0));
-            panel.seen_file.save(&panel.seen.borrow());
-            panel.tasks_listed.borrow_mut().clear(); // to draw it again, without its dot
-            panel.server.resume(&session);
+            let Some((name, session, last)) = task else { return };
+            match session {
+                Some(session) => {
+                    panel.seen.borrow_mut().insert(name, last.unwrap_or(0.0));
+                    panel.seen_file.save(&panel.seen.borrow());
+                    panel.tasks_listed.borrow_mut().clear(); // to draw it again, without its dot
+                    panel.viewing.replace(None);
+                    panel.server.resume(&session);
+                }
+                None => {
+                    panel.server.new_conversation();
+                    panel.viewing.replace(Some(name));
+                }
+            }
             panel.show(None);
             panel.focus();
         }));
@@ -200,6 +256,7 @@ impl Panel {
         panel.conversations.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
             let session = panel.listed.borrow().get(row.index() as usize).map(|(session, ..)| session.clone());
             if let Some(session) = session {
+                panel.viewing.replace(None);
                 panel.server.resume(&session);
                 panel.show(None);
                 panel.focus();
@@ -216,6 +273,14 @@ impl Panel {
             if matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter) && !modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
                 panel.send();
                 return glib::Propagation::Stop;
+            }
+            // Tab in an empty field takes the command the last reply offered.
+            if key == gtk::gdk::Key::Tab && panel.text.buffer().char_count() == 0 {
+                let next = panel.next.borrow().clone();
+                if !next.is_empty() {
+                    panel.text.buffer().set_text(&next);
+                    return glib::Propagation::Stop;
+                }
             }
             let ctrl_v = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) && matches!(key, gtk::gdk::Key::v | gtk::gdk::Key::V);
             let clipboard = panel.text.clipboard();
@@ -274,22 +339,33 @@ impl Panel {
     /// how much of the model's context it leaves.
     pub fn show(&self, status: Option<&Activity>) {
         if let Some(status) = status {
-            let (state, line) = status.look();
-            self.line.set_label(if state == State::Ready { "" } else { &line });
             self.pairing.set_visible(status.pairing.is_some());
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
             self.stop.set_visible(status.speaking || status.task.is_some());
-            self.show_working(&status.steps);
+            *self.activity.borrow_mut() = status.clone();
         }
         let conversations = self.server.conversations();
         let current = self.server.session();
+        let activity = self.activity.borrow().clone();
+        self.show_working(if activity.working_in == current { &activity.steps } else { &[] });
         self.show_conversations(&conversations, current.as_deref());
         self.show_tasks();
-        let conversation = current.and_then(|session| conversations.into_iter().find(|c| c.session == session));
-        let title = conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into());
+        let conversation = current.as_deref().and_then(|session| self.server.conversation(session));
+        let task = current.as_deref().and_then(|session| self.server.task_of(session)).or_else(|| {
+            let viewing = self.viewing.borrow().clone()?;
+            if current.is_some() {
+                self.viewing.replace(None); // a command was sent: it's a conversation of its own now
+                return None;
+            }
+            self.server.tasks().into_iter().map(|(task, _)| task).find(|task| task.name == viewing)
+        });
+        let title = match &task {
+            Some(task) => task_title(&task.name),
+            None => conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
+        };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
-        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default());
+        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), task.map(|task| (task.name, task.about)));
         let context = self.server.context();
         if let Some(context) = context {
             let (used, level) = chat::context(context);
@@ -358,18 +434,18 @@ impl Panel {
     /// if that's new, and a switch for its timer. The one whose conversation is open is selected.
     fn show_tasks(&self) {
         let listed: Vec<_> = self.server.tasks().into_iter()
-            .map(|(task, last)| (task.name, task.session, last, task.on, task.running)).collect();
+            .map(|(task, last)| (task.name, task.session, last, task.on, task.running, task.about.description)).collect();
         self.tasks_section.set_visible(!listed.is_empty());
         if *self.tasks_listed.borrow() != listed {
             self.tasks.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for (name, _, last, on, running) in &listed {
+            for (name, _, last, on, running, description) in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
-                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
-                let mut title = name.replace('-', " ");
-                if let Some(first) = title.get_mut(..1) {
-                    first.make_ascii_uppercase();
+                if !description.is_empty() {
+                    row.set_tooltip_text(Some(description));
                 }
+                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
+                let title = task_title(name);
                 text.append(&fitted(gtk::Label::builder().label(&title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
                 let state = match (running, on, last) {
                     (true, ..) => "Running".to_string(),
@@ -441,14 +517,46 @@ impl Panel {
         self.scroll_to_end();
     }
 
-    fn show_chat(&self, entries: Vec<Entry>) {
-        if self.shown.borrow().as_ref() == Some(&entries) {
+    /// Shows [entries], under what the task is ([about]) if it's a task's conversation.
+    fn show_chat(&self, entries: Vec<Entry>, about: Option<TaskCard>) {
+        let shown = (entries, about);
+        if self.shown.borrow().as_ref() == Some(&shown) {
             return;
         }
+        let (entries, about) = shown.clone();
+        let next = entries.last().map(|entry| entry.next.clone()).unwrap_or_default();
+        self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
+        *self.next.borrow_mut() = next;
         let rows = chat::rows(&entries, &glib::DateTime::now_local().expect("the time now"));
-        *self.shown.borrow_mut() = Some(entries);
+        *self.shown.borrow_mut() = Some(shown);
         clear(&self.chat);
-        if rows.is_empty() {
+        clear(&self.pinned);
+        self.toggle.set_visible(about.is_some());
+        if let Some((name, _)) = &about {
+            self.fold(name);
+        } else {
+            self.pinned.set_visible(false);
+        }
+        let task = about.is_some();
+        if let Some((name, about)) = about {
+            let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).css_classes(["task-about"]).build();
+            let run = gtk::Button::builder().label("Run now").halign(gtk::Align::Start).margin_top(theme::SPACE_XXS).build();
+            let (server, task) = (self.server.clone(), name.clone());
+            run.connect_clicked(move |button| {
+                server.run_task_now(&task);
+                button.set_label("Started: its reply shows here");
+                button.set_sensitive(false);
+            });
+            for (text, class) in [(about.description, "title"), (about.schedule, "when"), (about.command, "details")] {
+                if !text.is_empty() {
+                    card.append(&gtk::Label::builder().label(text).css_classes([class]).xalign(0.0).wrap(true)
+                        .wrap_mode(pango::WrapMode::WordChar).selectable(true).focusable(false).build());
+                }
+            }
+            card.append(&run);
+            self.pinned.append(&card);
+        }
+        if rows.is_empty() && !task {
             let empty = gtk::Label::builder()
                 .label("Your commands and Saambha's replies show up here")
                 .css_classes(["empty"])
@@ -464,12 +572,38 @@ impl Panel {
                 Row::Said(text) => bubble("said", &text).upcast(),
                 Row::Steps(steps) => taken(&steps).upcast(),
                 Row::Reply(text) => bubble("reply", &text).upcast(),
-                Row::Details(text) => bubble("details", &text).upcast(),
+                // A reply's components, drawn; or, from before them, its markdown.
+                Row::Details(text, time) => match crate::agent::reply::component(&text) {
+                    Some(component) => crate::ui::blocks::widget(&component, &self.on_done(time)),
+                    None => bubble("details", &text).upcast(),
+                },
             };
             self.chat.append(&widget);
         }
         self.chat.append(&self.working);
         self.scroll_to_end();
+    }
+
+    /// Shows the card of task [name], or folds it away, as last left, with the toggle to do the other.
+    fn fold(&self, name: &str) {
+        let collapsed = self.collapsed.load().unwrap_or_default().contains(name);
+        self.pinned.set_visible(!collapsed);
+        self.toggle.set_child(Some(&icon::new(if collapsed { icon::EXPAND } else { icon::COLLAPSE })));
+        self.toggle.set_tooltip_text(Some(if collapsed { "Show the task's details" } else { "Hide the task's details" }));
+    }
+
+    /// What ticking a card in the reply at [time] does: changes it in the history, and in what's shown,
+    /// so it isn't drawn again for it.
+    fn on_done(&self, time: f64) -> crate::ui::blocks::OnDone {
+        let (server, shown) = (self.server.clone(), self.shown.clone());
+        Rc::new(move |path: &[usize], done| {
+            let Some(details) = server.set_done(time, path, done) else { return };
+            if let Some((entries, _)) = shown.borrow_mut().as_mut() {
+                for entry in entries.iter_mut().filter(|entry| entry.time == time) {
+                    entry.details = details.clone();
+                }
+            }
+        })
     }
 
     /// Offers [models] to switch to: none, and the model is only named.
@@ -570,6 +704,15 @@ fn bubble(kind: &str, text: &str) -> gtk::Label {
         .wrap_mode(pango::WrapMode::WordChar)
         .max_width_chars(BUBBLE_CHARS)
         .build()
+}
+
+/// A task's name as a title: "job-search" is "Job search".
+fn task_title(name: &str) -> String {
+    let mut title = name.replace('-', " ");
+    if let Some(first) = title.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    title
 }
 
 /// A command and the pictures pasted into it, which the agent reads from their files.

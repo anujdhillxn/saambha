@@ -33,6 +33,16 @@ impl Server {
         self.services.history.conversations().into_iter().filter(|c| !tasks.contains(&c.session)).collect()
     }
 
+    /// The conversation of [session], a task's or not.
+    pub fn conversation(&self, session: &str) -> Option<Conversation> {
+        self.services.history.conversations().into_iter().find(|c| c.session == session)
+    }
+
+    /// The task whose conversation [session] is, if it's one.
+    pub fn task_of(&self, session: &str) -> Option<crate::tasks::Task> {
+        self.services.tasks.list().into_iter().find(|task| task.session.as_deref() == Some(session))
+    }
+
     /// The tasks, by name, each with when it last said something, if it has.
     pub fn tasks(&self) -> Vec<(crate::tasks::Task, Option<f64>)> {
         let conversations = self.services.history.conversations();
@@ -43,6 +53,13 @@ impl Server {
         }).collect()
     }
 
+    /// Runs the task [name] now, off its schedule.
+    pub fn run_task_now(&self, name: &str) {
+        if let Err(e) = self.services.tasks.run_now(name) {
+            log::error!("Can't run the task {name}: {e}");
+        }
+    }
+
     /// Turns the task [name]'s timer on or off.
     pub fn set_task_on(&self, name: &str, on: bool) {
         if let Err(e) = self.services.tasks.set_on(name, on) {
@@ -51,6 +68,21 @@ impl Server {
     }
 
     /// The session of the conversation the next command continues, if any.
+    /// Ticks the card at [path] in the reply at [time] [done], in the history: the reply's details now.
+    /// Then runs the card's on_done, if it has one, in the background.
+    pub fn set_done(&self, time: f64, path: &[usize], done: bool) -> Option<String> {
+        let mut now = None;
+        self.services.history.change_details(time, |details| {
+            now = crate::agent::reply::set_done(details, path, done);
+            now.clone()
+        });
+        if let Some(card) = now.as_deref().and_then(|details| crate::agent::reply::card_at(details, path)) {
+            let services = self.services.clone();
+            self.runtime.spawn(async move { services.card_ticked(card).await });
+        }
+        now
+    }
+
     pub fn session(&self) -> Option<String> {
         self.services.assistant.session()
     }

@@ -45,7 +45,8 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 9] = [
+    let checks: [(&str, Check); 10] = [
+        ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
         ("each_headers_items_share_its_centre_line", each_headers_items_share_its_centre_line),
@@ -99,13 +100,27 @@ fn world() -> World {
         json!({"time": 1_796_100_000.0, "said": "play some music", "reply": "Playing Starboy.", "session": "current",
                "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"]}).to_string(),
         said(1_796_100_060.0, "and a much longer request that has to wrap over a few lines of the bubble it's in", "Done.", "", "current"),
+        // a reply that only shows, in components: a grid of cards, with a long unbroken link, and a table
+        said(1_796_100_120.0, "any new jobs", "", &json!({"type": "stack", "children": [
+            {"type": "grid", "columns": 2, "children": [
+                {"type": "card", "done": false, "title": "Software Developer - Global Delta1 with a long title", "subtitle": "DRW · London",
+                 "link": "https://job-boards.greenhouse.io/drweng/jobs/8336514", "tags": ["quant", "trading", "senior"],
+                 "fields": {"Level": "Mid–Senior", "Posted": "3 Dec"}, "body": "Trading desk developer at a **quant** firm."},
+                {"type": "card", "title": "Full Stack Engineer", "subtitle": "Palantir · London",
+                 "body": "https://jobs.lever.co/palantir/c44510a1-9537-4c52-ae81-51546979fe47"}]},
+            {"type": "table", "columns": ["Role", "Company", "Where"], "rows": [["SWE 4", "Netflix", "Warsaw"], ["UI Engineer", "Netflix", "Warsaw"]]},
+            {"type": "list", "items": ["one", {"type": "badge", "text": "new", "tone": "good"}]}]}).to_string(), "current"),
     ].join("\n");
     std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
     std::fs::write(dir.path().join("session_id"), "current").unwrap();
+    // a task that has run, with a long name, to list in the sidebar too
+    std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+    std::fs::write(dir.path().join("tasks/a-task-with-a-rather-long-name.session"), "task-session").unwrap();
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
         ("HISTORY_FILE", path("history.jsonl")), ("SESSION_FILE", path("session_id")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")),
+        ("TASKS_DIR", path("tasks")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
     let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());
@@ -121,6 +136,7 @@ fn world() -> World {
             Step { what: "skill volume".into(), done: true },
             Step { what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
         ],
+        working_in: Some("current".into()), // the conversation shown
         ..Activity::default()
     };
     panel.show(Some(&busy));
@@ -250,8 +266,27 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
     report(problems)
 }
 
+fn the_conversation_keeps_its_width(world: &World) -> Result<(), String> {
+    let card = bounds(&world.card, &world.card);
+    let sidebar = find(&world.card, "sidebar").filter(|s| s.get_visible()).map_or(0.0, |s| bounds(&s, &world.card).width());
+    let conversation = card.width() - sidebar;
+    let mut problems = Vec::new();
+    if sidebar > 0.0 && (sidebar - theme::SIDEBAR_WIDTH as f32).abs() > EPSILON {
+        problems.push(format!("the sidebar is {sidebar} wide, not {}", theme::SIDEBAR_WIDTH));
+    }
+    if (conversation - theme::CONVERSATION_WIDTH as f32).abs() > EPSILON {
+        problems.push(format!("the conversation is {conversation} wide, not {}", theme::CONVERSATION_WIDTH));
+    }
+    report(problems)
+}
+
 fn the_headers_line_up_across_the_panel(world: &World) -> Result<(), String> {
-    let bars: Vec<graphene::Rect> = all(&world.card, "bar").iter().filter(|bar| shown_in(bar, &world.card)).map(|bar| bounds(bar, &world.card)).collect();
+    // the panel's own headers: the sidebar's top one (Tasks, when there are any, else Conversations) and the chat's
+    let sidebar = find(&world.card, "sidebar");
+    let in_sidebar = |bar: &gtk::Widget| sidebar.as_ref().is_some_and(|s| bar.is_ancestor(s));
+    let top_of_sidebar = sidebar.as_ref().and_then(|s| all(s, "bar").into_iter().find(|bar| shown_in(bar, s)));
+    let bars: Vec<graphene::Rect> = all(&world.card, "bar").iter()
+        .filter(|bar| shown_in(bar, &world.card) && (!in_sidebar(bar) || Some(*bar) == top_of_sidebar.as_ref())).map(|bar| bounds(bar, &world.card)).collect();
     let first = bars[0];
     let off: Vec<String> = bars.iter().filter(|b| (b.y() - first.y()).abs() > EPSILON || (b.height() - first.height()).abs() > EPSILON)
         .map(|b| format!("a header at {}, {} tall, where the first is at {}, {} tall", b.y(), b.height(), first.y(), first.height())).collect();
@@ -329,6 +364,9 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
 }
 
 fn walk(widget: &gtk::Widget, card: &gtk::Widget, problems: &mut Vec<String>) {
+    if widget.is::<gtk::Scrollbar>() {
+        return; // GTK lays out its own parts, the slider a pixel past its trough
+    }
     let children = shown_children(widget);
     let outer = bounds(widget, card);
     let scrolls = widget.is::<gtk::ScrolledWindow>() || widget.is::<gtk::Viewport>();

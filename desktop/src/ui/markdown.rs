@@ -10,6 +10,7 @@ pub fn to_pango(text: &str) -> String {
     let mut lists: Vec<Option<u64>> = Vec::new(); // each open list's next number, None if bulleted
     let mut quotes = 0;
     let mut cells = 0; // in the table row being written
+    let mut as_is = 0; // inside links and code blocks, where bare web addresses aren't made links
     for event in Parser::new_ext(text, options) {
         match event {
             Event::Start(tag) => match tag {
@@ -22,7 +23,10 @@ pub fn to_pango(text: &str) -> String {
                     quotes += 1;
                     out.push_str("<i>");
                 }
-                Tag::CodeBlock(_) => out.push_str("<tt>"),
+                Tag::CodeBlock(_) => {
+                    as_is += 1;
+                    out.push_str("<tt>");
+                }
                 Tag::List(start) => {
                     line(&mut out);
                     lists.push(start);
@@ -41,7 +45,10 @@ pub fn to_pango(text: &str) -> String {
                 Tag::Emphasis => out.push_str("<i>"),
                 Tag::Strong => out.push_str("<b>"),
                 Tag::Strikethrough => out.push_str("<s>"),
-                Tag::Link { dest_url, .. } => out.push_str(&format!("<a href=\"{}\">", escape(&dest_url))),
+                Tag::Link { dest_url, .. } => {
+                    as_is += 1;
+                    out.push_str(&format!("<a href=\"{}\">", escape(&dest_url)));
+                }
                 Tag::TableHead => out.push_str("<b>"),
                 Tag::TableRow => cells = 0,
                 Tag::TableCell => {
@@ -68,6 +75,7 @@ pub fn to_pango(text: &str) -> String {
                     }
                 }
                 TagEnd::CodeBlock => {
+                    as_is -= 1;
                     out.truncate(out.trim_end_matches('\n').len());
                     out.push_str("</tt>");
                     block(&mut out, !lists.is_empty());
@@ -80,7 +88,10 @@ pub fn to_pango(text: &str) -> String {
                 TagEnd::Emphasis => out.push_str("</i>"),
                 TagEnd::Strong => out.push_str("</b>"),
                 TagEnd::Strikethrough => out.push_str("</s>"),
-                TagEnd::Link => out.push_str("</a>"),
+                TagEnd::Link => {
+                    as_is -= 1;
+                    out.push_str("</a>");
+                }
                 TagEnd::TableHead => {
                     out.push_str("</b>");
                     line(&mut out);
@@ -89,6 +100,7 @@ pub fn to_pango(text: &str) -> String {
                 TagEnd::Table => block(&mut out, false),
                 _ => {}
             },
+            Event::Text(text) if as_is == 0 => out.push_str(&linkify(&text)),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => out.push_str(&escape(&text)),
             Event::Code(code) => out.push_str(&format!("<tt>{}</tt>", escape(&code))),
             Event::SoftBreak | Event::HardBreak => out.push('\n'),
@@ -101,6 +113,22 @@ pub fn to_pango(text: &str) -> String {
         }
     }
     out.trim_end().to_string()
+}
+
+/// [text] escaped, its bare web addresses (http:// or https://) made links.
+fn linkify(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = ["http://", "https://"].iter().filter_map(|scheme| rest.find(scheme)).min() {
+        out.push_str(&escape(&rest[..at]));
+        let end = rest[at..].find(char::is_whitespace).map_or(rest.len(), |end| at + end);
+        // not the punctuation that ends a sentence or closes brackets around it
+        let url = rest[at..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'', '"']);
+        out.push_str(&format!("<a href=\"{0}\">{0}</a>", escape(url)));
+        rest = &rest[at + url.len()..];
+    }
+    out.push_str(&escape(rest));
+    out
 }
 
 /// Ends the line, unless it's ended.
@@ -161,6 +189,13 @@ mod tests {
     #[test]
     fn paragraphs_keep_a_blank_line() {
         assert_eq!(to_pango("one\n\ntwo\nthree"), "one\n\ntwo\nthree");
+    }
+
+    #[test]
+    fn bare_web_addresses_are_links() {
+        assert_eq!(to_pango("See https://x.y/a?b=1&c. Or [z](https://z.z)"),
+                   "See <a href=\"https://x.y/a?b=1&amp;c\">https://x.y/a?b=1&amp;c</a>. Or <a href=\"https://z.z\">z</a>");
+        assert_eq!(to_pango("`https://x.y`"), "<tt>https://x.y</tt>");
     }
 
     #[test]

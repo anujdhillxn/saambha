@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
+use crate::agent::{Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -20,13 +20,18 @@ const ALLOWED: &str = "Bash,Skill,WebSearch,Read,Edit";
 pub struct ClaudeCode {
     pub base: Harness,
     pub binary: String,
+    /// Where Claude Code keeps its sessions' transcripts, for how much of the context they fill.
+    pub transcripts: PathBuf,
 }
 
 impl ClaudeCode {
     /// Fails if the workspace's .claude/skills is a real folder rather than the link to [skills_dir].
     pub fn new(base: Harness, binary: String, skills_dir: &Path) -> Result<ClaudeCode, String> {
         link_skills(&base.workspace, skills_dir)?;
-        Ok(ClaudeCode { base, binary })
+        // Claude Code names a project's folder by its path, each character but letters and digits a dash.
+        let project: String = base.workspace.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let transcripts = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude/projects").join(project);
+        Ok(ClaudeCode { base, binary, transcripts })
     }
 
     async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
@@ -65,6 +70,11 @@ impl ClaudeCode {
         let mut reply = String::new();
         let mut succeeded = false;
         let run = self.base.run(&cmd, &mut |event: &Value| match event["type"].as_str() {
+            Some("system") => {
+                if let Some(id) = event["session_id"].as_str() {
+                    on_event(Event::Session(id.to_string()));
+                }
+            }
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
@@ -88,8 +98,15 @@ impl ClaudeCode {
                 if !result.is_empty() {
                     reply = result.to_string();
                 }
-                if let Some(session) = event["session_id"].as_str() {
-                    self.base.sessions.save(session);
+                if let Some(id) = event["session_id"].as_str() {
+                    on_event(Event::Session(id.to_string()));
+                    self.base.sessions.keep(session, id);
+                }
+                // the model's context window, kept for context()
+                let window = event["modelUsage"].as_object().and_then(|models| models.values().filter_map(|m| m["contextWindow"].as_u64()).max());
+                if let Some(window) = window {
+                    let _ = std::fs::create_dir_all(&self.transcripts);
+                    let _ = std::fs::write(self.transcripts.join("saambha-context-window"), window.to_string());
                 }
             }
             _ => {}
@@ -122,6 +139,23 @@ impl Assistant for ClaudeCode {
 
     fn resume(&self, session: &str) {
         self.base.resume(session);
+    }
+
+    /// From the session's transcript: what its last request to the model sent, of the model's window (as
+    /// the last run reported it).
+    fn context(&self) -> Option<Context> {
+        let session = self.base.session()?;
+        let reported: Option<usize> = std::fs::read_to_string(self.transcripts.join("saambha-context-window")).ok()
+            .and_then(|window| window.trim().parse().ok());
+        let transcript = std::fs::read_to_string(self.transcripts.join(format!("{session}.jsonl"))).ok()?;
+        transcript.lines().rev().find_map(|line| {
+            let usage = &serde_json::from_str::<Value>(line).ok()?["message"]["usage"];
+            let tokens = |name: &str| usage[name].as_u64();
+            let used = tokens("input_tokens")? + tokens("cache_creation_input_tokens").unwrap_or(0) + tokens("cache_read_input_tokens").unwrap_or(0);
+            // until a run reports the window: the usual one, or the large one if it's already past that
+            let window = reported.unwrap_or(if used > 200_000 { 1_000_000 } else { 200_000 });
+            Some(Context { used: used as usize, window })
+        })
     }
 
     fn busy(&self) -> bool {
@@ -180,8 +214,8 @@ mod tests {
 
         let reply = claude(&fakes).ask("what time is it", &|e| events.lock().unwrap().push(e)).await;
 
-        assert_eq!(reply, "You said: what time is it");
-        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text("You said: what time is it".into())]);
+        assert_eq!(reply, r#"{"say":"You said: what time is it"}"#);
+        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()), Event::Session("sess-1".into())]);
     }
 
     #[tokio::test]
@@ -256,7 +290,7 @@ mod tests {
 
         let reply = claude.ask("second", &|_| {}).await;
 
-        assert_eq!(reply, "You said: second");
+        assert_eq!(reply, r#"{"say":"You said: second"}"#);
         let [_, failed, retried] = fakes.calls("claude").try_into().unwrap();
         assert!(failed.args.iter().any(|a| a == "--resume"));
         assert!(!retried.args.iter().any(|a| a == "--resume"));

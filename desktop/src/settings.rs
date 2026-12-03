@@ -163,6 +163,8 @@ settings! {
     session_file: PathBuf = |_, home: &Path| home.join(".config/saambha/session_id"),
     /// Each task's conversation (see tasks.rs).
     tasks_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/tasks"),
+    /// The systemd user timers that run tasks: <task_timers><name>.timer.
+    task_timers: String = |_, _| "saambha-task-".to_string(),
     /// Seconds without use before the conversation starts over.
     session_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel.

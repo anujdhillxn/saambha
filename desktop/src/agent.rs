@@ -28,6 +28,8 @@ pub enum Event {
     Text(String),
     /// A step it takes, a tool it runs, as [step] tells it.
     ToolUse(String),
+    /// The conversation (session) it runs in, once known.
+    Session(String),
 }
 
 pub type EventHandler<'a> = &'a (dyn Fn(Event) + Send + Sync);

@@ -1,0 +1,195 @@
+//! The standard components of a reply (see agent::reply) as widgets in the chat. Text in them is
+//! markdown, drawn as the chat draws replies. Labels wrap to the width they're given rather than ask for
+//! their text's, so a reply never widens the panel.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use gtk::pango;
+use gtk::prelude::*;
+
+use crate::agent::reply::{Component, Direction, Item, Tone};
+use crate::ui::{markdown, theme};
+
+/// Called when a card is ticked: its path in the reply (see reply::set_done) and whether it's done now.
+pub type OnDone = Rc<dyn Fn(&[usize], bool)>;
+
+/// [component] as a widget, as wide as the chat.
+pub fn widget(component: &Component, on_done: &OnDone) -> gtk::Widget {
+    let root = build(component, &[], on_done);
+    root.add_css_class("ui");
+    root.set_halign(gtk::Align::Fill);
+    root.set_hexpand(true);
+    root
+}
+
+/// [component], at [path] in its reply.
+fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget {
+    let child = |i: usize, c: &Component| build(c, &[path, &[i]].concat(), on_done);
+    match component {
+        Component::Text { text } => text_label(text, "ui-text").upcast(),
+        Component::Card { title, done, subtitle, link, fields: f, tags, body, children, .. } => {
+            let card = column(theme::SPACE_XS);
+            card.add_css_class("ui-card");
+            let heading = if link.is_empty() {
+                glib_escape(title)
+            } else {
+                format!("<a href=\"{}\">{}</a>", glib_escape(link), glib_escape(title))
+            };
+            let top = gtk::Box::builder().spacing(theme::SPACE_S).build();
+            top.append(&label(&heading, "ui-title"));
+            if let Some(done) = done {
+                top.append(&done_box(*done, &card, path, on_done));
+            }
+            card.append(&top);
+            if !subtitle.is_empty() {
+                card.append(&label(&glib_escape(subtitle), "ui-subtitle"));
+            }
+            if !tags.is_empty() {
+                let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(theme::SPACE_XS as u32)
+                    .row_spacing(theme::SPACE_XS as u32).max_children_per_line(8).build();
+                for tag in tags {
+                    row.append(&badge(tag, &Tone::Neutral));
+                }
+                card.append(&row);
+            }
+            if !f.is_empty() {
+                card.append(&fields(f));
+            }
+            if !body.is_empty() {
+                card.append(&text_label(body, "ui-text"));
+            }
+            for (i, c) in children.iter().enumerate() {
+                card.append(&child(i, c));
+            }
+            card.upcast()
+        }
+        Component::Grid { columns, children } => {
+            let grid = gtk::Grid::builder().column_homogeneous(true).column_spacing(theme::SPACE_S).row_spacing(theme::SPACE_S).hexpand(true).build();
+            let columns = (*columns).max(1) as i32;
+            for (i, c) in children.iter().enumerate() {
+                let widget = child(i, c);
+                widget.set_hexpand(true);
+                grid.attach(&widget, i as i32 % columns, i as i32 / columns, 1, 1);
+            }
+            grid.upcast()
+        }
+        Component::Stack { direction, children } => {
+            let horizontal = *direction == Direction::Horizontal;
+            let stack = gtk::Box::builder()
+                .orientation(if horizontal { gtk::Orientation::Horizontal } else { gtk::Orientation::Vertical })
+                .spacing(theme::SPACE_S).homogeneous(horizontal).build();
+            for (i, c) in children.iter().enumerate() {
+                stack.append(&child(i, c));
+            }
+            stack.upcast()
+        }
+        Component::Table { columns, rows } => {
+            let table = gtk::Grid::builder().column_spacing(theme::SPACE_M).row_spacing(theme::SPACE_XS).css_classes(["ui-table"]).build();
+            for (x, heading) in columns.iter().enumerate() {
+                table.attach(&label(&glib_escape(heading), "ui-heading"), x as i32, 0, 1, 1);
+            }
+            for (y, row) in rows.iter().enumerate() {
+                for (x, cell) in row.iter().enumerate() {
+                    table.attach(&text_label(cell, "ui-cell"), x as i32, y as i32 + 1, 1, 1);
+                }
+            }
+            table.upcast()
+        }
+        Component::List { items } => {
+            let list = column(theme::SPACE_XS);
+            for (i, item) in items.iter().enumerate() {
+                let row = gtk::Box::builder().spacing(theme::SPACE_S).build();
+                row.append(&gtk::Label::builder().label("•").valign(gtk::Align::Start).css_classes(["ui-bullet"]).build());
+                let content = match item {
+                    Item::Text(text) => text_label(text, "ui-text").upcast(),
+                    Item::Component(component) => child(i, component),
+                };
+                content.set_hexpand(true);
+                row.append(&content);
+                list.append(&row);
+            }
+            list.upcast()
+        }
+        Component::Fields { fields: f } => fields(f).upcast(),
+        Component::Badge { text, tone } => {
+            let badge = badge(text, tone);
+            badge.set_halign(gtk::Align::Start);
+            badge.upcast()
+        }
+    }
+}
+
+/// The box that ticks the card at [path] done, and dims [card] while it is.
+fn done_box(done: bool, card: &gtk::Box, path: &[usize], on_done: &OnDone) -> gtk::CheckButton {
+    let check = gtk::CheckButton::builder().active(done).valign(gtk::Align::Start).tooltip_text("Done").css_classes(["ui-done"]).build();
+    if done {
+        card.add_css_class("done");
+    }
+    let (card, path, on_done) = (card.clone(), path.to_vec(), on_done.clone());
+    check.connect_toggled(move |check| {
+        if check.is_active() { card.add_css_class("done") } else { card.remove_css_class("done") }
+        on_done(&path, check.is_active());
+    });
+    check
+}
+
+fn column(spacing: i32) -> gtk::Box {
+    gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(spacing).build()
+}
+
+/// Names on the left, their values (markdown) on the right.
+fn fields(fields: &BTreeMap<String, String>) -> gtk::Grid {
+    let grid = gtk::Grid::builder().column_spacing(theme::SPACE_M).row_spacing(theme::SPACE_XXS).css_classes(["ui-fields"]).build();
+    for (y, (name, value)) in fields.iter().enumerate() {
+        let name = gtk::Label::builder().label(name).css_classes(["ui-name"]).xalign(0.0).valign(gtk::Align::Start).build();
+        grid.attach(&name, 0, y as i32, 1, 1);
+        grid.attach(&text_label(value, "ui-value"), 1, y as i32, 1, 1);
+    }
+    grid
+}
+
+fn badge(text: &str, tone: &Tone) -> gtk::Label {
+    let tone = match tone {
+        Tone::Neutral => "neutral",
+        Tone::Good => "good",
+        Tone::Warn => "warn",
+        Tone::Bad => "bad",
+    };
+    gtk::Label::builder().label(text).css_classes(["ui-badge", tone]).build()
+}
+
+/// [markdown] in a label.
+fn text_label(markdown: &str, class: &str) -> gtk::Label {
+    label(&markdown::to_pango(markdown), class)
+}
+
+/// A label of Pango [markup] that wraps to its width.
+fn label(markup: &str, class: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(markup)
+        .use_markup(true)
+        .css_classes([class])
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .max_width_chars(1) // as wide as it's given, not as its text
+        .selectable(true)
+        .focusable(false)
+        .build()
+}
+
+fn glib_escape(text: &str) -> String {
+    gtk::glib::markup_escape_text(text).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_is_escaped() {
+        assert_eq!(glib_escape("A & B <c>"), "A &amp; B &lt;c&gt;");
+    }
+}

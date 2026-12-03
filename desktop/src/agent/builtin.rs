@@ -78,14 +78,16 @@ impl Builtin {
     }
 
     async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
-        let session = self.base.sessions.load().unwrap_or_else(|| (self.new_session_id)());
+        let before = self.base.sessions.load();
+        let session = before.clone().unwrap_or_else(|| (self.new_session_id)());
+        on_event(Event::Session(session.clone()));
         let conversation = self.conversation(&session);
         let reply = tokio::time::timeout(self.base.timeout, self.converse(&conversation, text, on_event)).await
             .unwrap_or_else(|_| {
                 log::error!("{} timed out after {}s", self.base.name, self.base.timeout.as_secs());
                 TIMEOUT_REPLY.into()
             });
-        self.base.sessions.save(&session);
+        self.base.sessions.keep(before.as_deref(), &session);
         reply
     }
 
@@ -312,7 +314,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, Arc::default()), "hello").await;
 
         assert_eq!(reply, "You said: hello");
-        assert_eq!(events, [Event::Text("You said: hello".into())]);
+        assert_eq!(events, [Event::Session("session-1".into()), Event::Text("You said: hello".into())]);
     }
 
     #[tokio::test]
@@ -340,7 +342,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "play some music").await;
 
         assert_eq!(reply, "Playing music");
-        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into())]);
+        assert_eq!(events, [Event::Session("session-1".into()), Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into())]);
         let skill = &chat.last_messages()[3];
         assert_eq!((&skill["role"], &skill["tool_call_id"]), (&json!("tool"), &json!("call_0")));
         assert!(skill["content"].as_str().unwrap().contains("playerctl"));
@@ -355,7 +357,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "move the sound").await;
 
         assert_eq!(reply, "Switched it");
-        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
+        assert_eq!(events, [Event::Session("session-1".into()), Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
         assert_eq!(chat.last_messages()[3]["content"], "91");
     }
 

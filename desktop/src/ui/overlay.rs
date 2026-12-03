@@ -68,7 +68,7 @@ pub fn set_input(window: &gtk::Window, parts: &[Rect], keyboard: bool) {
     let rects: Vec<RectangleInt> = parts.iter().map(|r| RectangleInt::new(r.x, r.y, r.width, r.height)).collect();
     window.surface().expect("a realized window").set_input_region(Some(&Region::create_rectangles(&rects)));
     if layer_shell::is_supported() {
-        layer_shell::set_keyboard(window, if keyboard { Keyboard::Exclusive } else { Keyboard::None });
+        layer_shell::set_keyboard(window, if keyboard { Keyboard::OnDemand } else { Keyboard::None });
     } else {
         x11::set_accept_focus(window, keyboard);
         if keyboard {

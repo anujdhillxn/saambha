@@ -3,8 +3,8 @@
 //! while Saambha speaks, stops it) and a drag moves it: while dragged, the dot's window stays where
 //! the drag started, so the pointer's positions there stay steady, and the stage draws the dot under
 //! the pointer instead; once dropped, the dot's window goes there. The stage shows the chat panel,
-//! growing out of the dot, and takes clicks only while that's open, so that a click away from the
-//! panel puts it away; otherwise they go to the windows below.
+//! growing out of the dot, and takes clicks only on the open card: clicks elsewhere go to the windows
+//! below, and the panel stays open until its close button (or Escape, or the dot).
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -213,8 +213,6 @@ impl Desktop {
                 // A window a command brought up can take the keyboard, and clicking a dock window
                 // doesn't take it back (X11): the panel asks for it again.
                 d.take_input();
-            } else {
-                d.close_panel();
             }
         }));
         self.stage.add_controller(click);
@@ -292,11 +290,11 @@ impl Desktop {
     }
 
     fn take_input(&self) {
-        let (open, screen) = {
+        let (open, card) = {
             let state = self.state.borrow();
-            (state.open, state.screen)
+            (state.open, state.card.rect)
         };
-        let parts: &[Rect] = if open { &[Rect { x: 0, y: 0, width: screen.width, height: screen.height }] } else { &[] };
+        let parts: &[Rect] = if open { &[card] } else { &[] };
         overlay::set_input(&self.stage, parts, open);
     }
 
@@ -311,6 +309,7 @@ impl Desktop {
         if self.state.borrow().open {
             self.place_card();
             self.card_frame();
+            self.take_input();
         }
     }
 
