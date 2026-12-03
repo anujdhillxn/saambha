@@ -101,6 +101,12 @@ pub const ROW_INSET: i32 = EDGE - LIST_INSET;
 pub const FIELD_X: i32 = SPACE_L;
 pub const FIELD_Y: i32 = SPACE_M;
 
+/// The bar showing how full the model's context is, and the mark on it where it's compacted.
+pub const CONTEXT_BAR_WIDTH: i32 = 96;
+pub const CONTEXT_BAR_HEIGHT: i32 = SPACE_XS;
+pub const CONTEXT_MARK_HEIGHT: i32 = SPACE_L;
+pub const CONTEXT_MARK_WIDTH: i32 = SPACE_XXS;
+
 pub const SIDEBAR_WIDTH: i32 = 210;
 /// The conversation's side of the panel.
 pub const CONVERSATION_WIDTH: i32 = 400;

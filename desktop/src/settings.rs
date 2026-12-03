@@ -180,6 +180,9 @@ settings! {
     agent_timeout: u64 = |_, _| 120,
     /// Times a reply that isn't valid goes back to the agent, told what's wrong, before it's shown as text.
     reply_tries: u64 = |_, _| 2,
+    /// The share of the model's context a conversation may fill: past it, it's compacted before the next
+    /// command (the builtin harness compacts mid-command too).
+    auto_compact: f64 = |_, _| 0.75,
     /// Seconds a card's on_done (run when it's ticked) may take.
     on_done_timeout: u64 = |_, _| 30,
     /// The builtin harness's Ollama model, unloaded during heavy tasks; scripts/install.sh makes

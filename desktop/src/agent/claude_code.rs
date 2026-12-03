@@ -143,15 +143,30 @@ impl Assistant for ClaudeCode {
 
     /// From the session's transcript: what its last request to the model sent, of the model's window (as
     /// the last run reported it).
+    fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let _one_at_a_time = self.base.lock.lock().await;
+            let session = self.base.sessions.load().ok_or("there's no conversation to compact")?;
+            self.run("/compact", Some(&session), &|_| {}).await.map(|_| ())
+        })
+    }
+
     fn context(&self) -> Option<Context> {
         let session = self.base.session()?;
         let reported: Option<usize> = std::fs::read_to_string(self.transcripts.join("saambha-context-window")).ok()
             .and_then(|window| window.trim().parse().ok());
         let transcript = std::fs::read_to_string(self.transcripts.join(format!("{session}.jsonl"))).ok()?;
         transcript.lines().rev().find_map(|line| {
-            let usage = &serde_json::from_str::<Value>(line).ok()?["message"]["usage"];
-            let tokens = |name: &str| usage[name].as_u64();
-            let used = tokens("input_tokens")? + tokens("cache_creation_input_tokens").unwrap_or(0) + tokens("cache_read_input_tokens").unwrap_or(0);
+            let record = serde_json::from_str::<Value>(line).ok()?;
+            // A compaction since the last request to the model says what's left.
+            let used = match record["compactMetadata"]["postTokens"].as_u64() {
+                Some(left) => left,
+                None => {
+                    let usage = &record["message"]["usage"];
+                    let tokens = |name: &str| usage[name].as_u64();
+                    tokens("input_tokens")? + tokens("cache_creation_input_tokens").unwrap_or(0) + tokens("cache_read_input_tokens").unwrap_or(0)
+                }
+            };
             // until a run reports the window: the usual one, or the large one if it's already past that
             let window = reported.unwrap_or(if used > 200_000 { 1_000_000 } else { 200_000 });
             Some(Context { used: used as usize, window })
@@ -216,6 +231,36 @@ mod tests {
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
         assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()), Event::Session("sess-1".into())]);
+    }
+
+    #[tokio::test]
+    async fn compacting_runs_compact_in_the_session() {
+        let fakes = Fakes::default();
+        let claude = claude(&fakes);
+        assert!(claude.compact().await.is_err()); // no conversation yet
+        claude.ask("hi", &|_| {}).await;
+
+        claude.compact().await.unwrap();
+
+        let [_, compact] = fakes.calls("claude").try_into().unwrap();
+        assert_eq!((compact.after("-p"), compact.after("--resume")), ("/compact", "sess-1"));
+    }
+
+    #[test]
+    fn the_context_is_what_the_last_request_sent_or_a_compaction_left() {
+        let fakes = Fakes::default();
+        let mut claude = claude(&fakes);
+        claude.transcripts = fakes.workspace.join("transcripts");
+        std::fs::create_dir_all(&claude.transcripts).unwrap();
+        claude.base.resume("s1");
+        let request = r#"{"message": {"usage": {"input_tokens": 10, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 9000}}}"#;
+        std::fs::write(claude.transcripts.join("s1.jsonl"), format!("{request}\n")).unwrap();
+        assert_eq!(claude.context(), Some(Context { used: 10_010, window: 200_000 }));
+
+        let compacted = r#"{"type": "system", "subtype": "compact_boundary", "compactMetadata": {"preTokens": 10010, "postTokens": 1500}}"#;
+        std::fs::write(claude.transcripts.join("s1.jsonl"), format!("{request}\n{compacted}\n")).unwrap();
+
+        assert_eq!(claude.context(), Some(Context { used: 1500, window: 200_000 }));
     }
 
     #[tokio::test]

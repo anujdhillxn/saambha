@@ -165,10 +165,7 @@ window.overlay {
   font-size: var(--text-tiny);
   color: @text_muted;
 }
-.context { font-weight: 600; font-feature-settings: "tnum"; }
-.context.roomy { color: @ready; }
-.context.filling { color: @working; }
-.context.full { color: @stop; }
+.card button.context { padding: var(--space-xs) 0; background: none; }
 .card button.model { padding: var(--space-xxs) var(--space-s); background: none; }
 .card button.model:hover { background: @control; }
 .card button.model:disabled { color: @text_muted; }
