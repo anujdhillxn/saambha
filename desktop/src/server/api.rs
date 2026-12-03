@@ -177,7 +177,7 @@ async fn reset(State(s): Shared) -> Json<Value> {
 }
 
 async fn status(State(s): Shared) -> Json<Value> {
-    Json(json!({ "ok": true, "has_session": s.assistant.has_session() }))
+    Json(json!({ "ok": true, "has_session": s.assistant.session().is_some() }))
 }
 
 /// The apps' touchpad: moves, clicks and scrolls a mouse on the desktop while it's connected. Each
@@ -289,8 +289,11 @@ pub mod tests {
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
     use crate::server::history::ChatHistory;
     use crate::server::logs::LogFile;
+    use crate::server::model::ModelChoice;
+    use crate::server::model::ollama::Ollama;
     use crate::server::mouse::{Mouse, Pacer};
-    use crate::server::status::Status;
+    use crate::server::services::LocalModels;
+    use crate::server::status::{Status, Step};
     use crate::server::voice::narrator::Speaker;
     use crate::server::voice::whisper::Transcriber;
 
@@ -299,11 +302,13 @@ pub mod tests {
     #[derive(Default)]
     pub struct FakeAssistant {
         pub asked: Mutex<Vec<String>>,
-        session: AtomicBool,
+        session: Mutex<Option<String>>,
         /// Else "You said: ...".
         pub reply: Mutex<Option<String>>,
         /// What the dot showed while it worked.
         pub tasks: Mutex<Vec<Option<String>>>,
+        /// The steps the panel showed after each thing it did.
+        pub steps: Mutex<Vec<Vec<Step>>>,
         pub status: Mutex<Option<Arc<Status>>>,
     }
 
@@ -313,24 +318,56 @@ pub mod tests {
                 let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().task);
                 self.tasks.lock().unwrap().extend(shown());
                 self.asked.lock().unwrap().push(text.into());
-                self.session.store(true, Ordering::SeqCst);
+                self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into());
+                let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
                 on_event(Event::ToolUse("skill spotify".into()));
                 self.tasks.lock().unwrap().extend(shown());
+                self.steps.lock().unwrap().extend(steps());
                 on_event(Event::Text(format!("You said: {text}")));
+                self.steps.lock().unwrap().extend(steps());
                 self.reply.lock().unwrap().clone().unwrap_or(format!("You said: {text}"))
             })
         }
 
         fn reset(&self) {
-            self.session.store(false, Ordering::SeqCst);
+            *self.session.lock().unwrap() = None;
         }
 
-        fn has_session(&self) -> bool {
-            self.session.load(Ordering::SeqCst)
+        fn session(&self) -> Option<String> {
+            self.session.lock().unwrap().clone()
+        }
+
+        fn resume(&self, session: &str) {
+            *self.session.lock().unwrap() = Some(session.into());
         }
 
         fn busy(&self) -> bool {
             false
+        }
+    }
+
+    /// Ollama with two models made for Saambha and one not; records what's unloaded.
+    #[derive(Default)]
+    pub struct FakeOllama {
+        pub unloaded: Mutex<Vec<String>>,
+    }
+
+    impl Ollama for FakeOllama {
+        fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async { Ok(vec!["gemma4:e4b".into(), "saambha-gemma4:e4b".into(), "saambha-gemma4:12b".into()]) })
+        }
+
+        fn loaded_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn load<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn unload<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>> {
+            self.unloaded.lock().unwrap().push(model.into());
+            Box::pin(async { Ok(()) })
         }
     }
 
@@ -420,6 +457,9 @@ pub mod tests {
         pub now: Arc<AtomicU64>,
         /// What the dot showed each time the history was written.
         pub shown_when_kept: Arc<Mutex<Vec<Option<String>>>>,
+        pub ollama: Arc<FakeOllama>,
+        /// The models kept for the next start.
+        pub kept: Arc<Mutex<Vec<String>>>,
         pub dir: tempfile::TempDir,
     }
 
@@ -444,8 +484,18 @@ pub mod tests {
             shown.lock().unwrap().push(status.activity().task);
             clock()
         } };
+        let (ollama, kept) = (Arc::new(FakeOllama::default()), Arc::new(Mutex::new(Vec::new())));
+        let keep = kept.clone();
         let services = Arc::new(Services {
             assistant: assistant.clone(),
+            model: Arc::new(ModelChoice::new("saambha-gemma4:e4b")),
+            local_models: Some(LocalModels {
+                ollama: ollama.clone(),
+                keep: Box::new(move |model| {
+                    keep.lock().unwrap().push(model.into());
+                    Ok(())
+                }),
+            }),
             devices: devices.clone(),
             pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
             speaker: speaker.clone(),
@@ -463,7 +513,7 @@ pub mod tests {
             pacer: Box::new(|| Pacer::new(1.0, 0.15)),
             hostname: "desktop".into(),
         });
-        World { services, assistant, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, dir }
+        World { services, assistant, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, dir }
     }
 
     /// A request as from [from], with [token] if given: its status and JSON reply.
@@ -570,8 +620,9 @@ pub mod tests {
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["play music"]);
         assert_eq!(*w.speaker.spoken.lock().unwrap(), ["You said: play music"]);
         assert_eq!(w.speaker.stops.load(Ordering::SeqCst), 1); // cuts off the previous reply first
-        let history = w.services.history.recent(10);
+        let history = w.services.history.entries();
         assert_eq!((history[0].said.as_str(), history[0].reply.as_str()), ("play music", "You said: play music"));
+        assert_eq!(history[0].session, "fake-session"); // the conversation it's in
     }
 
     #[tokio::test]
@@ -583,7 +634,7 @@ pub mod tests {
 
         assert_eq!(reply["text"], "Merge keeps both. More in the details.");
         assert_eq!(*w.speaker.spoken.lock().unwrap(), ["Merge keeps both. More in the details."]);
-        assert_eq!(w.services.history.recent(10)[0].details, "The long version.");
+        assert_eq!(w.services.history.entries()[0].details, "The long version.");
     }
 
     #[tokio::test]
@@ -606,6 +657,18 @@ pub mod tests {
         // so the panel, told the dot is done, shows the reply
         assert_eq!(*w.shown_when_kept.lock().unwrap(), [Some("Running skill spotify".into())]);
         assert_eq!(w.services.status.activity().task, None);
+    }
+
+    #[tokio::test]
+    async fn the_panel_shows_each_step_until_its_done_then_the_history_keeps_them() {
+        let w = world();
+
+        call(&w, Method::POST, "/command", Some(json!({"text": "play music"})), local(), None).await;
+
+        let step = |done| Step { what: "skill spotify".into(), done };
+        assert_eq!(*w.assistant.steps.lock().unwrap(), [vec![step(false)], vec![step(true)]]);
+        assert_eq!(w.services.history.entries()[0].steps, ["skill spotify"]);
+        assert!(w.services.status.activity().steps.is_empty());
     }
 
     #[tokio::test]
@@ -679,8 +742,33 @@ pub mod tests {
         call(&w, Method::POST, "/reset", None, local(), None).await;
 
         assert_eq!(call(&w, Method::GET, "/status", None, local(), None).await.1["has_session"], false);
-        let history = w.services.history.recent(10);
-        assert!(history.last().unwrap().new_conversation && history.last().unwrap().time == 1_000_005.0);
+    }
+
+    #[tokio::test]
+    async fn an_earlier_conversation_is_carried_on() {
+        let w = world();
+        call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none"})), local(), None).await;
+
+        w.services.resume("earlier");
+
+        assert_eq!(w.assistant.session().as_deref(), Some("earlier"));
+    }
+
+    #[tokio::test]
+    async fn the_models_to_switch_to_are_those_made_for_saambha() {
+        assert_eq!(world().services.models().await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
+    }
+
+    #[tokio::test]
+    async fn switching_the_model_unloads_the_old_one_and_keeps_the_choice() {
+        let w = world();
+
+        w.services.switch_model("saambha-gemma4:12b").await;
+        w.services.switch_model("saambha-gemma4:12b").await;
+
+        assert_eq!(w.services.model.get(), "saambha-gemma4:12b");
+        assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
+        assert_eq!(*w.kept.lock().unwrap(), ["saambha-gemma4:12b"]);
     }
 
     /// Serves the API over plain TCP, every connection as from [from]: its address.

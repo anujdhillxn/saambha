@@ -1,8 +1,10 @@
-//! What the chat panel lists: the current conversation as rows of times, commands and replies.
+//! What the chat panel lists: the conversations by their first command, the current one as rows of
+//! times, commands, the steps taken and replies, and how much of the model's context it fills.
 
 use gtk::glib::DateTime;
 
-use crate::server::history::Entry;
+use crate::server::agent::Context;
+use crate::server::history::{Conversation, Entry};
 
 const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
 
@@ -10,6 +12,8 @@ const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
 pub enum Row {
     When(String),
     Said(String),
+    /// The steps taken on the way to the reply.
+    Steps(Vec<String>),
     Reply(String),
     Details(String),
 }
@@ -23,16 +27,43 @@ pub fn when(time: f64, now: &DateTime) -> String {
     then.format(format).expect("a valid format").into()
 }
 
-/// The rows of the exchanges since a new conversation was last started: a time starts each run.
+/// A conversation's name in the list: what it started with.
+pub fn title(conversation: &Conversation) -> String {
+    conversation.entries.first().map(|entry| entry.said.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+/// How much of the model's context is used, e.g. "2.2K/16K", and how that looks: "roomy" under half,
+/// "filling" up to three quarters, where the builtin harness compacts the conversation, "full" past it.
+pub fn context(context: Context) -> (String, &'static str) {
+    let level = match context.used * 4 / context.window.max(1) {
+        0 | 1 => "roomy",
+        2 => "filling",
+        _ => "full",
+    };
+    (format!("{}/{}", tokens(context.used), tokens(context.window)), level)
+}
+
+/// [n] tokens, in K (1024, as context windows are counted) from 1024 on.
+fn tokens(n: usize) -> String {
+    if n < 1024 {
+        return n.to_string();
+    }
+    let k = format!("{:.1}", n as f64 / 1024.0);
+    format!("{}K", k.strip_suffix(".0").unwrap_or(&k))
+}
+
+/// The rows of a conversation's exchanges: a time starts each run.
 pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
-    let start = entries.iter().rposition(|e| e.new_conversation).map_or(0, |i| i + 1);
     let mut rows = Vec::new();
     let mut last: Option<f64> = None;
-    for entry in &entries[start..] {
+    for entry in entries {
         if last.is_none_or(|last| entry.time - last >= RUN_GAP_S) {
             rows.push(Row::When(when(entry.time, now)));
         }
         rows.push(Row::Said(entry.said.clone()));
+        if !entry.steps.is_empty() {
+            rows.push(Row::Steps(entry.steps.clone()));
+        }
         rows.push(Row::Reply(entry.reply.clone()));
         if !entry.details.is_empty() {
             rows.push(Row::Details(entry.details.clone()));
@@ -57,11 +88,7 @@ mod tests {
     }
 
     fn exchange(time: f64, said: &str, reply: &str) -> Entry {
-        Entry::exchange(time, said, reply, "")
-    }
-
-    fn new_conversation(time: f64) -> Entry {
-        Entry::new_conversation(time)
+        Entry::exchange(time, said, reply, "", "s1")
     }
 
     #[test]
@@ -100,23 +127,28 @@ mod tests {
     }
 
     #[test]
-    fn only_the_conversation_since_a_new_one_was_last_started() {
-        let entries = [
-            exchange(at(15, 1, 10), "hello", "Hi"),
-            new_conversation(at(15, 2, 10)),
-            exchange(at(15, 5, 10), "play music", "Playing"),
-            new_conversation(at(15, 6, 10)),
-            exchange(at(15, 7, 10), "louder", "Done"),
-        ];
+    fn the_steps_come_between_the_command_and_its_reply() {
+        let entries = [Entry { steps: vec!["skill spotify".into()], ..exchange(at(15, 5, 10), "play music", "Playing") }];
 
-        assert_eq!(rows(&entries, &now()), [Row::When("15:07".into()), Row::Said("louder".into()), Row::Reply("Done".into())]);
+        assert_eq!(rows(&entries, &now()), [
+            Row::When("15:05".into()), Row::Said("play music".into()), Row::Steps(vec!["skill spotify".into()]), Row::Reply("Playing".into()),
+        ]);
     }
 
     #[test]
-    fn nothing_yet_in_a_new_conversation() {
-        let entries = [exchange(at(15, 5, 10), "hi", "Hi"), new_conversation(at(15, 6, 10))];
+    fn a_conversation_is_named_by_what_it_started_with() {
+        let conversation = Conversation { session: "s1".into(), entries: vec![exchange(at(15, 1, 10), "play\n  some   music", "Playing"), exchange(at(15, 2, 10), "louder", "Done")] };
 
-        assert_eq!(rows(&entries, &now()), []);
+        assert_eq!(title(&conversation), "play some music");
+    }
+
+    #[test]
+    fn the_context_used_of_the_window() {
+        assert_eq!(context(Context { used: 2268, window: 16384 }), ("2.2K/16K".into(), "roomy"));
+        assert_eq!(context(Context { used: 800, window: 16384 }), ("800/16K".into(), "roomy"));
+        assert_eq!(context(Context { used: 8192, window: 16384 }), ("8K/16K".into(), "filling"));
+        assert_eq!(context(Context { used: 12288, window: 16384 }), ("12K/16K".into(), "full"));
+        assert_eq!(context(Context { used: 20000, window: 16384 }), ("19.5K/16K".into(), "full"));
     }
 
     #[test]

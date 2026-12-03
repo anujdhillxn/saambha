@@ -10,19 +10,20 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, why_it_failed};
+use crate::server::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch";
 
 pub struct ClaudeCode {
     pub base: Harness,
+    pub binary: String,
 }
 
 impl ClaudeCode {
     /// Fails if the workspace's .claude/skills is a real folder rather than the link to [skills_dir].
-    pub fn new(base: Harness, skills_dir: &Path) -> Result<ClaudeCode, String> {
+    pub fn new(base: Harness, binary: String, skills_dir: &Path) -> Result<ClaudeCode, String> {
         link_skills(&base.workspace, skills_dir)?;
-        Ok(ClaudeCode { base })
+        Ok(ClaudeCode { base, binary })
     }
 
     async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
@@ -40,10 +41,11 @@ impl ClaudeCode {
     /// The reply, or why it failed.
     async fn run(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Result<String, String> {
         let effort = if self.base.effort == "off" { "low" } else { &self.base.effort }; // Claude Code can't turn it off
+        let model = self.base.model.get();
         let mut cmd: Vec<String> = [
-            &self.base.binary, "-p", text,
+            &self.binary, "-p", text,
             "--output-format", "stream-json",
-            "--model", &self.base.model,
+            "--model", &model,
             "--effort", effort,
             "--tools", TOOLS, // the only ones it has
             "--allowedTools", TOOLS, // and they run without asking
@@ -71,11 +73,7 @@ impl ClaudeCode {
                             reply = said.to_string();
                         }
                         Some("tool_use") => {
-                            let tool = block["name"].as_str().unwrap_or("tool");
-                            on_event(Event::ToolUse(match tool {
-                                "Skill" => format!("skill {}", block["input"]["skill"].as_str().unwrap_or_default()).trim().to_string(),
-                                _ => tool.to_string(),
-                            }));
+                            on_event(Event::ToolUse(step(block["name"].as_str().unwrap_or("tool"), &block["input"])));
                         }
                         _ => {}
                     }
@@ -115,8 +113,12 @@ impl Assistant for ClaudeCode {
         self.base.sessions.clear();
     }
 
-    fn has_session(&self) -> bool {
-        self.base.sessions.load().is_some()
+    fn session(&self) -> Option<String> {
+        self.base.session()
+    }
+
+    fn resume(&self, session: &str) {
+        self.base.resume(session);
     }
 
     fn busy(&self) -> bool {
@@ -158,10 +160,14 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::server::agent::tests::{Fakes, harness};
+    use crate::server::agent::tests::{Fakes, fake, harness};
+
+    fn claude_with(fakes: &Fakes, base: Harness) -> ClaudeCode {
+        ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills")).unwrap()
+    }
 
     fn claude(fakes: &Fakes) -> ClaudeCode {
-        ClaudeCode::new(harness(fakes, "claude", "test-model", "off"), &fakes.workspace.join("skills")).unwrap()
+        claude_with(fakes, harness(fakes, "claude", "test-model", "off"))
     }
 
     #[tokio::test]
@@ -212,7 +218,18 @@ mod tests {
         let [first, second] = fakes.calls("claude").try_into().unwrap();
         assert!(!first.args.iter().any(|a| a == "--resume"));
         assert_eq!(second.after("--resume"), "sess-1");
-        assert!(claude.has_session());
+        assert!(claude.session().is_some());
+    }
+
+    #[tokio::test]
+    async fn an_earlier_session_is_resumed() {
+        let fakes = Fakes::default();
+        let claude = claude(&fakes);
+
+        claude.resume("sess-9");
+        claude.ask("again", &|_| {}).await;
+
+        assert_eq!(fakes.calls("claude")[0].after("--resume"), "sess-9");
     }
 
     #[tokio::test]
@@ -250,15 +267,13 @@ mod tests {
         fakes.set_mode("claude", "fail");
 
         assert_eq!(claude.ask("hello", &|_| {}).await, "Sorry, something went wrong: Not logged in. Please run /login");
-        assert!(!claude.has_session());
+        assert!(!claude.session().is_some());
     }
 
     #[tokio::test]
     async fn a_cli_that_isnt_there_says_so() {
         let fakes = Fakes::default();
-        let mut base = harness(&fakes, "claude", "m", "off");
-        base.binary = "/nowhere/claude".into();
-        let claude = ClaudeCode::new(base, &fakes.workspace.join("skills")).unwrap();
+        let claude = ClaudeCode::new(harness(&fakes, "claude", "m", "off"), "/nowhere/claude".into(), &fakes.workspace.join("skills")).unwrap();
 
         assert!(claude.ask("hello", &|_| {}).await.starts_with("Sorry, something went wrong: can't run /nowhere/claude"));
     }
@@ -268,7 +283,7 @@ mod tests {
         let fakes = Fakes::default();
         let mut base = harness(&fakes, "claude", "m", "off");
         base.timeout = Duration::from_secs(1);
-        let claude = ClaudeCode::new(base, &fakes.workspace.join("skills")).unwrap();
+        let claude = claude_with(&fakes, base);
         fakes.set_mode("claude", "hang");
 
         let reply = tokio::time::timeout(Duration::from_secs(5), claude.ask("hello", &|_| {})).await;
@@ -281,7 +296,7 @@ mod tests {
         let fakes = Fakes::default();
         let mut base = harness(&fakes, "claude", "m", "off");
         base.timeout = Duration::from_millis(500);
-        let claude = Arc::new(ClaudeCode::new(base, &fakes.workspace.join("skills")).unwrap());
+        let claude = Arc::new(claude_with(&fakes, base));
         fakes.set_mode("claude", "hang");
 
         let asking = tokio::spawn({

@@ -4,35 +4,20 @@
 //! the model reads a skill's SKILL.md when it uses it), and the extensions given (.pi/guard.ts blocks
 //! sudo and rm -rf). Saambha picks the session id, so a follow-up continues the same session.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, why_it_failed};
-
-/// When the model ran something, then finished without a word.
-const DONE_REPLY: &str = "Done.";
-/// When it did nothing at all.
-const SILENT_REPLY: &str = "Sorry, I didn't get anywhere with that. Please try again.";
+use crate::server::agent::{Assistant, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, step, why_it_failed};
 
 pub struct Pi {
     pub base: Harness,
+    pub binary: String,
     pub skills_dir: PathBuf,
     pub extensions: Vec<PathBuf>,
     pub session_dir: PathBuf,
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
-}
-
-/// A random (version 4) UUID.
-pub fn uuid() -> String {
-    let mut b = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("random bytes");
-    b[6] = b[6] & 0x0f | 0x40;
-    b[8] = b[8] & 0x3f | 0x80;
-    let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
 /// pi's models.json [config] with Ollama's [model] in it, keeping the other entries.
@@ -68,12 +53,6 @@ pub fn ensure_ollama_model(path: &Path, url: &str, model: &str, context: u64) ->
     Ok(())
 }
 
-/// The skill whose SKILL.md is at [path], if it's one.
-fn skill_in(path: &str) -> Option<&str> {
-    let mut parts = path.rsplit('/');
-    (parts.next() == Some("SKILL.md")).then(|| parts.next()).flatten().filter(|name| !name.is_empty())
-}
-
 impl Pi {
     async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> String {
         let session = self.base.sessions.load().unwrap_or_else(|| (self.new_session_id)());
@@ -84,8 +63,8 @@ impl Pi {
 
     async fn run(&self, text: &str, session: &str, on_event: EventHandler<'_>) -> String {
         let mut cmd: Vec<String> = vec![
-            self.base.binary.clone(), "--mode".into(), "json".into(), "--print".into(),
-            "--model".into(), self.base.model.clone(),
+            self.binary.clone(), "--mode".into(), "json".into(), "--print".into(),
+            "--model".into(), self.base.model.get(),
             "--thinking".into(), self.base.effort.clone(),
             "--session-id".into(), session.into(),
             "--session-dir".into(), self.session_dir.to_string_lossy().into(),
@@ -102,12 +81,7 @@ impl Pi {
         let run = self.base.run(&cmd, &mut |event: &Value| match event["type"].as_str() {
             Some("tool_execution_start") => {
                 acted = true;
-                let tool = event["toolName"].as_str().unwrap_or("tool");
-                let path = event["args"]["path"].as_str().unwrap_or_default();
-                on_event(Event::ToolUse(match skill_in(path) {
-                    Some(skill) if tool == "read" => format!("skill {skill}"),
-                    _ => tool.to_string(),
-                }));
+                on_event(Event::ToolUse(step(event["toolName"].as_str().unwrap_or("tool"), &event["args"])));
             }
             Some("message_end") if event["message"]["role"] == "assistant" => {
                 let message = &event["message"];
@@ -166,8 +140,12 @@ impl Assistant for Pi {
         self.base.sessions.clear();
     }
 
-    fn has_session(&self) -> bool {
-        self.base.sessions.load().is_some()
+    fn session(&self) -> Option<String> {
+        self.base.session()
+    }
+
+    fn resume(&self, session: &str) {
+        self.base.resume(session);
     }
 
     fn busy(&self) -> bool {
@@ -182,12 +160,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::server::agent::tests::{Fakes, harness, real_workspace};
+    use crate::server::agent::tests::{Fakes, fake, harness, real_workspace};
 
     fn pi(fakes: &Fakes) -> Pi {
         let n = Arc::new(AtomicUsize::new(0));
         Pi {
             base: harness(fakes, "pi", "anthropic/test-model", "medium"),
+            binary: fake("pi"),
             skills_dir: fakes.workspace.join("skills"),
             extensions: vec![real_workspace().join(".pi/guard.ts")],
             session_dir: fakes.dir.path().join("pi-sessions"),
@@ -220,7 +199,7 @@ mod tests {
 
         assert_eq!(reply, "Switched it");
         assert!(events.contains(&Event::Text("I will set the default sink to 91.".into()))); // shown as it works
-        assert!(events.contains(&Event::ToolUse("bash".into())));
+        assert!(events.contains(&Event::ToolUse("bash: pactl set-default-sink 91".into())));
     }
 
     #[tokio::test]
@@ -272,12 +251,23 @@ mod tests {
 
         ask(&pi, "first").await;
         ask(&pi, "second").await;
-        assert!(pi.has_session());
+        assert!(pi.session().is_some());
         pi.reset();
         ask(&pi, "third").await;
 
         let sessions: Vec<String> = fakes.calls("pi").iter().map(|c| c.after("--session-id").to_string()).collect();
         assert_eq!(sessions, ["session-1", "session-1", "session-2"]);
+    }
+
+    #[tokio::test]
+    async fn an_earlier_session_is_carried_on() {
+        let fakes = Fakes::default();
+        let pi = pi(&fakes);
+
+        pi.resume("session-9");
+        ask(&pi, "again").await;
+
+        assert_eq!(fakes.calls("pi")[0].after("--session-id"), "session-9");
     }
 
     #[tokio::test]
@@ -309,21 +299,6 @@ mod tests {
         let reply = tokio::time::timeout(Duration::from_secs(5), ask(&pi, "hello")).await.unwrap().0;
 
         assert_eq!(reply, TIMEOUT_REPLY);
-    }
-
-    #[test]
-    fn a_skill_is_named_by_its_folder() {
-        assert_eq!(skill_in("/home/me/skills/spotify/SKILL.md"), Some("spotify"));
-        assert_eq!(skill_in("spotify/SKILL.md"), Some("spotify"));
-        assert_eq!(skill_in("/home/me/notes.md"), None);
-    }
-
-    #[test]
-    fn session_ids_are_uuids() {
-        let id = uuid();
-
-        assert_eq!((id.len(), &id[14..15]), (36, "4"));
-        assert_ne!(id, uuid());
     }
 
     #[test]

@@ -1,4 +1,5 @@
-/* The chat panel and the log window. The colours come from theme.rs. */
+/* The chat panel and the log window. The colours (@name) and the lengths (as CSS variables) come from
+   theme.rs, which explains each; shadows, glows and timings are the only numbers here. */
 
 window.overlay {
   background: none;
@@ -6,42 +7,51 @@ window.overlay {
 
 .card {
   background-color: @surface;
-  border: 1px solid @border;
-  border-radius: 18px;
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-card);
   box-shadow: 0 10px 30px @shadow;
   color: @text;
-  font-size: 13px;
+  font-size: var(--text-body);
 }
 
-.header {
-  padding: 16px 12px 8px 16px;
+.sidebar {
+  background-color: @surface_deep;
+  border-right: var(--hairline) solid @border;
 }
-.light {
-  min-width: 9px;
-  min-height: 9px;
-  border-radius: 50%;
-  transition: background-color 500ms, box-shadow 500ms;
+/* The headers: one height, everything on its centre line and evenly spaced (see bar() in panel.rs). */
+.bar {
+  min-height: var(--bar);
+  padding: 0 var(--bar-inset);
 }
-.light.ready { background-color: @ready; box-shadow: 0 0 8px @ready; }
-.light.cold { background-color: @cold; box-shadow: 0 0 8px @cold; }
-.light.listening { background-color: @listening; box-shadow: 0 0 8px @listening; }
-.light.working { background-color: @working; box-shadow: 0 0 8px @working; }
-.light.asking { background-color: @asking; box-shadow: 0 0 8px @asking; }
-.title {
-  font-size: 15px;
+.bar > :not(button) { margin: 0 var(--icon-pad); }
+.sidebar-title {
+  font-size: var(--text-small);
   font-weight: 600;
-}
-.line {
-  font-size: 12px;
   color: @text_muted;
 }
+.conversations {
+  padding: 0 var(--list-inset) var(--list-inset);
+  background: none;
+}
+.conversations > row {
+  margin-bottom: var(--space-xxs);
+  padding: var(--space-m) var(--row-inset);
+  border-radius: var(--radius-control);
+  outline: none;
+  transition: background-color 150ms;
+}
+.conversations > row:hover { background-color: @control; }
+.conversations > row:selected { background-color: @control_hover; color: @text; }
+.conversations .when { margin-top: 0; }
+
+.title { font-weight: 600; }
 
 .card button {
   min-width: 0;
   min-height: 0;
-  padding: 6px 12px;
+  padding: var(--space-s) var(--field-x);
   border: none;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   background: @control;
   box-shadow: none;
   color: inherit;
@@ -52,15 +62,16 @@ window.overlay {
 .card button:hover { background: @control_hover; }
 .card button.primary { background: @accent; color: @on_accent; }
 .card button.primary:hover { background: @accent_hover; }
-.card button.icon { padding: 6px; background: none; }
+.card button.icon { padding: var(--icon-pad); background: none; }
 .card button.icon:hover { background: @control; }
-.card button.icon.primary { padding: 8px; background: @accent; }
+.card button.icon.on { color: @accent; }
+.card button.icon.primary { min-width: var(--icon); padding: var(--space-m); background: @accent; }
 .card button.icon.primary:hover { background: @accent_hover; }
 
 .pairing {
-  margin: 0 12px 8px;
-  padding: 8px 8px 8px 12px;
-  border-radius: 12px;
+  margin: 0 var(--edge) var(--space-m);
+  padding: var(--space-m) var(--space-m) var(--space-m) var(--field-x);
+  border-radius: var(--radius-field);
   background-color: alpha(@asking, 0.14);
 }
 
@@ -69,48 +80,78 @@ window.overlay {
   background: none;
 }
 .card scrollbar slider {
-  min-width: 6px;
+  min-width: var(--space-s);
   background-color: @control_hover;
 }
 .chat {
-  padding: 4px 16px 8px;
+  padding: var(--space-xs) var(--edge) var(--space-m);
 }
 .when {
-  margin-top: 8px;
-  font-size: 11px;
+  margin-top: var(--space-m);
+  font-size: var(--text-tiny);
   color: @text_faint;
 }
 .said,
 .reply {
-  padding: 8px 12px;
+  padding: var(--field-y) var(--field-x);
   animation: rise 250ms ease-out;
 }
 .said {
-  border-radius: 16px 16px 5px 16px;
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-tail) var(--radius-bubble);
   background-color: @accent;
   color: @on_accent;
 }
 .reply {
-  border-radius: 16px 16px 16px 5px;
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-tail);
   background-color: @control;
 }
 .details { /* under its reply, only shown here: never spoken */
-  padding: 0 12px;
-  font-size: 13px;
+  padding: 0 var(--field-x);
+  font-size: var(--text-body);
   color: @text_muted;
 }
 .said.pending { opacity: 0.6; } /* sent, not answered yet */
+.steps {
+  padding: var(--field-y) var(--field-x);
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+  font-size: var(--text-small);
+  color: @text_muted;
+}
+.steps .done { color: @ready; }
 .empty { color: @text_faint; }
 
 .footer {
-  padding: 8px 12px 12px;
-  border-top: 1px solid @border;
+  padding: var(--space-m) var(--edge) var(--space-l);
+  border-top: var(--hairline) solid @border;
 }
+.meta {
+  font-size: var(--text-tiny);
+  color: @text_muted;
+}
+.context { font-weight: 600; font-feature-settings: "tnum"; }
+.context.roomy { color: @ready; }
+.context.filling { color: @working; }
+.context.full { color: @stop; }
+.card button.model { padding: var(--space-xxs) var(--space-s); background: none; }
+.card button.model:hover { background: @control; }
+.card button.model:disabled { color: @text_muted; }
+popover.models > contents {
+  padding: var(--space-xs);
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+  background-color: @surface_deep;
+  box-shadow: 0 6px 18px @shadow;
+}
+.card .models button.choice { padding: var(--space-s) var(--field-x); background: none; font-size: var(--text-small); }
+.card .models button.choice:hover { background: @control; }
+.card .models button.choice.current { color: @accent; font-weight: 600; }
+
 .card entry {
   min-height: 0;
-  padding: 8px 12px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  padding: var(--field-y) var(--field-x);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-field);
   background: @control;
   box-shadow: none;
   outline: none;
@@ -124,7 +165,7 @@ textview.log,
 textview.log > text {
   background-color: @surface_deep;
   color: @text;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 
 @keyframes rise {

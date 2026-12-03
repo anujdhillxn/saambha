@@ -30,3 +30,7 @@ tokio-tungstenite = "=0.29.0"  # the touchpad's WebSocket, as the apps open it
 [[test]]
 name = "models"  # how well the real agent models do the job: on demand, see tests/models.rs
 harness = false
+
+[[test]]
+name = "ui"  # GTK's main thread and a display: see tests/ui.rs
+harness = false

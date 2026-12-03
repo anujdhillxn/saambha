@@ -1,5 +1,9 @@
-//! The colours of the dot, the chat panel and the log window, in one place: the dot is drawn with
-//! them, and the stylesheet (style.css) gets them as @define-color.
+//! The look of the dot, the chat panel and the log window, in one place: the colours, and the lengths
+//! (spacing, insets, sizes, radii, type). The dot is drawn with them and the widgets are laid out with
+//! them; the stylesheet (style.css) gets the colours as @define-color and the lengths as var(--name),
+//! filled in here (GTK 4.14 has no CSS variables).
+
+use gtk::gdk;
 
 use crate::server::status::State;
 
@@ -69,6 +73,62 @@ pub const ACCENT_HOVER: Rgba = Rgba::hex(0x4a94ee);
 pub const ON_ACCENT: Rgba = Rgba::hex(0xffffff);
 pub const SHADOW: Rgba = Rgba::hex_alpha(0x000000, 0.5);
 
+// Spacing: every gap, inset and margin is one of these steps.
+pub const SPACE_XXS: i32 = 2;
+pub const SPACE_XS: i32 = 4;
+pub const SPACE_S: i32 = 6;
+pub const SPACE_M: i32 = 8;
+pub const SPACE_L: i32 = 12;
+pub const SPACE_XL: i32 = 16;
+
+/// How far in from the panel's sides its content starts: the chat's bubbles, the text box, the
+/// headers' first and last glyphs, the conversations' names.
+pub const EDGE: i32 = SPACE_XL;
+/// Between the items in a row.
+pub const GAP: i32 = SPACE_M;
+pub const ICON: i32 = 16;
+/// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
+/// nothing more between them: any two side by side are twice this apart.
+pub const ICON_PAD: i32 = SPACE_S;
+/// The headers' height.
+pub const BAR: i32 = 52;
+/// The headers' sides: their first and last things then sit on EDGE.
+pub const BAR_INSET: i32 = EDGE - ICON_PAD;
+/// The conversations list's sides, and each row's: a name then starts on EDGE.
+pub const LIST_INSET: i32 = SPACE_M;
+pub const ROW_INSET: i32 = EDGE - LIST_INSET;
+/// Inside a bubble, a text box or a button with words.
+pub const FIELD_X: i32 = SPACE_L;
+pub const FIELD_Y: i32 = SPACE_M;
+
+pub const SIDEBAR_WIDTH: i32 = 210;
+/// The conversation's side of the panel.
+pub const CONVERSATION_WIDTH: i32 = 400;
+pub const PANEL_TALLEST: i32 = 740;
+
+pub const RADIUS_CARD: i32 = 18;
+pub const RADIUS_BUBBLE: i32 = 16;
+pub const RADIUS_FIELD: i32 = 12;
+pub const RADIUS_CONTROL: i32 = 10;
+/// A bubble's corner toward who said it.
+pub const RADIUS_TAIL: i32 = SPACE_XS;
+
+pub const TEXT_BODY: i32 = 13;
+pub const TEXT_SMALL: i32 = 12;
+pub const TEXT_TINY: i32 = 11;
+
+/// The lengths, by the names the stylesheet uses them by.
+const LENGTHS: [(&str, i32); 28] = [
+    ("space-xxs", SPACE_XXS), ("space-xs", SPACE_XS), ("space-s", SPACE_S), ("space-m", SPACE_M), ("space-l", SPACE_L),
+    ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("icon-pad", ICON_PAD), ("bar", BAR),
+    ("bar-inset", BAR_INSET), ("list-inset", LIST_INSET), ("row-inset", ROW_INSET), ("field-x", FIELD_X), ("field-y", FIELD_Y),
+    ("sidebar-width", SIDEBAR_WIDTH), ("conversation-width", CONVERSATION_WIDTH), ("panel-tallest", PANEL_TALLEST),
+    ("radius-card", RADIUS_CARD), ("radius-bubble", RADIUS_BUBBLE), ("radius-field", RADIUS_FIELD),
+    ("radius-control", RADIUS_CONTROL), ("radius-tail", RADIUS_TAIL),
+    ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
+    ("hairline", 1),
+];
+
 /// The colour of what Saambha is doing.
 pub fn state(state: State) -> Rgba {
     match state {
@@ -80,7 +140,7 @@ pub fn state(state: State) -> Rgba {
     }
 }
 
-/// The stylesheet, with the colours defined ahead of it.
+/// The stylesheet: the colours defined ahead of it, and each var(--name) in it the length of that name.
 pub fn stylesheet() -> String {
     let named = [
         ("ready", READY),
@@ -103,8 +163,34 @@ pub fn stylesheet() -> String {
         ("shadow", SHADOW),
     ];
     let mut css: String = named.iter().map(|(name, color)| format!("@define-color {name} {};\n", color.css())).collect();
-    css.push_str(include_str!("style.css"));
+    css.push_str(&with_lengths(include_str!("style.css")));
     css
+}
+
+/// [css] with each var(--name) the length of that name, in pixels.
+fn with_lengths(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(at) = rest.find("var(--") {
+        out.push_str(&rest[..at]);
+        let name_end = rest[at..].find(')').map(|end| at + end).expect("a var() closed");
+        let name = &rest[at + "var(--".len()..name_end];
+        let length = LENGTHS.iter().find(|(known, _)| *known == name).unwrap_or_else(|| panic!("no length --{name} in theme.rs"));
+        out.push_str(&format!("{}px", length.1));
+        rest = &rest[name_end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Styles the app's windows on [display]: its own look, the same on every desktop.
+pub fn apply(display: &gdk::Display) {
+    let settings = gtk::Settings::for_display(display);
+    settings.set_gtk_theme_name(Some("Adwaita"));
+    settings.set_gtk_application_prefer_dark_theme(true);
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&stylesheet());
+    gtk::style_context_add_provider_for_display(display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
 #[cfg(test)]
@@ -119,6 +205,24 @@ mod tests {
     #[test]
     fn the_stylesheet_names_the_colours() {
         assert!(stylesheet().starts_with("@define-color ready rgba(77, 209, 128, 1);\n"));
+    }
+
+    #[test]
+    fn the_stylesheet_has_the_lengths_filled_in() {
+        assert_eq!(with_lengths("padding: 0 var(--bar-inset); min-height: var(--bar);"), "padding: 0 10px; min-height: 52px;");
+        assert!(!stylesheet().contains("var("));
+    }
+
+    #[test]
+    fn every_length_is_used() {
+        let css = include_str!("style.css");
+        let code = [include_str!("panel.rs"), include_str!("desktop.rs"), include_str!("icon.rs"), include_str!("logs.rs")].concat();
+        let theme = include_str!("theme.rs");
+        for (name, _) in LENGTHS {
+            let constant = name.to_uppercase().replace('-', "_");
+            let derived = theme.matches(&format!("= {constant};")).count() + theme.matches(&format!(" {constant} ")).count() > 0;
+            assert!(css.contains(&format!("var(--{name})")) || code.contains(&format!("theme::{constant}")) || derived, "--{name} isn't used");
+        }
     }
 
     #[test]

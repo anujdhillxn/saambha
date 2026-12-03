@@ -1,17 +1,21 @@
-//! The agent harness that runs commands: an agent CLI (Claude Code or pi) in the workspace, one command
-//! at a time, continuing its session across commands until it expires or is reset.
+//! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code or pi), in
+//! the workspace, one command at a time, continuing its session across commands until it expires or is
+//! reset.
 
+pub mod builtin;
 pub mod claude_code;
 pub mod pi;
 pub mod process;
 pub mod sessions;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::server::BoxFuture;
+use crate::server::model::ModelChoice;
 use process::RunResult;
 use sessions::SessionStore;
 
@@ -20,34 +24,51 @@ use sessions::SessionStore;
 pub enum Event {
     /// Something it says, on the way or as its reply.
     Text(String),
-    /// A tool it runs, e.g. "Bash" or "skill spotify".
+    /// A step it takes, a tool it runs, as [step] tells it.
     ToolUse(String),
 }
 
 pub type EventHandler<'a> = &'a (dyn Fn(Event) + Send + Sync);
 
+/// How much of the model's context a conversation fills, in tokens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Context {
+    pub used: usize,
+    pub window: usize,
+}
+
 pub trait Assistant: Send + Sync {
     /// Runs [text] as a command: the agent's reply. Tells [on_event] what it's doing as it works.
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, String>;
-    /// Forgets the conversation.
+    /// Forgets the conversation: the next command starts a new one.
     fn reset(&self);
-    fn has_session(&self) -> bool;
+    /// The conversation's session, which the next command continues, if there is one.
+    fn session(&self) -> Option<String>;
+    /// Makes [session] (one that session() gave) the conversation the next command continues.
+    fn resume(&self, session: &str);
+    /// How much of the model's context the conversation fills, where the harness knows.
+    fn context(&self) -> Option<Context> {
+        None
+    }
     /// Whether a command is running right now.
     fn busy(&self) -> bool;
 }
 
 pub const TIMEOUT_REPLY: &str = "Sorry, that took too long. Please try again.";
+/// When the model ran something, then finished without a word.
+pub const DONE_REPLY: &str = "Done.";
+/// When it did nothing at all.
+pub const SILENT_REPLY: &str = "Sorry, I didn't get anywhere with that. Please try again.";
 
-/// What both harnesses share.
+/// What the harnesses share.
 pub struct Harness {
     /// For logs, e.g. "pi".
     pub name: &'static str,
-    pub binary: String,
     pub workspace: PathBuf,
     pub system_prompt_file: PathBuf,
     /// The $names the system prompt can use, and their values.
     pub prompt_vars: Vec<(String, String)>,
-    pub model: String,
+    pub model: Arc<ModelChoice>,
     /// "off", "low", "medium" or "high".
     pub effort: String,
     pub sessions: SessionStore,
@@ -70,12 +91,20 @@ impl Harness {
         self.lock.try_lock().is_err()
     }
 
-    /// Runs [cmd] in the workspace, passing each JSON event to [handle]. A CLI that can't be run
-    /// fails as one that exits saying why.
+    pub fn session(&self) -> Option<String> {
+        self.sessions.load()
+    }
+
+    pub fn resume(&self, session: &str) {
+        self.sessions.save(session);
+    }
+
+    /// Runs the agent CLI [cmd] in the workspace, passing each JSON event to [handle]. A CLI that can't
+    /// be run fails as one that exits saying why.
     pub async fn run(&self, cmd: &[String], handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
         let run = process::run_json_events(cmd, &self.workspace, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
             code: None,
-            stderr: format!("can't run {}: {e}", self.binary),
+            stderr: format!("can't run {}: {e}", cmd[0]),
             timed_out: false,
         });
         if run.timed_out {
@@ -116,6 +145,35 @@ pub fn substitute(template: &str, vars: &[(String, String)]) -> String {
     out
 }
 
+/// The skill whose SKILL.md is at [path], if it's one: reading it is using the skill.
+fn skill_in(path: &str) -> Option<&str> {
+    let mut parts = path.rsplit('/');
+    (parts.next() == Some("SKILL.md")).then(|| parts.next()).flatten().filter(|name| !name.is_empty())
+}
+
+/// A tool use as the chat lists it: "skill spotify" for a skill (read or called), else the tool and
+/// what it's given, e.g. "bash: pactl list sinks", or the description Claude Code gives its commands.
+pub fn step(tool: &str, args: &Value) -> String {
+    let path = args["path"].as_str().or(args["file_path"].as_str()).unwrap_or_default();
+    let skill = match tool {
+        "Skill" => args["skill"].as_str(),
+        _ if tool.eq_ignore_ascii_case("read") => skill_in(path),
+        _ => None,
+    };
+    if let Some(skill) = skill {
+        return format!("skill {skill}");
+    }
+    let given = ["description", "command", "path", "file_path", "pattern", "query", "url"].into_iter()
+        .find_map(|key| args[key].as_str()).map(str::trim).filter(|given| !given.is_empty());
+    match given {
+        Some(given) => match given.split_once('\n') {
+            Some((first, _)) => format!("{tool}: {} …", first.trim_end()),
+            None => format!("{tool}: {given}"),
+        },
+        None => tool.to_string(),
+    }
+}
+
 /// The first line of [stderr] that says something, else that [name] exited with [code].
 pub fn why_it_failed(name: &str, run: &RunResult) -> String {
     run.stderr.lines().find(|line| !line.trim().is_empty()).map(str::to_string)
@@ -126,7 +184,26 @@ pub fn why_it_failed(name: &str, run: &RunResult) -> String {
 pub mod tests {
     use std::path::Path;
 
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_step_is_the_tool_and_what_its_given() {
+        assert_eq!(step("bash", &json!({"command": "pactl list sinks", "timeout": 5})), "bash: pactl list sinks");
+        assert_eq!(step("edit", &json!({"path": "notes.md", "edits": []})), "edit: notes.md");
+        assert_eq!(step("Bash", &json!({"command": "pactl list sinks", "description": "List the sinks"})), "Bash: List the sinks");
+        assert_eq!(step("bash", &json!({"command": "cat <<EOF > a\nhi\nEOF"})), "bash: cat <<EOF > a …");
+        assert_eq!(step("TodoWrite", &json!({"todos": []})), "TodoWrite");
+    }
+
+    #[test]
+    fn a_step_into_a_skill_is_the_skill() {
+        assert_eq!(step("read", &json!({"path": "/skills/spotify/SKILL.md"})), "skill spotify");
+        assert_eq!(step("Read", &json!({"file_path": "/skills/spotify/SKILL.md"})), "skill spotify");
+        assert_eq!(step("Skill", &json!({"skill": "spotify"})), "skill spotify");
+        assert_eq!(step("read", &json!({"path": "/notes.md"})), "read: /notes.md");
+    }
 
     /// The real agent workspace, in the repo.
     pub fn real_workspace() -> PathBuf {
@@ -194,16 +271,15 @@ pub mod tests {
         }
     }
 
-    /// A harness for the fake [cli], with its sessions in the throwaway folder.
-    pub fn harness(fakes: &Fakes, cli: &'static str, model: &str, effort: &str) -> Harness {
+    /// A harness named [name], with its sessions in the throwaway folder.
+    pub fn harness(fakes: &Fakes, name: &'static str, model: &str, effort: &str) -> Harness {
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
         Harness {
-            name: cli,
-            binary: fake(cli),
+            name,
             workspace: fakes.workspace.clone(),
             system_prompt_file: fakes.dir.path().join("system-prompt.md"),
             prompt_vars: vec![("workspace".into(), "/workspace".into())],
-            model: model.into(),
+            model: Arc::new(ModelChoice::new(model)),
             effort: effort.into(),
             sessions: SessionStore::new(fakes.dir.path().join("session_id"), 3600.0, now),
             timeout: Duration::from_secs(5),
@@ -223,6 +299,13 @@ pub mod tests {
     #[test]
     fn other_dollars_are_left_alone() {
         assert_eq!(substitute("costs $5, $HOME, $$workspace, ${nope}, end $", &vars()), "costs $5, $HOME, $workspace, ${nope}, end $");
+    }
+
+    #[test]
+    fn a_skill_is_named_by_its_folder() {
+        assert_eq!(skill_in("/home/me/skills/spotify/SKILL.md"), Some("spotify"));
+        assert_eq!(skill_in("spotify/SKILL.md"), Some("spotify"));
+        assert_eq!(skill_in("/home/me/notes.md"), None);
     }
 
     #[test]

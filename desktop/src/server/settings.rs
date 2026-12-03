@@ -23,6 +23,22 @@ pub fn env_file(path: &Path, is_set: impl Fn(&str) -> bool) -> Vec<(String, Stri
         .collect()
 }
 
+/// Sets [key] to [value] in the env file at [path]: in place of the line that sets it, else on a line of
+/// its own at the end.
+pub fn keep_in_env_file(path: &Path, key: &str, value: &str) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read?,
+    };
+    let line = format!("{key}={value}");
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    match lines.iter_mut().find(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == key)) {
+        Some(set) => *set = line,
+        None => lines.push(line),
+    }
+    std::fs::write(path, lines.join("\n") + "\n")
+}
+
 /// A setting's value, read from its SAAMBHA_<NAME> override.
 trait Value: Sized {
     fn parse(raw: &str, home: &Path) -> Option<Self>;
@@ -125,14 +141,19 @@ settings! {
     session_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel.
     history_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.jsonl"),
-    /// The agent harness that runs commands: "pi" (https://pi.dev) or "claude" (Claude Code).
+    /// The agent harness that runs commands: "builtin" (Saambha's own, with a local model), "pi"
+    /// (https://pi.dev) or "claude" (Claude Code).
     harness: String = |_, _| "claude".to_string(),
-    /// The agent's working folder: system-prompt.md, .claude/ and .pi/ live here.
+    /// The agent's working folder: system-prompt.md, and Claude Code's .claude/ and pi's .pi/, live here.
     workspace: PathBuf = |root: &Path, _| root.parent().expect("the repo").join("agent"),
     /// The agent's skills (a separate git repo), shared by both harnesses.
     skills_dir: PathBuf = |_, home: &Path| home.join("saambha-skills"),
     /// Seconds a command may take.
     agent_timeout: u64 = |_, _| 120,
+    /// The builtin harness's Ollama model, unloaded during heavy tasks; scripts/install.sh makes
+    /// "saambha-<model>" from "<model>" with ollama_context.
+    builtin_model: String = |_, _| "saambha-gemma4:e4b".to_string(),
+    builtin_session_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/sessions"),
     pi_bin: String = |_, home: &Path| which("pi", home),
     /// provider/model; "ollama/..." models run locally and are unloaded during heavy tasks.
     pi_model: String = |_, _| "anthropic/claude-haiku-5-5".to_string(),
@@ -160,7 +181,8 @@ settings! {
     mouse_max_delay: f64 = |_, _| 0.15,
     /// Keeping a local (Ollama) model loaded, except while something heavy runs.
     ollama_url: String = |_, _| "http://127.0.0.1:11434".to_string(),
-    /// scripts/install.sh sets this context window on "ollama/saambha-<model>" (made from "<model>").
+    /// scripts/install.sh sets this context window on a local model "saambha-<model>" (made from "<model>"),
+    /// and the builtin harness compacts its conversation to fit it.
     ollama_context: u64 = |_, _| 16384,
     /// Seconds between looks at what the user is running.
     heavy_check_interval: u64 = |_, _| 10,
@@ -244,6 +266,22 @@ mod tests {
         let vars = env_file(&path, |key| key == "SAAMBHA_HARNESS");
 
         assert_eq!(vars, [("SPOTIFY_ID".to_string(), "abc".to_string())]);
+    }
+
+    #[test]
+    fn a_kept_setting_replaces_its_line_or_is_added() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(&path, "# SAAMBHA_BUILTIN_MODEL=old\nSPOTIFY_ID=abc\nSAAMBHA_BUILTIN_MODEL = saambha-a\n").unwrap();
+
+        keep_in_env_file(&path, "SAAMBHA_BUILTIN_MODEL", "saambha-b").unwrap();
+        keep_in_env_file(&path, "SAAMBHA_EFFORT", "low").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),
+                   "# SAAMBHA_BUILTIN_MODEL=old\nSPOTIFY_ID=abc\nSAAMBHA_BUILTIN_MODEL=saambha-b\nSAAMBHA_EFFORT=low\n");
+        let new = dir.path().join("new.env");
+        keep_in_env_file(&new, "SAAMBHA_EFFORT", "low").unwrap();
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "SAAMBHA_EFFORT=low\n");
     }
 
     #[test]

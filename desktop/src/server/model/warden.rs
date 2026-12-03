@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::server::model::ModelChoice;
 use crate::server::model::ollama::Ollama;
 
 /// Every interval: while [heavy_task] reports something, unload [model] (unless a command is using it,
@@ -10,7 +11,8 @@ use crate::server::model::ollama::Ollama;
 /// Says through [on_cold] why the model isn't loaded, or None once it is.
 pub struct ModelWarden {
     ollama: Arc<dyn Ollama>,
-    model: String,
+    /// The one to keep loaded: it can be switched.
+    model: Arc<ModelChoice>,
     /// Blocking: it may run a program (nvidia-smi).
     heavy_task: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     busy: Box<dyn Fn() -> bool + Send + Sync>,
@@ -24,11 +26,11 @@ pub struct ModelWarden {
 
 impl ModelWarden {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(ollama: Arc<dyn Ollama>, model: &str, heavy_task: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    pub fn new(ollama: Arc<dyn Ollama>, model: Arc<ModelChoice>, heavy_task: Arc<dyn Fn() -> Option<String> + Send + Sync>,
                busy: impl Fn() -> bool + Send + Sync + 'static, on_cold: impl Fn(Option<String>) + Send + Sync + 'static,
                resume_after: f64, clock: impl Fn() -> f64 + Send + Sync + 'static) -> ModelWarden {
         ModelWarden {
-            ollama, model: model.into(), heavy_task, busy: Box::new(busy), on_cold: Box::new(on_cold), resume_after,
+            ollama, model, heavy_task, busy: Box::new(busy), on_cold: Box::new(on_cold), resume_after,
             clock: Box::new(clock), state: Mutex::new((None, f64::NEG_INFINITY)),
         }
     }
@@ -44,22 +46,23 @@ impl ModelWarden {
         let heavy_task = self.heavy_task.clone();
         let heavy = tokio::task::spawn_blocking(move || heavy_task()).await.map_err(|e| e.to_string())?;
         let now = (self.clock)();
+        let model = self.model.get();
         if let Some(heavy) = heavy {
             self.state.lock().unwrap().1 = now;
             if (self.busy)() {
                 return Ok(()); // a command is running: leave the model alone until it's done
             }
-            if self.ollama.loaded_models().await?.contains(&self.model) {
-                self.ollama.unload(&self.model).await?;
+            if self.ollama.loaded_models().await?.contains(&model) {
+                self.ollama.unload(&model).await?;
             }
             self.set_cold(Some(format!("Paused: {heavy}")), "");
         } else if now - self.state.lock().unwrap().1 >= self.resume_after {
-            if !self.ollama.loaded_models().await?.contains(&self.model) {
+            if !self.ollama.loaded_models().await?.contains(&model) {
                 self.set_cold(Some("Loading the model".into()), "");
             }
             // Every time, not only when it wasn't loaded: commands load the model with Ollama's default
             // keep-alive, which would unload it again after a few idle minutes.
-            self.ollama.load(&self.model).await?;
+            self.ollama.load(&model).await?;
             self.set_cold(None, "");
         }
         Ok(())
@@ -71,8 +74,8 @@ impl ModelWarden {
             return;
         }
         match (&reason, detail) {
-            (Some(reason), detail) if !detail.is_empty() => log::warn!("{}: {reason} ({detail})", self.model),
-            (reason, _) => log::info!("{}: {}", self.model, reason.as_deref().unwrap_or("loaded")),
+            (Some(reason), detail) if !detail.is_empty() => log::warn!("{}: {reason} ({detail})", self.model.get()),
+            (reason, _) => log::info!("{}: {}", self.model.get(), reason.as_deref().unwrap_or("loaded")),
         }
         state.0 = reason.clone();
         (self.on_cold)(reason);
@@ -115,6 +118,10 @@ mod tests {
     }
 
     impl Ollama for FakeOllama {
+        fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+
         fn loaded_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
             Box::pin(async move { self.up().map(|_| self.loaded()) })
         }
@@ -169,17 +176,22 @@ mod tests {
     }
 
     fn warden() -> (ModelWarden, Arc<FakeOllama>, Arc<World>) {
+        let (warden, ollama, world, _) = warden_of(Arc::new(ModelChoice::new("gemma4:e4b")));
+        (warden, ollama, world)
+    }
+
+    fn warden_of(model: Arc<ModelChoice>) -> (ModelWarden, Arc<FakeOllama>, Arc<World>, Arc<ModelChoice>) {
         let (ollama, world) = (Arc::new(FakeOllama::default()), Arc::new(World::default()));
         let (heavy, busy, cold, now) = (world.clone(), world.clone(), world.clone(), world.clone());
         let warden = ModelWarden::new(
-            ollama.clone(), "gemma4:e4b",
+            ollama.clone(), model.clone(),
             Arc::new(move || heavy.heavy.lock().unwrap().clone()),
             move || busy.busy.load(Ordering::SeqCst),
             move |reason| cold.cold.lock().unwrap().push(reason),
             60.0,
             move || *now.now.lock().unwrap(),
         );
-        (warden, ollama, world)
+        (warden, ollama, world, model)
     }
 
     #[tokio::test]
@@ -193,6 +205,17 @@ mod tests {
         assert_eq!(ollama.loaded(), ["gemma4:e4b"]);
         assert_eq!(*ollama.calls.lock().unwrap(), ["load gemma4:e4b", "load gemma4:e4b"]); // asked for each time
         assert_eq!(world.cold(), told(&[Some("Loading the model"), None]));
+    }
+
+    #[tokio::test]
+    async fn keeps_the_model_it_was_switched_to_loaded() {
+        let (warden, ollama, _, model) = warden_of(Arc::new(ModelChoice::new("gemma4:e4b")));
+        warden.check().await;
+
+        model.set("gemma4:12b");
+        warden.check().await;
+
+        assert_eq!(*ollama.calls.lock().unwrap(), ["load gemma4:e4b", "load gemma4:12b"]);
     }
 
     #[tokio::test]

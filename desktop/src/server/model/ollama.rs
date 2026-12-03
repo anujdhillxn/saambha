@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::server::BoxFuture;
 
 pub trait Ollama: Send + Sync {
+    fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>>;
     fn loaded_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>>;
     /// Loads [model] (if it isn't already) and keeps it loaded until unloaded.
     fn load<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>>;
@@ -24,6 +25,17 @@ impl OllamaClient {
         OllamaClient { base_url: base_url.trim_end_matches('/').to_string(), http }
     }
 
+    /// The names of the models in [list] (/api/tags: installed, /api/ps: loaded).
+    async fn models(&self, list: &str) -> Result<Vec<String>, String> {
+        let models: Value = self.http.get(format!("{}{list}", self.base_url))
+            .send().await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| e.to_string())?
+            .json().await
+            .map_err(|e| e.to_string())?;
+        Ok(models["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(String::from)).collect())
+    }
+
     async fn generate(&self, model: &str, keep_alive: i64) -> Result<(), String> {
         self.http.post(format!("{}/api/generate", self.base_url))
             .json(&json!({"model": model, "keep_alive": keep_alive}))
@@ -35,16 +47,12 @@ impl OllamaClient {
 }
 
 impl Ollama for OllamaClient {
+    fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(self.models("/api/tags"))
+    }
+
     fn loaded_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
-        Box::pin(async move {
-            let models: Value = self.http.get(format!("{}/api/ps", self.base_url))
-                .send().await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|e| e.to_string())?
-                .json().await
-                .map_err(|e| e.to_string())?;
-            Ok(models["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(String::from)).collect())
-        })
+        Box::pin(self.models("/api/ps"))
     }
 
     fn load<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -68,11 +76,14 @@ mod tests {
 
     type Requests = Arc<Mutex<Vec<(Method, String, Value)>>>;
 
-    /// A fake Ollama API that records requests; /api/ps lists one loaded model.
+    /// A fake Ollama API that records requests; /api/tags lists two installed models, /api/ps one loaded.
     async fn fake_ollama() -> (String, Requests) {
         let requests = Requests::default();
         let record = |requests: Requests, method: Method, path: &str, body: Value| requests.lock().unwrap().push((method, path.into(), body));
         let app = axum::Router::new()
+            .route("/api/tags", axum::routing::get(|| async {
+                Json(json!({"models": [{"name": "gemma4:e4b", "size": 1}, {"name": "saambha-gemma4:e4b", "size": 1}]}))
+            }))
             .route("/api/ps", axum::routing::get(move |State(r): State<Requests>| async move {
                 record(r, Method::GET, "/api/ps", Value::Null);
                 Json(json!({"models": [{"name": "gemma4:e4b", "size": 1}]}))
@@ -90,6 +101,13 @@ mod tests {
 
     fn client(url: &str) -> OllamaClient {
         OllamaClient::new(url, Duration::from_secs(5))
+    }
+
+    #[tokio::test]
+    async fn installed_models() {
+        let (url, _) = fake_ollama().await;
+
+        assert_eq!(client(&url).installed_models().await, Ok(vec!["gemma4:e4b".into(), "saambha-gemma4:e4b".into()]));
     }
 
     #[tokio::test]

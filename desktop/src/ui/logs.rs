@@ -6,6 +6,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::ui::server::Server;
+use crate::ui::theme;
 
 const POLL: Duration = Duration::from_millis(700);
 const KEEP: i32 = 2_000_000; // characters shown, the oldest dropped beyond that
@@ -22,10 +23,10 @@ pub fn open(app: &gtk::Application, server: &Server) {
         .cursor_visible(false)
         .monospace(true)
         .wrap_mode(gtk::WrapMode::WordChar)
-        .left_margin(14)
-        .right_margin(14)
-        .top_margin(10)
-        .bottom_margin(10)
+        .left_margin(theme::EDGE)
+        .right_margin(theme::EDGE)
+        .top_margin(theme::SPACE_M)
+        .bottom_margin(theme::SPACE_M)
         .css_classes(["log"])
         .build();
     let scroller = gtk::ScrolledWindow::builder().child(&view).build();

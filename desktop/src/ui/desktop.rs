@@ -19,13 +19,14 @@ use crate::ui::logs;
 use crate::ui::motion::{Ease, Tween};
 use crate::ui::overlay;
 use crate::ui::panel::Panel;
-use crate::ui::saved::SavedPlace;
+use crate::ui::saved::Saved;
 use crate::ui::server::Server;
+use crate::ui::theme;
 use crate::server::status::Activity;
 
-const EDGE: i32 = 8; // the dot's first distance from the screen's corner
-const MARGIN: i32 = 8; // the panel's least distance from the screen's edges
-const GAP: i32 = 4; // between the dot and the panel
+const EDGE: i32 = theme::SPACE_M; // the dot's first distance from the screen's corner
+const MARGIN: i32 = theme::SPACE_M; // the panel's least distance from the screen's edges
+const GAP: i32 = theme::SPACE_XS; // between the dot and the panel
 const DRAG_FROM: f64 = 4.0; // pixels the pointer moves with the button down before it's a drag, not a click
 const SETTLE: Duration = Duration::from_millis(200); // after a drop, while the dot fades back in where dropped
 const SHRUNK: f64 = 0.2; // the panel's size, put away, as it grows out of the dot and back in
@@ -35,7 +36,7 @@ const MEDIUM: Duration = Duration::from_millis(250);
 pub struct Desktop {
     app: gtk::Application,
     server: Server,
-    saved: SavedPlace,
+    saved: Saved<Point>,
     dot_window: gtk::Window,
     dot: DotView,
     stage: gtk::Window,
@@ -67,7 +68,9 @@ struct Press {
 
 impl Desktop {
     /// Puts the dot and its stage on the screen.
-    pub fn start(app: &gtk::Application, server: Server, saved: SavedPlace) -> Rc<Self> {
+    /// Where the dot was left is kept in [saved]; whether the panel lists the conversations, in
+    /// [conversations].
+    pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>) -> Rc<Self> {
         let look = Look { state: Activity::default().look().0, speaking: false };
         let dot = DotView::new(look, false);
         let dot_window = overlay_window(app, dot.widget(), Some((dot::BOX, dot::BOX)));
@@ -82,8 +85,10 @@ impl Desktop {
         let desktop = Rc::new_cyclic(|me: &Weak<Desktop>| {
             let panel = Panel::new(
                 server.clone(),
+                conversations,
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.close_panel())),
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| logs::open(&d.app, &d.server))),
+                glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.panel_resized())),
             );
             panel.widget().set_visible(false);
             fixed.put(panel.widget(), 0.0, 0.0);
@@ -193,12 +198,14 @@ impl Desktop {
         }));
 
         let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
-        click.connect_pressed(glib::clone!(#[weak(rename_to = d)] self, move |_, _, x, y| {
+        click.connect_pressed(glib::clone!(#[weak(rename_to = d)] self, move |gesture, _, x, y| {
             if !d.state.borrow().open {
                 return;
             }
             let card = d.panel.widget();
-            let on_card = d.stage.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|w| &w == card || w.is_ancestor(card));
+            // A click in one of the panel's popups (the model list) comes from the popup's own surface.
+            let in_popup = gesture.current_event().is_some_and(|event| event.surface() != d.stage.surface());
+            let on_card = in_popup || d.stage.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|w| &w == card || w.is_ancestor(card));
             if on_card {
                 // A window a command brought up can take the keyboard, and clicking a dock window
                 // doesn't take it back (X11): the panel asks for it again.
@@ -260,8 +267,6 @@ impl Desktop {
             return;
         }
         self.state.borrow_mut().screen = screen;
-        let (width, height) = Panel::size(screen.height);
-        self.panel.widget().set_size_request(width, height);
         self.close_panel();
         self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
     }
@@ -276,7 +281,7 @@ impl Desktop {
             WidgetExt::realize(&self.dot_window);
         }
         let margins = [rect.x, rect.y, screen.width - rect.x - rect.width, screen.height - rect.y - rect.height];
-        overlay::place_dot(&self.dot_window, margins);
+        overlay::place_dot(&self.dot_window, &self.stage, margins);
         self.dot_window.set_visible(true);
     }
 
@@ -289,16 +294,32 @@ impl Desktop {
         overlay::set_input(&self.stage, parts, open);
     }
 
+    /// Puts the card beside the dot at the panel's size: as it opens, and when its size changes.
+    fn place_card(&self) {
+        let mut state = self.state.borrow_mut();
+        let (width, height) = self.panel.fit(state.screen.height);
+        state.card = layout::place_panel(state.screen, state.at, Size { width, height }, GAP, MARGIN);
+    }
+
+    fn panel_resized(&self) {
+        if self.state.borrow().open {
+            self.place_card();
+            self.card_frame();
+        }
+    }
+
     fn toggle_panel(self: &Rc<Self>) {
         if self.state.borrow().open { self.close_panel() } else { self.open_panel() }
     }
 
     fn open_panel(self: &Rc<Self>) {
+        // Again, in case the window manager has moved the stage since the dot was placed.
+        let at = self.state.borrow().at;
+        self.place_dot_window(at);
         let now = glib::monotonic_time();
+        self.place_card();
         let status = {
             let mut state = self.state.borrow_mut();
-            let (width, height) = Panel::size(state.screen.height);
-            state.card = layout::place_panel(state.screen, state.at, Size { width, height }, GAP, MARGIN);
             state.grow.head(1.0, now, MEDIUM, Ease::POP);
             state.fade.head(1.0, now, FAST, Ease::EASE);
             state.open = true;
@@ -392,7 +413,7 @@ impl Desktop {
     fn dropped(self: &Rc<Self>, dx: f64, dy: f64) {
         let rect = self.dragged_to(dx, dy);
         self.place_dot_window(rect);
-        self.saved.save(Point { x: rect.x, y: rect.y });
+        self.saved.save(&Point { x: rect.x, y: rect.y });
         self.dot.set_away(false);
         let settling = glib::timeout_add_local_once(SETTLE, glib::clone!(#[weak(rename_to = d)] self, move || {
             d.state.borrow_mut().settling = None;

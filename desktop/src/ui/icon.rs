@@ -1,23 +1,32 @@
-//! The panel's icons: a few strokes on a 24-unit grid, drawn 16 pixels across in the text's colour.
+//! The panel's icons: a few strokes on a 24-unit grid, drawn 16 pixels tall in the text's colour. Each is
+//! as wide as what it draws, so icons spaced evenly look evenly spaced, whatever their shapes.
 
 use gtk::cairo;
 use gtk::prelude::*;
 
-const SIZE: i32 = 16;
+use crate::ui::theme;
 
 /// Polylines, each a list of points.
 pub type Strokes = &'static [&'static [(f64, f64)]];
 
-pub const LOGS: Strokes = &[&[(5.0, 6.0), (19.0, 6.0)], &[(5.0, 12.0), (19.0, 12.0)], &[(5.0, 18.0), (14.0, 18.0)]];
-pub const NEW: Strokes = &[&[(12.0, 5.0), (12.0, 19.0)], &[(5.0, 12.0), (19.0, 12.0)]];
-pub const CLOSE: Strokes = &[&[(6.0, 12.0), (18.0, 12.0)]];
-pub const SEND: Strokes = &[&[(12.0, 19.0), (12.0, 5.0)], &[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)]];
+// Each spans a width that comes to whole pixels (see whole_pixels_wide), so its ink fills its box exactly.
+pub const LOGS: Strokes = &[&[(4.0, 6.0), (20.0, 6.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 18.0), (14.0, 18.0)]];
+pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 12.0)]];
+pub const CLOSE: Strokes = &[&[(5.5, 12.0), (18.5, 12.0)]];
+pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
+pub const DONE: Strokes = &[&[(4.0, 12.0), (9.5, 17.5), (20.0, 7.0)]];
+pub const SEND: Strokes = &[&[(12.0, 19.0), (12.0, 5.0)], &[(5.5, 11.5), (12.0, 5.0), (18.5, 11.5)]];
+
+const GRID: f64 = 24.0;
+const LINE: f64 = 2.0;
 
 pub fn new(strokes: Strokes) -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).can_target(false).build();
+    let (left, width) = ink(strokes);
+    let area = gtk::DrawingArea::builder().content_width((width * unit()).round() as i32).content_height(theme::ICON)
+        .halign(gtk::Align::Center).can_target(false).build();
     area.set_draw_func(move |area, cr, _, _| {
-        let unit = f64::from(SIZE) / 24.0;
-        cr.scale(unit, unit);
+        cr.scale(unit(), unit());
+        cr.translate(-left, 0.0);
         for stroke in strokes {
             for (i, &(x, y)) in stroke.iter().enumerate() {
                 if i == 0 { cr.move_to(x, y) } else { cr.line_to(x, y) }
@@ -25,10 +34,35 @@ pub fn new(strokes: Strokes) -> gtk::DrawingArea {
         }
         let color = area.color();
         cr.set_source_rgba(color.red().into(), color.green().into(), color.blue().into(), color.alpha().into());
-        cr.set_line_width(2.0);
+        cr.set_line_width(LINE);
         cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_join(cairo::LineJoin::Round);
         let _ = cr.stroke();
     });
     area
+}
+
+fn unit() -> f64 {
+    f64::from(theme::ICON) / GRID
+}
+
+/// Where [strokes]' ink starts across the grid, and how wide it is: the round caps reach half a line
+/// past the ends.
+fn ink(strokes: Strokes) -> (f64, f64) {
+    let xs = strokes.iter().flat_map(|stroke| stroke.iter().map(|&(x, _)| x));
+    let (min, max) = xs.fold((f64::MAX, f64::MIN), |(min, max), x| (min.min(x), max.max(x)));
+    (min - LINE / 2.0, max - min + LINE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_pixels_wide() {
+        for strokes in [LOGS, NEW, CLOSE, CONVERSATIONS, DONE, SEND] {
+            let pixels = ink(strokes).1 * unit();
+            assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
+        }
+    }
 }

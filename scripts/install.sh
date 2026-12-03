@@ -137,7 +137,7 @@ WRAPPER
     esac
 }
 
-setup_ollama() {  # $1: the model pi uses, e.g. saambha-gemma4:e4b
+setup_ollama() {  # $1: the model, e.g. saambha-gemma4:e4b
     local model=$1 base=${1#saambha-}
     step "Ollama ($model)"
     if ! command -v ollama &>/dev/null; then
@@ -152,7 +152,7 @@ setup_ollama() {  # $1: the model pi uses, e.g. saambha-gemma4:e4b
         ollama create "$model" -f "$modelfile"
         rm "$modelfile"
     fi
-    # The app tells pi about it, in ~/.pi/agent/models.json, as it starts.
+    # pi only knows the models in its config: the app tells it about this one, in ~/.pi/agent/models.json, as it starts.
     echo "ok"
 }
 
@@ -167,9 +167,10 @@ setup_claude() {
 }
 
 case "$HARNESS" in
+    builtin) setup_ollama "$BUILTIN_MODEL" ;;
     pi) setup_pi ;;
     claude) setup_claude ;;
-    *) echo "Unknown harness '$HARNESS' (SAAMBHA_HARNESS): use pi or claude" >&2; exit 1 ;;
+    *) echo "Unknown harness '$HARNESS' (SAAMBHA_HARNESS): use builtin, pi or claude" >&2; exit 1 ;;
 esac
 
 service() {  # service <name> <description> <command>: a user service that runs while you're logged in

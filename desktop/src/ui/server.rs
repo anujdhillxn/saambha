@@ -6,7 +6,8 @@ use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
-use crate::server::history::Entry;
+use crate::server::agent::Context;
+use crate::server::history::Conversation;
 use crate::server::services::Services;
 use crate::server::status::Activity;
 
@@ -26,9 +27,34 @@ impl Server {
         self.services.status.subscribe()
     }
 
-    /// The last [limit] commands and replies, and new conversations, oldest first.
-    pub fn history(&self, limit: usize) -> Vec<Entry> {
-        self.services.history.recent(limit)
+    /// The conversations, the latest first.
+    pub fn conversations(&self) -> Vec<Conversation> {
+        self.services.history.conversations()
+    }
+
+    /// The session of the conversation the next command continues, if any.
+    pub fn session(&self) -> Option<String> {
+        self.services.assistant.session()
+    }
+
+    /// How much of the model's context the conversation fills, where the harness knows.
+    pub fn context(&self) -> Option<Context> {
+        self.services.assistant.context()
+    }
+
+    pub fn model(&self) -> String {
+        self.services.model.get()
+    }
+
+    /// The models the harness can be switched to: none if it can't.
+    pub async fn models(&self) -> Vec<String> {
+        let services = self.services.clone();
+        self.runtime.spawn(async move { services.models().await }).await.unwrap_or_default()
+    }
+
+    pub async fn switch_model(&self, model: &str) {
+        let (services, model) = (self.services.clone(), model.to_string());
+        let _ = self.runtime.spawn(async move { services.switch_model(&model).await }).await;
     }
 
     /// The log from [offset] on (without one, its end), and the offset to carry on from.
@@ -52,5 +78,9 @@ impl Server {
 
     pub fn new_conversation(&self) {
         self.services.new_conversation();
+    }
+
+    pub fn resume(&self, session: &str) {
+        self.services.resume(session);
     }
 }

@@ -300,7 +300,7 @@ async fn the_hotkey_on_this_machine_needs_no_token() {
         assert!(wait_until(|| !running(speaking)).await);
         assert_eq!(hotkey.delete("/listen").await.0, StatusCode::OK); // and ends without a word
         assert_eq!(s.services.status.activity().look().1, "Ready");
-        assert_eq!(s.services.history.recent(1)[0].reply, "You said: Hello there.");
+        assert_eq!(s.services.history.entries()[0].reply, "You said: Hello there.");
     }
 }
 

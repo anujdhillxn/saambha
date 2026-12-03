@@ -1,7 +1,18 @@
 //! The agent session to resume, forgotten after a while without use.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
+
+/// A random (version 4) UUID, for a new session.
+pub fn uuid() -> String {
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("random bytes");
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
 
 pub struct SessionStore {
     path: PathBuf,
@@ -52,6 +63,14 @@ mod tests {
 
     fn store(dir: &tempfile::TempDir, clock: Arc<AtomicU64>) -> SessionStore {
         SessionStore::new(dir.path().join("saambha/session_id"), 3600.0, move || clock.load(Ordering::SeqCst) as f64)
+    }
+
+    #[test]
+    fn session_ids_are_uuids() {
+        let id = uuid();
+
+        assert_eq!((id.len(), &id[14..15]), (36, "4"));
+        assert_ne!(id, uuid());
     }
 
     #[test]

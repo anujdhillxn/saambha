@@ -1,0 +1,445 @@
+//! The chat panel as GTK lays it out with the real stylesheet, with something in every part (a
+//! conversation with details, the conversations list, a status line, a device asking to pair, the
+//! models to switch to), checked for what a person would notice: things overlapping or poking out of what
+//! holds them, text cut off, a header's items off its centre line or unevenly spaced (by what they draw),
+//! content off the edge everything else starts on, and a size other than the one its placement assumes.
+//!
+//! It needs a display (CI runs it under xvfb-run) and GTK's main thread, so it's a program of its own:
+//!     cargo test --test ui
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use gtk::prelude::*;
+use gtk::{gdk, glib, graphene};
+use saambha::server::compose;
+use saambha::server::settings::Settings;
+use saambha::server::status::{Activity, Step};
+use saambha::ui::panel::Panel;
+use saambha::ui::saved::Saved;
+use saambha::ui::server::Server;
+use saambha::ui::theme;
+use serde_json::json;
+
+/// Less than this apart is the same place: layouts land on whole pixels, glyph boxes on halves.
+const EPSILON: f32 = 0.5;
+
+struct World {
+    panel: Rc<Panel>,
+    card: gtk::Widget,
+    /// The size its placement assumes, and the size it's laid out at.
+    placed: Cell<(i32, i32)>,
+    laid_out: Cell<(i32, i32)>,
+    _window: gtk::Window,
+    _runtime: tokio::runtime::Runtime,
+    _dir: tempfile::TempDir,
+}
+
+type Check = fn(&World) -> Result<(), String>;
+
+fn main() {
+    gtk::init().expect("a display: where there's none, run under xvfb-run");
+    theme::apply(&gdk::Display::default().expect("a display"));
+    let world = world();
+    let checks: [(&str, Check); 9] = [
+        ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
+        ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
+        ("each_headers_items_share_its_centre_line", each_headers_items_share_its_centre_line),
+        ("each_headers_items_are_evenly_spaced", each_headers_items_are_evenly_spaced),
+        ("content_starts_on_the_edge", content_starts_on_the_edge),
+        ("the_headers_line_up_across_the_panel", the_headers_line_up_across_the_panel),
+        ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
+        ("the_header_names_the_conversation", the_header_names_the_conversation),
+        ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
+    ];
+    let mut failed = 0;
+    for (name, check) in checks {
+        // Each in the panel's two widths: with the conversations listed and without.
+        for listed in [true, false] {
+            show_listing(&world, listed);
+            match check(&world) {
+                Ok(()) => println!("ok     {name} (conversations {})", if listed { "listed" } else { "put away" }),
+                Err(why) => {
+                    failed += 1;
+                    println!("FAILED {name} (conversations {}):\n{why}", if listed { "listed" } else { "put away" });
+                }
+            }
+        }
+    }
+    println!("\nui: {failed} failed");
+    std::process::exit(i32::from(failed > 0));
+}
+
+/// The panel of a server with a local model (for the context count and model list), a history of two
+/// conversations, and a fake Ollama with two models made for Saambha.
+fn world() -> World {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ollama = runtime.block_on(async {
+        let app = axum::Router::new().route("/api/tags", axum::routing::get(|| async {
+            Json(json!({"models": [{"name": "saambha-gemma4:e4b"}, {"name": "saambha-gemma4:12b-it-qat"}]}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    std::fs::write(dir.path().join("system-prompt.md"), "Be Saambha.").unwrap();
+    let said = |time: f64, said: &str, reply: &str, details: &str, session: &str| {
+        json!({"time": time, "said": said, "reply": reply, "details": details, "session": session}).to_string()
+    };
+    let history = [
+        said(1_796_000_000.0, "what's the difference between git merge and git rebase", "Merge keeps both histories, rebase rewrites yours.",
+             "Merge joins the branches with a merge commit.\n\nRebase replays your commits on top of the other branch.", "earlier"),
+        json!({"time": 1_796_100_000.0, "said": "play some music", "reply": "Playing Starboy.", "session": "current",
+               "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"]}).to_string(),
+        said(1_796_100_060.0, "and a much longer request that has to wrap over a few lines of the bubble it's in", "Done.", "", "current"),
+    ].join("\n");
+    std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
+    std::fs::write(dir.path().join("session_id"), "current").unwrap();
+    let vars: HashMap<String, String> = [
+        ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
+        ("HISTORY_FILE", path("history.jsonl")), ("SESSION_FILE", path("session_id")), ("BUILTIN_SESSION_DIR", path("sessions")),
+        ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")),
+    ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
+    let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
+    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());
+
+    let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {});
+    let card: gtk::Widget = panel.widget().clone().upcast();
+    let window = gtk::Window::builder().child(&card).build();
+    let busy = Activity {
+        task: Some("Running skill spotify, then a few more things that make this line long".into()),
+        speaking: true,
+        pairing: Some("Pixel Watch 4 (192.168.0.12)".into()),
+        steps: vec![
+            Step { what: "skill volume".into(), done: true },
+            Step { what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
+        ],
+        ..Activity::default()
+    };
+    panel.show(Some(&busy));
+    panel.focus();
+    wait_for(|| all(&card, "choice").len() == 2, "the models to switch to");
+    World { panel, card, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
+}
+
+/// Runs the main loop until [done], at most a few seconds.
+fn wait_for(done: impl Fn() -> bool, what: &str) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(5), "{what} never came");
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Puts the conversations list away or brings it back, as its button does, and lays the panel out as
+/// the stage does: at the size its placement asks for, measured while it's still put away.
+fn show_listing(world: &World, listed: bool) {
+    let toggle = find(&main_widget(world), "bar").and_then(|bar| bar.first_child()).filter(|b| b.has_css_class("icon")).unwrap();
+    if find(&world.card, "sidebar").unwrap().get_visible() != listed {
+        toggle.downcast::<gtk::Button>().unwrap().emit_clicked();
+    }
+    world.card.set_visible(false);
+    world.placed.set(world.panel.fit(1048));
+    world.card.set_visible(true);
+    // A gtk::Fixed (the stage) gives its child its natural size.
+    let (_, width, _, _) = world.card.measure(gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = world.card.measure(gtk::Orientation::Vertical, width);
+    world.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+    world.laid_out.set((width, height));
+}
+
+// The checks
+
+fn the_panel_is_the_size_its_placement_assumes(world: &World) -> Result<(), String> {
+    let ((width, height), (actual_width, actual_height)) = (world.placed.get(), world.laid_out.get());
+    if (actual_width, actual_height) != (width, height) {
+        return Err(format!("  placed as {width}x{height}, but laid out {actual_width}x{actual_height}"));
+    }
+    Ok(())
+}
+
+fn nothing_overlaps_pokes_out_or_is_cut_off(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    walk(&world.card, &world.card, &mut problems);
+    report(problems)
+}
+
+fn each_headers_items_share_its_centre_line(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for bar in all(&world.card, "bar") {
+        let bar_box = bounds(&bar, &world.card);
+        let middle = bar_box.y() + bar_box.height() / 2.0;
+        for item in shown_children(&bar) {
+            let item_box = bounds(&item, &world.card);
+            let centre = item_box.y() + item_box.height() / 2.0;
+            if (centre - middle).abs() > EPSILON {
+                problems.push(format!("{} is centred at {centre}, its header at {middle}", name(&item)));
+            }
+        }
+    }
+    report(problems)
+}
+
+fn each_headers_items_are_evenly_spaced(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let gap = 2.0 * theme::ICON_PAD as f32;
+    for bar in all(&world.card, "bar") {
+        let items: Vec<(String, graphene::Rect)> = shown_children(&bar).iter().map(|item| (name(item), drawn(item, &world.card))).collect();
+        for pair in items.windows(2) {
+            let ((a, a_box), (b, b_box)) = (&pair[0], &pair[1]);
+            let apart = b_box.x() - (a_box.x() + a_box.width());
+            if (apart - gap).abs() > EPSILON {
+                problems.push(format!("{a} and {b} are {apart} apart, not {gap}"));
+            }
+        }
+    }
+    report(problems)
+}
+
+fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let edge = theme::EDGE as f32;
+    let main = main_side(world);
+    let (left, right) = (main.x() + edge, main.x() + main.width() - edge);
+    let header = find(&main_widget(world), "bar").unwrap();
+    let glyphs: Vec<graphene::Rect> = shown_children(&header).iter().filter(|i| i.has_css_class("icon"))
+        .map(|button| bounds(&button.first_child().unwrap(), &world.card)).collect();
+    let mut on = |what: &str, at: f32, edge: f32| {
+        if (at - edge).abs() > EPSILON {
+            problems.push(format!("{what} is at {at}, the edge at {edge}"));
+        }
+    };
+    on("the header's first icon", glyphs.first().unwrap().x(), left);
+    on("the header's last icon", glyphs.last().unwrap().x() + glyphs.last().unwrap().width(), right);
+    for bubble in all(&world.card, "reply").into_iter().chain(all(&world.card, "when").into_iter().filter(|w| w.parent().is_some_and(|p| p.has_css_class("chat")))) {
+        on(&format!("{} (from the left)", name(&bubble)), bounds(&bubble, &world.card).x(), left);
+    }
+    for bubble in all(&world.card, "said") {
+        let at = bounds(&bubble, &world.card);
+        on(&format!("{} (from the right)", name(&bubble)), at.x() + at.width(), right);
+    }
+    let entry = bounds(&first_of::<gtk::Entry>(&world.card).unwrap(), &world.card);
+    on("the text box", entry.x(), left);
+    let send = bounds(&button(&world.card, "Send").unwrap(), &world.card);
+    on("the send button", send.x() + send.width(), right);
+    let meta = bounds(&find(&world.card, "meta").unwrap().parent().unwrap(), &world.card);
+    on("the context count and model", meta.x() + meta.width(), right);
+    let pairing = bounds(&find(&world.card, "pairing").unwrap(), &world.card);
+    on("the pairing request (left)", pairing.x(), left);
+    on("the pairing request (right)", pairing.x() + pairing.width(), right);
+    if let Some(sidebar) = find(&world.card, "sidebar").filter(|s| s.get_visible()) {
+        let side = bounds(&sidebar, &world.card);
+        let title = bounds(&find(&sidebar, "sidebar-title").unwrap(), &world.card);
+        on("the conversations' title", title.x(), side.x() + edge);
+        let names = first_of::<gtk::ListBox>(&sidebar).unwrap();
+        let mut row = names.first_child();
+        while let Some(this) = row {
+            let label = first_of::<gtk::Label>(&this).unwrap();
+            on(&format!("the conversation {:?}", label.label()), bounds(&label, &world.card).x(), side.x() + edge);
+            row = this.next_sibling();
+        }
+    }
+    report(problems)
+}
+
+fn the_headers_line_up_across_the_panel(world: &World) -> Result<(), String> {
+    let bars: Vec<graphene::Rect> = all(&world.card, "bar").iter().map(|bar| bounds(bar, &world.card)).collect();
+    let first = bars[0];
+    let off: Vec<String> = bars.iter().filter(|b| (b.y() - first.y()).abs() > EPSILON || (b.height() - first.height()).abs() > EPSILON)
+        .map(|b| format!("a header at {}, {} tall, where the first is at {}, {} tall", b.y(), b.height(), first.y(), first.height())).collect();
+    if bars.iter().any(|b| (b.height() - theme::BAR as f32).abs() > EPSILON) {
+        return Err(format!("  the headers aren't {} tall: {:?}", theme::BAR, bars.iter().map(|b| b.height()).collect::<Vec<_>>()));
+    }
+    report(off)
+}
+
+fn the_models_pop_up_over_the_panel(world: &World) -> Result<(), String> {
+    let model = find(&world.card, "model").unwrap();
+    let popup = first_of::<gtk::Popover>(&model).ok_or("  the models aren't in a popup on the model button")?;
+    let choices: Vec<String> = all(popup.upcast_ref(), "choice").iter()
+        .map(|choice| choice.downcast_ref::<gtk::Button>().unwrap().label().unwrap().to_string()).collect();
+    if choices != ["saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
+        return Err(format!("  the popup offers {choices:?}"));
+    }
+    // Nothing of it in the panel: the card is the size it was placed at whether it's open or not.
+    let (_, natural, _, _) = world.card.measure(gtk::Orientation::Horizontal, -1);
+    if natural != world.placed.get().0 {
+        return Err(format!("  the card asks for {natural} wide with the models in it"));
+    }
+    Ok(())
+}
+
+// Walking the widgets
+
+/// Every problem under [widget]: children overlapping in a row or column, poking out of what holds
+/// them (but what scrolls, which is bigger than its window on purpose), and text cut off.
+fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
+    let title = find(&main_widget(world), "title").unwrap().downcast::<gtk::Label>().unwrap().label();
+    if title != "play some music" {
+        return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
+    }
+    Ok(())
+}
+
+/// The running command's steps are listed, the last with a spinner, the others checked; a reply's
+/// steps are folded into one line that opens without anything overlapping or poking out.
+fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let steps = all(&world.card, "steps");
+    let folded: Vec<gtk::Expander> = steps.iter().filter_map(|s| s.clone().downcast::<gtk::Expander>().ok()).collect();
+    match folded.as_slice() {
+        [reply] if reply.label().as_deref() == Some("2 steps") && !reply.is_expanded() => {}
+        _ => problems.push(format!("the reply's steps aren't folded into one closed \"2 steps\": {:?}",
+                                   folded.iter().map(|f| (f.label(), f.is_expanded())).collect::<Vec<_>>())),
+    }
+    let running = steps.iter().find(|s| !s.is::<gtk::Expander>()).map(shown_children).unwrap_or_default();
+    let marks: Vec<(bool, bool)> = running.iter().map(|row| (find(row, "done").is_some(), first_of::<gtk::Spinner>(row).is_some())).collect();
+    if marks != [(true, false), (false, true)] {
+        problems.push(format!("the running command's steps aren't one checked, then one spinning (checked, spinning): {marks:?}"));
+    }
+    if let [reply] = folded.as_slice() {
+        reply.set_expanded(true);
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+        walk(&world.card, &world.card, &mut problems);
+        reply.set_expanded(false);
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    }
+    report(problems)
+}
+
+fn walk(widget: &gtk::Widget, card: &gtk::Widget, problems: &mut Vec<String>) {
+    let children = shown_children(widget);
+    let outer = bounds(widget, card);
+    let scrolls = widget.is::<gtk::ScrolledWindow>() || widget.is::<gtk::Viewport>();
+    for child in &children {
+        let inner = bounds(child, card);
+        if !scrolls && !within(&inner, &outer) {
+            problems.push(format!("{} ({}) pokes out of {} ({})", name(child), show(&inner), name(widget), show(&outer)));
+        }
+        if let Some(label) = child.downcast_ref::<gtk::Label>() {
+            let natural = label.layout().pixel_size().0;
+            let cut = (label.width() as f32) + EPSILON < natural as f32 && label.ellipsize() == gtk::pango::EllipsizeMode::None && !label.wraps();
+            if cut {
+                problems.push(format!("{} is cut off: {} wide, its text {natural}", name(child), label.width()));
+            }
+        }
+    }
+    if widget.is::<gtk::Box>() || widget.is::<gtk::ListBox>() {
+        for (i, a) in children.iter().enumerate() {
+            for b in &children[i + 1..] {
+                if overlap(&bounds(a, card), &bounds(b, card)) {
+                    problems.push(format!("{} and {} overlap in {}", name(a), name(b), name(widget)));
+                }
+            }
+        }
+    }
+    for child in &children {
+        walk(child, card, problems);
+    }
+}
+
+/// [widget]'s children that are shown and take up room.
+fn shown_children(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+    let mut shown = Vec::new();
+    let mut child = widget.first_child();
+    while let Some(this) = child {
+        if this.get_visible() && this.is_child_visible() && this.width() > 0 && this.height() > 0 {
+            shown.push(this.clone());
+        }
+        child = this.next_sibling();
+    }
+    shown
+}
+
+/// The widgets under [widget] (it too) with the CSS class [class], shown or not, in order.
+fn all(widget: &gtk::Widget, class: &str) -> Vec<gtk::Widget> {
+    let mut found = Vec::new();
+    if widget.has_css_class(class) {
+        found.push(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(this) = child {
+        found.extend(all(&this, class));
+        child = this.next_sibling();
+    }
+    found
+}
+
+fn find(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+    all(widget, class).into_iter().next()
+}
+
+/// The button under [widget] with the tooltip [tooltip].
+fn button(widget: &gtk::Widget, tooltip: &str) -> Option<gtk::Widget> {
+    all(widget, "icon").into_iter().find(|b| b.tooltip_text().as_deref() == Some(tooltip))
+}
+
+fn first_of<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+    if let Some(found) = widget.downcast_ref::<T>() {
+        return Some(found.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(this) = child {
+        if let Some(found) = first_of::<T>(&this) {
+            return Some(found);
+        }
+        child = this.next_sibling();
+    }
+    None
+}
+
+/// The conversation's side of the panel: the card's last part.
+fn main_widget(world: &World) -> gtk::Widget {
+    world.card.last_child().unwrap()
+}
+
+fn main_side(world: &World) -> graphene::Rect {
+    bounds(&main_widget(world), &world.card)
+}
+
+/// What [widget] shows: an icon button's glyph (as wide as its ink), anything else's own box.
+fn drawn(widget: &gtk::Widget, card: &gtk::Widget) -> graphene::Rect {
+    match widget.first_child().filter(|_| widget.has_css_class("icon")) {
+        Some(glyph) => bounds(&glyph, card),
+        None => bounds(widget, card),
+    }
+}
+
+fn bounds(widget: &impl IsA<gtk::Widget>, card: &gtk::Widget) -> graphene::Rect {
+    widget.compute_bounds(card).unwrap_or_else(|| panic!("{} has no bounds", name(widget.upcast_ref())))
+}
+
+fn within(inner: &graphene::Rect, outer: &graphene::Rect) -> bool {
+    inner.x() + EPSILON >= outer.x() && inner.y() + EPSILON >= outer.y()
+        && inner.x() + inner.width() <= outer.x() + outer.width() + EPSILON
+        && inner.y() + inner.height() <= outer.y() + outer.height() + EPSILON
+}
+
+fn overlap(a: &graphene::Rect, b: &graphene::Rect) -> bool {
+    a.x() + EPSILON < b.x() + b.width() && b.x() + EPSILON < a.x() + a.width()
+        && a.y() + EPSILON < b.y() + b.height() && b.y() + EPSILON < a.y() + a.height()
+}
+
+/// A widget, as a person would know it: its kind, its classes, and its words.
+fn name(widget: &gtk::Widget) -> String {
+    let words = widget.downcast_ref::<gtk::Label>().map(|l| format!(" {:?}", l.label().chars().take(30).collect::<String>()))
+        .or_else(|| widget.downcast_ref::<gtk::Button>().and_then(|b| b.tooltip_text()).map(|t| format!(" {t:?}")))
+        .unwrap_or_default();
+    format!("{}{}{words}", widget.type_().name(), widget.css_classes().iter().map(|c| format!(".{c}")).collect::<String>())
+}
+
+fn show(rect: &graphene::Rect) -> String {
+    format!("{},{} {}x{}", rect.x(), rect.y(), rect.width(), rect.height())
+}
+
+fn report(problems: Vec<String>) -> Result<(), String> {
+    if problems.is_empty() { Ok(()) } else { Err(problems.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n")) }
+}
