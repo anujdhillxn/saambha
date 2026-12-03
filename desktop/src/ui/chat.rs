@@ -1,5 +1,5 @@
 //! What the chat panel lists: the conversations by their first command, the current one as rows of
-//! times, commands and replies, and how much of the model's context it fills.
+//! times, commands, the steps taken and replies, and how much of the model's context it fills.
 
 use gtk::glib::DateTime;
 
@@ -12,6 +12,8 @@ const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
 pub enum Row {
     When(String),
     Said(String),
+    /// The steps taken on the way to the reply.
+    Steps(Vec<String>),
     Reply(String),
     Details(String),
 }
@@ -59,6 +61,9 @@ pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
             rows.push(Row::When(when(entry.time, now)));
         }
         rows.push(Row::Said(entry.said.clone()));
+        if !entry.steps.is_empty() {
+            rows.push(Row::Steps(entry.steps.clone()));
+        }
         rows.push(Row::Reply(entry.reply.clone()));
         if !entry.details.is_empty() {
             rows.push(Row::Details(entry.details.clone()));
@@ -118,6 +123,15 @@ mod tests {
         assert_eq!(rows(&entries, &now()), [
             Row::When("15:05".into()), Row::Said("merge or rebase".into()), Row::Reply("Merge keeps both.".into()),
             Row::Details("Merge adds a commit.".into()),
+        ]);
+    }
+
+    #[test]
+    fn the_steps_come_between_the_command_and_its_reply() {
+        let entries = [Entry { steps: vec!["skill spotify".into()], ..exchange(at(15, 5, 10), "play music", "Playing") }];
+
+        assert_eq!(rows(&entries, &now()), [
+            Row::When("15:05".into()), Row::Said("play music".into()), Row::Steps(vec!["skill spotify".into()]), Row::Reply("Playing".into()),
         ]);
     }
 

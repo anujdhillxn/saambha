@@ -111,6 +111,14 @@ window.overlay {
   color: @text_muted;
 }
 .said.pending { opacity: 0.6; } /* sent, not answered yet */
+.steps {
+  padding: var(--field-y) var(--field-x);
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+  font-size: var(--text-small);
+  color: @text_muted;
+}
+.steps .done { color: @ready; }
 .empty { color: @text_faint; }
 
 .footer {

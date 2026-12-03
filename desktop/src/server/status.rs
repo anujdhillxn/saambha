@@ -15,6 +15,13 @@ pub enum State {
     Asking,
 }
 
+/// A step the agent takes, e.g. "bash: pactl list sinks"; done once it moves on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub what: String,
+    pub done: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     /// Why the local model isn't loaded, e.g. "Loading the model".
@@ -22,6 +29,8 @@ pub struct Activity {
     pub listening: bool,
     /// What the agent is doing, e.g. "Running skill spotify".
     pub task: Option<String>,
+    /// The steps the agent has taken on the command it's working on.
+    pub steps: Vec<Step>,
     pub speaking: bool,
     /// The device waiting to be allowed, e.g. "Pixel Watch 4 (192.168.0.12)".
     pub pairing: Option<String>,
@@ -84,6 +93,10 @@ impl Status {
         self.activity.send_modify(|a| a.task = task);
     }
 
+    pub fn set_steps(&self, steps: Vec<Step>) {
+        self.activity.send_modify(|a| a.steps = steps);
+    }
+
     pub fn set_speaking(&self, speaking: bool) {
         self.activity.send_modify(|a| a.speaking = speaking);
     }
@@ -128,6 +141,7 @@ mod tests {
             model_cold: Some("Loading the model".into()),
             listening: false,
             task: Some("Running skill spotify".into()),
+            steps: Vec::new(),
             speaking: true,
             pairing: None,
         };

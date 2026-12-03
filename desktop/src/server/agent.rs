@@ -24,7 +24,7 @@ use sessions::SessionStore;
 pub enum Event {
     /// Something it says, on the way or as its reply.
     Text(String),
-    /// A tool it runs, e.g. "Bash" or "skill spotify".
+    /// A step it takes, a tool it runs, as [step] tells it.
     ToolUse(String),
 }
 
@@ -146,9 +146,32 @@ pub fn substitute(template: &str, vars: &[(String, String)]) -> String {
 }
 
 /// The skill whose SKILL.md is at [path], if it's one: reading it is using the skill.
-pub fn skill_in(path: &str) -> Option<&str> {
+fn skill_in(path: &str) -> Option<&str> {
     let mut parts = path.rsplit('/');
     (parts.next() == Some("SKILL.md")).then(|| parts.next()).flatten().filter(|name| !name.is_empty())
+}
+
+/// A tool use as the chat lists it: "skill spotify" for a skill (read or called), else the tool and
+/// what it's given, e.g. "bash: pactl list sinks", or the description Claude Code gives its commands.
+pub fn step(tool: &str, args: &Value) -> String {
+    let path = args["path"].as_str().or(args["file_path"].as_str()).unwrap_or_default();
+    let skill = match tool {
+        "Skill" => args["skill"].as_str(),
+        _ if tool.eq_ignore_ascii_case("read") => skill_in(path),
+        _ => None,
+    };
+    if let Some(skill) = skill {
+        return format!("skill {skill}");
+    }
+    let given = ["description", "command", "path", "file_path", "pattern", "query", "url"].into_iter()
+        .find_map(|key| args[key].as_str()).map(str::trim).filter(|given| !given.is_empty());
+    match given {
+        Some(given) => match given.split_once('\n') {
+            Some((first, _)) => format!("{tool}: {} …", first.trim_end()),
+            None => format!("{tool}: {given}"),
+        },
+        None => tool.to_string(),
+    }
 }
 
 /// The first line of [stderr] that says something, else that [name] exited with [code].
@@ -161,7 +184,26 @@ pub fn why_it_failed(name: &str, run: &RunResult) -> String {
 pub mod tests {
     use std::path::Path;
 
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_step_is_the_tool_and_what_its_given() {
+        assert_eq!(step("bash", &json!({"command": "pactl list sinks", "timeout": 5})), "bash: pactl list sinks");
+        assert_eq!(step("edit", &json!({"path": "notes.md", "edits": []})), "edit: notes.md");
+        assert_eq!(step("Bash", &json!({"command": "pactl list sinks", "description": "List the sinks"})), "Bash: List the sinks");
+        assert_eq!(step("bash", &json!({"command": "cat <<EOF > a\nhi\nEOF"})), "bash: cat <<EOF > a …");
+        assert_eq!(step("TodoWrite", &json!({"todos": []})), "TodoWrite");
+    }
+
+    #[test]
+    fn a_step_into_a_skill_is_the_skill() {
+        assert_eq!(step("read", &json!({"path": "/skills/spotify/SKILL.md"})), "skill spotify");
+        assert_eq!(step("Read", &json!({"file_path": "/skills/spotify/SKILL.md"})), "skill spotify");
+        assert_eq!(step("Skill", &json!({"skill": "spotify"})), "skill spotify");
+        assert_eq!(step("read", &json!({"path": "/notes.md"})), "read: /notes.md");
+    }
 
     /// The real agent workspace, in the repo.
     pub fn real_workspace() -> PathBuf {

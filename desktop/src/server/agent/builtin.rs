@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, skill_in};
+use crate::server::agent::{Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
 use chat::Chat;
 use tools::Tools;
 
@@ -174,11 +174,7 @@ impl Builtin {
                     Value::String(args) => serde_json::from_str(args).unwrap_or(Value::Null),
                     args => args.clone(),
                 };
-                let path = args["path"].as_str().unwrap_or_default();
-                on_event(Event::ToolUse(match skill_in(path) {
-                    Some(skill) if name == "read" => format!("skill {skill}"),
-                    _ => name.to_string(),
-                }));
+                on_event(Event::ToolUse(super::step(name, &args)));
                 let result = self.tools.run(name, &args).await;
                 step.push(json!({"role": "tool", "tool_call_id": call["id"], "content": result}));
             }
@@ -359,7 +355,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "move the sound").await;
 
         assert_eq!(reply, "Switched it");
-        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash".into()), Event::Text("Switched it".into())]);
+        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
         assert_eq!(chat.last_messages()[3]["content"], "91");
     }
 

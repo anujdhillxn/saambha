@@ -2,7 +2,7 @@
 //! for the real ones).
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::server::agent::{Assistant, Event};
 use crate::server::auth::{DeviceRegistry, Pairing};
@@ -12,7 +12,7 @@ use crate::server::model::ModelChoice;
 use crate::server::model::ollama::Ollama;
 use crate::server::mouse::{Mouse, Pacer};
 use crate::server::reply::{Reply, parse};
-use crate::server::status::Status;
+use crate::server::status::{Status, Step};
 use crate::server::voice::narrator::Speaker;
 use crate::server::voice::whisper::Transcriber;
 
@@ -58,18 +58,31 @@ impl Services {
         log::info!("INPUT: {text:?}");
         self.status.set_task(Some("Thinking".into()));
         let status = self.status.clone();
-        let on_event = move |event: Event| match event {
-            Event::Text(text) => log::info!("STREAM text: {text:?}"),
-            Event::ToolUse(tool) => {
-                log::info!("STREAM tool: {tool}");
-                status.set_task(Some(format!("Running {tool}")));
+        // A step is done once the agent moves on: to its next step, or to saying something.
+        let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
+        let taken = steps.clone();
+        let on_event = move |event: Event| {
+            let mut steps = taken.lock().unwrap();
+            if let Some(last) = steps.last_mut() {
+                last.done = true;
             }
+            match event {
+                Event::Text(text) => log::info!("STREAM text: {text:?}"),
+                Event::ToolUse(tool) => {
+                    log::info!("STREAM tool: {tool}");
+                    status.set_task(Some(format!("Running {tool}")));
+                    steps.push(Step { what: tool, done: false });
+                }
+            }
+            status.set_steps(steps.clone());
         };
         let response = self.assistant.ask(text, &on_event).await;
         log::info!("RESPONSE: {response:?}");
         let reply = parse(&response);
+        let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
         // before the change that tells the panel to show it
-        self.history.add(text, &reply.summary, &reply.details, &self.assistant.session().unwrap_or_default());
+        self.history.add(text, &reply.summary, &reply.details, &self.assistant.session().unwrap_or_default(), steps);
+        self.status.set_steps(Vec::new());
         self.status.set_task(None);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);

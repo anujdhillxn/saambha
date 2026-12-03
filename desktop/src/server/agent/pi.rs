@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, skill_in, why_it_failed};
+use crate::server::agent::{Assistant, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY, step, why_it_failed};
 
 pub struct Pi {
     pub base: Harness,
@@ -81,12 +81,7 @@ impl Pi {
         let run = self.base.run(&cmd, &mut |event: &Value| match event["type"].as_str() {
             Some("tool_execution_start") => {
                 acted = true;
-                let tool = event["toolName"].as_str().unwrap_or("tool");
-                let path = event["args"]["path"].as_str().unwrap_or_default();
-                on_event(Event::ToolUse(match skill_in(path) {
-                    Some(skill) if tool == "read" => format!("skill {skill}"),
-                    _ => tool.to_string(),
-                }));
+                on_event(Event::ToolUse(step(event["toolName"].as_str().unwrap_or("tool"), &event["args"])));
             }
             Some("message_end") if event["message"]["role"] == "assistant" => {
                 let message = &event["message"];
@@ -204,7 +199,7 @@ mod tests {
 
         assert_eq!(reply, "Switched it");
         assert!(events.contains(&Event::Text("I will set the default sink to 91.".into()))); // shown as it works
-        assert!(events.contains(&Event::ToolUse("bash".into())));
+        assert!(events.contains(&Event::ToolUse("bash: pactl set-default-sink 91".into())));
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::server::BoxFuture;
-use crate::server::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, why_it_failed};
+use crate::server::agent::{Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch";
 
@@ -73,11 +73,7 @@ impl ClaudeCode {
                             reply = said.to_string();
                         }
                         Some("tool_use") => {
-                            let tool = block["name"].as_str().unwrap_or("tool");
-                            on_event(Event::ToolUse(match tool {
-                                "Skill" => format!("skill {}", block["input"]["skill"].as_str().unwrap_or_default()).trim().to_string(),
-                                _ => tool.to_string(),
-                            }));
+                            on_event(Event::ToolUse(step(block["name"].as_str().unwrap_or("tool"), &block["input"])));
                         }
                         _ => {}
                     }

@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 
 use crate::server::history::{Conversation, Entry};
-use crate::server::status::{Activity, State};
+use crate::server::status::{Activity, State, Step};
 use crate::ui::chat::{self, Row};
 use crate::ui::icon;
 use crate::ui::saved::Saved;
@@ -33,6 +33,9 @@ pub struct Panel {
     asking: gtk::Label,
     stop: gtk::Button,
     chat: gtk::Box,
+    /// The steps of the command being worked on, at the end of the chat.
+    working: gtk::Box,
+    working_on: RefCell<Vec<Step>>,
     scroller: gtk::ScrolledWindow,
     text: gtk::Entry,
     context: gtk::Label,
@@ -75,6 +78,8 @@ impl Panel {
         pairing.append(&allow);
 
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
+        let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
+        chat.append(&working);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -120,7 +125,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, line, pairing, asking, stop, chat, scroller, text, context, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, line, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), scroller, text, context, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: RefCell::new(None),
         });
         panel.show_listing();
@@ -199,6 +204,7 @@ impl Panel {
             self.pairing.set_visible(status.pairing.is_some());
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
             self.stop.set_visible(status.speaking);
+            self.show_working(&status.steps);
         }
         let conversations = self.server.conversations();
         let current = self.server.session();
@@ -231,7 +237,7 @@ impl Panel {
         }
         let pending = bubble("said", &text);
         pending.add_css_class("pending");
-        self.chat.append(&pending);
+        self.chat.insert_child_after(&pending, self.working.prev_sibling().as_ref());
         self.scroll_to_end();
         let panel = self.clone();
         glib::spawn_future_local(async move {
@@ -263,6 +269,20 @@ impl Panel {
         }
     }
 
+    /// Lists [steps] as the agent takes them, under the command; none, and nothing's shown.
+    fn show_working(&self, steps: &[Step]) {
+        if *self.working_on.borrow() == steps {
+            return;
+        }
+        clear(&self.working);
+        for taken in steps {
+            self.working.append(&step(&taken.what, taken.done));
+        }
+        self.working.set_visible(!steps.is_empty());
+        *self.working_on.borrow_mut() = steps.to_vec();
+        self.scroll_to_end();
+    }
+
     fn show_chat(&self, entries: Vec<Entry>) {
         if self.shown.borrow().as_ref() == Some(&entries) {
             return;
@@ -281,14 +301,16 @@ impl Panel {
             self.chat.append(&empty);
         }
         for row in rows {
-            let label = match row {
-                Row::When(time) => gtk::Label::builder().label(time).css_classes(["when"]).build(),
-                Row::Said(text) => bubble("said", &text),
-                Row::Reply(text) => bubble("reply", &text),
-                Row::Details(text) => bubble("details", &text),
+            let widget: gtk::Widget = match row {
+                Row::When(time) => gtk::Label::builder().label(time).css_classes(["when"]).build().upcast(),
+                Row::Said(text) => bubble("said", &text).upcast(),
+                Row::Steps(steps) => taken(&steps).upcast(),
+                Row::Reply(text) => bubble("reply", &text).upcast(),
+                Row::Details(text) => bubble("details", &text).upcast(),
             };
-            self.chat.append(&label);
+            self.chat.append(&widget);
         }
+        self.chat.append(&self.working);
         self.scroll_to_end();
     }
 
@@ -343,6 +365,38 @@ fn fitted(label: gtk::Label) -> gtk::Label {
 
 fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
+}
+
+/// A reply's [steps], folded into one line that opens to list them.
+fn taken(steps: &[String]) -> gtk::Expander {
+    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).margin_top(theme::SPACE_S).build();
+    for what in steps {
+        list.append(&step(what, true));
+    }
+    let count = match steps.len() {
+        1 => "1 step".to_string(),
+        n => format!("{n} steps"),
+    };
+    gtk::Expander::builder().label(count).child(&list).css_classes(["steps"]).build()
+}
+
+/// A step: a check once it's done, a spinner while it runs. The marks share one width, so the steps'
+/// text lines up.
+fn step(what: &str, done: bool) -> gtk::Box {
+    let mark: gtk::Widget = match done {
+        true => gtk::DrawingArea::upcast(icon::new(icon::DONE)),
+        false => gtk::Spinner::builder().spinning(true).build().upcast(),
+    };
+    if done {
+        mark.add_css_class("done");
+    }
+    mark.set_hexpand(true);
+    let slot = gtk::Box::builder().width_request(theme::ICON).valign(gtk::Align::Center).build();
+    slot.append(&mark);
+    let row = gtk::Box::builder().spacing(theme::GAP).build();
+    row.append(&slot);
+    row.append(&fitted(gtk::Label::builder().label(what).tooltip_text(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build()));
+    row
 }
 
 fn bubble(kind: &str, text: &str) -> gtk::Label {

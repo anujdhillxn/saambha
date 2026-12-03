@@ -293,7 +293,7 @@ pub mod tests {
     use crate::server::model::ollama::Ollama;
     use crate::server::mouse::{Mouse, Pacer};
     use crate::server::services::LocalModels;
-    use crate::server::status::Status;
+    use crate::server::status::{Status, Step};
     use crate::server::voice::narrator::Speaker;
     use crate::server::voice::whisper::Transcriber;
 
@@ -307,6 +307,8 @@ pub mod tests {
         pub reply: Mutex<Option<String>>,
         /// What the dot showed while it worked.
         pub tasks: Mutex<Vec<Option<String>>>,
+        /// The steps the panel showed after each thing it did.
+        pub steps: Mutex<Vec<Vec<Step>>>,
         pub status: Mutex<Option<Arc<Status>>>,
     }
 
@@ -317,9 +319,12 @@ pub mod tests {
                 self.tasks.lock().unwrap().extend(shown());
                 self.asked.lock().unwrap().push(text.into());
                 self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into());
+                let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
                 on_event(Event::ToolUse("skill spotify".into()));
                 self.tasks.lock().unwrap().extend(shown());
+                self.steps.lock().unwrap().extend(steps());
                 on_event(Event::Text(format!("You said: {text}")));
+                self.steps.lock().unwrap().extend(steps());
                 self.reply.lock().unwrap().clone().unwrap_or(format!("You said: {text}"))
             })
         }
@@ -652,6 +657,18 @@ pub mod tests {
         // so the panel, told the dot is done, shows the reply
         assert_eq!(*w.shown_when_kept.lock().unwrap(), [Some("Running skill spotify".into())]);
         assert_eq!(w.services.status.activity().task, None);
+    }
+
+    #[tokio::test]
+    async fn the_panel_shows_each_step_until_its_done_then_the_history_keeps_them() {
+        let w = world();
+
+        call(&w, Method::POST, "/command", Some(json!({"text": "play music"})), local(), None).await;
+
+        let step = |done| Step { what: "skill spotify".into(), done };
+        assert_eq!(*w.assistant.steps.lock().unwrap(), [vec![step(false)], vec![step(true)]]);
+        assert_eq!(w.services.history.entries()[0].steps, ["skill spotify"]);
+        assert!(w.services.status.activity().steps.is_empty());
     }
 
     #[tokio::test]

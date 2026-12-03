@@ -18,7 +18,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use saambha::server::compose;
 use saambha::server::settings::Settings;
-use saambha::server::status::Activity;
+use saambha::server::status::{Activity, Step};
 use saambha::ui::panel::Panel;
 use saambha::ui::saved::Saved;
 use saambha::ui::server::Server;
@@ -45,7 +45,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 8] = [
+    let checks: [(&str, Check); 9] = [
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
         ("each_headers_items_share_its_centre_line", each_headers_items_share_its_centre_line),
@@ -54,6 +54,7 @@ fn main() {
         ("the_headers_line_up_across_the_panel", the_headers_line_up_across_the_panel),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
+        ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -95,7 +96,8 @@ fn world() -> World {
     let history = [
         said(1_796_000_000.0, "what's the difference between git merge and git rebase", "Merge keeps both histories, rebase rewrites yours.",
              "Merge joins the branches with a merge commit.\n\nRebase replays your commits on top of the other branch.", "earlier"),
-        said(1_796_100_000.0, "play some music", "Playing Starboy.", "", "current"),
+        json!({"time": 1_796_100_000.0, "said": "play some music", "reply": "Playing Starboy.", "session": "current",
+               "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"]}).to_string(),
         said(1_796_100_060.0, "and a much longer request that has to wrap over a few lines of the bubble it's in", "Done.", "", "current"),
     ].join("\n");
     std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
@@ -115,6 +117,10 @@ fn world() -> World {
         task: Some("Running skill spotify, then a few more things that make this line long".into()),
         speaking: true,
         pairing: Some("Pixel Watch 4 (192.168.0.12)".into()),
+        steps: vec![
+            Step { what: "skill volume".into(), done: true },
+            Step { what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
+        ],
         ..Activity::default()
     };
     panel.show(Some(&busy));
@@ -281,6 +287,32 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
         return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
     }
     Ok(())
+}
+
+/// The running command's steps are listed, the last with a spinner, the others checked; a reply's
+/// steps are folded into one line that opens without anything overlapping or poking out.
+fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let steps = all(&world.card, "steps");
+    let folded: Vec<gtk::Expander> = steps.iter().filter_map(|s| s.clone().downcast::<gtk::Expander>().ok()).collect();
+    match folded.as_slice() {
+        [reply] if reply.label().as_deref() == Some("2 steps") && !reply.is_expanded() => {}
+        _ => problems.push(format!("the reply's steps aren't folded into one closed \"2 steps\": {:?}",
+                                   folded.iter().map(|f| (f.label(), f.is_expanded())).collect::<Vec<_>>())),
+    }
+    let running = steps.iter().find(|s| !s.is::<gtk::Expander>()).map(shown_children).unwrap_or_default();
+    let marks: Vec<(bool, bool)> = running.iter().map(|row| (find(row, "done").is_some(), first_of::<gtk::Spinner>(row).is_some())).collect();
+    if marks != [(true, false), (false, true)] {
+        problems.push(format!("the running command's steps aren't one checked, then one spinning (checked, spinning): {marks:?}"));
+    }
+    if let [reply] = folded.as_slice() {
+        reply.set_expanded(true);
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+        walk(&world.card, &world.card, &mut problems);
+        reply.set_expanded(false);
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    }
+    report(problems)
 }
 
 fn walk(widget: &gtk::Widget, card: &gtk::Widget, problems: &mut Vec<String>) {
