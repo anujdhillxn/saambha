@@ -237,7 +237,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
     on("the pairing request (right)", pairing.x() + pairing.width(), right);
     if let Some(sidebar) = find(&world.card, "sidebar").filter(|s| s.get_visible()) {
         let side = bounds(&sidebar, &world.card);
-        let title = bounds(&find(&sidebar, "sidebar-title").unwrap(), &world.card);
+        let title = bounds(&all(&sidebar, "sidebar-title").into_iter().find(|t| shown_in(t, &sidebar)).unwrap(), &world.card);
         on("the conversations' title", title.x(), side.x() + edge);
         let names = first_of::<gtk::ListBox>(&sidebar).unwrap();
         let mut row = names.first_child();
@@ -251,7 +251,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
 }
 
 fn the_headers_line_up_across_the_panel(world: &World) -> Result<(), String> {
-    let bars: Vec<graphene::Rect> = all(&world.card, "bar").iter().map(|bar| bounds(bar, &world.card)).collect();
+    let bars: Vec<graphene::Rect> = all(&world.card, "bar").iter().filter(|bar| shown_in(bar, &world.card)).map(|bar| bounds(bar, &world.card)).collect();
     let first = bars[0];
     let off: Vec<String> = bars.iter().filter(|b| (b.y() - first.y()).abs() > EPSILON || (b.height() - first.height()).abs() > EPSILON)
         .map(|b| format!("a header at {}, {} tall, where the first is at {}, {} tall", b.y(), b.height(), first.y(), first.height())).collect();
@@ -370,6 +370,21 @@ fn shown_children(widget: &gtk::Widget) -> Vec<gtk::Widget> {
         child = this.next_sibling();
     }
     shown
+}
+
+/// Whether [widget] and everything between it and [root] is set to show.
+fn shown_in(widget: &gtk::Widget, root: &gtk::Widget) -> bool {
+    let mut at = Some(widget.clone());
+    while let Some(this) = at {
+        if !this.get_visible() {
+            return false;
+        }
+        if &this == root {
+            return true;
+        }
+        at = this.parent();
+    }
+    true
 }
 
 /// The widgets under [widget] (it too) with the CSS class [class], shown or not, in order.

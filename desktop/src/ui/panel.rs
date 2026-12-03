@@ -16,6 +16,9 @@ use crate::ui::saved::Saved;
 use crate::ui::server::Server;
 use crate::ui::theme;
 
+/// A task as listed: its name, session, last time, whether its timer is on, and whether it's running.
+type TaskRow = (String, Option<String>, Option<f64>, Option<bool>, bool);
+
 const BUBBLE_CHARS: i32 = 40; // a bubble's widest, roughly
 
 pub struct Panel {
@@ -48,6 +51,13 @@ pub struct Panel {
     model_arrow: gtk::Label,
     models: gtk::Box,
     models_popup: gtk::Popover,
+    /// The Tasks section, its list, the tasks listed (name, session, last time, timer on, running), and when
+    /// each was last looked at (kept in [seen_file]), for the dot on those with something new.
+    tasks_section: gtk::Box,
+    tasks: gtk::ListBox,
+    tasks_listed: RefCell<Vec<TaskRow>>,
+    seen: RefCell<std::collections::HashMap<String, f64>>,
+    seen_file: Saved<std::collections::HashMap<String, f64>>,
     /// The conversations listed, in order: their session, title and last time.
     listed: RefCell<Vec<(String, String, f64)>>,
     shown: RefCell<Option<Vec<Entry>>>,
@@ -58,10 +68,16 @@ impl Panel {
     /// detailed logs, and [resized] is told when its size changes.
     pub fn new(server: Server, listing: Saved<bool>, close: impl Fn() + 'static, logs: impl Fn() + 'static,
                resized: impl Fn() + 'static) -> Rc<Self> {
+        let seen_file = Saved::new(glib::user_data_dir().join("saambha/tasks_seen.json"));
         let conversations = gtk::ListBox::builder().css_classes(["conversations"]).build();
         conversations.set_placeholder(Some(&gtk::Label::builder().label("No conversations yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let sidebar = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["sidebar"]).width_request(theme::SIDEBAR_WIDTH)
             .visible(listing.load().unwrap_or(true)).build();
+        let tasks = gtk::ListBox::builder().css_classes(["conversations"]).build();
+        let tasks_section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
+        tasks_section.append(&bar(&[gtk::Label::builder().label("Tasks").css_classes(["sidebar-title"]).build().upcast()]));
+        tasks_section.append(&tasks);
+        sidebar.append(&tasks_section);
         sidebar.append(&bar(&[gtk::Label::builder().label("Conversations").css_classes(["sidebar-title"]).build().upcast()]));
         sidebar.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&conversations).build());
 
@@ -147,6 +163,7 @@ impl Panel {
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, line, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), scroller, text, attached: RefCell::new(Vec::new()), attachments, context, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: RefCell::new(None),
+            seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
         panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
@@ -162,6 +179,23 @@ impl Panel {
             panel.server.new_conversation();
             panel.show(None);
             panel.focus();
+        }));
+        panel.tasks.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
+            let task = panel.tasks_listed.borrow().get(row.index() as usize).map(|(name, session, last, ..)| (name.clone(), session.clone(), *last));
+            let Some((name, Some(session), last)) = task else { return };
+            panel.seen.borrow_mut().insert(name, last.unwrap_or(0.0));
+            panel.seen_file.save(&panel.seen.borrow());
+            panel.tasks_listed.borrow_mut().clear(); // to draw it again, without its dot
+            panel.server.resume(&session);
+            panel.show(None);
+            panel.focus();
+        }));
+        // Tasks run on their own: look for what they've said now and then.
+        glib::timeout_add_seconds_local(10, glib::clone!(#[weak] panel, #[upgrade_or] glib::ControlFlow::Break, move || {
+            if panel.card.is_mapped() {
+                panel.show_tasks();
+            }
+            glib::ControlFlow::Continue
         }));
         panel.conversations.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
             let session = panel.listed.borrow().get(row.index() as usize).map(|(session, ..)| session.clone());
@@ -250,6 +284,7 @@ impl Panel {
         let conversations = self.server.conversations();
         let current = self.server.session();
         self.show_conversations(&conversations, current.as_deref());
+        self.show_tasks();
         let conversation = current.and_then(|session| conversations.into_iter().find(|c| c.session == session));
         let title = conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into());
         self.title.set_label(&title);
@@ -317,6 +352,56 @@ impl Panel {
             panel.server.send_command(&text).await;
             panel.show(None);
         });
+    }
+
+    /// Lists the tasks: each one's name, when it last said something (or that it's running or paused), a dot
+    /// if that's new, and a switch for its timer. The one whose conversation is open is selected.
+    fn show_tasks(&self) {
+        let listed: Vec<_> = self.server.tasks().into_iter()
+            .map(|(task, last)| (task.name, task.session, last, task.on, task.running)).collect();
+        self.tasks_section.set_visible(!listed.is_empty());
+        if *self.tasks_listed.borrow() != listed {
+            self.tasks.remove_all();
+            let now = glib::DateTime::now_local().expect("the time now");
+            for (name, _, last, on, running) in &listed {
+                let row = gtk::Box::builder().spacing(theme::GAP).build();
+                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
+                let mut title = name.replace('-', " ");
+                if let Some(first) = title.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                text.append(&fitted(gtk::Label::builder().label(&title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
+                let state = match (running, on, last) {
+                    (true, ..) => "Running".to_string(),
+                    (_, Some(false), _) => "Paused".to_string(),
+                    (_, _, Some(last)) => chat::when(*last, &now),
+                    _ => "Not run yet".to_string(),
+                };
+                text.append(&gtk::Label::builder().label(state).css_classes(["when"]).xalign(0.0).build());
+                row.append(&text);
+                let unseen = last.is_some_and(|last| self.seen.borrow().get(name).is_none_or(|seen| last > *seen));
+                if unseen {
+                    row.append(&gtk::Label::builder().label("●").css_classes(["unread"]).valign(gtk::Align::Center).tooltip_text("Something new").build());
+                }
+                if let Some(on) = on {
+                    let switch = gtk::Switch::builder().active(*on).valign(gtk::Align::Center).tooltip_text("Runs on its schedule").build();
+                    let (server, name) = (self.server.clone(), name.clone());
+                    switch.connect_state_set(move |_, on| {
+                        server.set_task_on(&name, on);
+                        glib::Propagation::Proceed
+                    });
+                    row.append(&switch);
+                }
+                self.tasks.append(&row);
+            }
+            *self.tasks_listed.borrow_mut() = listed;
+        }
+        let current = self.server.session();
+        let at = current.and_then(|current| self.tasks_listed.borrow().iter().position(|(_, session, ..)| session.as_deref() == Some(current.as_str())));
+        match at.and_then(|at| self.tasks.row_at_index(at as i32)) {
+            Some(row) => self.tasks.select_row(Some(&row)),
+            None => self.tasks.unselect_all(),
+        }
     }
 
     /// Lists [conversations], [current] (a session) selected.

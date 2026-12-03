@@ -160,6 +160,9 @@ struct CommandRequest {
     /// Typed, not spoken (e.g. `saambha ask`): answered in full, not made for speech.
     #[serde(default)]
     typed: bool,
+    /// Run as this task, in its own conversation (`saambha task <name> ...`).
+    #[serde(default)]
+    task: Option<String>,
 }
 
 /// A text command from a client that does its own speech recognition (the apps).
@@ -168,6 +171,12 @@ async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRej
     let text = request.text.trim().to_string();
     if text.is_empty() {
         return Err(error(StatusCode::BAD_REQUEST, "Empty command"));
+    }
+    if let Some(task) = request.task {
+        let reply = tokio::spawn(async move { s.run_task(&task, &text).await }).await
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The task failed"))?
+            .map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+        return Ok(Json(json!({ "input": request.text.trim(), "text": reply.summary, "details": reply.details })));
     }
     s.speaker.stop();
     let speak = request.speak.as_deref().unwrap_or("desktop") == "desktop";
@@ -472,6 +481,18 @@ pub mod tests {
         }
     }
 
+    pub struct NoTimers;
+
+    impl crate::tasks::Timers for NoTimers {
+        fn list(&self) -> Vec<(String, bool)> {
+            Vec::new()
+        }
+
+        fn set(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     pub struct World {
         pub services: Arc<Services>,
         pub assistant: Arc<FakeAssistant>,
@@ -545,6 +566,10 @@ pub mod tests {
             }),
             pacer: Box::new(|| Pacer::new(1.0, 0.15)),
             hostname: "desktop".into(),
+            tasks: crate::tasks::Tasks::new(dir.path().join("tasks"), {
+                let assistant = assistant.clone();
+                Box::new(move |_| Ok(assistant.clone() as Arc<dyn crate::agent::Assistant>))
+            }, Box::new(NoTimers)),
             stop: tokio::sync::Notify::new(),
             restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
         });
@@ -789,6 +814,19 @@ pub mod tests {
         w.services.status.set_task(None);
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         assert_eq!(*w.restarts.lock().unwrap(), [vec!["--prompt".to_string(), "carry on".into()]]);
+    }
+
+    #[tokio::test]
+    async fn a_task_runs_with_its_own_agent_and_is_kept() {
+        let w = world();
+
+        let reply = call(&w, Method::POST, "/command", Some(json!({"text": "find jobs", "task": "job-search"})), local(), None).await;
+        assert_eq!(reply.0, StatusCode::OK);
+        assert!(w.assistant.asked.lock().unwrap()[0].ends_with("] find jobs"), "{:?}", w.assistant.asked.lock().unwrap());
+        assert!(w.speaker.spoken.lock().unwrap().is_empty());
+
+        let bad = call(&w, Method::POST, "/command", Some(json!({"text": "x", "task": "../etc"})), local(), None).await;
+        assert_eq!(bad.0, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

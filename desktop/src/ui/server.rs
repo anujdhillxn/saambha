@@ -27,9 +27,27 @@ impl Server {
         self.services.status.subscribe()
     }
 
-    /// The conversations, the latest first.
+    /// The conversations, the latest first, but for the tasks'.
     pub fn conversations(&self) -> Vec<Conversation> {
-        self.services.history.conversations()
+        let tasks: Vec<String> = self.services.tasks.list().into_iter().filter_map(|task| task.session).collect();
+        self.services.history.conversations().into_iter().filter(|c| !tasks.contains(&c.session)).collect()
+    }
+
+    /// The tasks, by name, each with when it last said something, if it has.
+    pub fn tasks(&self) -> Vec<(crate::tasks::Task, Option<f64>)> {
+        let conversations = self.services.history.conversations();
+        self.services.tasks.list().into_iter().map(|task| {
+            let last = conversations.iter().find(|c| Some(&c.session) == task.session.as_ref())
+                .and_then(|c| c.entries.last()).map(|e| e.time);
+            (task, last)
+        }).collect()
+    }
+
+    /// Turns the task [name]'s timer on or off.
+    pub fn set_task_on(&self, name: &str, on: bool) {
+        if let Err(e) = self.services.tasks.set_on(name, on) {
+            log::error!("Can't turn the task {name} {}: {e}", if on { "on" } else { "off" });
+        }
     }
 
     /// The session of the conversation the next command continues, if any.
