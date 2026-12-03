@@ -25,9 +25,10 @@ pub struct Entry {
     pub details: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
-    /// Whether a task ran it on its schedule: then only its reply is shown, as [said] is the task's command.
+    /// Whether Saambha sent it itself (a task's timer, the prompt it restarted with), not the user: then
+    /// only its reply is shown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub by_task: bool,
+    pub automatic: bool,
     /// The command offered next (see reply::Reply).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub next: String,
@@ -40,7 +41,7 @@ pub struct Entry {
 
 impl Entry {
     pub fn exchange(time: f64, said: &str, reply: &str, details: &str, session: &str) -> Entry {
-        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), by_task: false, next: String::new(), steps: Vec::new(), new_conversation: false }
+        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), new_conversation: false }
     }
 }
 
@@ -63,10 +64,10 @@ impl ChatHistory {
         ChatHistory { path, clock: Box::new(clock), writing: std::sync::Mutex::new(()) }
     }
 
-    /// Keeps [reply] to [said] (the user's, or a task's [by_task]), in the conversation [session].
-    pub fn add(&self, said: &str, by_task: bool, reply: &Reply, session: &str, steps: Vec<String>) {
+    /// Keeps [reply] to [said] (the user's, or Saambha's own if [automatic]), in the conversation [session].
+    pub fn add(&self, said: &str, automatic: bool, reply: &Reply, session: &str, steps: Vec<String>) {
         self.write(&Entry {
-            steps, by_task, next: reply.next.clone(), ..Entry::exchange((self.clock)(), said, &reply.summary, &reply.details, session)
+            steps, automatic, next: reply.next.clone(), ..Entry::exchange((self.clock)(), said, &reply.summary, &reply.details, session)
         });
     }
 

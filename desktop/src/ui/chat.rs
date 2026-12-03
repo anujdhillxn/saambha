@@ -70,7 +70,7 @@ pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
         if last.is_none_or(|last| entry.time - last >= RUN_GAP_S) {
             rows.push(Row::When(when(entry.time, now)));
         }
-        if !entry.by_task {
+        if !entry.automatic {
             rows.push(Row::Said(entry.said.clone()));
         }
         if !entry.steps.is_empty() {
@@ -166,9 +166,9 @@ mod tests {
     }
 
     #[test]
-    fn a_tasks_own_runs_show_only_their_replies() {
+    fn what_saambha_sent_itself_shows_only_its_reply() {
         let entries = [
-            Entry { by_task: true, ..exchange(at(15, 5, 10), "Run the job-search skill", "Two picks") },
+            Entry { automatic: true, ..exchange(at(15, 5, 10), "Run the job-search skill", "Two picks") },
             exchange(at(15, 6, 10), "tell me more", "DRW is a trading firm"),
         ];
 

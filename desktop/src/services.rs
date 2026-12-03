@@ -65,6 +65,17 @@ pub struct Services {
     pub restart: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
 
+/// Where a command came from, which decides how it's answered and shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    /// Said aloud: answered with a short reply to speak.
+    Spoken,
+    /// Typed in the chat: answered in full, to read.
+    Typed,
+    /// Sent by Saambha itself (the prompt it restarted with): answered as typed, its command not shown.
+    Saambha,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum VoiceError {
     /// The recording can't be read.
@@ -74,9 +85,9 @@ pub enum VoiceError {
 }
 
 impl Services {
-    /// Runs [text] as a command: the agent's reply, kept in the history and, if [speak], spoken here.
-    /// [typed] commands were typed, not spoken, and get a full answer instead of one made for speech.
-    pub async fn run_command(&self, text: &str, speak: bool, typed: bool) -> Reply {
+    /// Runs [text], from [source], as a command: the agent's reply, kept in the history and, if [speak],
+    /// spoken here.
+    pub async fn run_command(&self, text: &str, speak: bool, source: Source) -> Reply {
         log::info!("INPUT: {text:?}");
         let status = self.status.clone();
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
@@ -104,8 +115,8 @@ impl Services {
             status.set_steps(steps.clone(), in_session.lock().unwrap().clone());
         };
         self.compact_if_full(&*self.assistant).await;
-        // Typed commands are marked, so the agent answers them in full instead of as speech.
-        let asked = if !typed { text.to_string() } else { format!("[typed] {text}") };
+        // Commands to read are marked, so the agent answers them in full instead of as speech.
+        let asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
         self.status.set_task(Some("Thinking".into()));
         let answer = self.ask(&*self.assistant, &asked, &on_event).await;
         let ran_in = || ran_in.lock().unwrap().clone();
@@ -114,7 +125,7 @@ impl Services {
         // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
         // session (it failed first, say on a usage limit) has no conversation to keep it in.
         match ran_in() {
-            Some(session) => self.history.add(text, false, &reply, &session, steps),
+            Some(session) => self.history.add(text, source == Source::Saambha, &reply, &session, steps),
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
@@ -269,7 +280,7 @@ impl Services {
         if text.is_empty() {
             return Err(VoiceError::Silent);
         }
-        let reply = self.run_command(&text, true, false).await;
+        let reply = self.run_command(&text, true, Source::Spoken).await;
         Ok((text, reply))
     }
 
