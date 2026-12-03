@@ -15,6 +15,7 @@ use gtk::{gdk, gio, glib};
 use saambha::logs::{self, Logger};
 use saambha::settings::{self, Settings};
 use saambha::compose;
+use saambha::services::Source;
 use saambha::ui::desktop::Desktop;
 use saambha::ui::saved::Saved;
 use saambha::ui::server::Server;
@@ -129,7 +130,7 @@ fn main() -> glib::ExitCode {
         let started = Desktop::start(app, server.clone(), dot, conversations, open);
         if !prompt.is_empty() {
             let (server, prompt) = (server.clone(), prompt.clone());
-            glib::spawn_future_local(async move { server.send_command(&prompt).await });
+            glib::spawn_future_local(async move { server.send_command(&prompt, Source::Saambha).await });
         }
         desktop.replace(Some(started));
     });

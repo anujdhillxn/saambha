@@ -125,10 +125,11 @@ impl Server {
         self.services.stop_commands();
     }
 
-    /// Runs [text] as a command; the reply shows in the history (it isn't spoken).
-    pub async fn send_command(&self, text: &str) {
+    /// Runs [text], from [source] (typed or Saambha's own), as a command; the reply shows in the history
+    /// (it isn't spoken).
+    pub async fn send_command(&self, text: &str, source: crate::services::Source) {
         let (services, text) = (self.services.clone(), text.to_string());
-        let _ = self.runtime.spawn(async move { services.run_command(&text, false, true).await }).await;
+        let _ = self.runtime.spawn(async move { services.run_command(&text, false, source).await }).await;
     }
 
     pub fn new_conversation(&self) {

@@ -425,7 +425,7 @@ impl Panel {
         self.scroll_to_end();
         let panel = self.clone();
         glib::spawn_future_local(async move {
-            panel.server.send_command(&text).await;
+            panel.server.send_command(&text, crate::services::Source::Typed).await;
             panel.show(None);
         });
     }
