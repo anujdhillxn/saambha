@@ -114,7 +114,7 @@ impl Services {
         // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
         // session (it failed first, say on a usage limit) has no conversation to keep it in.
         match ran_in() {
-            Some(session) => self.history.add(text, &reply, &session, steps),
+            Some(session) => self.history.add(text, false, &reply, &session, steps),
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
@@ -134,7 +134,7 @@ impl Services {
         let answer = self.ask(&*agent, &asked, &|_| {}).await;
         let reply = self.checked(&*agent, answer, &|_| {}, || true).await;
         match agent.session() {
-            Some(session) => self.history.add(text, &reply, &session, Vec::new()),
+            Some(session) => self.history.add(text, true, &reply, &session, Vec::new()),
             None => log::warn!("Not keeping task {name}'s run in the history: it has no session"),
         }
         Ok(reply)

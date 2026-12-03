@@ -836,6 +836,7 @@ pub mod tests {
         assert_eq!(reply.0, StatusCode::OK);
         assert!(w.assistant.asked.lock().unwrap()[0].ends_with("] find jobs"), "{:?}", w.assistant.asked.lock().unwrap());
         assert!(w.speaker.spoken.lock().unwrap().is_empty());
+        assert!(w.services.history.entries().iter().any(|e| e.said == "find jobs" && e.by_task));
 
         let bad = call(&w, Method::POST, "/command", Some(json!({"text": "x", "task": "../etc"})), local(), None).await;
         assert_eq!(bad.0, StatusCode::BAD_REQUEST);
