@@ -49,6 +49,8 @@ pub struct Services {
     /// One for each touchpad connection.
     pub pacer: Box<dyn Fn() -> Pacer + Send + Sync>,
     pub hostname: String,
+    /// Told to stop the commands running.
+    pub stop: tokio::sync::Notify,
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
     pub restart: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
@@ -88,7 +90,14 @@ impl Services {
         };
         // Typed commands are marked, so the agent answers them in full instead of as speech.
         let asked = if !typed { text.to_string() } else { format!("[typed] {text}") };
-        let response = self.assistant.ask(&asked, &on_event).await;
+        // Stopping drops the agent's run, which kills its process.
+        let response = tokio::select! {
+            response = self.assistant.ask(&asked, &on_event) => response,
+            () = self.stop.notified() => {
+                log::info!("Stopped by the user");
+                "Stopped.".to_string()
+            }
+        };
         log::info!("RESPONSE: {response:?}");
         let reply = parse(&response);
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
@@ -100,6 +109,12 @@ impl Services {
             self.speaker.speak(&reply.summary);
         }
         reply
+    }
+
+    /// Stops the commands running, and any speech.
+    pub fn stop_commands(&self) {
+        self.stop.notify_waiters();
+        self.speaker.stop();
     }
 
     /// The hotkey started recording (cutting off the narration) or stopped without anything to send.

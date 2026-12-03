@@ -45,6 +45,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/reset", post(reset))
         .route("/status", get(status))
         .route("/restart", post(restart))
+        .route("/stop", post(stop))
         .route("/mouse", get(touchpad))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
         .layer(middleware::from_fn_with_state(services.clone(), require_paired_device))
@@ -178,6 +179,12 @@ async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRej
 async fn reset(State(s): Shared) -> Json<Value> {
     s.new_conversation();
     Json(json!({ "ok": true, "message": "Session reset" }))
+}
+
+/// Stops the commands running (e.g. `saambha stop`), and any speech.
+async fn stop(State(s): Shared) -> Json<Value> {
+    s.stop_commands();
+    Json(json!({ "ok": true }))
 }
 
 #[derive(Deserialize)]
@@ -538,6 +545,7 @@ pub mod tests {
             }),
             pacer: Box::new(|| Pacer::new(1.0, 0.15)),
             hostname: "desktop".into(),
+            stop: tokio::sync::Notify::new(),
             restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
         });
         World { services, assistant, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, restarts, dir }

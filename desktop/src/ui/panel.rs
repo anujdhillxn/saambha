@@ -37,7 +37,11 @@ pub struct Panel {
     working: gtk::Box,
     working_on: RefCell<Vec<Step>>,
     scroller: gtk::ScrolledWindow,
-    text: gtk::Entry,
+    /// What's typed: Enter sends it, Shift+Enter starts a new line.
+    text: gtk::TextView,
+    /// Pictures pasted into the command, sent with it: their files, and their thumbnails above the entry.
+    attached: RefCell<Vec<std::path::PathBuf>>,
+    attachments: gtk::Box,
     context: gtk::Label,
     model: gtk::Button,
     model_name: gtk::Label,
@@ -86,12 +90,27 @@ impl Panel {
             .child(&chat)
             .build();
 
-        let stop = gtk::Button::builder().label("Stop speaking").halign(gtk::Align::Center).visible(false).build();
-        let text = gtk::Entry::builder().placeholder_text("Type a command").hexpand(true).build();
+        let stop = gtk::Button::builder().label("Stop").halign(gtk::Align::Center).visible(false).build();
+        let text = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
+        let placeholder = gtk::Label::builder().label("Type a command").css_classes(["placeholder"]).xalign(0.0)
+            .halign(gtk::Align::Start).valign(gtk::Align::Start).can_target(false).build();
+        text.buffer().connect_changed(glib::clone!(#[weak] placeholder, move |buffer| placeholder.set_visible(buffer.char_count() == 0)));
+        let field = gtk::Overlay::builder().child(&gtk::ScrolledWindow::builder()
+            .child(&text).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
+        // One line high, whatever is typed: more lines scroll.
+        let line_height = text.create_pango_layout(Some("Ag")).pixel_size().1;
+        if let Some(scroller) = field.child().and_downcast::<gtk::ScrolledWindow>() {
+            scroller.set_min_content_height(line_height);
+            scroller.set_max_content_height(line_height);
+        }
+        field.add_overlay(&placeholder);
+        field.add_css_class("field");
+        field.set_hexpand(true);
         let send_button = icon_button(icon::SEND, "Send");
         send_button.add_css_class("primary");
+        send_button.set_valign(gtk::Align::End); // its own size, at the bottom, as the field grows
         let compose = gtk::Box::builder().spacing(theme::GAP).build();
-        compose.append(&text);
+        compose.append(&field);
         compose.append(&send_button);
         let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let context = gtk::Label::builder().css_classes(["meta"]).visible(false).build();
@@ -112,7 +131,8 @@ impl Panel {
         meta.append(&context);
         meta.append(&model);
         let footer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["footer"]).spacing(theme::SPACE_S).build();
-        for part in [stop.upcast_ref::<gtk::Widget>(), compose.upcast_ref(), meta.upcast_ref()] {
+        let attachments = gtk::Box::builder().spacing(theme::GAP).visible(false).build();
+        for part in [stop.upcast_ref::<gtk::Widget>(), attachments.upcast_ref(), compose.upcast_ref(), meta.upcast_ref()] {
             footer.append(part);
         }
 
@@ -125,7 +145,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, line, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), scroller, text, context, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, line, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), scroller, text, attached: RefCell::new(Vec::new()), attachments, context, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: RefCell::new(None),
         });
         panel.show_listing();
@@ -155,8 +175,29 @@ impl Panel {
             let server = panel.server.clone();
             button.connect_clicked(move |_| server.answer_pairing(allowed));
         }
-        panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop_speaking()));
-        panel.text.connect_activate(glib::clone!(#[weak] panel, move |_| panel.send()));
+        panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop()));
+        // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
+        let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        paste.connect_key_pressed(glib::clone!(#[weak] panel, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, modifiers| {
+            if matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter) && !modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                panel.send();
+                return glib::Propagation::Stop;
+            }
+            let ctrl_v = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) && matches!(key, gtk::gdk::Key::v | gtk::gdk::Key::V);
+            let clipboard = panel.text.clipboard();
+            if !ctrl_v || !clipboard.formats().contains_type(gtk::gdk::Texture::static_type()) {
+                return glib::Propagation::Proceed;
+            }
+            glib::spawn_future_local(async move {
+                match clipboard.read_texture_future().await {
+                    Ok(Some(texture)) => panel.attach(&texture),
+                    Ok(None) => {}
+                    Err(e) => log::warn!("Can't read the pasted picture: {e}"),
+                }
+            });
+            glib::Propagation::Stop
+        }));
+        panel.text.add_controller(paste);
         send_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.send()));
         panel.model.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.models_popup.popup();
@@ -203,7 +244,7 @@ impl Panel {
             self.line.set_label(if state == State::Ready { "" } else { &line });
             self.pairing.set_visible(status.pairing.is_some());
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
-            self.stop.set_visible(status.speaking);
+            self.stop.set_visible(status.speaking || status.task.is_some());
             self.show_working(&status.steps);
         }
         let conversations = self.server.conversations();
@@ -225,13 +266,45 @@ impl Panel {
         self.model_name.set_label(&self.server.model());
     }
 
-    /// Runs what's typed as a command, showing it at once; the reply comes with the history.
-    fn send(self: &Rc<Self>) {
-        let text = self.text.text().trim().to_string();
-        if text.is_empty() {
+    /// Keeps a pasted picture in a file, to send with the command, and shows it above the entry.
+    fn attach(self: &Rc<Self>, texture: &gtk::gdk::Texture) {
+        let dir = glib::user_data_dir().join("saambha/attachments");
+        let path = dir.join(format!("{}.png", glib::real_time()));
+        if let Err(e) = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| texture.save_to_png(&path).map_err(|e| e.to_string())) {
+            log::error!("Can't keep the pasted picture: {e}");
             return;
         }
-        self.text.set_text("");
+        let thumbnail = gtk::Picture::for_paintable(texture);
+        thumbnail.set_size_request(48, 48);
+        thumbnail.set_content_fit(gtk::ContentFit::Cover);
+        let remove = gtk::Button::builder().label("×").tooltip_text("Remove").valign(gtk::Align::Start).build();
+        let chip = gtk::Box::builder().spacing(2).build();
+        chip.append(&thumbnail);
+        chip.append(&remove);
+        remove.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, #[weak] chip, #[strong] path, move |_| {
+            panel.attached.borrow_mut().retain(|p| *p != path);
+            panel.attachments.remove(&chip);
+            panel.attachments.set_visible(!panel.attached.borrow().is_empty());
+        }));
+        self.attachments.append(&chip);
+        self.attachments.set_visible(true);
+        self.attached.borrow_mut().push(path);
+        self.text.grab_focus();
+    }
+
+    /// Runs what's typed, with any pictures pasted, as a command, showing it at once; the reply comes with
+    /// the history.
+    fn send(self: &Rc<Self>) {
+        let buffer = self.text.buffer();
+        let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().to_string();
+        let pictures = std::mem::take(&mut *self.attached.borrow_mut());
+        if typed.is_empty() && pictures.is_empty() {
+            return;
+        }
+        buffer.set_text("");
+        clear(&self.attachments);
+        self.attachments.set_visible(false);
+        let text = with_pictures(&typed, &pictures);
         if let Some(empty) = self.chat.first_child().filter(|c| c.has_css_class("empty")) {
             self.chat.remove(&empty);
         }
@@ -397,9 +470,12 @@ fn step(what: &str, done: bool) -> gtk::Box {
     row
 }
 
+/// A message: the agent's (reply and details) in markdown, what was said as written.
 fn bubble(kind: &str, text: &str) -> gtk::Label {
+    let (label, markup) = if kind == "said" { (text.to_string(), false) } else { (crate::ui::markdown::to_pango(text), true) };
     gtk::Label::builder()
-        .label(text)
+        .label(label)
+        .use_markup(markup)
         .css_classes([kind])
         .halign(if kind == "said" { gtk::Align::End } else { gtk::Align::Start })
         .xalign(0.0)
@@ -407,6 +483,15 @@ fn bubble(kind: &str, text: &str) -> gtk::Label {
         .wrap_mode(pango::WrapMode::WordChar)
         .max_width_chars(BUBBLE_CHARS)
         .build()
+}
+
+/// A command and the pictures pasted into it, which the agent reads from their files.
+fn with_pictures(typed: &str, pictures: &[std::path::PathBuf]) -> String {
+    if pictures.is_empty() {
+        return typed.to_string();
+    }
+    let files: Vec<String> = pictures.iter().map(|p| p.display().to_string()).collect();
+    format!("{typed}\n\n[Pasted pictures, read them to see them: {}]", files.join(", ")).trim().to_string()
 }
 
 fn clear(container: &gtk::Box) {
