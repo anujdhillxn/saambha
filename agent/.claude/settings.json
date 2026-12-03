@@ -26,5 +26,13 @@
         ]
       }
     ]
+  },
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:linkedin.com)",
+      "WebFetch(domain:www.linkedin.com)",
+      "WebFetch(domain:google.com)",
+      "WebFetch(domain:www.google.com)"
+    ]
   }
 }
