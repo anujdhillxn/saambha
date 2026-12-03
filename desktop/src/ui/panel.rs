@@ -390,9 +390,7 @@ fn step(what: &str, done: bool) -> gtk::Box {
     if done {
         mark.add_css_class("done");
     }
-    mark.set_hexpand(true);
-    let slot = gtk::Box::builder().width_request(theme::ICON).valign(gtk::Align::Center).build();
-    slot.append(&mark);
+    let slot = gtk::CenterBox::builder().center_widget(&mark).width_request(theme::ICON).valign(gtk::Align::Center).build();
     let row = gtk::Box::builder().spacing(theme::GAP).build();
     row.append(&slot);
     row.append(&fitted(gtk::Label::builder().label(what).tooltip_text(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build()));

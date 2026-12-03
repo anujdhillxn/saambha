@@ -289,8 +289,9 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
     Ok(())
 }
 
-/// The running command's steps are listed, the last with a spinner, the others checked; a reply's
-/// steps are folded into one line that opens without anything overlapping or poking out.
+/// The running command's steps are listed, the last with a spinner, the others checked, each's text
+/// a gap after its mark; a reply's steps are folded into one line that opens without anything
+/// overlapping or poking out.
 fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
     let mut problems = Vec::new();
     let steps = all(&world.card, "steps");
@@ -305,10 +306,22 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
     if marks != [(true, false), (false, true)] {
         problems.push(format!("the running command's steps aren't one checked, then one spinning (checked, spinning): {marks:?}"));
     }
+    let lines_up = |rows: &[gtk::Widget], problems: &mut Vec<String>| {
+        for row in rows {
+            let parts = shown_children(row);
+            let (mark, text) = (bounds(&parts[0], &world.card), bounds(&parts[1], &world.card));
+            if (mark.width() - theme::ICON as f32).abs() > EPSILON || (text.x() - (mark.x() + mark.width() + theme::GAP as f32)).abs() > EPSILON {
+                problems.push(format!("{}: its mark is {} wide and its text {} after it, not {} and {}",
+                                      name(&parts[1]), mark.width(), text.x() - mark.x() - mark.width(), theme::ICON, theme::GAP));
+            }
+        }
+    };
+    lines_up(&running, &mut problems);
     if let [reply] = folded.as_slice() {
         reply.set_expanded(true);
         show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
         walk(&world.card, &world.card, &mut problems);
+        lines_up(&reply.child().map(|list| shown_children(&list)).unwrap_or_default(), &mut problems);
         reply.set_expanded(false);
         show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
     }
