@@ -424,7 +424,7 @@ impl Panel {
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
-        self.branch.set_visible(task.is_none() && conversation.is_some());
+        self.branch.set_visible(conversation.is_some()); // a task's too: its copy is a conversation of its own
         self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), task.map(|task| (task.name, task.about)));
         let context = self.server.context();
         if let Some(context) = context {
