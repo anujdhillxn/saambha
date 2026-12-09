@@ -346,13 +346,13 @@ fn main() {
         let label = format!("{harness}:{model}");
         // Loaded once first, so the first command isn't timed loading it.
         let warm = tempfile::tempdir().unwrap();
-        let warmed = { let settings = settings_for(harness, model, &workspace, warm.path()); compose::harness(&settings, &compose::model(&settings)).unwrap() };
+        let warmed = { let settings = settings_for(harness, model, &workspace, warm.path()); compose::configured_harness(&settings).unwrap() };
         runtime.block_on(warmed.ask("Say OK.", &|_| {}));
         for (task, run) in tasks().into_iter().filter(|(task, _)| only.as_deref().is_none_or(|o| o == *task)) {
             for n in 1..=runs {
                 let session = tempfile::tempdir().unwrap();
                 let settings = settings_for(harness, model, &workspace, session.path());
-                let mut agent = Agent { harness: compose::harness(&settings, &compose::model(&settings)).unwrap(), replies: Vec::new() };
+                let mut agent = Agent { harness: compose::configured_harness(&settings).unwrap(), replies: Vec::new() };
                 let before = snapshot(&data, &user);
                 let outcome = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(600), run(&mut agent)).await });
                 let changed = put_back(&data, &before, &user);

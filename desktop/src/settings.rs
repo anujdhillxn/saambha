@@ -167,7 +167,7 @@ settings! {
     session_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel.
     history_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.jsonl"),
-    /// The agent harness that runs commands: "builtin" (Saambha's own, with a local model), "agy"
+    /// The agent harness that runs commands (the chat can switch it): "builtin" (Saambha's own, with a local model), "agy"
     /// (the Antigravity CLI) or "claude" (Claude Code).
     harness: String = |_, _| "claude".to_string(),
     /// The agent's working folder: system-prompt.md, Claude Code's .claude/ and agy's guard (.agy/) live here.

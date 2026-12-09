@@ -3,40 +3,48 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::agent::model::ModelChoice;
+use crate::agent::model::Choice;
 use crate::agent::model::ollama::Ollama;
 
-/// Every interval: while [heavy_task] reports something, unload [model] (unless a command is using it,
-/// see [busy]); once nothing heavy has run for [resume_after] seconds, load it again and keep it loaded.
-/// Says through [on_cold] why the model isn't loaded, or None once it is.
+/// Every interval while the harness running [model] is the one in use ([in_use]): while [heavy_task]
+/// reports something, unload [model] (unless a command is using it, see [busy]); once nothing heavy has
+/// run for [resume_after] seconds, load it again and keep it loaded. Says through [on_cold] why the model
+/// isn't loaded, or None once it is. Once another harness is in use, unloads it and leaves it be.
 pub struct ModelWarden {
     ollama: Arc<dyn Ollama>,
     /// The one to keep loaded: it can be switched.
-    model: Arc<ModelChoice>,
+    model: Arc<Choice>,
     /// Blocking: it may run a program (nvidia-smi).
     heavy_task: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     busy: Box<dyn Fn() -> bool + Send + Sync>,
+    in_use: Box<dyn Fn() -> bool + Send + Sync>,
     on_cold: Box<dyn Fn(Option<String>) + Send + Sync>,
     resume_after: f64,
     /// Seconds, from any start.
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
-    /// Why the model isn't loaded, and when something heavy last ran.
-    state: Mutex<(Option<String>, f64)>,
+    /// Why the model isn't loaded, when something heavy last ran, and whether it's kept loaded.
+    state: Mutex<(Option<String>, f64, bool)>,
 }
 
 impl ModelWarden {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(ollama: Arc<dyn Ollama>, model: Arc<ModelChoice>, heavy_task: Arc<dyn Fn() -> Option<String> + Send + Sync>,
-               busy: impl Fn() -> bool + Send + Sync + 'static, on_cold: impl Fn(Option<String>) + Send + Sync + 'static,
-               resume_after: f64, clock: impl Fn() -> f64 + Send + Sync + 'static) -> ModelWarden {
+    pub fn new(ollama: Arc<dyn Ollama>, model: Arc<Choice>, heavy_task: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+               busy: impl Fn() -> bool + Send + Sync + 'static, in_use: impl Fn() -> bool + Send + Sync + 'static,
+               on_cold: impl Fn(Option<String>) + Send + Sync + 'static, resume_after: f64,
+               clock: impl Fn() -> f64 + Send + Sync + 'static) -> ModelWarden {
         ModelWarden {
-            ollama, model, heavy_task, busy: Box::new(busy), on_cold: Box::new(on_cold), resume_after,
-            clock: Box::new(clock), state: Mutex::new((None, f64::NEG_INFINITY)),
+            ollama, model, heavy_task, busy: Box::new(busy), in_use: Box::new(in_use), on_cold: Box::new(on_cold), resume_after,
+            clock: Box::new(clock), state: Mutex::new((None, f64::NEG_INFINITY, false)),
         }
     }
 
     /// One look at what the user is doing, and the model loaded or unloaded to match.
     pub async fn check(&self) {
+        if !(self.in_use)() {
+            self.set_aside().await;
+            return;
+        }
+        self.state.lock().unwrap().2 = true;
         if let Err(e) = self.try_check().await {
             self.set_cold(Some("Ollama isn't responding".into()), &e);
         }
@@ -66,6 +74,23 @@ impl ModelWarden {
             self.set_cold(None, "");
         }
         Ok(())
+    }
+
+    /// Unloads the model, if it was kept loaded and no command still uses it, and says nothing of it.
+    async fn set_aside(&self) {
+        if !self.state.lock().unwrap().2 || (self.busy)() {
+            return;
+        }
+        let model = self.model.get();
+        if let Err(e) = self.ollama.unload(&model).await {
+            log::warn!("Can't unload {model}: {e}");
+        }
+        log::info!("{model}: unloaded, as another harness is in use");
+        let mut state = self.state.lock().unwrap();
+        state.2 = false;
+        if state.0.take().is_some() {
+            (self.on_cold)(None);
+        }
     }
 
     fn set_cold(&self, reason: Option<String>, detail: &str) {
@@ -151,6 +176,8 @@ mod tests {
     struct World {
         heavy: Mutex<Option<String>>,
         busy: AtomicBool,
+        /// Whether another harness is in use.
+        elsewhere: AtomicBool,
         now: Mutex<f64>,
         cold: Mutex<Vec<Option<String>>>,
     }
@@ -176,17 +203,18 @@ mod tests {
     }
 
     fn warden() -> (ModelWarden, Arc<FakeOllama>, Arc<World>) {
-        let (warden, ollama, world, _) = warden_of(Arc::new(ModelChoice::new("gemma4:e4b")));
+        let (warden, ollama, world, _) = warden_of(Arc::new(Choice::new("gemma4:e4b")));
         (warden, ollama, world)
     }
 
-    fn warden_of(model: Arc<ModelChoice>) -> (ModelWarden, Arc<FakeOllama>, Arc<World>, Arc<ModelChoice>) {
+    fn warden_of(model: Arc<Choice>) -> (ModelWarden, Arc<FakeOllama>, Arc<World>, Arc<Choice>) {
         let (ollama, world) = (Arc::new(FakeOllama::default()), Arc::new(World::default()));
-        let (heavy, busy, cold, now) = (world.clone(), world.clone(), world.clone(), world.clone());
+        let (heavy, busy, elsewhere, cold, now) = (world.clone(), world.clone(), world.clone(), world.clone(), world.clone());
         let warden = ModelWarden::new(
             ollama.clone(), model.clone(),
             Arc::new(move || heavy.heavy.lock().unwrap().clone()),
             move || busy.busy.load(Ordering::SeqCst),
+            move || !elsewhere.elsewhere.load(Ordering::SeqCst),
             move |reason| cold.cold.lock().unwrap().push(reason),
             60.0,
             move || *now.now.lock().unwrap(),
@@ -208,8 +236,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unloads_the_model_once_another_harness_is_in_use_and_leaves_it_be() {
+        let (warden, ollama, world) = warden();
+        world.elsewhere.store(true, Ordering::SeqCst);
+        warden.check().await;
+        assert!(ollama.calls.lock().unwrap().is_empty()); // never loaded: nothing to do, not even asking Ollama
+        world.elsewhere.store(false, Ordering::SeqCst);
+        warden.check().await;
+
+        world.elsewhere.store(true, Ordering::SeqCst);
+        warden.check().await;
+        warden.check().await;
+
+        assert!(ollama.loaded().is_empty());
+        assert_eq!(*ollama.calls.lock().unwrap(), ["load gemma4:e4b", "unload gemma4:e4b"]);
+        assert_eq!(world.cold(), told(&[Some("Loading the model"), None]));
+    }
+
+    #[tokio::test]
     async fn keeps_the_model_it_was_switched_to_loaded() {
-        let (warden, ollama, _, model) = warden_of(Arc::new(ModelChoice::new("gemma4:e4b")));
+        let (warden, ollama, _, model) = warden_of(Arc::new(Choice::new("gemma4:e4b")));
         warden.check().await;
 
         model.set("gemma4:12b");

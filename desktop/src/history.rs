@@ -118,14 +118,39 @@ impl ChatHistory {
     /// Changes the details of the exchange at [time] in [session] with [change] (None: leave them): whether
     /// it did.
     pub fn change_details(&self, session: &str, time: f64, change: impl FnOnce(&str) -> Option<String>) -> bool {
+        let mut change = Some(change);
+        self.rewrite(|entry| {
+            if entry.session != session || entry.time != time {
+                return false;
+            }
+            let Some(details) = change.take().and_then(|change| change(&entry.details)) else { return false };
+            entry.details = details;
+            true
+        })
+    }
+
+    /// Moves the conversation [from] to the session [to], which carries it on (in another harness).
+    pub fn move_conversation(&self, from: &str, to: &str) {
+        self.rewrite(|entry| {
+            let moved = entry.session == from;
+            if moved {
+                entry.session = to.into();
+            }
+            moved
+        });
+    }
+
+    /// Rewrites the history with each entry as [change] leaves it, if it changed any (said by returning
+    /// true): whether it did.
+    fn rewrite(&self, mut change: impl FnMut(&mut Entry) -> bool) -> bool {
         let _writing = self.writing.lock().unwrap();
         let Ok(text) = std::fs::read_to_string(&self.path) else { return false };
-        let mut change = Some(change);
         let mut changed = false;
         let lines: Vec<String> = text.lines().map(|line| {
-            let Some(mut entry) = read(line).filter(|entry| !entry.new_conversation && entry.session == session && entry.time == time) else { return line.to_string() };
-            let Some(details) = change.take().and_then(|change| change(&entry.details)) else { return line.to_string() };
-            entry.details = details;
+            let Some(mut entry) = read(line).filter(|entry| !entry.new_conversation) else { return line.to_string() };
+            if !change(&mut entry) {
+                return line.to_string();
+            }
             changed = true;
             serde_json::to_string(&entry).expect("an entry as JSON")
         }).collect();
@@ -190,6 +215,21 @@ mod tests {
 
         let details: Vec<String> = history.entries().into_iter().map(|e| e.details).collect();
         assert_eq!(details, ["before, after", "other"]);
+    }
+
+    #[test]
+    fn a_conversation_moved_to_another_session_is_carried_on_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (history, now) = history(&dir);
+        history.add("first", false, &reply("One", ""), "claude-1", Vec::new(), None);
+        now.store(2000, Ordering::SeqCst);
+        history.add("other", false, &reply("Other", ""), "claude-2", Vec::new(), None);
+
+        history.move_conversation("claude-1", "agy-1");
+        now.store(3000, Ordering::SeqCst);
+        history.add("second", false, &reply("Two", ""), "agy-1", Vec::new(), None);
+
+        assert_eq!(sessions(&history.conversations()), [("agy-1", vec!["first", "second"]), ("claude-2", vec!["other"])]);
     }
 
     #[test]

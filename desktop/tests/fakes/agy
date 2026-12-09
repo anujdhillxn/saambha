@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fake `agy -p <message> --output-format stream-json`: replies "You said: <message>" with the same events
-# the real agy prints.
+# Fake `agy models`, and `agy -p <message> --output-format stream-json`, which replies "You said:
+# <message>" with the same events the real agy prints.
 #
 # Runs in the agent's workspace, where it logs each call to agy_calls.jsonl and reads agy_mode:
 #   hang         never answers
@@ -8,6 +8,10 @@
 #   fail-resume  when asked to resume (-r), fails as the real agy does with an unknown conversation
 #   narrate      says something, runs a command, then replies
 set -euo pipefail
+if [ "${1:-}" = models ]; then
+    printf 'Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\ngemini-4-neon-medium\tGemini 4 Neon (Medium)\n'
+    exit 0
+fi
 mode=$(cat agy_mode 2>/dev/null || true)
 jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation}' --args -- "$@" >> agy_calls.jsonl
 

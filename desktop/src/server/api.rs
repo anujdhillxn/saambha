@@ -205,7 +205,7 @@ async fn restart(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, r
 }
 
 async fn status(State(s): Shared) -> Json<Value> {
-    Json(json!({ "ok": true, "has_session": s.assistant.session().is_some() }))
+    Json(json!({ "ok": true, "has_session": s.harnesses.assistant().session().is_some() }))
 }
 
 /// The apps' touchpad: moves, clicks and scrolls a mouse on the desktop while it's connected. Each
@@ -271,10 +271,10 @@ pub mod tests {
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
     use crate::history::ChatHistory;
     use crate::logs::LogFile;
-    use crate::agent::model::ModelChoice;
+    use crate::agent::model::Choice;
     use crate::agent::model::ollama::Ollama;
     use crate::server::mouse::{Mouse, Pacer};
-    use crate::services::LocalModels;
+    use crate::agent::harnesses::{Agent, Harnesses, Models};
     use crate::status::{Status, Step};
     use crate::voice_output::narrator::Speaker;
     use crate::voice_input::whisper::Transcriber;
@@ -284,7 +284,13 @@ pub mod tests {
     #[derive(Default)]
     pub struct FakeAssistant {
         pub asked: Mutex<Vec<String>>,
-        session: Mutex<Option<String>>,
+        /// The open conversation, which the harnesses share (as they share the file that keeps it).
+        session: Arc<Mutex<Option<String>>>,
+        /// A new conversation's session: "fake-session" if none.
+        new_session: &'static str,
+        /// Whether it knows only the conversations it started, rather than any.
+        strict: bool,
+        started: Mutex<Vec<String>>,
         /// Else {"say": "You said: ..."}.
         pub reply: Mutex<Option<String>>,
         /// What the dot showed while it worked.
@@ -313,7 +319,9 @@ pub mod tests {
                 if self.holding.load(Ordering::SeqCst) {
                     self.hold.notified().await;
                 }
-                let session = self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into()).clone();
+                let new = if self.new_session.is_empty() { "fake-session" } else { self.new_session };
+                let session = self.session.lock().unwrap().get_or_insert_with(|| new.into()).clone();
+                self.started.lock().unwrap().push(session.clone());
                 on_event(Event::Session(session));
                 let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
                 on_event(Event::ToolUse("skill spotify".into()));
@@ -335,6 +343,10 @@ pub mod tests {
 
         fn resume(&self, session: &str) {
             *self.session.lock().unwrap() = Some(session.into());
+        }
+
+        fn knows(&self, session: &str) -> bool {
+            !self.strict || self.started.lock().unwrap().iter().any(|s| s == session)
         }
 
         fn branch(&self, from: &str) -> Result<String, String> {
@@ -477,7 +489,10 @@ pub mod tests {
 
     pub struct World {
         pub services: Arc<Services>,
+        /// The builtin harness's, in use at first.
         pub assistant: Arc<FakeAssistant>,
+        /// The claude harness's: it knows only its own conversations.
+        pub claude: Arc<FakeAssistant>,
         pub speaker: Arc<FakeSpeaker>,
         pub transcript: Arc<Mutex<Result<String, String>>>,
         pub uploads: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -489,8 +504,8 @@ pub mod tests {
         /// What the dot showed each time the history was written.
         pub shown_when_kept: Arc<Mutex<Vec<Option<String>>>>,
         pub ollama: Arc<FakeOllama>,
-        /// The models kept for the next start.
-        pub kept: Arc<Mutex<Vec<String>>>,
+        /// The settings kept for the next start.
+        pub kept: Arc<Mutex<Vec<(String, String)>>>,
         /// The flags Saambha was restarted with.
         pub restarts: Arc<Mutex<Vec<Vec<String>>>>,
         pub dir: tempfile::TempDir,
@@ -508,6 +523,7 @@ pub mod tests {
             Box::pin(async move { allowed })
         }) };
         let (assistant, speaker, desk) = (Arc::new(FakeAssistant::default()), Arc::new(FakeSpeaker::default()), Arc::new(Desk::default()));
+        let claude = Arc::new(FakeAssistant { session: assistant.session.clone(), new_session: "claude-session", strict: true, ..FakeAssistant::default() });
         let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
         let status = Arc::new(Status::new(Duration::from_secs(5)));
         *assistant.status.lock().unwrap() = Some(status.clone());
@@ -528,16 +544,15 @@ pub mod tests {
             on_done_timeout: std::time::Duration::from_secs(5),
             reply_tries: 2,
             auto_compact: 0.75,
-            assistant: assistant.clone(),
-            model: Arc::new(ModelChoice::new("saambha-gemma4:e4b")),
-            local_models: Some(LocalModels {
-                ollama: ollama.clone(),
-                keep: Box::new(move |model| {
-                    keep.lock().unwrap().push(model.into());
-                    Ok(())
-                }),
-            }),
-            claude_models: None,
+            harnesses: Harnesses::new(vec![
+                Agent { name: "builtin", assistant: assistant.clone(), model: Arc::new(Choice::new("saambha-gemma4:e4b")),
+                        models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
+                Agent { name: "claude", assistant: claude.clone(), model: Arc::new(Choice::new("haiku")),
+                        models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
+            ], "builtin", Arc::new(Choice::new("off")), Box::new(move |setting, value| {
+                keep.lock().unwrap().push((setting.into(), value.into()));
+                Ok(())
+            })).unwrap(),
             devices: devices.clone(),
             pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
             speaker: speaker.clone(),
@@ -561,7 +576,7 @@ pub mod tests {
             runs,
             restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
         });
-        World { services, assistant, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, restarts, dir }
+        World { services, assistant, claude, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, restarts, dir }
     }
 
     /// A request as from [from], with [token] if given: its status and JSON reply.
@@ -979,19 +994,38 @@ pub mod tests {
 
     #[tokio::test]
     async fn the_models_to_switch_to_are_those_made_for_saambha() {
-        assert_eq!(world().services.models().await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
+        assert_eq!(world().services.harnesses.models().await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_switched_to_another_harness_carries_on_there_with_its_chat() {
+        let w = world();
+        call(&w, Method::POST, "/command", Some(json!({"text": "play Starboy", "speak": "none"})), local(), None).await;
+
+        w.services.harnesses.switch_harness("claude");
+        call(&w, Method::POST, "/command", Some(json!({"text": "louder", "speak": "none"})), local(), None).await;
+        call(&w, Method::POST, "/command", Some(json!({"text": "thanks", "speak": "none"})), local(), None).await;
+
+        let asked = w.claude.asked.lock().unwrap().clone();
+        assert!(asked[0].contains("User: play Starboy\nYou: You said: play Starboy\n"), "{asked:?}");
+        assert!(asked[0].ends_with("The new message follows.]\n\nlouder"), "{asked:?}");
+        assert_eq!(asked[1], "thanks"); // its own conversation from then on
+        let conversations = w.services.history.conversations();
+        assert_eq!(conversations.len(), 1);
+        assert_eq!(conversations[0].session, "claude-session");
+        assert_eq!(conversations[0].entries.iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play Starboy", "louder", "thanks"]);
     }
 
     #[tokio::test]
     async fn switching_the_model_unloads_the_old_one_and_keeps_the_choice() {
         let w = world();
 
-        w.services.switch_model("saambha-gemma4:12b").await;
-        w.services.switch_model("saambha-gemma4:12b").await;
+        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
+        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
 
-        assert_eq!(w.services.model.get(), "saambha-gemma4:12b");
+        assert_eq!(w.services.harnesses.current().model.get(), "saambha-gemma4:12b");
         assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
-        assert_eq!(*w.kept.lock().unwrap(), ["saambha-gemma4:12b"]);
+        assert_eq!(*w.kept.lock().unwrap(), [("BUILTIN_MODEL".to_string(), "saambha-gemma4:12b".to_string())]);
     }
 
     /// Serves the API over plain TCP, every connection as from [from]: its address.

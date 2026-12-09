@@ -8,8 +8,7 @@ use crate::agent::{Answer, Assistant, Event, EventHandler, Usage};
 use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
-use crate::agent::model::ModelChoice;
-use crate::agent::model::ollama::Ollama;
+use crate::agent::harnesses::Harnesses;
 use crate::server::mouse::{Mouse, Pacer};
 use crate::agent::reply::{self, Reply};
 use crate::runs::{Run, Runs};
@@ -17,27 +16,12 @@ use crate::status::{Status, Step};
 use crate::voice_output::narrator::Speaker;
 use crate::voice_input::whisper::Transcriber;
 
-/// Keeps a model switched to for the next start.
-pub type KeepModel = Box<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
-
-/// The local models the harness can be switched to: only the builtin harness's can.
-pub struct LocalModels {
-    pub ollama: Arc<dyn Ollama>,
-    pub keep: KeepModel,
-}
-
-/// The Claude models the claude harness can be switched to, and how to keep the choice.
-pub struct ClaudeModels {
-    pub models: Vec<String>,
-    pub keep: KeepModel,
-}
+/// Of a conversation carried on in another harness, the most of its chat the new one is given.
+const HANDOFF_CHARS: usize = 24_000;
 
 pub struct Services {
-    pub assistant: Arc<dyn Assistant>,
-    /// The model the harness runs.
-    pub model: Arc<ModelChoice>,
-    pub local_models: Option<LocalModels>,
-    pub claude_models: Option<ClaudeModels>,
+    /// The harnesses that can run commands, and the one that runs them now.
+    pub harnesses: Harnesses,
     pub devices: Arc<DeviceRegistry>,
     pub pairing: Pairing,
     pub speaker: Arc<dyn Speaker>,
@@ -96,8 +80,17 @@ impl Services {
         let taken = steps.clone();
         let usage: Arc<Mutex<Option<Usage>>> = Arc::default();
         let took = usage.clone();
+        let assistant = self.harnesses.assistant();
+        // Commands to read are marked, so the agent answers them in full instead of as speech.
+        let mut asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
+        let handed_over = assistant.session().filter(|open| !assistant.knows(open));
+        if let Some(open) = &handed_over {
+            log::info!("Carrying the conversation {open} on in the {} harness", self.harnesses.current().name);
+            asked = self.handoff(open) + &asked;
+            assistant.reset();
+        }
         // A new conversation's session is only known once the harness starts it.
-        let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(self.assistant.session()));
+        let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(assistant.session()));
         self.status.set_steps(Vec::new(), ran_in.lock().unwrap().clone());
         self.status.set_command((source != Source::Saambha).then(|| text.to_string()));
         let in_session = ran_in.clone();
@@ -126,13 +119,14 @@ impl Services {
             }
             status.set_steps(steps.clone(), in_session.lock().unwrap().clone());
         };
-        self.compact_if_full(&*self.assistant).await;
-        // Commands to read are marked, so the agent answers them in full instead of as speech.
-        let asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
+        self.compact_if_full(&*assistant).await;
         self.status.set_task(Some("Thinking".into()));
-        let answer = self.ask(&*self.assistant, &asked, &on_event, &run).await;
+        let answer = self.ask(&*assistant, &asked, &on_event, &run).await;
         let ran_in = || ran_in.lock().unwrap().clone();
-        let reply = self.checked(&*self.assistant, answer, &on_event, &run, || self.assistant.session() == ran_in()).await;
+        if let (Some(from), Some(to)) = (&handed_over, ran_in()) {
+            self.history.move_conversation(from, &to);
+        }
+        let reply = self.checked(&*assistant, answer, &on_event, &run, || assistant.session() == ran_in()).await;
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
         // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
         // session (it failed first, say on a usage limit) has no conversation to keep it in.
@@ -161,10 +155,29 @@ impl Services {
         })
     }
 
+    /// The chat so far of the conversation [session], for a harness that carries it on from another.
+    fn handoff(&self, session: &str) -> String {
+        let conversation = self.history.conversations().into_iter().find(|c| c.session == session);
+        let mut chat = String::new();
+        for entry in conversation.into_iter().flat_map(|c| c.entries).rev() {
+            let reply = [entry.reply.as_str(), entry.details.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+            let said = if entry.automatic { String::new() } else { format!("User: {}\n", entry.said) };
+            let exchange = format!("{said}You: {reply}\n\n");
+            if chat.len() + exchange.len() > HANDOFF_CHARS {
+                break;
+            }
+            chat.insert_str(0, &exchange);
+        }
+        format!("[Saambha] This conversation was had with another agent harness until now, and carries on with you. \
+                 Its chat so far, oldest first (only what was said: not what was run or read on the way):\n\n{chat}\
+                 [End of the chat so far. The new message follows.]\n\n")
+    }
+
     /// Opens a copy of the open conversation, which the next command continues: whether it did.
     pub fn branch(&self) -> bool {
-        let branched = self.assistant.session().ok_or("there's no conversation".to_string())
-            .and_then(|from| self.assistant.branch(&from).map(|to| (from, to)));
+        let assistant = self.harnesses.assistant();
+        let branched = assistant.session().ok_or("there's no conversation".to_string())
+            .and_then(|from| assistant.branch(&from).map(|to| (from, to)));
         match branched {
             Ok((from, to)) => {
                 self.history.branch(&from, &to);
@@ -198,7 +211,7 @@ impl Services {
     /// Compacts the open conversation, to free the model's context.
     pub async fn compact(&self) -> Result<(), String> {
         self.status.set_task(Some("Compacting".into()));
-        let compacted = self.assistant.compact().await;
+        let compacted = self.harnesses.assistant().compact().await;
         self.status.set_task(None);
         match &compacted {
             Ok(()) => log::info!("Compacted the conversation"),
@@ -336,13 +349,13 @@ impl Services {
 
     /// Forgets the conversation: the next command starts a new one.
     pub fn new_conversation(&self) {
-        self.assistant.reset();
+        self.harnesses.assistant().reset();
     }
 
     /// Carries on the conversation of [session] (see history::Conversation) with the next command.
     pub fn resume(&self, session: &str) {
         log::info!("Resuming the conversation {session}");
-        self.assistant.resume(session);
+        self.harnesses.assistant().resume(session);
     }
 
     /// Starts Saambha over with [args] once no command is running (so the one that asked can finish its
@@ -354,50 +367,5 @@ impl Services {
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         (self.restart)(args);
-    }
-
-    /// The local models the harness can be switched to: those made for Saambha ("saambha-<model>",
-    /// with the context window settings.ollama_context that compaction counts on).
-    pub async fn models(&self) -> Vec<String> {
-        if let Some(claude) = &self.claude_models {
-            return claude.models.clone();
-        }
-        let Some(local) = &self.local_models else { return Vec::new() };
-        match local.ollama.installed_models().await {
-            Ok(models) => models.into_iter().filter(|model| model.starts_with("saambha-")).collect(),
-            Err(e) => {
-                log::warn!("Can't list Ollama's models: {e}");
-                Vec::new()
-            }
-        }
-    }
-
-    /// Switches the harness to the local [model], unloading the one it ran, and keeps the choice for the
-    /// next start.
-    pub async fn switch_model(&self, model: &str) {
-        if let Some(claude) = &self.claude_models {
-            let old = self.model.get();
-            if old == model || !claude.models.iter().any(|m| m == model) {
-                return;
-            }
-            self.model.set(model);
-            log::info!("Switched the model from {old} to {model}");
-            if let Err(e) = (claude.keep)(model) {
-                log::error!("Can't keep {model} for the next start: {e}");
-            }
-            return;
-        }
-        let (Some(local), old) = (&self.local_models, self.model.get()) else { return };
-        if old == model {
-            return;
-        }
-        self.model.set(model);
-        log::info!("Switched the model from {old} to {model}");
-        if let Err(e) = local.ollama.unload(&old).await {
-            log::warn!("Can't unload {old}: {e}");
-        }
-        if let Err(e) = (local.keep)(model) {
-            log::error!("Can't keep {model} for the next start: {e}");
-        }
     }
 }

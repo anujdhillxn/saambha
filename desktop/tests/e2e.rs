@@ -255,7 +255,7 @@ async fn a_follow_up_continues_the_conversation() {
         let [first, second] = s.agent_calls().try_into().unwrap();
         assert_eq!(s.resumed(&first), None, "{harness}");
         assert!(s.resumed(&second).is_some(), "{harness}");
-        assert_eq!(s.resumed(&second), s.services.assistant.session(), "{harness}");
+        assert_eq!(s.resumed(&second), s.services.harnesses.assistant().session(), "{harness}");
     }
 }
 
