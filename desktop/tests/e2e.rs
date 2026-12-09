@@ -14,7 +14,7 @@ use reqwest::StatusCode;
 use saambha::services::Services;
 use saambha::settings::Settings;
 use saambha::compose;
-use saambha::server::api;
+use saambha::server::{api, https};
 use serde_json::{Value, json};
 
 const LAN: [u8; 4] = [127, 0, 0, 2];
@@ -65,7 +65,7 @@ async fn saambha(harness: &'static str) -> Saambha {
     let services = compose::services(&settings).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    tokio::spawn(api::serve(listener, api::tls(&settings.cert_file, &settings.key_file).unwrap(), api::router(services.clone())));
+    tokio::spawn(https::serve(listener, https::tls(&settings.cert_file, &settings.key_file).unwrap(), api::router(services.clone())));
     let ca = reqwest::Certificate::from_pem(&std::fs::read(dir.join("ca.pem")).unwrap()).unwrap();
     Saambha { url, ca, services, work, harness }
 }

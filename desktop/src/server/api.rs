@@ -14,17 +14,8 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use hyper_util::rt::TokioIo;
-use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
-use tokio_rustls::rustls::ServerConfig;
-use tokio_rustls::rustls::pki_types::pem::PemObject;
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tower::ServiceExt;
 
 use crate::server::auth::{Refused, bearer_token, is_local};
 use crate::server::mouse::play;
@@ -66,7 +57,7 @@ fn error(status: StatusCode, detail: &str) -> Refusal {
     Refusal(status, detail.into())
 }
 
-/// Where a request comes from, as serve_connection says; IPv4 as IPv4, not mapped into IPv6.
+/// Where a request comes from, as https::serve_connection says; IPv4 as IPv4, not mapped into IPv6.
 fn peer(request: &Request) -> IpAddr {
     request.extensions().get::<ConnectInfo<SocketAddr>>().map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip().to_canonical())
 }
@@ -263,55 +254,6 @@ async fn move_the_mouse(s: Arc<Services>, from: IpAddr, mut socket: WebSocket) {
     log::info!("MOUSE: {from} disconnected");
 }
 
-/// HTTPS with the server's certificate and key (PEM files).
-pub fn tls(cert_file: &Path, key_file: &Path) -> Result<TlsAcceptor, String> {
-    let certs = CertificateDer::pem_file_iter(cert_file).and_then(Iterator::collect::<Result<Vec<_>, _>>)
-        .map_err(|e| format!("Can't read the certificate {}: {e}", cert_file.display()))?;
-    let key = PrivateKeyDer::from_pem_file(key_file).map_err(|e| format!("Can't read the key {}: {e}", key_file.display()))?;
-    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .and_then(|config| config.with_no_client_auth().with_single_cert(certs, key))
-        .map_err(|e| format!("Can't serve HTTPS: {e}"))?;
-    Ok(TlsAcceptor::from(Arc::new(config)))
-}
-
-/// Serves [app] over HTTPS on [listener], each connection in a task of its own.
-pub async fn serve(listener: TcpListener, tls: TlsAcceptor, app: Router) {
-    loop {
-        let (tcp, from) = match listener.accept().await {
-            Ok(connection) => connection,
-            Err(e) => {
-                log::warn!("Can't take a connection: {e}");
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
-        };
-        let (tls, app) = (tls.clone(), app.clone());
-        tokio::spawn(async move {
-            // A client that never finishes the handshake (or doesn't trust our CA) is let go.
-            if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), tls.accept(tcp)).await {
-                serve_connection(stream, from, app).await;
-            }
-        });
-    }
-}
-
-/// Serves [app] on one connection from [from], WebSockets included.
-pub async fn serve_connection(io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, from: SocketAddr, app: Router) {
-    let app = app.map_request(move |mut request: hyper::Request<hyper::body::Incoming>| {
-        request.extensions_mut().insert(ConnectInfo(from));
-        request
-    });
-    let served = hyper::server::conn::http1::Builder::new()
-        .serve_connection(TokioIo::new(io), TowerToHyperService::new(app))
-        .with_upgrades()
-        .await;
-    if let Err(e) = served {
-        log::debug!("Connection from {from} ended: {e}");
-    }
-}
-
 #[cfg(test)]
 pub mod tests {
     use std::sync::Mutex;
@@ -321,6 +263,9 @@ pub mod tests {
     use axum::http::Method;
 
     use super::*;
+    use crate::server::https::serve_connection;
+    use tower::ServiceExt;
+    use tokio::net::TcpListener;
     use crate::BoxFuture;
     use crate::agent::{Answer, Assistant, Context, Event, EventHandler};
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
