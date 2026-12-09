@@ -117,9 +117,18 @@ impl Panel {
 
         let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
-        let branch = icon_button(icon::BRANCH, "Branch: carry on in a copy of this conversation");
+        let menu_button = icon_button(icon::MENU, "Menu");
+        let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
         branch.set_visible(false);
-        let logs_button = icon_button(icon::LOGS, "Detailed logs");
+        let logs_button = menu_item(icon::LOGS, "Detailed logs", "");
+        let menu_items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        menu_items.append(&branch);
+        menu_items.append(&logs_button);
+        // Below the button and lined up with its right edge, like the models' popup above the model.
+        let menu = gtk::Popover::builder().child(&menu_items).css_classes(["menu"]).position(gtk::PositionType::Bottom)
+            .halign(gtk::Align::End).has_arrow(false).build();
+        menu.set_parent(&menu_button);
+        menu_button.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
         let close_button = icon_button(icon::CLOSE, "Close");
         // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room:
         // the box it's in takes what's left of the header.
@@ -131,8 +140,7 @@ impl Panel {
         let named = gtk::Box::builder().hexpand(true).build();
         named.append(&title);
         named.append(&toggle);
-        let header = bar(&[list_button.clone().upcast(), named.upcast(), branch.clone().upcast(),
-                           logs_button.clone().upcast(), close_button.clone().upcast()]);
+        let header = bar(&[list_button.clone().upcast(), named.upcast(), menu_button.upcast(), close_button.clone().upcast()]);
 
         let asking = fitted(gtk::Label::builder().hexpand(true).xalign(0.0).wrap(true).build());
         let deny = gtk::Button::with_label("Deny");
@@ -241,7 +249,10 @@ impl Panel {
             (panel.resized)();
         }));
         close_button.connect_clicked(move |_| close());
-        logs_button.connect_clicked(move |_| logs());
+        logs_button.connect_clicked(glib::clone!(#[weak] menu, move |_| {
+            menu.popdown();
+            logs();
+        }));
         panel.context.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.compact()));
         panel.toggle.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             let Some(name) = panel.shown.borrow().as_ref().and_then(|(_, about)| about.as_ref().map(|(name, _)| name.clone())) else { return };
@@ -252,7 +263,8 @@ impl Panel {
             panel.collapsed.save(&collapsed);
             panel.fold(&name);
         }));
-        panel.branch.connect_clicked(glib::clone!(#[weak] panel, move |_| {
+        panel.branch.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
+            menu.popdown();
             panel.server.branch();
             panel.show(None);
             panel.focus();
@@ -412,7 +424,7 @@ impl Panel {
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
-        self.branch.set_visible(task.is_none() && conversation.is_some());
+        self.branch.set_visible(conversation.is_some()); // a task's too: its copy is a conversation of its own
         self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), task.map(|task| (task.name, task.about)));
         let context = self.server.context();
         if let Some(context) = context {
@@ -775,6 +787,20 @@ fn context_bar(fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>, auto_compact: f64)
         let _ = cr.fill();
     });
     bar
+}
+
+/// A choice in a popup, its icon before its name.
+fn menu_item(strokes: icon::Strokes, label: &str, tooltip: &str) -> gtk::Button {
+    let parts = gtk::Box::builder().spacing(theme::SPACE_S).build();
+    let mark = icon::new(strokes);
+    mark.set_width_request(theme::ICON); // icons of any width, names lined up
+    parts.append(&mark);
+    parts.append(&gtk::Label::builder().label(label).xalign(0.0).build());
+    let button = gtk::Button::builder().child(&parts).css_classes(["item"]).build();
+    if !tooltip.is_empty() {
+        button.set_tooltip_text(Some(tooltip));
+    }
+    button
 }
 
 fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {

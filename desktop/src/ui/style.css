@@ -182,15 +182,15 @@ window.overlay {
 .card button.model { padding: var(--space-xxs) var(--space-s); background: none; }
 .card button.model:hover { background: @control; }
 .card button.model:disabled { color: @text_muted; }
-popover.models > contents {
+popover.models > contents, popover.menu > contents {
   padding: var(--space-xs);
   border: var(--hairline) solid @border;
   border-radius: var(--radius-field);
   background-color: @surface_deep;
   box-shadow: 0 6px 18px @shadow;
 }
-.card .models button.choice { padding: var(--space-s) var(--field-x); background: none; font-size: var(--text-small); }
-.card .models button.choice:hover { background: @control; }
+.card .models button.choice, .card .menu button.item { padding: var(--space-s) var(--field-x); background: none; font-size: var(--text-small); }
+.card .models button.choice:hover, .card .menu button.item:hover { background: @control; }
 .card .models button.choice.current { color: @accent; font-weight: 600; }
 
 .card entry {
