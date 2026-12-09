@@ -11,6 +11,7 @@ use gtk::{glib, pango};
 use crate::history::{Conversation, Entry};
 use crate::status::{Activity, Step};
 use crate::ui::chat::{self, Row};
+use crate::agent::Usage;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
@@ -604,7 +605,7 @@ impl Panel {
             let widget: gtk::Widget = match row {
                 Row::When(time) => gtk::Label::builder().label(time).css_classes(["when"]).build().upcast(),
                 Row::Said(text) => bubble("said", &text).upcast(),
-                Row::Steps(steps) => taken(&steps).upcast(),
+                Row::Steps(steps, usage) => taken(&steps, usage.as_ref()).upcast(),
                 Row::Reply(text) => bubble("reply", &text).upcast(),
                 // A reply's components, drawn; or, from before them, its markdown.
                 Row::Details(text, time) => match crate::agent::reply::component(&text) {
@@ -717,7 +718,7 @@ fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {
 }
 
 /// A reply's [steps], folded into one line that opens to list them.
-fn taken(steps: &[String]) -> gtk::Expander {
+fn taken(steps: &[String], usage: Option<&Usage>) -> gtk::Expander {
     let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).margin_top(theme::SPACE_S).build();
     for what in steps {
         list.append(&step(what, true));
@@ -726,7 +727,13 @@ fn taken(steps: &[String]) -> gtk::Expander {
         1 => "1 step".to_string(),
         n => format!("{n} steps"),
     };
-    gtk::Expander::builder().label(count).child(&list).css_classes(["steps"]).build()
+    // the count on the left, the run's price on the right, with the rest of what it took on hover
+    let label = gtk::Box::builder().hexpand(true).build();
+    label.append(&gtk::Label::builder().label(count).hexpand(true).xalign(0.0).build());
+    if let Some(usage) = usage {
+        label.append(&gtk::Label::builder().label(chat::cost(usage)).tooltip_text(chat::took(usage)).build());
+    }
+    gtk::Expander::builder().label_widget(&label).child(&list).css_classes(["steps"]).build()
 }
 
 /// A step: a check once it's done, a spinner while it runs. The marks share one width, so the steps'

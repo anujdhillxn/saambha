@@ -30,6 +30,21 @@ pub enum Event {
     ToolUse(String),
     /// The conversation (session) it runs in, once known.
     Session(String),
+    /// What the run took, once it's done, from harnesses that report it.
+    Usage(Usage),
+}
+
+/// What a run took: its price, time and tokens.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Usage {
+    pub cost_usd: f64,
+    pub seconds: f64,
+    /// Requests to the model.
+    pub turns: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
 }
 
 pub type EventHandler<'a> = &'a (dyn Fn(Event) + Send + Sync);
