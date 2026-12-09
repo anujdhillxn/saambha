@@ -176,6 +176,8 @@ settings! {
     workspace: PathBuf = |root: &Path, _| root.parent().expect("the repo").join("agent"),
     /// The agent's skills (a separate git repo), shared by both harnesses.
     skills_dir: PathBuf = |_, home: &Path| home.join("saambha-skills"),
+    /// Where scripts write components for the agent's replies to point to (a "ref"), besides the skills.
+    refs_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/out"),
     /// Seconds a command may take.
     agent_timeout: u64 = |_, _| 120,
     /// Times a reply that isn't valid goes back to the agent, told what's wrong, before it's shown as text.

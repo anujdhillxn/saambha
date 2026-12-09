@@ -508,6 +508,7 @@ pub mod tests {
         let keep = kept.clone();
         let services = Arc::new(Services {
             skills_dir: std::env::temp_dir().join("saambha-test-skills"),
+            refs_dir: std::env::temp_dir().join("saambha-test-refs"),
             on_done_timeout: std::time::Duration::from_secs(5),
             reply_tries: 2,
             auto_compact: 0.75,

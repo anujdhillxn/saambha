@@ -56,7 +56,7 @@ impl Agent {
         let start = Instant::now();
         // A reply that doesn't keep to the format is taken as text, and shows as such in what's checked.
         let mut reply = match self.harness.ask(text, &|_| {}).await {
-            Answer::Agent(raw) => replies::check(&raw, std::path::Path::new("/nonexistent")).unwrap_or_else(|_| plain(&raw)),
+            Answer::Agent(raw) => replies::check(&raw, std::path::Path::new("/nonexistent"), std::path::Path::new("/nonexistent")).unwrap_or_else(|_| plain(&raw)),
             Answer::Saambha(text) => plain(&text),
         };
         reply.details = as_text(&reply.details);
