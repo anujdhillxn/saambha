@@ -91,6 +91,8 @@ pub const ICON: i32 = 16;
 /// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
 /// nothing more between them: any two side by side are twice this apart.
 pub const ICON_PAD: i32 = SPACE_S;
+/// How long a mark takes to fade into another, as the stylesheet's transitions do (ms).
+pub const FADE_MS: u32 = 150;
 /// The headers' height.
 pub const BAR: i32 = 52;
 /// The headers' sides: their first and last things then sit on EDGE.

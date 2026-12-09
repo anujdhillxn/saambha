@@ -567,6 +567,7 @@ impl Panel {
         button.connect_clicked(move |button| {
             if let Some(session) = &session {
                 server.stop(Some(session));
+                button.add_css_class("stopping"); // pulses until the run ends and its mark goes
                 button.set_sensitive(false);
             }
         });
@@ -753,15 +754,17 @@ fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
 }
 
-/// A spinner that turns into a stop button under the pointer.
+/// A spinner that fades into a stop button under the pointer, and stays one once it's clicked.
 fn spinner_or_stop() -> gtk::Button {
-    let marks = gtk::Stack::new();
+    let marks = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(theme::FADE_MS).build();
     marks.add_named(&gtk::Spinner::builder().spinning(true).build(), Some("running"));
     marks.add_named(&icon::new(icon::STOP), Some("stop"));
     let button = gtk::Button::builder().child(&marks).css_classes(["icon", "running"]).valign(gtk::Align::Center).tooltip_text("Stop").build();
     let hover = gtk::EventControllerMotion::new();
     hover.connect_enter(glib::clone!(#[weak] marks, move |_, _, _| marks.set_visible_child_name("stop")));
-    hover.connect_leave(glib::clone!(#[weak] marks, move |_| marks.set_visible_child_name("running")));
+    hover.connect_leave(glib::clone!(#[weak] marks, #[weak] button, move |_| if !button.has_css_class("stopping") {
+        marks.set_visible_child_name("running");
+    }));
     button.add_controller(hover);
     button
 }
