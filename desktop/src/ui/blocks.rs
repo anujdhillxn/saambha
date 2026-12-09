@@ -8,10 +8,10 @@ use std::rc::Rc;
 use gtk::pango;
 use gtk::prelude::*;
 
-use crate::agent::reply::{Component, Direction, Item, Tone};
+use crate::agent::reply::{Check, Component, Direction, Item, Tone};
 use crate::ui::{markdown, theme};
 
-/// Called when a card is ticked: its path in the reply (see reply::set_done) and whether it's done now.
+/// Called when a check is ticked: its path in the reply (see reply::set_done) and whether it's done now.
 pub type OnDone = Rc<dyn Fn(&[usize], bool)>;
 
 /// [component] as a widget, as wide as the chat.
@@ -28,7 +28,17 @@ fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget
     let child = |i: usize, c: &Component| build(c, &[path, &[i]].concat(), on_done);
     match component {
         Component::Text { text } => text_label(text, "ui-text").upcast(),
-        Component::Card { title, done, subtitle, link, fields: f, tags, body, children, .. } => {
+        Component::Check(check) => {
+            let row = gtk::Box::builder().spacing(theme::SPACE_S).css_classes(["ui-check"]).build();
+            row.append(&done_box(check, &row, path, on_done));
+            if !check.text.is_empty() {
+                let text = text_label(&check.text, "ui-text");
+                text.set_hexpand(true);
+                row.append(&text);
+            }
+            row.upcast()
+        }
+        Component::Card { title, check, subtitle, link, fields: f, tags, body, children, .. } => {
             let card = column(theme::SPACE_XS);
             card.add_css_class("ui-card");
             let heading = if link.is_empty() {
@@ -38,8 +48,8 @@ fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget
             };
             let top = gtk::Box::builder().spacing(theme::SPACE_S).build();
             top.append(&label(&heading, "ui-title"));
-            if let Some(done) = done {
-                top.append(&done_box(*done, &card, path, on_done));
+            if let Some(check) = check {
+                top.append(&done_box(check, &card, path, on_done));
             }
             card.append(&top);
             if !subtitle.is_empty() {
@@ -120,18 +130,18 @@ fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget
     }
 }
 
-/// The box that ticks the card at [path] done, and dims [card] while it is.
-fn done_box(done: bool, card: &gtk::Box, path: &[usize], on_done: &OnDone) -> gtk::CheckButton {
-    let check = gtk::CheckButton::builder().active(done).valign(gtk::Align::Start).tooltip_text("Done").css_classes(["ui-done"]).build();
-    if done {
-        card.add_css_class("done");
+/// The box that ticks [check], at [path], done, and dims [what] (the check, or its card) while it is.
+fn done_box(check: &Check, what: &gtk::Box, path: &[usize], on_done: &OnDone) -> gtk::CheckButton {
+    let button = gtk::CheckButton::builder().active(check.done).valign(gtk::Align::Start).tooltip_text("Done").css_classes(["ui-done"]).build();
+    if check.done {
+        what.add_css_class("done");
     }
-    let (card, path, on_done) = (card.clone(), path.to_vec(), on_done.clone());
-    check.connect_toggled(move |check| {
-        if check.is_active() { card.add_css_class("done") } else { card.remove_css_class("done") }
-        on_done(&path, check.is_active());
+    let (what, path, on_done) = (what.clone(), path.to_vec(), on_done.clone());
+    button.connect_toggled(move |button| {
+        if button.is_active() { what.add_css_class("done") } else { what.remove_css_class("done") }
+        on_done(&path, button.is_active());
     });
-    check
+    button
 }
 
 fn column(spacing: i32) -> gtk::Box {

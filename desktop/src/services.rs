@@ -51,9 +51,9 @@ pub struct Services {
     pub hostname: String,
     /// Commands run on a schedule, each in a conversation of its own.
     pub tasks: crate::tasks::Tasks,
-    /// Where the skills are: the only scripts a card's on_done may run.
+    /// Where the skills are: the only scripts a check's on_done may run.
     pub skills_dir: std::path::PathBuf,
-    /// How long a card's on_done may run.
+    /// How long a check's on_done may run.
     pub on_done_timeout: std::time::Duration,
     /// Times a reply that isn't valid goes back to the agent to fix.
     pub reply_tries: u64,
@@ -176,19 +176,19 @@ impl Services {
         }
     }
 
-    /// Runs [card]'s on_done, if it has one, now that it's ticked [done]: the card (as JSON, with "done"
-    /// as it is now) goes to the script on its input.
-    pub async fn card_ticked(&self, card: reply::Component) {
-        let reply::Component::Card { on_done, .. } = &card else { return };
-        if on_done.is_empty() {
+    /// Runs the on_done of [ticked]'s check, if it has one: [ticked] (a check, or the card holding it, as
+    /// JSON with "done" as it is now) goes to the script on its input.
+    pub async fn ticked(&self, ticked: reply::Component) {
+        let Some(check) = ticked.checkbox() else { return };
+        if check.on_done.is_empty() {
             return;
         }
-        let command = match reply::hook(on_done, &self.skills_dir) {
+        let command = match reply::hook(&check.on_done, &self.skills_dir) {
             Ok(command) => command,
-            Err(why) => return log::warn!("Not running a card's on_done: {why}"),
+            Err(why) => return log::warn!("Not running an on_done: {why}"),
         };
-        log::info!("Card ticked: running {command:?}");
-        let input = serde_json::to_vec(&card).expect("a card as JSON");
+        log::info!("Ticked: running {command:?}");
+        let input = serde_json::to_vec(&ticked).expect("a component as JSON");
         let run = async {
             let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(&self.skills_dir)
                 .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
