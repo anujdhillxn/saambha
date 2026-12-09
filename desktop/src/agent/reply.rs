@@ -82,6 +82,17 @@ pub enum Component {
     List { items: Vec<Item> },
     /// Names and their values, side by side.
     Fields { fields: BTreeMap<String, String> },
+    /// [options] to pick one of, or any of if [multiple], under a question ([text], markdown), sent once
+    /// submitted as the user's answer (see answer); [chosen] is what was, kept with the reply (see choose).
+    Choices {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        multiple: bool,
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chosen: Vec<String>,
+    },
     /// A small coloured label.
     Badge {
         text: String,
@@ -211,6 +222,38 @@ pub fn tickable_at(details: &str, path: &[usize]) -> Option<Component> {
 /// [details] with the check, or card with one, at [path] ticked [done], if there's one there. A path is the
 /// index of each child on the way down: of a grid's, stack's or card's children, or a list's items.
 pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
+    changed_at(details, path, |at| {
+        at.checkbox_mut()?.done = done;
+        Some(())
+    }).map(|(details, ())| details)
+}
+
+/// [details] with the choices at [path] answered [chosen], and the answer to send (see answer), if
+/// they're there, not answered yet, and [chosen] is an answer to them.
+pub fn choose(details: &str, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
+    changed_at(details, path, |at| match at {
+        Component::Choices { text, multiple, options, chosen: was } if was.is_empty() && !chosen.is_empty()
+            && (*multiple || chosen.len() == 1) && chosen.iter().all(|c| options.contains(c)) => {
+            *was = chosen.to_vec();
+            Some(answer(text, chosen))
+        }
+        _ => None,
+    })
+}
+
+/// What answering the choices asking [text] with [chosen] says, as the user's command: the option
+/// itself, or, for more than one, the question and them.
+pub fn answer(text: &str, chosen: &[String]) -> String {
+    match chosen {
+        [one] => one.clone(),
+        _ if text.trim().is_empty() => chosen.join(", "),
+        _ => format!("{} {}", text.trim(), chosen.join(", ")),
+    }
+}
+
+/// [details] with the component at [path] changed by [change], and what [change] said, if it's there
+/// and [change] did.
+fn changed_at<T>(details: &str, path: &[usize], change: impl FnOnce(&mut Component) -> Option<T>) -> Option<(String, T)> {
     let mut root = component(details)?;
     let mut at = &mut root;
     for &i in path {
@@ -223,8 +266,8 @@ pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
             _ => return None,
         };
     }
-    at.checkbox_mut()?.done = done;
-    Some(serde_json::to_string(&root).expect("a component as JSON"))
+    let said = change(at)?;
+    Some((serde_json::to_string(&root).expect("a component as JSON"), said))
 }
 
 /// [value] with each {"type": "ref", "path": "<file>"} in it replaced by the component in that file, so a
@@ -293,6 +336,18 @@ impl Component {
                 children.iter().try_for_each(|c| c.check(skills))
             }
             Component::Stack { children, .. } => children.iter().try_for_each(|c| c.check(skills)),
+            Component::Choices { options, chosen, .. } => {
+                if options.is_empty() {
+                    return Err("choices have no options".into());
+                }
+                if let Some(twice) = options.iter().enumerate().find_map(|(i, o)| options[..i].contains(o).then_some(o)) {
+                    return Err(format!("choices have the option {twice:?} twice"));
+                }
+                if !chosen.is_empty() {
+                    return Err("choices start with nothing chosen: \"chosen\" is filled in once the user picks".into());
+                }
+                Ok(())
+            }
             Component::List { items } => items.iter().try_for_each(|item| match item {
                 Item::Component(c) => c.check(skills),
                 Item::Text(_) => Ok(()),
@@ -337,6 +392,9 @@ impl Component {
             }).collect(),
             Component::Fields { fields: f } => fields(f),
             Component::Badge { text, .. } => vec![text.clone()],
+            Component::Choices { text, options, chosen, .. } => std::iter::once(text.clone()).filter(|t| !t.is_empty())
+                .chain(options.iter().enumerate().map(|(i, o)| format!("{}. {o}{}", i + 1, if chosen.contains(o) { " (chosen)" } else { "" })))
+                .collect(),
         };
         parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
     }
@@ -406,6 +464,46 @@ mod tests {
     #[test]
     fn say_alone() {
         assert_eq!(check_(r#"{"say": "Done, Starboy's playing."}"#), Ok(Reply { summary: "Done, Starboy's playing.".into(), details: String::new(), next: String::new(), branch: String::new() }));
+    }
+
+    #[test]
+    fn choices_are_answered_once_with_their_options() {
+        let details = r#"{"type": "stack", "children": [{"type": "text", "text": "Hi"}, {"type": "choices", "text": "Which boards?", "multiple": true, "options": ["Google", "Meta", "Citadel"]}]}"#;
+        let picks = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let (answered, said) = choose(details, &[1], &picks(&["Google", "Meta"])).unwrap();
+
+        assert_eq!(said, "Which boards? Google, Meta");
+        assert!(matches!(tickable(&answered, 1), Component::Choices { chosen, .. } if chosen == picks(&["Google", "Meta"])));
+        assert_eq!(choose(&answered, &[1], &picks(&["Citadel"])), None); // already answered
+        assert_eq!(choose(details, &[1], &picks(&["Amazon"])), None);
+        assert_eq!(choose(details, &[1], &[]), None);
+        assert_eq!(choose(details, &[0], &picks(&["Google"])), None);
+        let single = r#"{"type": "choices", "options": ["IMAP", "OAuth"]}"#;
+        assert_eq!(choose(single, &[], &picks(&["IMAP", "OAuth"])), None);
+        assert!(choose(single, &[], &picks(&["IMAP"])).is_some());
+    }
+
+    fn tickable(details: &str, i: usize) -> Component {
+        match component(details).unwrap() {
+            Component::Stack { mut children, .. } => children.swap_remove(i),
+            other => other,
+        }
+    }
+
+    #[test]
+    fn an_answer_is_the_option_or_the_question_and_the_options() {
+        assert_eq!(answer("Which way?", &["IMAP with an app password".into()]), "IMAP with an app password");
+        assert_eq!(answer("Which boards should I add?", &["Google".into(), "Meta".into()]), "Which boards should I add? Google, Meta");
+        assert_eq!(answer("", &["Google".into(), "Meta".into()]), "Google, Meta");
+    }
+
+    #[test]
+    fn choices_need_options_each_once_and_nothing_chosen() {
+        assert!(check_(r#"{"reply": {"type": "choices", "options": []}}"#).unwrap_err().contains("no options"));
+        assert!(check_(r#"{"reply": {"type": "choices", "options": ["A", "A"]}}"#).unwrap_err().contains("\"A\" twice"));
+        assert!(check_(r#"{"reply": {"type": "choices", "options": ["A"], "chosen": ["A"]}}"#).unwrap_err().contains("start with nothing chosen"));
+        assert!(check_(r#"{"reply": {"type": "choices", "text": "Which?", "options": ["A", "B"]}}"#).is_ok());
     }
 
     #[test]

@@ -82,6 +82,17 @@ impl Server {
         now
     }
 
+    /// Answers the choices at [path] in the reply at [time] in [session] with [chosen], in the history:
+    /// the reply's details now, and the answer to send as the user's command.
+    pub fn choose(&self, session: &str, time: f64, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
+        let mut answered = None;
+        self.services.history.change_details(session, time, |details| {
+            answered = crate::agent::reply::choose(details, path, chosen);
+            answered.as_ref().map(|(details, _)| details.clone())
+        });
+        answered
+    }
+
     /// Compacts the open conversation, in the background.
     pub fn compact(&self) {
         let services = self.services.clone();

@@ -49,6 +49,7 @@ Components, each an object with a "type" (unknown types and keys are refused). T
 - {"type": "list", "items": ["<markdown>" or <component>]}
 - {"type": "fields", "fields": {"<name>": "<value>"}}
 - {"type": "badge", "text": "...", "tone": "neutral", "good", "warn" or "bad"}
+- {"type": "choices", "text": "<the question, markdown>", "multiple": false, "options": ["<option>", ...]}: options the user picks (one, or any number with "multiple": true) and submits with a button; what they picked comes back to you as their next message (the option itself, or the question and the options picked). Whenever a reply offers options to choose between, end it with choices rather than a numbered list to answer by typing: write each option as the request it stands for ("IMAP with an app password", not "Option 1"), and keep them short, with any detail in cards above. Never fill in "chosen": Saambha does, once they pick.
 - {"type": "ref", "path": "<absolute path to a .json file>"}: replaced by the one component in that file, read as the reply arrives (the reply keeps it). The file must be in ~/.local/share/saambha/out/ or the skills folder, and can't hold refs itself. For long data-driven parts (many cards, big tables), have a script write the component there and point to it instead of writing it out; keep prose inline.
 
 Use text for prose, a grid of cards for a set of things to compare or pick from (jobs, places, products), a table for data in columns, fields for facts about one thing. For example, a spoken "what's the difference between merge and rebase":

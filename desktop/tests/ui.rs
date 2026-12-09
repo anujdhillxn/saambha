@@ -114,6 +114,9 @@ fn world() -> World {
                  "body": "https://jobs.lever.co/palantir/c44510a1-9537-4c52-ae81-51546979fe47"}]},
             {"type": "table", "columns": ["Role", "Company", "Where"], "rows": [["SWE 4", "Netflix", "Warsaw"], ["UI Engineer", "Netflix", "Warsaw"]]},
             {"type": "list", "items": ["one", {"type": "badge", "text": "new", "tone": "good"}]},
+            {"type": "choices", "text": "Which boards should I add, with a question long enough to wrap?", "multiple": true,
+             "options": ["Google", "Meta, with an option long enough that it has to wrap onto another line", "Citadel"]},
+            {"type": "choices", "options": ["IMAP", "OAuth"], "chosen": ["IMAP"]},
             {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
     ].join("\n");
     std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();

@@ -619,7 +619,7 @@ impl Panel {
                 Row::Reply(text) => bubble("reply", &text).upcast(),
                 // A reply's components, drawn; or, from before them, its markdown.
                 Row::Details(text, time) => match crate::agent::reply::component(&text) {
-                    Some(component) => crate::ui::blocks::widget(&component, &self.on_done(&session, time)),
+                    Some(component) => crate::ui::blocks::widget(&component, &self.actions(&session, time)),
                     None => bubble("details", &text).upcast(),
                 },
             };
@@ -637,17 +637,33 @@ impl Panel {
         self.toggle.set_tooltip_text(Some(if collapsed { "Show the task's details" } else { "Hide the task's details" }));
     }
 
-    /// What ticking a card in the reply at [time] in [session] does: changes it in the history, and in
-    /// what's shown, so it isn't drawn again for it.
-    fn on_done(&self, session: &str, time: f64) -> crate::ui::blocks::OnDone {
+    /// What using the reply at [time] in [session] does: ticking a check changes it in the history, and
+    /// submitting choices does too, then sends the answer as the user's command. What's shown changes
+    /// with them, so the reply isn't drawn again for it.
+    fn actions(&self, session: &str, time: f64) -> Rc<crate::ui::blocks::Actions> {
         let (server, shown, session) = (self.server.clone(), self.shown.clone(), session.to_string());
-        Rc::new(move |path: &[usize], done| {
-            let Some(details) = server.set_done(&session, time, path, done) else { return };
+        let changed = Rc::new(move |details: String| {
             if let Some((entries, _)) = shown.borrow_mut().as_mut() {
                 for entry in entries.iter_mut().filter(|entry| entry.time == time) {
                     entry.details = details.clone();
                 }
             }
+        });
+        let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed));
+        Rc::new(crate::ui::blocks::Actions {
+            done: Box::new(move |path, ticked| {
+                let (server, session, changed) = &done;
+                if let Some(details) = server.set_done(session, time, path, ticked) {
+                    changed(details);
+                }
+            }),
+            choose: Box::new(move |path, chosen| {
+                let (server, session, changed) = &choose;
+                let Some((details, answer)) = server.choose(session, time, path, chosen) else { return };
+                changed(details);
+                let server = server.clone();
+                glib::spawn_future_local(async move { server.send_command(&answer, crate::services::Source::Typed).await });
+            }),
         })
     }
 

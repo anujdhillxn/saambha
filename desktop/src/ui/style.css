@@ -137,6 +137,7 @@ window.overlay {
 }
 .ui-title { font-weight: 600; }
 .ui-card.done, .ui-check.done { opacity: 0.5; } /* marked done */
+.ui-choices .dimmed { opacity: 0.5; } /* not chosen */
 .ui-card.done .ui-title, .ui-check.done .ui-text { text-decoration: line-through; }
 .ui-subtitle, .ui-name, .ui-heading { font-size: var(--text-small); color: @text_muted; }
 .ui-heading { font-weight: 600; }
