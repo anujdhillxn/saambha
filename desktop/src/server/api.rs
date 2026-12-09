@@ -505,6 +505,7 @@ pub mod tests {
         let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
         let status = Arc::new(Status::new(Duration::from_secs(5)));
         *assistant.status.lock().unwrap() = Some(status.clone());
+        let runs = crate::runs::Runs::new(status.clone());
         let mouse_desk = desk.clone();
         let shown_when_kept = Arc::new(Mutex::new(Vec::new()));
         let history_clock = { let (status, shown, clock) = (status.clone(), shown_when_kept.clone(), clock.clone()); move || {
@@ -551,7 +552,7 @@ pub mod tests {
                 let assistant = assistant.clone();
                 Box::new(move |_| Ok(assistant.clone() as Arc<dyn crate::agent::Assistant>))
             }, Box::new(NoTimers)),
-            stop: tokio::sync::Notify::new(),
+            runs,
             restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
         });
         World { services, assistant, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, restarts, dir }
@@ -895,6 +896,24 @@ pub mod tests {
         w.assistant.hold.notify_waiters();
 
         assert_eq!(task.await.unwrap().unwrap().summary, "You said: [typed] [task job-search, run on its own: nobody is watching as it runs] find jobs");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_conversation_stops_only_what_runs_in_it() {
+        let w = world();
+        w.assistant.resume("task-session");
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let services = w.services.clone();
+        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
+        while w.services.status.activity().running != ["task-session"] {
+            tokio::task::yield_now().await;
+        }
+
+        w.services.stop_in("other-session");
+        w.services.stop_in("task-session");
+
+        assert_eq!(task.await.unwrap().unwrap().summary, "Stopped.");
+        assert!(w.services.status.activity().running.is_empty());
     }
 
     #[tokio::test]

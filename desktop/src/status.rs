@@ -37,6 +37,8 @@ pub struct Activity {
     /// The conversation (session) the command runs in, once it has one.
     pub working_in: Option<String>,
     pub speaking: bool,
+    /// The conversations (sessions) with a run going on, a command's or a task's.
+    pub running: Vec<String>,
     /// The device waiting to be allowed, e.g. "Pixel Watch 4 (192.168.0.12)".
     pub pairing: Option<String>,
 }
@@ -98,6 +100,14 @@ impl Status {
         self.activity.send_modify(|a| a.task = task);
     }
 
+    pub fn set_running(&self, running: Vec<String>) {
+        self.activity.send_if_modified(|a| {
+            let changed = a.running != running;
+            a.running = running;
+            changed
+        });
+    }
+
     pub fn set_command(&self, command: Option<String>) {
         self.activity.send_modify(|a| a.command = command);
     }
@@ -157,6 +167,7 @@ mod tests {
             steps: Vec::new(),
             working_in: None,
             speaking: true,
+            running: Vec::new(),
             pairing: None,
         };
 

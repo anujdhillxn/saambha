@@ -8,6 +8,7 @@ pub mod agent;
 pub mod compose;
 pub mod history;
 pub mod logs;
+pub mod runs;
 pub mod server;
 pub mod services;
 pub mod settings;

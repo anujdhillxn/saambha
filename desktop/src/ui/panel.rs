@@ -86,7 +86,7 @@ pub struct Panel {
     seen: RefCell<std::collections::HashMap<String, f64>>,
     seen_file: Saved<std::collections::HashMap<String, f64>>,
     /// The conversations listed, in order: their session, title and last time.
-    listed: RefCell<Vec<(String, String, f64)>>,
+    listed: RefCell<Vec<(String, String, f64, bool)>>,
     shown: Rc<RefCell<Option<Shown>>>,
     /// A task opened that has no conversation yet (it hasn't run): its card shows over a new conversation.
     viewing: RefCell<Option<String>>,
@@ -293,7 +293,7 @@ impl Panel {
             let server = panel.server.clone();
             button.connect_clicked(move |_| server.answer_pairing(allowed));
         }
-        panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop()));
+        panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.session().as_deref())));
         panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
         let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -380,7 +380,8 @@ impl Panel {
         let pending = activity.command.as_deref().filter(|_| here);
         self.pending.set_label(pending.unwrap_or_default());
         self.pending.set_visible(pending.is_some());
-        self.stop.set_visible(activity.speaking || (here && activity.task.is_some()));
+        let running_here = current.as_ref().is_some_and(|current| activity.running.contains(current));
+        self.stop.set_visible(activity.speaking || running_here || (here && activity.task.is_some()));
         if !activity.speaking {
             self.pause.set_active(false);
         }
@@ -477,12 +478,15 @@ impl Panel {
     /// if that's new, and a switch for its timer. The one whose conversation is open is selected.
     fn show_tasks(&self) {
         let listed: Vec<_> = self.server.tasks().into_iter()
-            .map(|(task, last)| (task.name, task.session, last, task.on, task.running, task.about.description)).collect();
+            .map(|(task, last)| {
+                let running = task.running || task.session.as_ref().is_some_and(|session| self.activity.borrow().running.contains(session));
+                (task.name, task.session, last, task.on, running, task.about.description)
+            }).collect();
         self.tasks_section.set_visible(!listed.is_empty());
         if *self.tasks_listed.borrow() != listed {
             self.tasks.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for (name, _, last, on, running, description) in &listed {
+            for (name, session, last, on, running, description) in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
                 if !description.is_empty() {
                     row.set_tooltip_text(Some(description));
@@ -501,6 +505,9 @@ impl Panel {
                 let unseen = last.is_some_and(|last| self.seen.borrow().get(name).is_none_or(|seen| last > *seen));
                 if unseen {
                     row.append(&gtk::Label::builder().label("●").css_classes(["unread"]).valign(gtk::Align::Center).tooltip_text("Something new").build());
+                }
+                if *running {
+                    row.append(&self.running_mark(session.clone()));
                 }
                 if let Some(on) = on {
                     let switch = gtk::Switch::builder().active(*on).valign(gtk::Align::Center).tooltip_text("Runs on its schedule").build();
@@ -525,16 +532,22 @@ impl Panel {
 
     /// Lists [conversations], [current] (a session) selected.
     fn show_conversations(&self, conversations: &[Conversation], current: Option<&str>) {
-        let listed: Vec<(String, String, f64)> = conversations.iter()
-            .map(|c| (c.session.clone(), chat::title(c), c.entries.last().map_or(0.0, |e| e.time)))
+        let running = self.activity.borrow().running.clone();
+        let listed: Vec<(String, String, f64, bool)> = conversations.iter()
+            .map(|c| (c.session.clone(), chat::title(c), c.entries.last().map_or(0.0, |e| e.time), running.contains(&c.session)))
             .collect();
         if *self.listed.borrow() != listed {
             self.conversations.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for (_, title, time) in &listed {
-                let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).build();
-                row.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
-                row.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).build());
+            for (session, title, time, running) in &listed {
+                let row = gtk::Box::builder().spacing(theme::GAP).build();
+                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
+                text.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
+                text.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).build());
+                row.append(&text);
+                if *running {
+                    row.append(&self.running_mark(Some(session.clone())));
+                }
                 self.conversations.append(&row);
             }
             *self.listed.borrow_mut() = listed;
@@ -544,6 +557,20 @@ impl Panel {
             Some(row) => self.conversations.select_row(Some(&row)),
             None => self.conversations.unselect_all(),
         }
+    }
+
+    /// The mark on a sidebar entry while its conversation [session] runs: a spinner, a stop button under
+    /// the pointer.
+    fn running_mark(&self, session: Option<String>) -> gtk::Button {
+        let button = spinner_or_stop();
+        let server = self.server.clone();
+        button.connect_clicked(move |button| {
+            if let Some(session) = &session {
+                server.stop(Some(session));
+                button.set_sensitive(false);
+            }
+        });
+        button
     }
 
     /// Lists [steps] as the agent takes them, under the command; none, and nothing's shown.
@@ -724,6 +751,19 @@ fn context_bar(fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>, auto_compact: f64)
 
 fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
+}
+
+/// A spinner that turns into a stop button under the pointer.
+fn spinner_or_stop() -> gtk::Button {
+    let marks = gtk::Stack::new();
+    marks.add_named(&gtk::Spinner::builder().spinning(true).build(), Some("running"));
+    marks.add_named(&icon::new(icon::STOP), Some("stop"));
+    let button = gtk::Button::builder().child(&marks).css_classes(["icon", "running"]).valign(gtk::Align::Center).tooltip_text("Stop").build();
+    let hover = gtk::EventControllerMotion::new();
+    hover.connect_enter(glib::clone!(#[weak] marks, move |_, _, _| marks.set_visible_child_name("stop")));
+    hover.connect_leave(glib::clone!(#[weak] marks, move |_| marks.set_visible_child_name("running")));
+    button.add_controller(hover);
+    button
 }
 
 /// A reply's [steps], folded into one line that opens to list them.

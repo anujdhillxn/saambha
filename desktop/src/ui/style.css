@@ -83,6 +83,7 @@ window.overlay {
 .card button.icon.primary { background: @accent; }
 .card button.icon.stop { background: @stop; color: @on_accent; }
 .card button.icon.stop:hover { background: @stop_hover; }
+.card button.icon.running:hover { background: none; color: @stop; } /* a sidebar entry's run, to stop */
 .card button.icon.primary:hover { background: @accent_hover; }
 
 .pairing {
