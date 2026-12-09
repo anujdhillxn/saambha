@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 const MAX_LINES: usize = 2000;
 const MAX_BYTES: usize = 32 * 1024;
 
-/// What bash may not run, and why: the rules agent/.pi/guard.ts and agent/.claude/settings.json give the
-/// other harnesses.
+/// What bash may not run, and why: the rules agent/.agy/hooks.json and agent/.claude/settings.json give
+/// the other harnesses.
 pub fn blocked(command: &str) -> Option<&'static str> {
     let word_at = |at: usize, word: &str| {
         let before = command[..at].chars().next_back();

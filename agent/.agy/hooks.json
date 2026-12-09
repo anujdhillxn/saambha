@@ -1,0 +1,14 @@
+{
+  "saambha-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "command": "jq -r '.toolCall.args.CommandLine' | { read -r cmd; if echo \"$cmd\" | grep -qE '(^|&&|;|\\||\\s)sudo(\\s|$)'; then echo '{\"decision\":\"deny\",\"reason\":\"sudo is not allowed\"}'; elif echo \"$cmd\" | grep -qE 'rm\\s+-[a-zA-Z]*r[a-zA-Z]*f|rm\\s+-[a-zA-Z]*f[a-zA-Z]*r'; then echo '{\"decision\":\"deny\",\"reason\":\"rm -rf is not allowed\"}'; fi; }"
+          }
+        ]
+      }
+    ]
+  }
+}
