@@ -109,10 +109,9 @@ impl Saambha {
             .collect()
     }
 
-    /// The session an agent run used: pi is given --session-id, Claude Code --resume.
+    /// The session an agent run used: a new one is given --session-id (Claude Code resumes with --resume).
     fn session_of(&self, args: &[String]) -> Option<String> {
-        let flag = if self.harness == "pi" { "--session-id" } else { "--resume" };
-        args.iter().position(|a| a == flag).map(|at| args[at + 1].clone())
+        args.iter().position(|a| a == "--session-id" || a == "--resume").map(|at| args[at + 1].clone())
     }
 
     /// POST /pair from [ip], answered on the desktop as the panel does: the reply, and what the dot showed.
@@ -249,8 +248,7 @@ async fn a_follow_up_continues_the_conversation() {
         device.post("/command", Some(json!({"text": "second", "speak": "none"}))).await;
 
         let [first, second] = s.agent_calls().try_into().unwrap();
-        // pi: saambha picks the id up front; Claude Code: the id comes back from the first run (sess-1).
-        let expected = if harness == "pi" { s.session_of(&first) } else { Some("sess-1".into()) };
+        let expected = s.session_of(&first); // saambha picks the id up front
         assert!(expected.is_some());
         assert_eq!(s.session_of(&second), expected, "{harness}");
     }

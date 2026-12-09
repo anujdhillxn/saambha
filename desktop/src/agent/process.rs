@@ -18,11 +18,12 @@ pub struct RunResult {
 
 /// Runs [cmd] in [cwd], calling [on_event] with each JSON line it prints (other lines are skipped).
 /// Kills it after [timeout].
-pub async fn run_json_events(cmd: &[String], cwd: &Path, timeout: Duration, on_event: &mut (dyn FnMut(&Value) + Send))
+pub async fn run_json_events(cmd: &[String], cwd: &Path, env: &[(&str, &str)], timeout: Duration, on_event: &mut (dyn FnMut(&Value) + Send))
                              -> std::io::Result<RunResult> {
     let mut child = Command::new(&cmd[0])
         .args(&cmd[1..])
         .current_dir(cwd)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -63,7 +64,7 @@ mod tests {
     async fn run(script: &str, timeout: Duration) -> (Vec<Value>, RunResult) {
         let mut events = Vec::new();
         let cmd = ["sh".to_string(), "-c".to_string(), script.to_string()];
-        let result = run_json_events(&cmd, Path::new("/"), timeout, &mut |e| events.push(e.clone())).await.unwrap();
+        let result = run_json_events(&cmd, Path::new("/"), &[], timeout, &mut |e| events.push(e.clone())).await.unwrap();
         (events, result)
     }
 
@@ -90,7 +91,7 @@ mod tests {
         let mut events = Vec::new();
         let cmd = ["sh".to_string(), "-c".to_string(), r#"printf '{"cwd": "%s"}\n' "$PWD""#.to_string()];
 
-        run_json_events(&cmd, dir.path(), Duration::from_secs(10), &mut |e| events.push(e.clone())).await.unwrap();
+        run_json_events(&cmd, dir.path(), &[], Duration::from_secs(10), &mut |e| events.push(e.clone())).await.unwrap();
 
         assert_eq!(events[0]["cwd"], dir.path().to_str().unwrap());
     }

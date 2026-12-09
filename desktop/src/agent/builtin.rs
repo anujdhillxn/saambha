@@ -84,7 +84,7 @@ impl Builtin {
         let session = before.clone().unwrap_or_else(|| (self.new_session_id)());
         on_event(Event::Session(session.clone()));
         let conversation = self.conversation(&session);
-        let reply = tokio::time::timeout(self.base.timeout, self.converse(&conversation, text, on_event)).await
+        let reply = tokio::time::timeout(self.base.timeout, self.converse(&session, &conversation, text, on_event)).await
             .unwrap_or_else(|_| {
                 log::error!("{} timed out after {}s", self.base.name, self.base.timeout.as_secs());
                 Answer::Saambha(TIMEOUT_REPLY.into())
@@ -130,10 +130,10 @@ impl Builtin {
         Ok(())
     }
 
-    /// Asks the model, runs the tools it calls, and asks again until it answers. Each step is saved
+    /// Asks the model in [session], runs the tools it calls, and asks again until it answers. Each step is saved
     /// whole (the model's message with what its tools gave back), so a timeout leaves the conversation
     /// as it was after the last.
-    async fn converse(&self, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> Answer {
+    async fn converse(&self, session: &str, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> Answer {
         let user = json!({"role": "user", "content": text});
         conversation.append(std::slice::from_ref(&user));
         let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
@@ -178,7 +178,7 @@ impl Builtin {
                     args => args.clone(),
                 };
                 on_event(Event::ToolUse(super::step(name, &args)));
-                let result = self.tools.run(name, &args).await;
+                let result = self.tools.run(name, &args, session).await;
                 step.push(json!({"role": "tool", "tool_call_id": call["id"], "content": result}));
             }
             conversation.append(&step);

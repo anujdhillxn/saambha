@@ -81,11 +81,11 @@ impl Tools {
         Tools { workspace, home, output_dir }
     }
 
-    /// Runs the tool [name] with [args]: what it did, or why it couldn't, for the model.
-    pub async fn run(&self, name: &str, args: &Value) -> String {
+    /// Runs the tool [name] with [args], for [conversation]: what it did, or why it couldn't, for the model.
+    pub async fn run(&self, name: &str, args: &Value, conversation: &str) -> String {
         let done = match name {
             "read" => self.read(args),
-            "bash" => self.bash(args).await,
+            "bash" => self.bash(args, conversation).await,
             "edit" => self.path(args).and_then(|path| edit::apply(&path, args["edits"].as_array())),
             "write" => self.write(args),
             _ => Err(format!("there's no tool {name:?}")),
@@ -93,12 +93,12 @@ impl Tools {
         done.unwrap_or_else(|why| format!("Error: {why}"))
     }
 
-    async fn bash(&self, args: &Value) -> Result<String, String> {
+    async fn bash(&self, args: &Value, conversation: &str) -> Result<String, String> {
         let command = text(args, "command")?;
         if let Some(why) = blocked(command) {
             return Err(why.into());
         }
-        bash::run(command, args["timeout"].as_f64(), &self.workspace, &self.output_dir).await
+        bash::run(command, args["timeout"].as_f64(), &self.workspace, conversation, &self.output_dir).await
     }
 
     fn path(&self, args: &Value) -> Result<PathBuf, String> {
@@ -179,7 +179,7 @@ mod tests {
     async fn bash_runs_in_the_workspace() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(tools(&dir).run("bash", &json!({"command": "pwd"})).await, dir.path().join("workspace").display().to_string());
+        assert_eq!(tools(&dir).run("bash", &json!({"command": "pwd"}), "c").await, dir.path().join("workspace").display().to_string());
     }
 
     #[tokio::test]
@@ -188,7 +188,7 @@ mod tests {
         let keep = dir.path().join("keep");
         std::fs::create_dir(&keep).unwrap();
 
-        let out = tools(&dir).run("bash", &json!({"command": format!("rm -rf {}", keep.display())})).await;
+        let out = tools(&dir).run("bash", &json!({"command": format!("rm -rf {}", keep.display())}), "c").await;
 
         assert_eq!(out, "Error: rm -rf is not allowed");
         assert!(keep.exists());
@@ -202,9 +202,9 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("home")).unwrap();
         std::fs::write(dir.path().join("home/todo.txt"), "milk").unwrap();
 
-        assert_eq!(tools.run("read", &json!({"path": "notes.txt"})).await, "one\ntwo");
-        assert_eq!(tools.run("read", &json!({"path": "~/todo.txt"})).await, "milk");
-        assert!(tools.run("read", &json!({"path": "/nowhere"})).await.starts_with("Error: can't read /nowhere"));
+        assert_eq!(tools.run("read", &json!({"path": "notes.txt"}), "c").await, "one\ntwo");
+        assert_eq!(tools.run("read", &json!({"path": "~/todo.txt"}), "c").await, "milk");
+        assert!(tools.run("read", &json!({"path": "/nowhere"}), "c").await.starts_with("Error: can't read /nowhere"));
     }
 
     #[tokio::test]
@@ -213,9 +213,9 @@ mod tests {
         let tools = tools(&dir);
         std::fs::write(dir.path().join("workspace/n.txt"), "1\n2\n3\n4\n5\n").unwrap();
 
-        assert_eq!(tools.run("read", &json!({"path": "n.txt", "limit": 2})).await, "1\n2\n\n[Showing lines 1-2 of 5. Use offset=3 to continue.]");
-        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 4})).await, "4\n5");
-        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 9})).await, "Error: offset 9 is past the end of the file (5 lines)");
+        assert_eq!(tools.run("read", &json!({"path": "n.txt", "limit": 2}), "c").await, "1\n2\n\n[Showing lines 1-2 of 5. Use offset=3 to continue.]");
+        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 4}), "c").await, "4\n5");
+        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 9}), "c").await, "Error: offset 9 is past the end of the file (5 lines)");
     }
 
     #[tokio::test]
@@ -224,7 +224,7 @@ mod tests {
         let tools = tools(&dir);
         std::fs::write(dir.path().join("workspace/f"), "Be kind.").unwrap();
 
-        let out = tools.run("edit", &json!({"path": "f", "edits": [{"oldText": "kind", "newText": "nice"}]})).await;
+        let out = tools.run("edit", &json!({"path": "f", "edits": [{"oldText": "kind", "newText": "nice"}]}), "c").await;
 
         assert_eq!(out, format!("Successfully replaced 1 block(s) in {}.", dir.path().join("workspace/f").display()));
         assert_eq!(std::fs::read_to_string(dir.path().join("workspace/f")).unwrap(), "Be nice.");
@@ -234,7 +234,7 @@ mod tests {
     async fn write_makes_the_file_and_its_folders() {
         let dir = tempfile::tempdir().unwrap();
 
-        let out = tools(&dir).run("write", &json!({"path": "skills/new/SKILL.md", "content": "hi"})).await;
+        let out = tools(&dir).run("write", &json!({"path": "skills/new/SKILL.md", "content": "hi"}), "c").await;
 
         let file = dir.path().join("workspace/skills/new/SKILL.md");
         assert_eq!(out, format!("Successfully wrote to {}", file.display()));
@@ -245,9 +245,9 @@ mod tests {
     async fn missing_arguments_and_unknown_tools_are_errors() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(tools(&dir).run("bash", &json!({})).await, "Error: command is missing");
-        assert_eq!(tools(&dir).run("edit", &json!({"path": "f"})).await, "Error: no edits");
-        assert_eq!(tools(&dir).run("browse", &json!({})).await, "Error: there's no tool \"browse\"");
+        assert_eq!(tools(&dir).run("bash", &json!({}), "c").await, "Error: command is missing");
+        assert_eq!(tools(&dir).run("edit", &json!({"path": "f"}), "c").await, "Error: no edits");
+        assert_eq!(tools(&dir).run("browse", &json!({}), "c").await, "Error: there's no tool \"browse\"");
     }
 
     #[test]

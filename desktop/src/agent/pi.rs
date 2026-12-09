@@ -80,7 +80,7 @@ impl Pi {
         cmd.extend(["--".into(), text.into()]); // so a message starting with "-" isn't read as an option
 
         let (mut reply, mut error, mut acted) = (String::new(), None::<String>, false);
-        let run = self.base.run(&cmd, &mut |event: &Value| match event["type"].as_str() {
+        let run = self.base.run(&cmd, session, &mut |event: &Value| match event["type"].as_str() {
             Some("tool_execution_start") => {
                 acted = true;
                 on_event(Event::ToolUse(step(event["toolName"].as_str().unwrap_or("tool"), &event["args"])));
@@ -298,7 +298,8 @@ mod tests {
         pi.resume("session-9");
         ask(&pi, "again").await;
 
-        assert_eq!(fakes.calls("pi")[0].after("--session-id"), "session-9");
+        let [call] = fakes.calls("pi").try_into().unwrap();
+        assert_eq!((call.after("--session-id"), call.conversation.as_str()), ("session-9", "session-9"));
     }
 
     #[tokio::test]

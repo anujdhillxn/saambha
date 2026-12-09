@@ -22,16 +22,19 @@ pub struct ClaudeCode {
     pub binary: String,
     /// Where Claude Code keeps its sessions' transcripts, for how much of the context they fill.
     pub transcripts: PathBuf,
+    /// A new session's id, chosen up front so its commands know their conversation from the start.
+    pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
 }
 
 impl ClaudeCode {
     /// Fails if the workspace's .claude/skills is a real folder rather than the link to [skills_dir].
-    pub fn new(base: Harness, binary: String, skills_dir: &Path) -> Result<ClaudeCode, String> {
+    pub fn new(base: Harness, binary: String, skills_dir: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>)
+               -> Result<ClaudeCode, String> {
         link_skills(&base.workspace, skills_dir)?;
         // Claude Code names a project's folder by its path, each character but letters and digits a dash.
         let project: String = base.workspace.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let transcripts = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude/projects").join(project);
-        Ok(ClaudeCode { base, binary, transcripts })
+        Ok(ClaudeCode { base, binary, transcripts, new_session_id })
     }
 
     /// Runs [text] in [session], the conversation open when it was sent.
@@ -63,14 +66,22 @@ impl ClaudeCode {
             "--system-prompt", &self.base.system_prompt(),
             "--verbose",
         ].map(String::from).into();
-        if let Some(session) = session {
-            log::info!("Resuming session {session}");
-            cmd.extend(["--resume".to_string(), session.to_string()]);
-        }
+        let conversation = match session {
+            Some(session) => {
+                log::info!("Resuming session {session}");
+                cmd.extend(["--resume".to_string(), session.to_string()]);
+                session.to_string()
+            }
+            None => {
+                let new = (self.new_session_id)();
+                cmd.extend(["--session-id".to_string(), new.clone()]);
+                new
+            }
+        };
 
         let mut reply = String::new();
         let mut succeeded = false;
-        let run = self.base.run(&cmd, &mut |event: &Value| match event["type"].as_str() {
+        let run = self.base.run(&cmd, &conversation, &mut |event: &Value| match event["type"].as_str() {
             Some("system") => {
                 if let Some(id) = event["session_id"].as_str() {
                     on_event(Event::Session(id.to_string()));
@@ -239,7 +250,9 @@ mod tests {
     use crate::agent::tests::{Fakes, fake, harness};
 
     fn claude_with(fakes: &Fakes, base: Harness) -> ClaudeCode {
-        ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills")).unwrap()
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let new_session_id = Box::new(move || format!("sess-{}", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1));
+        ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills"), new_session_id).unwrap()
     }
 
     fn claude(fakes: &Fakes) -> ClaudeCode {
@@ -324,7 +337,8 @@ mod tests {
 
         let [first, second] = fakes.calls("claude").try_into().unwrap();
         assert!(!first.args.iter().any(|a| a == "--resume"));
-        assert_eq!(second.after("--resume"), "sess-1");
+        assert_eq!((first.after("--session-id"), first.conversation.as_str()), ("sess-1", "sess-1"));
+        assert_eq!((second.after("--resume"), second.conversation.as_str()), ("sess-1", "sess-1"));
         assert!(claude.session().is_some());
     }
 
@@ -380,7 +394,7 @@ mod tests {
         let [_, failed, retried] = fakes.calls("claude").try_into().unwrap();
         assert!(failed.args.iter().any(|a| a == "--resume"));
         assert!(!retried.args.iter().any(|a| a == "--resume"));
-        assert_eq!(claude.base.sessions.load().as_deref(), Some("sess-3")); // the new one, not the one that failed
+        assert_eq!(claude.base.sessions.load().as_deref(), Some("sess-2")); // the new one, not the one that failed
     }
 
     #[tokio::test]
@@ -396,7 +410,8 @@ mod tests {
     #[tokio::test]
     async fn a_cli_that_isnt_there_says_so() {
         let fakes = Fakes::default();
-        let claude = ClaudeCode::new(harness(&fakes, "claude", "m", "off"), "/nowhere/claude".into(), &fakes.workspace.join("skills")).unwrap();
+        let mut claude = claude(&fakes);
+        claude.binary = "/nowhere/claude".into();
 
         assert!(matches!(claude.ask("hello", &|_| {}).await, Answer::Saambha(why) if why.starts_with("Sorry, something went wrong: can't run /nowhere/claude")));
     }

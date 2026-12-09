@@ -25,15 +25,15 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// Runs [command] in [cwd], stopping it after [timeout] seconds if given: its output and how it ended,
+/// Runs [command] in [cwd], for [conversation], stopping it after [timeout] seconds if given: its output and how it ended,
 /// for the model. Output too long to give whole is saved in [output_dir].
-pub async fn run(command: &str, timeout: Option<f64>, cwd: &Path, output_dir: &Path) -> Result<String, String> {
+pub async fn run(command: &str, timeout: Option<f64>, cwd: &Path, conversation: &str, output_dir: &Path) -> Result<String, String> {
     // Into a file rather than a pipe: what the command starts and leaves running keeps the output
     // open, and the reply shouldn't wait for that.
     let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
     let stdout = output.try_clone().map_err(|e| e.to_string())?;
     let stderr = output.try_clone().map_err(|e| e.to_string())?;
-    let mut child = Command::new("bash").arg("-c").arg(command).current_dir(cwd)
+    let mut child = Command::new("bash").arg("-c").arg(command).current_dir(cwd).env(crate::agent::CONVERSATION_VAR, conversation)
         .stdin(Stdio::null()).stdout(stdout).stderr(stderr).process_group(0)
         .spawn().map_err(|e| format!("can't run bash: {e}"))?;
     let mut group = ProcessGroup(child.id());
@@ -150,7 +150,7 @@ mod tests {
 
     async fn bash(command: &str, timeout: Option<f64>) -> (String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
-        let out = run(command, timeout, dir.path(), dir.path()).await.unwrap();
+        let out = run(command, timeout, dir.path(), "c", dir.path()).await.unwrap();
         (out, dir)
     }
 
@@ -159,6 +159,11 @@ mod tests {
         assert_eq!(bash("echo hi; echo oops >&2; exit 3", None).await.0, "hi\noops\n\nCommand exited with code 3");
         assert_eq!(bash("true", None).await.0, "(no output)");
         assert_eq!(bash("kill -9 $$", None).await.0, "Command exited with code 137");
+    }
+
+    #[tokio::test]
+    async fn it_knows_its_conversation() {
+        assert_eq!(bash("echo $SAAMBHA_CONVERSATION", None).await.0, "c");
     }
 
     #[tokio::test]
@@ -178,7 +183,7 @@ mod tests {
         let start = Instant::now();
 
         let command = format!("(sleep 1; touch {}) & echo waiting; sleep 30", marker.display());
-        let out = run(&command, Some(0.3), dir.path(), dir.path()).await.unwrap();
+        let out = run(&command, Some(0.3), dir.path(), "c", dir.path()).await.unwrap();
 
         assert_eq!(out, "waiting\n\nCommand timed out after 0.3 seconds");
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -192,7 +197,7 @@ mod tests {
         let marker = dir.path().join("survived");
 
         let command = format!("(sleep 1; touch {}) & sleep 30", marker.display());
-        let gave_up = tokio::time::timeout(Duration::from_millis(300), run(&command, None, dir.path(), dir.path())).await;
+        let gave_up = tokio::time::timeout(Duration::from_millis(300), run(&command, None, dir.path(), "c", dir.path())).await;
 
         assert!(gave_up.is_err());
         tokio::time::sleep(Duration::from_millis(1500)).await;
