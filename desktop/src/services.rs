@@ -88,8 +88,8 @@ pub enum VoiceError {
 
 impl Services {
     /// Runs [text], from [source], as a command: the agent's reply, kept in the history and, if [speak],
-    /// spoken here.
-    pub async fn run_command(&self, text: &str, speak: bool, source: Source) -> Reply {
+    /// spoken here. A reply that branches the conversation does so once it's shown.
+    pub async fn run_command(self: &Arc<Self>, text: &str, speak: bool, source: Source) -> Reply {
         log::info!("INPUT: {text:?}");
         let status = self.status.clone();
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
@@ -146,7 +146,36 @@ impl Services {
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
         }
+        if !reply.branch.is_empty() {
+            tokio::spawn(self.clone().carry_on_in_branch(reply.branch.clone()));
+        }
         reply
+    }
+
+    /// Branches the open conversation and runs [text] there. Boxed, as the command can branch again.
+    fn carry_on_in_branch(self: Arc<Self>, text: String) -> crate::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if self.branch() {
+                self.run_command(&text, false, Source::Typed).await;
+            }
+        })
+    }
+
+    /// Opens a copy of the open conversation, which the next command continues: whether it did.
+    pub fn branch(&self) -> bool {
+        let branched = self.assistant.session().ok_or("there's no conversation".to_string())
+            .and_then(|from| self.assistant.branch(&from).map(|to| (from, to)));
+        match branched {
+            Ok((from, to)) => {
+                self.history.branch(&from, &to);
+                log::info!("Branched the conversation {from} as {to}");
+                true
+            }
+            Err(why) => {
+                log::warn!("Can't branch the conversation: {why}");
+                false
+            }
+        }
     }
 
     /// Runs [text] as the task [name], in its own conversation: the reply, kept in the history.
@@ -284,7 +313,7 @@ impl Services {
 
     /// Runs what's said in the hotkey's recording ([audio], its file's [suffix] e.g. ".wav") as a command:
     /// what was said, and the reply.
-    pub async fn voice(&self, audio: &[u8], suffix: &str) -> Result<(String, Reply), VoiceError> {
+    pub async fn voice(self: &Arc<Self>, audio: &[u8], suffix: &str) -> Result<(String, Reply), VoiceError> {
         self.status.set_listening(false);
         self.speaker.stop();
         log::info!("VOICE upload: {} bytes ({suffix})", audio.len());
