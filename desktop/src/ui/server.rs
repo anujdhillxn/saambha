@@ -105,27 +105,45 @@ impl Server {
     }
 
     pub fn session(&self) -> Option<String> {
-        self.services.assistant.session()
+        self.services.harnesses.assistant().session()
     }
 
     /// How much of the model's context the conversation fills, where the harness knows.
     pub fn context(&self) -> Option<Context> {
-        self.services.assistant.context()
+        self.services.harnesses.assistant().context()
+    }
+
+    /// The harness the next command runs in, and those it can be switched to.
+    pub fn harness(&self) -> (&'static str, Vec<&'static str>) {
+        (self.services.harnesses.current().name, self.services.harnesses.names())
+    }
+
+    pub fn switch_harness(&self, name: &str) {
+        self.services.harnesses.switch_harness(name);
     }
 
     pub fn model(&self) -> String {
-        self.services.model.get()
+        self.services.harnesses.current().model.get()
     }
 
     /// The models the harness can be switched to: none if it can't.
     pub async fn models(&self) -> Vec<String> {
         let services = self.services.clone();
-        self.runtime.spawn(async move { services.models().await }).await.unwrap_or_default()
+        self.runtime.spawn(async move { services.harnesses.models().await }).await.unwrap_or_default()
     }
 
     pub async fn switch_model(&self, model: &str) {
         let (services, model) = (self.services.clone(), model.to_string());
-        let _ = self.runtime.spawn(async move { services.switch_model(&model).await }).await;
+        let _ = self.runtime.spawn(async move { services.harnesses.switch_model(&model).await }).await;
+    }
+
+    /// The effort the harness runs at, and those it can run at.
+    pub fn effort(&self) -> (String, &'static [&'static str]) {
+        (self.services.harnesses.effort(), self.services.harnesses.efforts())
+    }
+
+    pub fn switch_effort(&self, effort: &str) {
+        self.services.harnesses.switch_effort(effort);
     }
 
     /// The log from [offset] on (without one, its end), and the offset to carry on from.

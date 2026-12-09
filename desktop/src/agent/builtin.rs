@@ -145,7 +145,7 @@ impl Builtin {
             if let Err(why) = self.compact_past(conversation, &mut messages, &tools, past, self.context_window / 4).await {
                 log::warn!("Can't compact the conversation: {why}");
             }
-            let message = match self.complete(&messages, &tools, &self.base.effort).await {
+            let message = match self.complete(&messages, &tools, &self.base.effort.get()).await {
                 Ok(message) => message,
                 Err(why) => {
                     log::error!("The model failed: {why}");
@@ -188,6 +188,10 @@ impl Builtin {
 }
 
 impl Assistant for Builtin {
+    fn knows(&self, session: &str) -> bool {
+        self.session_dir.join(format!("{session}.jsonl")).is_file()
+    }
+
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             let session = self.base.sessions.load(); // the one open now, not once its turn comes

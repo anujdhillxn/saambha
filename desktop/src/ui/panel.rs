@@ -1,6 +1,6 @@
 //! The chat panel's card: the conversations on the left (unless put away), and beside them what Saambha
 //! is doing, the current conversation, a box to type a command in with how much of the model's context
-//! it fills and the model under it, and what else can be done about it.
+//! it fills and the harness and model under it, and what else can be done about it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -199,12 +199,12 @@ impl Panel {
         let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
         let context = gtk::Button::builder().child(&context_bar(fill.clone(), server.auto_compact())).css_classes(["context"])
             .valign(gtk::Align::Center).visible(false).build();
-        // Offering nothing to switch to until the models are listed (see show_models).
+        // Offering nothing to switch to until the models are listed (see show_choices).
         let (model_name, model_arrow) = (gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).max_width_chars(theme::MODEL_NAME_CHARS).build(), gtk::Label::builder().label("▾").visible(false).build());
         let model_parts = gtk::Box::builder().spacing(theme::SPACE_XS).build();
         model_parts.append(&model_name);
         model_parts.append(&model_arrow);
-        let model = gtk::Button::builder().child(&model_parts).css_classes(["meta", "model"]).tooltip_text("Model").sensitive(false).build();
+        let model = gtk::Button::builder().child(&model_parts).css_classes(["meta", "model"]).tooltip_text("Harness, model and effort").sensitive(false).build();
         // Over the panel, above the model and lined up with its right edge (the panel's content edge),
         // so choosing one changes nothing in the panel's layout and nothing sticks out of it.
         let models_popup = gtk::Popover::builder().child(&models).css_classes(["models"]).position(gtk::PositionType::Top)
@@ -380,7 +380,7 @@ impl Panel {
         let panel = self.clone();
         glib::spawn_future_local(async move {
             let models = panel.server.models().await;
-            panel.show_models(models);
+            panel.show_choices(models);
         });
     }
 
@@ -441,7 +441,12 @@ impl Panel {
             }
         }
         self.context.set_visible(context.is_some());
-        self.model_name.set_label(&self.server.model());
+        self.model_name.set_label(&self.running());
+    }
+
+    /// The harness and model the next command runs in.
+    fn running(&self) -> String {
+        format!("{} · {}", self.server.harness().0, self.server.model())
     }
 
     /// Keeps a pasted picture in a file, to send with the command, and shows it above the entry.
@@ -717,27 +722,50 @@ impl Panel {
         })
     }
 
-    /// Offers [models] to switch to: none, and the model is only named.
-    fn show_models(self: &Rc<Self>, models: Vec<String>) {
-        let current = self.server.model();
-        self.model_name.set_label(&current);
-        self.model_arrow.set_visible(!models.is_empty());
-        self.model.set_sensitive(!models.is_empty());
+    /// Offers the harnesses, [models] (the current harness's) and efforts to switch to, each under its
+    /// heading; with nothing to switch, the harness and model are only named.
+    fn show_choices(self: &Rc<Self>, models: Vec<String>) {
+        let ((harness, harnesses), model, (effort, efforts)) = (self.server.harness(), self.server.model(), self.server.effort());
+        self.model_name.set_label(&self.running());
+        self.model.set_tooltip_text(Some(&format!("{harness}, {model}, {effort} effort")));
+        let switchable = harnesses.len() > 1 || !models.is_empty() || efforts.len() > 1;
+        self.model_arrow.set_visible(switchable);
+        self.model.set_sensitive(switchable);
         clear(&self.models);
-        for model in models {
-            let choice = gtk::Button::builder().label(&model).css_classes(["choice"]).build();
-            if model == current {
-                choice.add_css_class("current");
-            }
-            choice.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| {
-                panel.models_popup.popdown();
-                let (panel, model) = (panel.clone(), model.clone());
+        type Switch = fn(&Rc<Panel>, &str);
+        let sections: [(&str, Vec<String>, String, Switch); 3] = [
+            ("Harness", harnesses.iter().map(|h| h.to_string()).collect(), harness.to_string(), |panel, harness| {
+                panel.server.switch_harness(harness);
+                panel.focus(); // offering its models and efforts
+            }),
+            ("Model", models, model, |panel, model| {
+                let (panel, model) = (panel.clone(), model.to_string());
                 glib::spawn_future_local(async move {
                     panel.server.switch_model(&model).await;
                     panel.focus();
                 });
-            }));
-            self.models.append(&choice);
+            }),
+            ("Effort", efforts.iter().map(|e| e.to_string()).collect(), effort, |panel, effort| {
+                panel.server.switch_effort(effort);
+                panel.focus();
+            }),
+        ];
+        for (heading, options, current, switch) in sections {
+            if options.is_empty() {
+                continue;
+            }
+            self.models.append(&gtk::Label::builder().label(heading).css_classes(["heading"]).halign(gtk::Align::Start).build());
+            for option in options {
+                let choice = gtk::Button::builder().label(&option).css_classes(["choice"]).build();
+                if option == current {
+                    choice.add_css_class("current");
+                }
+                choice.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| {
+                    panel.models_popup.popdown();
+                    switch(&panel, &option);
+                }));
+                self.models.append(&choice);
+            }
         }
     }
 

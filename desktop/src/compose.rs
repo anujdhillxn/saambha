@@ -2,6 +2,7 @@
 //! real implementations together.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,17 +15,18 @@ use crate::agent::builtin::tools::Tools;
 use crate::agent::builtin::Builtin;
 use crate::agent::claude_code::ClaudeCode;
 use crate::agent::sessions::{self, SessionStore};
+use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::{Assistant, Harness};
 use crate::server::{api, https};
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::agent::model::activity::{self, HeavyTaskDetector};
-use crate::agent::model::ModelChoice;
+use crate::agent::model::Choice;
 use crate::agent::model::ollama::OllamaClient;
 use crate::agent::model::warden::ModelWarden;
 use crate::server::mouse::{Mouse, Pacer, VirtualMouse};
-use crate::services::{ClaudeModels, LocalModels, Services};
+use crate::services::Services;
 use crate::settings::Settings;
 use crate::status::Status;
 use crate::voice_output::narrator::Narrator;
@@ -34,17 +36,17 @@ fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).expect("a time after 1970").as_secs_f64()
 }
 
-/// The model the harness named by settings.harness starts with.
-pub fn model(settings: &Settings) -> Arc<ModelChoice> {
-    Arc::new(ModelChoice::new(match settings.harness.as_str() {
+/// The model the harness [name] starts with.
+fn model(settings: &Settings, name: &str) -> Arc<Choice> {
+    Arc::new(Choice::new(match name {
         "builtin" => &settings.builtin_model,
         "agy" => &settings.agy_model,
         _ => &settings.claude_model,
     }))
 }
 
-/// The agent harness named by settings.harness, running [model].
-pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn Assistant>, String> {
+/// The agent harness [name], running [model] at [effort].
+pub fn harness(settings: &Settings, name: &str, model: &Arc<Choice>, effort: &Arc<Choice>) -> Result<Arc<dyn Assistant>, String> {
     let base = |name| Harness {
         name,
         workspace: settings.workspace.clone(),
@@ -56,12 +58,12 @@ pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn 
             ("app".into(), crate::settings::root().to_string_lossy().into()),
         ],
         model: model.clone(),
-        effort: settings.effort.clone(),
+        effort: effort.clone(),
         sessions: SessionStore::new(settings.session_file.clone(), settings.session_ttl as f64, now),
         timeout: Duration::from_secs(settings.agent_timeout),
         lock: tokio::sync::Mutex::new(()),
     };
-    match settings.harness.as_str() {
+    match name {
         "builtin" => Ok(Arc::new(Builtin {
             base: base("builtin"),
             chat: Arc::new(OpenAiChat::new(&settings.ollama_url)),
@@ -79,12 +81,41 @@ pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn 
     }
 }
 
-/// For the builtin harness's local model: keeps it loaded except while something heavy runs, following
-/// a switch of [model].
-fn model_warden(settings: &Settings, model: &Arc<ModelChoice>, assistant: Arc<dyn Assistant>, status: Arc<Status>) -> Option<Arc<ModelWarden>> {
-    if settings.harness != "builtin" {
-        return None;
+/// The harness settings.harness names, as settings set it up.
+pub fn configured_harness(settings: &Settings) -> Result<Arc<dyn Assistant>, String> {
+    harness(settings, &settings.harness, &model(settings, &settings.harness), &Arc::new(Choice::new(&settings.effort)))
+}
+
+/// The harnesses the chat can switch between, at [effort]: those installed (builtin's is), and the one
+/// in settings.
+fn harnesses(settings: &Settings, effort: &Arc<Choice>) -> Result<Harnesses, String> {
+    let installed = |name: &str| match name {
+        "claude" => Path::new(&settings.claude_bin).is_file(),
+        "agy" => Path::new(&settings.agy_bin).is_file(),
+        _ => true,
+    };
+    let mut agents = Vec::new();
+    for name in ["builtin", "agy", "claude"].into_iter().filter(|name| installed(name) || *name == settings.harness) {
+        let model = model(settings, name);
+        let (models, efforts): (Models, &'static [&'static str]) = match name {
+            "builtin" => (Models::Local(Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10)))), &["off", "low", "medium", "high"]),
+            "agy" => (Models::Agy(vec![settings.agy_bin.clone(), "models".into()]), &["low", "medium", "high"]),
+            _ => (Models::Listed(settings.claude_models.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect()),
+                  &["low", "medium", "high"]),
+        };
+        agents.push(Agent { name, assistant: harness(settings, name, &model, effort)?, model, models, efforts });
     }
+    let env = crate::settings::root().join(".env");
+    Harnesses::new(agents, &settings.harness, effort.clone(),
+                   Box::new(move |setting, value| crate::settings::keep_in_env_file(&env, &format!("SAAMBHA_{setting}"), value)))
+}
+
+/// For the builtin harness's local model: keeps it loaded except while something heavy runs, or another
+/// harness is in use, following a switch of its model.
+fn model_warden(settings: &Settings, services: &Arc<Services>) -> Option<Arc<ModelWarden>> {
+    let builtin = services.harnesses.get("builtin")?;
+    let (model, assistant) = (builtin.model.clone(), builtin.assistant.clone());
+    let (in_use, status) = (services.clone(), services.status.clone());
     let (gpu_mb, ram_mb, load) = (settings.heavy_gpu_mb, settings.heavy_min_free_ram_mb, settings.heavy_cpu_load);
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let detector = HeavyTaskDetector::new(vec![
@@ -95,9 +126,10 @@ fn model_warden(settings: &Settings, model: &Arc<ModelChoice>, assistant: Arc<dy
     let started = Instant::now();
     Some(Arc::new(ModelWarden::new(
         Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(120))),
-        model.clone(),
+        model,
         Arc::new(move || detector.heavy_task()),
         move || assistant.busy(),
+        move || in_use.harnesses.current().name == "builtin",
         move |reason| status.set_model_cold(reason),
         settings.heavy_resume_after as f64,
         move || started.elapsed().as_secs_f64(),
@@ -116,32 +148,23 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     };
     let speaking = status.clone();
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
-    let model = model(settings);
-    let task_model = model.clone();
-    let local_models = (settings.harness == "builtin").then(|| LocalModels {
-        ollama: Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10))),
-        keep: Box::new(|model| crate::settings::keep_in_env_file(&crate::settings::root().join(".env"), "SAAMBHA_BUILTIN_MODEL", model)),
-    });
-    let claude_models = (settings.harness == "claude").then(|| ClaudeModels {
-        models: settings.claude_models.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect(),
-        keep: Box::new(|model| crate::settings::keep_in_env_file(&crate::settings::root().join(".env"), "SAAMBHA_CLAUDE_MODEL", model)),
-    });
+    let effort = Arc::new(Choice::new(&settings.effort));
+    let harnesses = harnesses(settings, &effort)?;
+    // Tasks run in the harness Saambha started with.
+    let task_model = harnesses.current().model.clone();
     Ok(Arc::new(Services {
         skills_dir: settings.skills_dir.clone(),
         refs_dir: settings.refs_dir.clone(),
         on_done_timeout: Duration::from_secs(settings.on_done_timeout),
         reply_tries: settings.reply_tries,
         auto_compact: settings.auto_compact,
-        assistant: harness(settings, &model)?,
-        model,
-        local_models,
-        claude_models,
+        harnesses,
         tasks: crate::tasks::Tasks::new(settings.tasks_dir.clone(), {
             let (settings, model) = (settings.clone(), task_model);
             Box::new(move |session_file| {
                 // Its own session, kept as long as the task is
                 let settings = Settings { session_file: session_file.into(), session_ttl: u64::MAX / 2, ..settings.clone() };
-                harness(&settings, &model)
+                harness(&settings, &settings.harness, &model, &effort)
             })
         }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
         runs: crate::runs::Runs::new(status.clone()),
@@ -177,7 +200,7 @@ pub async fn start(settings: &Settings) -> Result<Arc<Services>, String> {
     let listener = TcpListener::bind(address).await.map_err(|e| format!("Can't serve on port {}: {e}", settings.port))?;
     log::info!("Starting on https://[::]:{} with the {} harness", settings.port, settings.harness);
     tokio::spawn(https::serve(listener, tls, api::router(services.clone())));
-    if let Some(warden) = model_warden(settings, &services.model, services.assistant.clone(), services.status.clone()) {
+    if let Some(warden) = model_warden(settings, &services) {
         warden.start(Duration::from_secs(settings.heavy_check_interval));
     }
     Ok(services)
@@ -205,12 +228,13 @@ mod tests {
     fn the_three_harnesses_are_there_and_no_others() {
         let dir = tempfile::tempdir().unwrap();
 
+        let (settings, effort) = (settings(&dir, &[]), Arc::new(Choice::new("off")));
+
         for name in ["builtin", "agy", "claude"] {
-            let settings = settings(&dir, &[("HARNESS", name)]);
-            assert!(harness(&settings, &model(&settings)).is_ok(), "{name}");
+            assert!(harness(&settings, name, &model(&settings, name), &effort).is_ok(), "{name}");
         }
-        let codex = settings(&dir, &[("HARNESS", "codex")]);
-        assert_eq!(harness(&codex, &model(&codex)).err(), Some("Unknown harness \"codex\": use \"builtin\", \"agy\" or \"claude\"".into()));
+        assert_eq!(harness(&settings, "codex", &model(&settings, "codex"), &effort).err(),
+                   Some("Unknown harness \"codex\": use \"builtin\", \"agy\" or \"claude\"".into()));
     }
 
     #[test]
@@ -219,22 +243,30 @@ mod tests {
         let skills = dir.path().join("my-skills");
 
         let settings = settings(&dir, &[("HARNESS", "claude"), ("SKILLS_DIR", skills.to_str().unwrap())]);
-        harness(&settings, &model(&settings)).unwrap();
+        harness(&settings, "claude", &model(&settings, "claude"), &Arc::new(Choice::new("off"))).unwrap();
 
         assert_eq!(std::fs::read_link(dir.path().join(".claude/skills")).unwrap(), PathBuf::from("../my-skills"));
     }
 
     #[test]
-    fn the_model_warden_is_only_for_the_local_model() {
+    fn the_harnesses_to_switch_between_are_those_installed_and_the_one_set() {
         let dir = tempfile::tempdir().unwrap();
-        for (harness, local) in [("builtin", true), ("agy", false), ("claude", false)] {
-            let settings = settings(&dir, &[("HARNESS", harness)]);
-            let services = services(&settings).unwrap();
+        let (missing, agy) = (dir.path().join("missing").to_string_lossy().into_owned(), crate::agent::tests::fake("agy"));
+        let names = |overrides: &[(&str, &str)]| {
+            let settings = settings(&dir, &[[("CLAUDE_BIN", missing.as_str())].as_slice(), overrides].concat());
+            services(&settings).unwrap().harnesses.names()
+        };
 
-            let built = model_warden(&settings, &services.model, services.assistant.clone(), services.status.clone());
+        assert_eq!(names(&[("HARNESS", "builtin"), ("AGY_BIN", &missing)]), ["builtin"]);
+        assert_eq!(names(&[("HARNESS", "claude"), ("AGY_BIN", &agy)]), ["builtin", "agy", "claude"]);
+    }
 
-            assert_eq!(built.is_some(), local, "{harness}");
-        }
+    #[test]
+    fn the_model_warden_is_for_the_builtin_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = services(&settings(&dir, &[("HARNESS", "claude")])).unwrap();
+
+        assert!(model_warden(&settings(&dir, &[]), &services).is_some());
     }
 
     #[tokio::test]
@@ -244,7 +276,7 @@ mod tests {
         std::fs::copy(crate::agent::tests::real_workspace().join(".agy/hooks.json"), dir.path().join(".agy/hooks.json")).unwrap();
         let settings = settings(&dir, &[("HARNESS", "agy"), ("AGY_BIN", &crate::agent::tests::fake("agy"))]);
 
-        harness(&settings, &model(&settings)).unwrap().ask("hi", &|_| {}).await;
+        harness(&settings, "agy", &model(&settings, "agy"), &Arc::new(Choice::new("off"))).unwrap().ask("hi", &|_| {}).await;
 
         let prompt = std::fs::read_to_string(dir.path().join("agy/AGENTS.md")).unwrap();
         assert_eq!(prompt, format!("Work in {}, skills in {}.", dir.path().display(), dir.path().join("skills").display()));
