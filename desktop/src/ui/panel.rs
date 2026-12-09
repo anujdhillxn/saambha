@@ -722,50 +722,82 @@ impl Panel {
         })
     }
 
-    /// Offers the harnesses, [models] (the current harness's) and efforts to switch to, each under its
-    /// heading; with nothing to switch, the harness and model are only named.
-    fn show_choices(self: &Rc<Self>, models: Vec<String>) {
-        let ((harness, harnesses), model, (effort, efforts)) = (self.server.harness(), self.server.model(), self.server.effort());
+    /// Lists the current harness's models again and offers them, keeping the keyboard where it is.
+    fn refresh_choices(self: &Rc<Self>) {
+        let panel = self.clone();
+        glib::spawn_future_local(async move {
+            let models = panel.server.models().await;
+            panel.show_choices(models);
+        });
+    }
+
+    /// Names the harness, model and effort the next command runs with on the button that offers them.
+    fn show_running(&self) {
+        let ((harness, _), model, (effort, _)) = (self.server.harness(), self.server.model(), self.server.effort());
         self.model_name.set_label(&self.running());
         self.model.set_tooltip_text(Some(&format!("{harness}, {model}, {effort} effort")));
+    }
+
+    /// Offers the harnesses and [models] (the current harness's) to switch to, and a slider for its
+    /// efforts, each under its heading; with nothing to switch, the harness and model are only named.
+    /// The popup stays open on a switch, so several can be made in a row.
+    fn show_choices(self: &Rc<Self>, models: Vec<String>) {
+        let ((harness, harnesses), model, (effort, efforts)) = (self.server.harness(), self.server.model(), self.server.effort());
+        self.show_running();
         let switchable = harnesses.len() > 1 || !models.is_empty() || efforts.len() > 1;
         self.model_arrow.set_visible(switchable);
         self.model.set_sensitive(switchable);
         clear(&self.models);
+        let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         type Switch = fn(&Rc<Panel>, &str);
-        let sections: [(&str, Vec<String>, String, Switch); 3] = [
+        let sections: [(&str, Vec<String>, String, Switch); 2] = [
             ("Harness", harnesses.iter().map(|h| h.to_string()).collect(), harness.to_string(), |panel, harness| {
                 panel.server.switch_harness(harness);
-                panel.focus(); // offering its models and efforts
+                panel.refresh_choices(); // offering its models and efforts
             }),
             ("Model", models, model, |panel, model| {
                 let (panel, model) = (panel.clone(), model.to_string());
                 glib::spawn_future_local(async move {
                     panel.server.switch_model(&model).await;
-                    panel.focus();
+                    panel.refresh_choices();
                 });
             }),
-            ("Effort", efforts.iter().map(|e| e.to_string()).collect(), effort, |panel, effort| {
-                panel.server.switch_effort(effort);
-                panel.focus();
-            }),
         ];
-        for (heading, options, current, switch) in sections {
+        for (title, options, current, switch) in sections {
             if options.is_empty() {
                 continue;
             }
-            self.models.append(&gtk::Label::builder().label(heading).css_classes(["heading"]).halign(gtk::Align::Start).build());
+            self.models.append(&heading(title));
             for option in options {
-                let choice = gtk::Button::builder().label(&option).css_classes(["choice"]).build();
+                let label = gtk::Label::builder().label(&option).xalign(0.0).build();
+                let choice = gtk::Button::builder().child(&label).css_classes(["choice"]).build();
                 if option == current {
                     choice.add_css_class("current");
                 }
-                choice.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| {
-                    panel.models_popup.popdown();
-                    switch(&panel, &option);
-                }));
+                choice.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| switch(&panel, &option)));
                 self.models.append(&choice);
             }
+        }
+        if efforts.len() > 1 {
+            self.models.append(&heading("Effort"));
+            let last = (efforts.len() - 1) as f64;
+            let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, last, 1.0);
+            slider.set_draw_value(false);
+            slider.set_round_digits(0);
+            slider.add_css_class("effort");
+            for (at, name) in efforts.iter().enumerate() {
+                slider.add_mark(at as f64, gtk::PositionType::Bottom, Some(name));
+            }
+            slider.set_value(efforts.iter().position(|e| *e == effort).unwrap_or(0) as f64);
+            // Left as it is while it's dragged, so only what's named on the button follows.
+            slider.connect_value_changed(glib::clone!(#[weak(rename_to = panel)] self, move |slider| {
+                let picked = efforts[slider.value().round() as usize];
+                if picked != panel.server.effort().0 {
+                    panel.server.switch_effort(picked);
+                    panel.show_running();
+                }
+            }));
+            self.models.append(&slider);
         }
     }
 

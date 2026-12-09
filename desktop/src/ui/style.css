@@ -193,6 +193,7 @@ popover.models > contents, popover.menu > contents {
 .card .models button.choice:hover, .card .menu button.item:hover { background: @control; }
 .card .models button.choice.current { color: @accent; font-weight: 600; }
 .card .models label.heading { padding: var(--space-xs) var(--field-x) 0; color: @text_muted; font-size: var(--text-small); }
+.card .models scale.effort { margin: 0 var(--field-x); font-size: var(--text-small); }
 
 .card entry {
   min-height: 0;
