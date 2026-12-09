@@ -15,7 +15,7 @@ use crate::agent::claude_code::ClaudeCode;
 use crate::agent::pi::{self, Pi};
 use crate::agent::sessions::{self, SessionStore};
 use crate::agent::{Assistant, Harness};
-use crate::server::api;
+use crate::server::{api, https};
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
@@ -188,11 +188,11 @@ pub async fn start(settings: &Settings) -> Result<Arc<Services>, String> {
             .map_err(|e| format!("Can't tell pi about {model}: {e}"))?;
     }
     let services = services(settings)?;
-    let tls = api::tls(&settings.cert_file, &settings.key_file)?;
+    let tls = https::tls(&settings.cert_file, &settings.key_file)?;
     let address = SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, settings.port));
     let listener = TcpListener::bind(address).await.map_err(|e| format!("Can't serve on port {}: {e}", settings.port))?;
     log::info!("Starting on https://[::]:{} with the {} harness", settings.port, settings.harness);
-    tokio::spawn(api::serve(listener, tls, api::router(services.clone())));
+    tokio::spawn(https::serve(listener, tls, api::router(services.clone())));
     if let Some(warden) = model_warden(settings, &services.model, services.assistant.clone(), services.status.clone()) {
         warden.start(Duration::from_secs(settings.heavy_check_interval));
     }
