@@ -245,7 +245,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
     for bubble in all(&world.card, "reply").into_iter().chain(all(&world.card, "when").into_iter().filter(|w| w.parent().is_some_and(|p| p.has_css_class("chat")))) {
         on(&format!("{} (from the left)", name(&bubble)), bounds(&bubble, &world.card).x(), left);
     }
-    for bubble in all(&world.card, "said") {
+    for bubble in all(&world.card, "said").into_iter().filter(|b| shown_in(b, &world.card)) {
         let at = bounds(&bubble, &world.card);
         on(&format!("{} (from the right)", name(&bubble)), at.x() + at.width(), right);
     }

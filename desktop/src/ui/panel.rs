@@ -47,6 +47,8 @@ pub struct Panel {
     pause: gtk::ToggleButton,
     chat: gtk::Box,
     /// The steps of the command being worked on, at the end of the chat.
+    /// The command running in the conversation shown, until its reply is in the history.
+    pending: gtk::Label,
     working: gtk::Box,
     working_on: RefCell<Vec<Step>>,
     /// What's going on, as last told: its steps show only in the conversation they're in.
@@ -138,6 +140,10 @@ impl Panel {
 
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
+        let pending = bubble("said", "");
+        pending.add_css_class("pending");
+        pending.set_visible(false);
+        chat.append(&pending);
         chat.append(&working);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -218,7 +224,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, pending, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -371,6 +377,9 @@ impl Panel {
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = activity.working_in == current;
         self.show_working(if here { &activity.steps } else { &[] });
+        let pending = activity.command.as_deref().filter(|_| here);
+        self.pending.set_label(pending.unwrap_or_default());
+        self.pending.set_visible(pending.is_some());
         self.stop.set_visible(activity.speaking || (here && activity.task.is_some()));
         if !activity.speaking {
             self.pause.set_active(false);
@@ -454,9 +463,8 @@ impl Panel {
         if let Some(empty) = self.chat.first_child().filter(|c| c.has_css_class("empty")) {
             self.chat.remove(&empty);
         }
-        let pending = bubble("said", &text);
-        pending.add_css_class("pending");
-        self.chat.insert_child_after(&pending, self.working.prev_sibling().as_ref());
+        self.pending.set_label(&text);
+        self.pending.set_visible(true);
         self.scroll_to_end();
         let panel = self.clone();
         glib::spawn_future_local(async move {
@@ -615,6 +623,7 @@ impl Panel {
             };
             self.chat.append(&widget);
         }
+        self.chat.append(&self.pending);
         self.chat.append(&self.working);
         self.scroll_to_end();
     }

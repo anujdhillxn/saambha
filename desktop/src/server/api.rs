@@ -296,6 +296,11 @@ pub mod tests {
         pub context: Mutex<Option<Context>>,
         /// Times it was asked to compact, each emptying its context to a tenth.
         pub compacted: AtomicUsize,
+        /// The command the panel showed as running, as each run started.
+        pub commands: Mutex<Vec<Option<String>>>,
+        /// While set, each run waits for [hold] before it answers.
+        pub holding: AtomicBool,
+        pub hold: tokio::sync::Notify,
     }
 
     impl Assistant for FakeAssistant {
@@ -303,7 +308,11 @@ pub mod tests {
             Box::pin(async move {
                 let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().task);
                 self.tasks.lock().unwrap().extend(shown());
+                self.commands.lock().unwrap().extend(self.status.lock().unwrap().as_ref().map(|s| s.activity().command));
                 self.asked.lock().unwrap().push(text.into());
+                if self.holding.load(Ordering::SeqCst) {
+                    self.hold.notified().await;
+                }
                 let session = self.session.lock().unwrap().get_or_insert_with(|| "fake-session".into()).clone();
                 on_event(Event::Session(session));
                 let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
@@ -856,6 +865,36 @@ pub mod tests {
 
         let bad = call(&w, Method::POST, "/command", Some(json!({"text": "x", "task": "../etc"})), local(), None).await;
         assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_users_command_shows_as_running_until_its_reply() {
+        let w = world();
+
+        w.services.run_command("play music", false, Source::Typed).await;
+        w.services.run_command("carry on", false, Source::Saambha).await;
+
+        assert_eq!(*w.assistant.commands.lock().unwrap(), [Some("play music".into()), None]);
+        assert_eq!(w.services.status.activity().command, None);
+    }
+
+    #[tokio::test]
+    async fn stop_stops_the_command_but_not_a_task_running_beside_it() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let services = w.services.clone();
+        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
+        let services = w.services.clone();
+        let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
+        while w.assistant.asked.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+
+        w.services.stop_commands();
+        assert_eq!(command.await.unwrap().summary, "Stopped.");
+        w.assistant.hold.notify_waiters();
+
+        assert_eq!(task.await.unwrap().unwrap().summary, "You said: [typed] [task job-search, run on its own: nobody is watching as it runs] find jobs");
     }
 
     #[tokio::test]

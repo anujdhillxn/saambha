@@ -29,6 +29,9 @@ pub struct Activity {
     pub listening: bool,
     /// What the agent is doing, e.g. "Running skill spotify".
     pub task: Option<String>,
+    /// The command it's working on, as the user sent it (none for Saambha's own), shown in its
+    /// conversation until the reply comes.
+    pub command: Option<String>,
     /// The steps the agent has taken on the command it's working on.
     pub steps: Vec<Step>,
     /// The conversation (session) the command runs in, once it has one.
@@ -95,6 +98,10 @@ impl Status {
         self.activity.send_modify(|a| a.task = task);
     }
 
+    pub fn set_command(&self, command: Option<String>) {
+        self.activity.send_modify(|a| a.command = command);
+    }
+
     pub fn set_steps(&self, steps: Vec<Step>, working_in: Option<String>) {
         self.activity.send_modify(|a| {
             a.steps = steps;
@@ -146,6 +153,7 @@ mod tests {
             model_cold: Some("Loading the model".into()),
             listening: false,
             task: Some("Running skill spotify".into()),
+            command: None,
             steps: Vec::new(),
             working_in: None,
             speaking: true,

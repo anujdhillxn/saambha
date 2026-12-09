@@ -99,6 +99,7 @@ impl Services {
         // A new conversation's session is only known once the harness starts it.
         let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(self.assistant.session()));
         self.status.set_steps(Vec::new(), ran_in.lock().unwrap().clone());
+        self.status.set_command((source != Source::Saambha).then(|| text.to_string()));
         let in_session = ran_in.clone();
         let on_event = move |event: Event| {
             let mut steps = taken.lock().unwrap();
@@ -124,9 +125,9 @@ impl Services {
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
         self.status.set_task(Some("Thinking".into()));
-        let answer = self.ask(&*self.assistant, &asked, &on_event).await;
+        let answer = self.ask(&*self.assistant, &asked, &on_event, true).await;
         let ran_in = || ran_in.lock().unwrap().clone();
-        let reply = self.checked(&*self.assistant, answer, &on_event, || self.assistant.session() == ran_in()).await;
+        let reply = self.checked(&*self.assistant, answer, &on_event, true, || self.assistant.session() == ran_in()).await;
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
         // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
         // session (it failed first, say on a usage limit) has no conversation to keep it in.
@@ -135,6 +136,7 @@ impl Services {
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
+        self.status.set_command(None);
         self.status.set_task(None);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
@@ -148,8 +150,9 @@ impl Services {
         log::info!("TASK {name}: {text:?}");
         self.compact_if_full(&*agent).await;
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        let answer = self.ask(&*agent, &asked, &|_| {}).await;
-        let reply = self.checked(&*agent, answer, &|_| {}, || true).await;
+        // Stop is for the user's command: a task runs on.
+        let answer = self.ask(&*agent, &asked, &|_| {}, false).await;
+        let reply = self.checked(&*agent, answer, &|_| {}, false, || true).await;
         match agent.session() {
             Some(session) => self.history.add(text, true, &reply, &session, Vec::new(), None),
             None => log::warn!("Not keeping task {name}'s run in the history: it has no session"),
@@ -182,11 +185,11 @@ impl Services {
         }
     }
 
-    /// [agent]'s answer to [text], unless it's stopped first (which kills its run).
-    async fn ask(&self, agent: &dyn Assistant, text: &str, on_event: EventHandler<'_>) -> Answer {
+    /// [agent]'s answer to [text], unless it's [stoppable] and stopped first (which kills its run).
+    async fn ask(&self, agent: &dyn Assistant, text: &str, on_event: EventHandler<'_>, stoppable: bool) -> Answer {
         let answer = tokio::select! {
             answer = agent.ask(text, on_event) => answer,
-            () = self.stop.notified() => {
+            () = self.stop.notified(), if stoppable => {
                 log::info!("Stopped by the user");
                 Answer::Saambha("Stopped.".into())
             }
@@ -198,7 +201,7 @@ impl Services {
     /// The reply [answer] is. One that isn't valid goes back to the agent with what's wrong, up to
     /// reply_tries times while its conversation is still the open one ([same_conversation]); if it's still
     /// not valid, it's shown as text.
-    async fn checked(&self, agent: &dyn Assistant, mut answer: Answer, on_event: EventHandler<'_>,
+    async fn checked(&self, agent: &dyn Assistant, mut answer: Answer, on_event: EventHandler<'_>, stoppable: bool,
                      same_conversation: impl Fn() -> bool) -> Reply {
         let mut tries = self.reply_tries;
         loop {
@@ -218,7 +221,7 @@ impl Services {
             log::warn!("The reply isn't valid, asking again: {why}");
             let again = format!("[typed] [Saambha] Your last reply couldn't be shown: {why}. Send it again as only the JSON \
                                  document the system prompt describes, nothing before or after it.");
-            answer = self.ask(agent, &again, on_event).await;
+            answer = self.ask(agent, &again, on_event, stoppable).await;
         }
     }
 
