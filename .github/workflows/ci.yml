@@ -1,4 +1,4 @@
-# The checks from CLAUDE.md's "Before finishing" that run anywhere. The idle benchmark (desktop/bench) and
+# The checks from CLAUDE.md's "Before finishing" that run anywhere. The benchmarks (desktop/bench) and
 # the model comparison (tests/models.rs) need the desktop session, the models and a Claude login, so they
 # stay on the machine; so do the tests of the real pi (tests/pi.rs), which skip themselves without it.
 name: CI
