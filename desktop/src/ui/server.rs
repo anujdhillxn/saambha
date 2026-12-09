@@ -136,9 +136,13 @@ impl Server {
         self.services.speaker.stop();
     }
 
-    /// Stops the commands running, and any speech.
-    pub fn stop(&self) {
-        self.services.stop_commands();
+    /// Stops what runs in the conversation [session] (None: a new one, so the user's command), and any
+    /// speech.
+    pub fn stop(&self, session: Option<&str>) {
+        match session {
+            Some(session) => self.services.stop_in(session),
+            None => self.services.stop_commands(),
+        }
     }
 
     /// Runs [text], from [source] (typed or Saambha's own), as a command; the reply shows in the history

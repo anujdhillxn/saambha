@@ -12,6 +12,7 @@ use crate::agent::model::ModelChoice;
 use crate::agent::model::ollama::Ollama;
 use crate::server::mouse::{Mouse, Pacer};
 use crate::agent::reply::{self, Reply};
+use crate::runs::{Run, Runs};
 use crate::status::{Status, Step};
 use crate::voice_output::narrator::Speaker;
 use crate::voice_input::whisper::Transcriber;
@@ -61,8 +62,7 @@ pub struct Services {
     pub reply_tries: u64,
     /// The share of the model's context a conversation may fill before it's compacted.
     pub auto_compact: f64,
-    /// Told to stop the commands running.
-    pub stop: tokio::sync::Notify,
+    pub runs: Arc<Runs>,
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
     pub restart: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
@@ -99,13 +99,19 @@ impl Services {
         // A new conversation's session is only known once the harness starts it.
         let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(self.assistant.session()));
         self.status.set_steps(Vec::new(), ran_in.lock().unwrap().clone());
+        self.status.set_command((source != Source::Saambha).then(|| text.to_string()));
         let in_session = ran_in.clone();
+        let run = self.runs.start(ran_in.lock().unwrap().clone(), source != Source::Saambha);
+        let this_run = &run;
         let on_event = move |event: Event| {
             let mut steps = taken.lock().unwrap();
             // A step is done once the agent moves on: to its next step, or to saying something.
             let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
             match event {
-                Event::Session(session) => *in_session.lock().unwrap() = Some(session),
+                Event::Session(session) => {
+                    this_run.in_session(&session);
+                    *in_session.lock().unwrap() = Some(session);
+                }
                 Event::Usage(usage) => *took.lock().unwrap() = Some(usage),
                 Event::Text(text) => {
                     log::info!("STREAM text: {text:?}");
@@ -124,9 +130,9 @@ impl Services {
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
         self.status.set_task(Some("Thinking".into()));
-        let answer = self.ask(&*self.assistant, &asked, &on_event).await;
+        let answer = self.ask(&*self.assistant, &asked, &on_event, &run).await;
         let ran_in = || ran_in.lock().unwrap().clone();
-        let reply = self.checked(&*self.assistant, answer, &on_event, || self.assistant.session() == ran_in()).await;
+        let reply = self.checked(&*self.assistant, answer, &on_event, &run, || self.assistant.session() == ran_in()).await;
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
         // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
         // session (it failed first, say on a usage limit) has no conversation to keep it in.
@@ -135,6 +141,7 @@ impl Services {
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
+        self.status.set_command(None);
         self.status.set_task(None);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
@@ -148,8 +155,10 @@ impl Services {
         log::info!("TASK {name}: {text:?}");
         self.compact_if_full(&*agent).await;
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        let answer = self.ask(&*agent, &asked, &|_| {}).await;
-        let reply = self.checked(&*agent, answer, &|_| {}, || true).await;
+        let run = self.runs.start(agent.session(), false);
+        let on_event = |event: Event| if let Event::Session(session) = event { run.in_session(&session) };
+        let answer = self.ask(&*agent, &asked, &on_event, &run).await;
+        let reply = self.checked(&*agent, answer, &on_event, &run, || true).await;
         match agent.session() {
             Some(session) => self.history.add(text, true, &reply, &session, Vec::new(), None),
             None => log::warn!("Not keeping task {name}'s run in the history: it has no session"),
@@ -182,11 +191,11 @@ impl Services {
         }
     }
 
-    /// [agent]'s answer to [text], unless it's stopped first (which kills its run).
-    async fn ask(&self, agent: &dyn Assistant, text: &str, on_event: EventHandler<'_>) -> Answer {
+    /// [agent]'s answer to [text], unless [run] is stopped first (which kills the agent's run).
+    async fn ask(&self, agent: &dyn Assistant, text: &str, on_event: EventHandler<'_>, run: &Run) -> Answer {
         let answer = tokio::select! {
             answer = agent.ask(text, on_event) => answer,
-            () = self.stop.notified() => {
+            () = run.stop.notified() => {
                 log::info!("Stopped by the user");
                 Answer::Saambha("Stopped.".into())
             }
@@ -198,7 +207,7 @@ impl Services {
     /// The reply [answer] is. One that isn't valid goes back to the agent with what's wrong, up to
     /// reply_tries times while its conversation is still the open one ([same_conversation]); if it's still
     /// not valid, it's shown as text.
-    async fn checked(&self, agent: &dyn Assistant, mut answer: Answer, on_event: EventHandler<'_>,
+    async fn checked(&self, agent: &dyn Assistant, mut answer: Answer, on_event: EventHandler<'_>, run: &Run,
                      same_conversation: impl Fn() -> bool) -> Reply {
         let mut tries = self.reply_tries;
         loop {
@@ -218,7 +227,7 @@ impl Services {
             log::warn!("The reply isn't valid, asking again: {why}");
             let again = format!("[typed] [Saambha] Your last reply couldn't be shown: {why}. Send it again as only the JSON \
                                  document the system prompt describes, nothing before or after it.");
-            answer = self.ask(agent, &again, on_event).await;
+            answer = self.ask(agent, &again, on_event, run).await;
         }
     }
 
@@ -253,9 +262,15 @@ impl Services {
         }
     }
 
-    /// Stops the commands running, and any speech.
+    /// Stops the user's commands running, and any speech.
     pub fn stop_commands(&self) {
-        self.stop.notify_waiters();
+        self.runs.stop_commands();
+        self.speaker.stop();
+    }
+
+    /// Stops what's running in the conversation [session], a command or a task, and any speech.
+    pub fn stop_in(&self, session: &str) {
+        self.runs.stop_in(session);
         self.speaker.stop();
     }
 

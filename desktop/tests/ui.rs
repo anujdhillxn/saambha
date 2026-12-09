@@ -47,7 +47,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 12] = [
+    let checks: [(&str, Check); 13] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -58,6 +58,7 @@ fn main() {
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
+        ("running_conversations_are_marked_on_the_right", running_conversations_are_marked_on_the_right),
         ("stop_shows_only_in_the_commands_conversation", stop_shows_only_in_the_commands_conversation),
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
     ];
@@ -144,6 +145,7 @@ fn world() -> World {
             Step { what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
         ],
         working_in: Some("current".into()), // the conversation shown
+        running: vec!["current".into(), "earlier".into()],
         ..Activity::default()
     };
     panel.show(Some(&busy));
@@ -245,7 +247,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
     for bubble in all(&world.card, "reply").into_iter().chain(all(&world.card, "when").into_iter().filter(|w| w.parent().is_some_and(|p| p.has_css_class("chat")))) {
         on(&format!("{} (from the left)", name(&bubble)), bounds(&bubble, &world.card).x(), left);
     }
-    for bubble in all(&world.card, "said") {
+    for bubble in all(&world.card, "said").into_iter().filter(|b| shown_in(b, &world.card)) {
         let at = bounds(&bubble, &world.card);
         on(&format!("{} (from the right)", name(&bubble)), at.x() + at.width(), right);
     }
@@ -330,6 +332,26 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
         return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
     }
     Ok(())
+}
+
+/// Each conversation running has a mark on the right end of its sidebar entry, that stops it.
+fn running_conversations_are_marked_on_the_right(world: &World) -> Result<(), String> {
+    let marks: Vec<gtk::Widget> = all(&world.card, "running").into_iter().filter(|m| shown_in(m, &world.card)).collect();
+    if !matches!(marks.len(), 0 | 2) { // none while the conversations are put away
+        return Err(format!("  {} running marks shown, not one for each of the 2 conversations running", marks.len()));
+    }
+    let mut problems = Vec::new();
+    for mark in &marks {
+        let entry = mark.parent().unwrap();
+        let (at, within) = (bounds(mark, &world.card), bounds(&entry, &world.card));
+        if (at.x() + at.width() - within.x() - within.width()).abs() > EPSILON {
+            problems.push(format!("  a running mark ends at {}, its entry at {}", at.x() + at.width(), within.x() + within.width()));
+        }
+        if mark.tooltip_text().as_deref() != Some("Stop") {
+            problems.push("  a running mark doesn't say it stops".into());
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
 }
 
 /// Stop shows in the conversation the command runs in, not in another one.

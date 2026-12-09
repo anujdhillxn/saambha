@@ -83,6 +83,13 @@ window.overlay {
 .card button.icon.primary { background: @accent; }
 .card button.icon.stop { background: @stop; color: @on_accent; }
 .card button.icon.stop:hover { background: @stop_hover; }
+.card button.icon.running { /* a sidebar entry's run, to stop */
+  border-radius: var(--radius-control);
+  transition: background-color 150ms, color 150ms, opacity 150ms;
+}
+.card button.icon.running:hover { background: alpha(@stop, 0.15); color: @stop; }
+.card button.icon.running:active { background: alpha(@stop, 0.3); }
+.card button.icon.running.stopping { color: @stop; animation: stopping 600ms ease-in-out infinite alternate; }
 .card button.icon.primary:hover { background: @accent_hover; }
 
 .pairing {
@@ -219,6 +226,10 @@ textview.log > text {
   font-size: var(--text-small);
 }
 
+@keyframes stopping {
+  from { opacity: 1; }
+  to { opacity: 0.35; }
+}
 @keyframes rise {
   from { opacity: 0; }
   to { opacity: 1; }
