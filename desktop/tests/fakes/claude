@@ -7,17 +7,17 @@
 #   fail-resume  when asked to --resume, fails as the real CLI does: an error result, then exit 1
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
-n=$(cat claude_calls.jsonl 2>/dev/null | wc -l || true)
-jq -nc --arg cwd "$PWD" '{args: $ARGS.positional, cwd: $cwd}' --args -- "$@" >> claude_calls.jsonl
+jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation}' --args -- "$@" >> claude_calls.jsonl
 
 [ "$mode" = hang ] && exec sleep 300
 
 args=("$@")
-prompt="" resume=""
+prompt="" resume="" new=""
 for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in
         -p) prompt=${args[i + 1]} ;;
         --resume) resume=${args[i + 1]} ;;
+        --session-id) new=${args[i + 1]} ;;
     esac
 done
 
@@ -36,5 +36,5 @@ reply=$(jq -nc --arg p "You said: $prompt" '{say: $p}') # a reply as the system 
 echo '{"type": "system", "subtype": "init"}'
 echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "spotify"}}]}}'
 jq -nc --arg r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r}]}}'
-jq -nc --arg r "$reply" --arg s "${resume:-sess-$((n + 1))}" '{type: "result", result: $r, session_id: $s, total_cost_usd: 0.0123, duration_ms: 2500, num_turns: 2,
+jq -nc --arg r "$reply" --arg s "${resume:-$new}" '{type: "result", result: $r, session_id: $s, total_cost_usd: 0.0123, duration_ms: 2500, num_turns: 2,
   usage: {input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3000, cache_creation_input_tokens: 400}}'

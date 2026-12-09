@@ -96,6 +96,10 @@ pub const DONE_REPLY: &str = "Done.";
 pub const SILENT_REPLY: &str = "Sorry, I didn't get anywhere with that. Please try again.";
 
 /// What the harnesses share.
+/// Tells the agent's commands which conversation they run in (e.g. for `saambha restart --open-conversation`):
+/// the one open in the chat may have changed since.
+pub const CONVERSATION_VAR: &str = "SAAMBHA_CONVERSATION";
+
 pub struct Harness {
     /// For logs, e.g. "pi".
     pub name: &'static str,
@@ -134,10 +138,10 @@ impl Harness {
         self.sessions.save(session);
     }
 
-    /// Runs the agent CLI [cmd] in the workspace, passing each JSON event to [handle]. A CLI that can't
-    /// be run fails as one that exits saying why.
-    pub async fn run(&self, cmd: &[String], handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
-        let run = process::run_json_events(cmd, &self.workspace, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
+    /// Runs the agent CLI [cmd] in the workspace, for [conversation], passing each JSON event to [handle].
+    /// A CLI that can't be run fails as one that exits saying why.
+    pub async fn run(&self, cmd: &[String], conversation: &str, handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
+        let run = process::run_json_events(cmd, &self.workspace, &[(CONVERSATION_VAR, conversation)], self.timeout, handle).await.unwrap_or_else(|e| RunResult {
             code: None,
             stderr: format!("can't run {}: {e}", cmd[0]),
             timed_out: false,
@@ -268,6 +272,8 @@ pub mod tests {
     pub struct Call {
         pub args: Vec<String>,
         pub cwd: PathBuf,
+        /// The SAAMBHA_CONVERSATION it ran with.
+        pub conversation: String,
     }
 
     impl Call {

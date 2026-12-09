@@ -80,7 +80,7 @@ pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn 
             session_dir: settings.pi_session_dir.clone(),
             new_session_id: Box::new(sessions::uuid),
         })),
-        "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir)?)),
+        "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir, Box::new(sessions::uuid))?)),
         other => Err(format!("Unknown harness {other:?}: use \"builtin\", \"pi\" or \"claude\"")),
     }
 }

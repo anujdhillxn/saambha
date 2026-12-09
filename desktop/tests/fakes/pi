@@ -13,7 +13,7 @@
 #   mute          ends at once, saying and doing nothing
 set -euo pipefail
 mode=$(cat pi_mode 2>/dev/null || true)
-jq -nc --arg cwd "$PWD" '{args: $ARGS.positional, cwd: $cwd}' --args -- "$@" >> pi_calls.jsonl
+jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation}' --args -- "$@" >> pi_calls.jsonl
 
 [ "$mode" = hang ] && exec sleep 300
 if [ "$mode" = no-auth ]; then
