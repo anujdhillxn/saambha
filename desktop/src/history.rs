@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::Usage;
 use crate::agent::reply::Reply;
 
 /// A command and its reply. Lines written before sessions were kept have none, and mark where a new
@@ -35,13 +36,16 @@ pub struct Entry {
     /// The steps the agent took on the way to the reply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
+    /// What the run took, if the harness said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
     #[serde(default, skip_serializing)]
     pub new_conversation: bool,
 }
 
 impl Entry {
     pub fn exchange(time: f64, said: &str, reply: &str, details: &str, session: &str) -> Entry {
-        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), new_conversation: false }
+        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), usage: None, new_conversation: false }
     }
 }
 
@@ -65,9 +69,9 @@ impl ChatHistory {
     }
 
     /// Keeps [reply] to [said] (the user's, or Saambha's own if [automatic]), in the conversation [session].
-    pub fn add(&self, said: &str, automatic: bool, reply: &Reply, session: &str, steps: Vec<String>) {
+    pub fn add(&self, said: &str, automatic: bool, reply: &Reply, session: &str, steps: Vec<String>, usage: Option<Usage>) {
         self.write(&Entry {
-            steps, automatic, next: reply.next.clone(), ..Entry::exchange((self.clock)(), said, &reply.summary, &reply.details, session)
+            steps, usage, automatic, next: reply.next.clone(), ..Entry::exchange((self.clock)(), said, &reply.summary, &reply.details, session)
         });
     }
 
@@ -168,9 +172,9 @@ mod tests {
     fn an_exchanges_details_are_changed_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
-        history.add("jobs", false, &reply("", "before"), "s1", Vec::new());
+        history.add("jobs", false, &reply("", "before"), "s1", Vec::new(), None);
         now.store(2000, Ordering::SeqCst);
-        history.add("more", false, &reply("", "other"), "s1", Vec::new());
+        history.add("more", false, &reply("", "other"), "s1", Vec::new(), None);
 
         assert!(history.change_details(1000.0, |details| Some(format!("{details}, after"))));
         assert!(!history.change_details(3000.0, |_| Some("none".into())));
@@ -207,9 +211,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (history, _) = history(&dir);
 
-        history.add("play music", false, &reply("Playing", ""), "s1", vec!["skill spotify".into(), "bash: spotify play".into()]);
+        history.add("play music", false, &reply("Playing", ""), "s1", vec!["skill spotify".into(), "bash: spotify play".into()], Some(Usage { cost_usd: 0.01, ..Usage::default() }));
 
         assert_eq!(history.entries()[0].steps, ["skill spotify", "bash: spotify play"]);
+        assert_eq!(history.entries()[0].usage, Some(Usage { cost_usd: 0.01, ..Usage::default() }));
     }
 
     #[test]
@@ -217,9 +222,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
 
-        history.add("play music", false, &reply("Playing Enter Hallownest", ""), "s1", Vec::new());
+        history.add("play music", false, &reply("Playing Enter Hallownest", ""), "s1", Vec::new(), None);
         now.store(1060, Ordering::SeqCst);
-        history.add("say \"hi\"\nthen stop", false, &reply("Hi", "It said hi."), "s1", Vec::new());
+        history.add("say \"hi\"\nthen stop", false, &reply("Hi", "It said hi."), "s1", Vec::new(), None);
 
         assert_eq!(history.entries(), [
             Entry::exchange(1000.0, "play music", "Playing Enter Hallownest", "", "s1"),
@@ -232,7 +237,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
         for (said, session) in [("a1", "a"), ("b1", "b"), ("a2", "a"), ("c1", "c"), ("b2", "b")] {
-            history.add(said, false, &reply("ok", ""), session, Vec::new());
+            history.add(said, false, &reply("ok", ""), session, Vec::new(), None);
             now.fetch_add(60, Ordering::SeqCst);
         }
 
@@ -250,7 +255,7 @@ mod tests {
             r#"{"time": 3.5, "new_conversation": true}"#, "\n",
             r#"{"time": 4.5, "said": "louder", "reply": "Done"}"#, "\n",
         )).unwrap();
-        history.add("hi", false, &reply("Hi", ""), "s1", Vec::new());
+        history.add("hi", false, &reply("Hi", ""), "s1", Vec::new(), None);
 
         assert_eq!(history.entries()[..2], [Entry::exchange(1.5, "play music", "Playing", "", ""), Entry::exchange(2.5, "merge?", "Merge.", "More.", "")]);
         assert_eq!(sessions(&history.conversations()), [("s1", vec!["hi"]), ("history-4", vec!["louder"]), ("history-1", vec!["play music", "merge?"])]);
@@ -260,7 +265,7 @@ mod tests {
     fn an_entry_a_crash_left_padded_with_nothing_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let (history, _) = history(&dir);
-        history.add("play music", false, &reply("Playing", ""), "s1", Vec::new());
+        history.add("play music", false, &reply("Playing", ""), "s1", Vec::new(), None);
         let path = dir.path().join("saambha/history.jsonl");
         std::fs::write(&path, "\0".repeat(125) + &std::fs::read_to_string(&path).unwrap()).unwrap();
 
@@ -271,10 +276,10 @@ mod tests {
     fn a_line_that_cant_be_read_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let (history, _) = history(&dir);
-        history.add("play music", false, &reply("Playing", ""), "s1", Vec::new());
+        history.add("play music", false, &reply("Playing", ""), "s1", Vec::new(), None);
         let path = dir.path().join("saambha/history.jsonl");
         std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "{\"time\": 1, \"sa\n").unwrap();
-        history.add("louder", false, &reply("Done", ""), "s1", Vec::new());
+        history.add("louder", false, &reply("Done", ""), "s1", Vec::new(), None);
 
         assert_eq!(history.entries().iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play music", "louder"]);
     }

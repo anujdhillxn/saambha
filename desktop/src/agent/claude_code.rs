@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -103,6 +103,7 @@ impl ClaudeCode {
                     on_event(Event::Session(id.to_string()));
                     self.base.sessions.keep(opened, id);
                 }
+                on_event(Event::Usage(usage(event)));
                 // the model's context window, kept for context()
                 let window = event["modelUsage"].as_object().and_then(|models| models.values().filter_map(|m| m["contextWindow"].as_u64()).max());
                 if let Some(window) = window {
@@ -180,6 +181,20 @@ impl Assistant for ClaudeCode {
     }
 }
 
+/// What a run took, from its result event.
+fn usage(result: &Value) -> Usage {
+    let tokens = |name: &str| result["usage"][name].as_u64().unwrap_or(0);
+    Usage {
+        cost_usd: result["total_cost_usd"].as_f64().unwrap_or(0.0),
+        seconds: result["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0,
+        turns: result["num_turns"].as_u64().unwrap_or(0),
+        input_tokens: tokens("input_tokens"),
+        output_tokens: tokens("output_tokens"),
+        cache_read_tokens: tokens("cache_read_input_tokens"),
+        cache_write_tokens: tokens("cache_creation_input_tokens"),
+    }
+}
+
 /// Points the workspace's .claude/skills at [skills_dir], relative, so the folders can move together.
 fn link_skills(workspace: &Path, skills_dir: &Path) -> Result<(), String> {
     let link = workspace.join(".claude/skills");
@@ -232,7 +247,8 @@ mod tests {
         let reply = claude(&fakes).ask("what time is it", &|e| events.lock().unwrap().push(e)).await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
-        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()), Event::Session("sess-1".into())]);
+        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()), Event::Session("sess-1".into()),
+            Event::Usage(Usage { cost_usd: 0.0123, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400 })]);
     }
 
     #[tokio::test]

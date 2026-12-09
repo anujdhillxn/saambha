@@ -102,7 +102,9 @@ fn world() -> World {
         said(1_796_000_000.0, "what's the difference between git merge and git rebase", "Merge keeps both histories, rebase rewrites yours.",
              "Merge joins the branches with a merge commit.\n\nRebase replays your commits on top of the other branch.", "earlier"),
         json!({"time": 1_796_100_000.0, "said": "play some music", "reply": "Playing Starboy.", "session": "current",
-               "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"]}).to_string(),
+               "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"],
+               "usage": {"cost_usd": 0.042, "seconds": 3.2, "turns": 2, "input_tokens": 10, "output_tokens": 300,
+                         "cache_read_tokens": 20000, "cache_write_tokens": 900}}).to_string(),
         said(1_796_100_060.0, "and a much longer request that has to wrap over a few lines of the bubble it's in", "Done.", "", "current"),
         // a reply that only shows, in components: a grid of cards, with a long unbroken link, and a table
         said(1_796_100_120.0, "any new jobs", "", &json!({"type": "stack", "children": [
@@ -357,16 +359,30 @@ fn send_stop_and_pause_are_one_size(world: &World) -> Result<(), String> {
 }
 
 /// The running command's steps are listed, the last with a spinner, the others checked, each's text
-/// a gap after its mark; a reply's steps are folded into one line that opens without anything
+/// a gap after its mark; a reply's steps are folded into one line, how long the run took on its right end, that opens without anything
 /// overlapping or poking out.
 fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
     let mut problems = Vec::new();
     let steps = all(&world.card, "steps");
     let folded: Vec<gtk::Expander> = steps.iter().filter_map(|s| s.clone().downcast::<gtk::Expander>().ok()).collect();
+    let labels = |expander: &gtk::Expander| expander.label_widget().map(|w| shown_children(&w)).unwrap_or_default()
+        .into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).collect::<Vec<_>>();
     match folded.as_slice() {
-        [reply] if reply.label().as_deref() == Some("2 steps") && !reply.is_expanded() => {}
-        _ => problems.push(format!("the reply's steps aren't folded into one closed \"2 steps\": {:?}",
-                                   folded.iter().map(|f| (f.label(), f.is_expanded())).collect::<Vec<_>>())),
+        [reply] => match labels(reply).as_slice() {
+            [count, time] if count.label() == "2 steps" && time.label() == "3.2s" && !reply.is_expanded() => {
+                let (whole, price) = (bounds(&reply.label_widget().unwrap(), &world.card), bounds(time, &world.card));
+                if (whole.x() + whole.width() - price.x() - price.width()).abs() > 0.5 {
+                    problems.push(format!("the run's time isn't on the right end: it ends at {}, the line at {}",
+                                          price.x() + price.width(), whole.x() + whole.width()));
+                }
+                if time.tooltip_text().is_none_or(|tip| !tip.contains("Cache read")) {
+                    problems.push("the run's time doesn't say what it took on hover".into());
+                }
+            }
+            shown => problems.push(format!("the reply's steps aren't one closed \"2 steps\" and \"3.2s\": {:?}, open: {}",
+                                           shown.iter().map(|l| l.label()).collect::<Vec<_>>(), reply.is_expanded())),
+        },
+        _ => problems.push(format!("the reply's steps aren't folded into one line: {} folded", folded.len())),
     }
     let running = steps.iter().find(|s| !s.is::<gtk::Expander>()).map(shown_children).unwrap_or_default();
     let marks: Vec<(bool, bool)> = running.iter().map(|row| (find(row, "done").is_some(), first_of::<gtk::Spinner>(row).is_some())).collect();

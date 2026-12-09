@@ -3,7 +3,7 @@
 
 use gtk::glib::DateTime;
 
-use crate::agent::Context;
+use crate::agent::{Context, Usage};
 use crate::history::{Conversation, Entry};
 
 const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
@@ -12,8 +12,8 @@ const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
 pub enum Row {
     When(String),
     Said(String),
-    /// The steps taken on the way to the reply.
-    Steps(Vec<String>),
+    /// The steps taken on the way to the reply, and what the run took.
+    Steps(Vec<String>, Option<Usage>),
     Reply(String),
     /// A reply's details, and when it was (to change them by).
     Details(String, f64),
@@ -62,6 +62,33 @@ fn tokens(n: usize) -> String {
     format!("{}K", k.strip_suffix(".0").unwrap_or(&k))
 }
 
+/// A run's price, to the cent, or below it to a tenth of one.
+pub fn cost(usage: &Usage) -> String {
+    match usage.cost_usd {
+        c if c >= 0.01 => format!("${c:.2}"),
+        c => format!("${c:.3}"),
+    }
+}
+
+/// How long a run took: seconds to a tenth, or minutes and seconds.
+pub fn duration(usage: &Usage) -> String {
+    match usage.seconds {
+        s if s < 60.0 => format!("{s:.1}s"),
+        s => format!("{}m {}s", s as u64 / 60, s as u64 % 60),
+    }
+}
+
+/// What a run took, line by line.
+pub fn took(usage: &Usage) -> String {
+    let count = |n: u64| tokens(n as usize);
+    let turns = if usage.turns == 1 { "1 request".to_string() } else { format!("{} requests", usage.turns) };
+    format!(
+        "{} · {} · {turns}\nIn {} · out {}\nCache read {} · written {}",
+        cost(usage), duration(usage), count(usage.input_tokens), count(usage.output_tokens),
+        count(usage.cache_read_tokens), count(usage.cache_write_tokens),
+    )
+}
+
 /// The rows of a conversation's exchanges: a time starts each run.
 pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -73,8 +100,8 @@ pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
         if !entry.automatic {
             rows.push(Row::Said(entry.said.clone()));
         }
-        if !entry.steps.is_empty() {
-            rows.push(Row::Steps(entry.steps.clone()));
+        if !entry.steps.is_empty() || entry.usage.is_some() {
+            rows.push(Row::Steps(entry.steps.clone(), entry.usage.clone()));
         }
         if !entry.reply.is_empty() { // a typed command's reply may only show, not say
             rows.push(Row::Reply(entry.reply.clone()));
@@ -145,8 +172,33 @@ mod tests {
         let entries = [Entry { steps: vec!["skill spotify".into()], ..exchange(at(15, 5, 10), "play music", "Playing") }];
 
         assert_eq!(rows(&entries, &now()), [
-            Row::When("15:05".into()), Row::Said("play music".into()), Row::Steps(vec!["skill spotify".into()]), Row::Reply("Playing".into()),
+            Row::When("15:05".into()), Row::Said("play music".into()), Row::Steps(vec!["skill spotify".into()], None), Row::Reply("Playing".into()),
         ]);
+    }
+
+    #[test]
+    fn a_run_costs_to_the_cent_or_a_tenth_of_one() {
+        assert_eq!(cost(&Usage { cost_usd: 0.1234, ..Usage::default() }), "$0.12");
+        assert_eq!(cost(&Usage { cost_usd: 0.0042, ..Usage::default() }), "$0.004");
+    }
+
+    #[test]
+    fn a_run_lasts_seconds_or_minutes() {
+        assert_eq!(duration(&Usage { seconds: 4.26, ..Usage::default() }), "4.3s");
+        assert_eq!(duration(&Usage { seconds: 125.0, ..Usage::default() }), "2m 5s");
+    }
+
+    #[test]
+    fn what_a_run_took() {
+        let usage = Usage { cost_usd: 0.05, seconds: 4.26, turns: 3, input_tokens: 12, output_tokens: 900, cache_read_tokens: 30_720, cache_write_tokens: 2048 };
+        assert_eq!(took(&usage), "$0.05 · 4.3s · 3 requests\nIn 12 · out 900\nCache read 30K · written 2K");
+    }
+
+    #[test]
+    fn a_run_with_only_its_usage_still_shows_it() {
+        let usage = Usage { cost_usd: 0.01, ..Usage::default() };
+        let entries = [Entry { usage: Some(usage.clone()), ..exchange(at(15, 5, 10), "hi", "Hi") }];
+        assert_eq!(rows(&entries, &now())[2], Row::Steps(Vec::new(), Some(usage)));
     }
 
     #[test]

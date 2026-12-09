@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use crate::agent::{Answer, Assistant, Event, EventHandler};
+use crate::agent::{Answer, Assistant, Event, EventHandler, Usage};
 use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
@@ -94,6 +94,8 @@ impl Services {
         let status = self.status.clone();
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
         let taken = steps.clone();
+        let usage: Arc<Mutex<Option<Usage>>> = Arc::default();
+        let took = usage.clone();
         // A new conversation's session is only known once the harness starts it.
         let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(self.assistant.session()));
         self.status.set_steps(Vec::new(), ran_in.lock().unwrap().clone());
@@ -104,6 +106,7 @@ impl Services {
             let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
             match event {
                 Event::Session(session) => *in_session.lock().unwrap() = Some(session),
+                Event::Usage(usage) => *took.lock().unwrap() = Some(usage),
                 Event::Text(text) => {
                     log::info!("STREAM text: {text:?}");
                     move_on();
@@ -128,7 +131,7 @@ impl Services {
         // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
         // session (it failed first, say on a usage limit) has no conversation to keep it in.
         match ran_in() {
-            Some(session) => self.history.add(text, source == Source::Saambha, &reply, &session, steps),
+            Some(session) => self.history.add(text, source == Source::Saambha, &reply, &session, steps, usage.lock().unwrap().take()),
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
@@ -148,7 +151,7 @@ impl Services {
         let answer = self.ask(&*agent, &asked, &|_| {}).await;
         let reply = self.checked(&*agent, answer, &|_| {}, || true).await;
         match agent.session() {
-            Some(session) => self.history.add(text, true, &reply, &session, Vec::new()),
+            Some(session) => self.history.add(text, true, &reply, &session, Vec::new(), None),
             None => log::warn!("Not keeping task {name}'s run in the history: it has no session"),
         }
         Ok(reply)
