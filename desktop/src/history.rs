@@ -196,12 +196,12 @@ mod tests {
     fn a_branch_starts_with_its_conversation_and_goes_its_own_way() {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
-        history.add("a1", false, &reply("ok", "before"), "a", Vec::new());
-        history.add("b1", false, &reply("ok", ""), "b", Vec::new());
+        history.add("a1", false, &reply("ok", "before"), "a", Vec::new(), None);
+        history.add("b1", false, &reply("ok", ""), "b", Vec::new(), None);
 
         history.branch("a", "c");
         now.store(2000, Ordering::SeqCst);
-        history.add("c2", false, &reply("ok", ""), "c", Vec::new());
+        history.add("c2", false, &reply("ok", ""), "c", Vec::new(), None);
         history.change_details("c", 1000.0, |_| Some("ticked".into()));
 
         assert_eq!(sessions(&history.conversations()), [("c", vec!["a1", "c2"]), ("a", vec!["a1"]), ("b", vec!["b1"])]);
