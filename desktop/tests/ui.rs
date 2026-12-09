@@ -103,13 +103,14 @@ fn world() -> World {
         // a reply that only shows, in components: a grid of cards, with a long unbroken link, and a table
         said(1_796_100_120.0, "any new jobs", "", &json!({"type": "stack", "children": [
             {"type": "grid", "columns": 2, "children": [
-                {"type": "card", "done": false, "title": "Software Developer - Global Delta1 with a long title", "subtitle": "DRW · London",
+                {"type": "card", "check": {"done": false}, "title": "Software Developer - Global Delta1 with a long title", "subtitle": "DRW · London",
                  "link": "https://job-boards.greenhouse.io/drweng/jobs/8336514", "tags": ["quant", "trading", "senior"],
                  "fields": {"Level": "Mid–Senior", "Posted": "3 Dec"}, "body": "Trading desk developer at a **quant** firm."},
                 {"type": "card", "title": "Full Stack Engineer", "subtitle": "Palantir · London",
                  "body": "https://jobs.lever.co/palantir/c44510a1-9537-4c52-ae81-51546979fe47"}]},
             {"type": "table", "columns": ["Role", "Company", "Where"], "rows": [["SWE 4", "Netflix", "Warsaw"], ["UI Engineer", "Netflix", "Warsaw"]]},
-            {"type": "list", "items": ["one", {"type": "badge", "text": "new", "tone": "good"}]}]}).to_string(), "current"),
+            {"type": "list", "items": ["one", {"type": "badge", "text": "new", "tone": "good"}]},
+            {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
     ].join("\n");
     std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
     std::fs::write(dir.path().join("session_id"), "current").unwrap();

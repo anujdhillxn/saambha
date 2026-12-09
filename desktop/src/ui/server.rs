@@ -68,17 +68,17 @@ impl Server {
     }
 
     /// The session of the conversation the next command continues, if any.
-    /// Ticks the card at [path] in the reply at [time] [done], in the history: the reply's details now.
-    /// Then runs the card's on_done, if it has one, in the background.
+    /// Ticks the check (or card with one) at [path] in the reply at [time] [done], in the history: the
+    /// reply's details now. Then runs its on_done, if it has one, in the background.
     pub fn set_done(&self, time: f64, path: &[usize], done: bool) -> Option<String> {
         let mut now = None;
         self.services.history.change_details(time, |details| {
             now = crate::agent::reply::set_done(details, path, done);
             now.clone()
         });
-        if let Some(card) = now.as_deref().and_then(|details| crate::agent::reply::card_at(details, path)) {
+        if let Some(ticked) = now.as_deref().and_then(|details| crate::agent::reply::tickable_at(details, path)) {
             let services = self.services.clone();
-            self.runtime.spawn(async move { services.card_ticked(card).await });
+            self.runtime.spawn(async move { services.ticked(ticked).await });
         }
         now
     }

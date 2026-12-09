@@ -37,16 +37,14 @@ pub struct Document {
 pub enum Component {
     /// Markdown: bold, italics, `code`, links, headings, lists, quotes.
     Text { text: String },
+    /// A box to tick done, by its [text] (markdown), if any.
+    Check(Check),
     /// A tile: a title (a link if [link]), what it is, its fields, tags, some markdown and more inside.
-    /// With [done] (true or false), it has a box to tick it done: ticking it changes [done] in the reply
-    /// itself, as the history keeps it (see set_done).
-    /// [on_done] is run, if given, each time it's ticked or unticked (see hook).
+    /// With a [check], it has its box by the title, and dims while ticked.
     Card {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        done: Option<bool>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        on_done: Vec<String>,
+        check: Option<Check>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         subtitle: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -84,6 +82,18 @@ pub enum Component {
         #[serde(default)]
         tone: Tone,
     },
+}
+
+/// Something to tick done: ticking it changes [done] in the reply itself, as the history keeps it (see
+/// set_done). [on_done] is run, if given, each time it's ticked or unticked (see hook).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_done: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -154,7 +164,7 @@ pub fn as_text(details: &str) -> String {
     component(details).map_or_else(|| details.to_string(), |c| c.text())
 }
 
-/// What a card's [on_done] runs: a script in [skills] (the skills folder), or python3, sh or bash running
+/// What a check's [on_done] runs: a script in [skills] (the skills folder), or python3, sh or bash running
 /// one, with any arguments after; else why it can't, so an old reply can't run just anything.
 pub fn hook(on_done: &[String], skills: &Path) -> Result<Vec<String>, String> {
     let script = match on_done.first().map(String::as_str) {
@@ -165,13 +175,13 @@ pub fn hook(on_done: &[String], skills: &Path) -> Result<Vec<String>, String> {
         .zip(std::fs::canonicalize(skills).ok())
         .is_some_and(|(script, skills): (PathBuf, PathBuf)| script.starts_with(skills) && script.is_file());
     if !inside {
-        return Err(format!("a card's \"on_done\" {on_done:?} doesn't run a script in the skills folder ({})", skills.display()));
+        return Err(format!("an \"on_done\" {on_done:?} doesn't run a script in the skills folder ({})", skills.display()));
     }
     Ok(on_done.to_vec())
 }
 
-/// The card at [path] in [details], if there is one.
-pub fn card_at(details: &str, path: &[usize]) -> Option<Component> {
+/// The component at [path] in [details] that can be ticked (a check, or a card with one), if there is one.
+pub fn tickable_at(details: &str, path: &[usize]) -> Option<Component> {
     let mut at = component(details)?;
     for &i in path {
         at = match at {
@@ -185,10 +195,10 @@ pub fn card_at(details: &str, path: &[usize]) -> Option<Component> {
             _ => return None,
         };
     }
-    matches!(at, Component::Card { .. }).then_some(at)
+    at.checkbox().is_some().then_some(at)
 }
 
-/// [details] with the card at [path] ticked [done], if there's a card there that can be. A path is the
+/// [details] with the check, or card with one, at [path] ticked [done], if there's one there. A path is the
 /// index of each child on the way down: of a grid's, stack's or card's children, or a list's items.
 pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
     let mut root = component(details)?;
@@ -203,10 +213,7 @@ pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
             _ => return None,
         };
     }
-    match at {
-        Component::Card { done: Some(was), .. } => *was = done,
-        _ => return None,
-    }
+    at.checkbox_mut()?.done = done;
     Some(serde_json::to_string(&root).expect("a component as JSON"))
 }
 
@@ -214,6 +221,15 @@ fn unfenced(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("```") else { return text };
     let rest = rest.strip_prefix("json").unwrap_or(rest);
     rest.trim().strip_suffix("```").unwrap_or(rest).trim()
+}
+
+impl Check {
+    fn check(&self, skills: &Path) -> Result<(), String> {
+        if !self.on_done.is_empty() {
+            hook(&self.on_done, skills)?;
+        }
+        Ok(())
+    }
 }
 
 impl Component {
@@ -232,13 +248,9 @@ impl Component {
                     None => Ok(()),
                 }
             }
-            Component::Card { on_done, done, children, .. } => {
-                if !on_done.is_empty() {
-                    if done.is_none() {
-                        return Err("a card has \"on_done\" but no \"done\": give it \"done\": false to tick".into());
-                    }
-                    hook(on_done, skills)?;
-                }
+            Component::Check(check) => check.check(skills),
+            Component::Card { check, children, .. } => {
+                check.iter().try_for_each(|c| c.check(skills))?;
                 children.iter().try_for_each(|c| c.check(skills))
             }
             Component::Stack { children, .. } => children.iter().try_for_each(|c| c.check(skills)),
@@ -250,11 +262,27 @@ impl Component {
         }
     }
 
+    /// Its check, if it can be ticked.
+    pub fn checkbox(&self) -> Option<&Check> {
+        match self {
+            Component::Check(check) | Component::Card { check: Some(check), .. } => Some(check),
+            _ => None,
+        }
+    }
+
+    fn checkbox_mut(&mut self) -> Option<&mut Check> {
+        match self {
+            Component::Check(check) | Component::Card { check: Some(check), .. } => Some(check),
+            _ => None,
+        }
+    }
+
     /// It as plain text.
     pub fn text(&self) -> String {
         let fields = |fields: &BTreeMap<String, String>| fields.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>();
         let parts: Vec<String> = match self {
             Component::Text { text } => vec![text.clone()],
+            Component::Check(Check { done, text, .. }) => vec![format!("[{}] {text}", if *done { "x" } else { " " })],
             Component::Card { title, subtitle, link, fields: f, tags, body, children, .. } => {
                 let mut parts = vec![[title.as_str(), subtitle].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")];
                 parts.extend([link.clone(), tags.join(", "), body.clone()]);
@@ -288,22 +316,24 @@ mod tests {
         let skills = tempfile::tempdir().unwrap();
         std::fs::write(skills.path().join("mark.py"), "").unwrap();
         let script = skills.path().join("mark.py").display().to_string();
-        let card = |on_done: serde_json::Value| format!(r#"{{"reply": {{"type": "card", "title": "A", "done": false, "on_done": {on_done}}}}}"#);
+        let card = |on_done: serde_json::Value| format!(r#"{{"reply": {{"type": "card", "title": "A", "check": {{"done": false, "on_done": {on_done}}}}}}}"#);
 
         assert!(check(&card(serde_json::json!(["python3", script])), skills.path()).is_ok());
         assert!(check(&card(serde_json::json!([script, "--flag"])), skills.path()).is_ok());
         assert!(check(&card(serde_json::json!(["rm", "-rf", "/"])), skills.path()).unwrap_err().contains("doesn't run a script in the skills folder"));
         assert!(check(&card(serde_json::json!(["python3", "/etc/passwd"])), skills.path()).is_err());
-        let undone = format!(r#"{{"reply": {{"type": "card", "title": "A", "on_done": ["python3", "{script}"]}}}}"#);
-        assert!(check(&undone, skills.path()).unwrap_err().contains("no \"done\""));
+        let undone = format!(r#"{{"reply": {{"type": "check", "on_done": ["python3", "{script}"]}}}}"#);
+        assert!(check(&undone, skills.path()).unwrap_err().contains("missing field `done`"));
     }
 
     #[test]
-    fn the_card_at_a_path() {
-        let details = r#"{"type":"stack","children":[{"type":"text","text":"x"},{"type":"grid","children":[{"type":"card","title":"A"},{"type":"card","title":"B"}]}]}"#;
+    fn what_can_be_ticked_at_a_path() {
+        let details = r#"{"type":"stack","children":[{"type":"check","done":false,"text":"x"},{"type":"grid","children":[
+            {"type":"card","title":"A"},{"type":"card","title":"B","check":{"done":false}}]}]}"#;
 
-        assert!(matches!(card_at(details, &[1, 1]), Some(Component::Card { title, .. }) if title == "B"));
-        assert_eq!(card_at(details, &[0]), None);
+        assert!(matches!(tickable_at(details, &[1, 1]), Some(Component::Card { title, .. }) if title == "B"));
+        assert!(matches!(tickable_at(details, &[0]), Some(Component::Check(_))));
+        assert_eq!(tickable_at(details, &[1, 0]), None);
     }
 
     #[test]
@@ -319,7 +349,7 @@ mod tests {
 
         assert_eq!(reply.summary, "Two picks.");
         assert_eq!(component(&reply.details), Some(Component::Grid { columns: 2, children: vec![Component::Card {
-            title: "DRW".into(), done: None, on_done: Vec::new(), subtitle: String::new(), link: String::new(), fields: BTreeMap::new(), tags: vec!["quant".into()],
+            title: "DRW".into(), check: None, subtitle: String::new(), link: String::new(), fields: BTreeMap::new(), tags: vec!["quant".into()],
             body: String::new(), children: Vec::new() }] }));
     }
 
@@ -348,11 +378,12 @@ mod tests {
     }
 
     #[test]
-    fn a_card_is_ticked_in_the_reply_itself() {
-        let details = r#"{"type":"grid","children":[{"type":"card","title":"A"},{"type":"card","title":"B","done":false}]}"#;
+    fn a_check_is_ticked_in_the_reply_itself() {
+        let details = r#"{"type":"grid","children":[{"type":"card","title":"A"},{"type":"card","title":"B","check":{"done":false}},{"type":"check","done":false}]}"#;
 
-        assert_eq!(set_done(details, &[1], true).as_deref(),
-                   Some(r#"{"type":"grid","columns":2,"children":[{"type":"card","title":"A"},{"type":"card","title":"B","done":true}]}"#));
+        assert_eq!(set_done(details, &[1], true).as_deref(), Some(concat!(r#"{"type":"grid","columns":2,"children":[{"type":"card","title":"A"},"#,
+                   r#"{"type":"card","title":"B","check":{"done":true}},{"type":"check","done":false}]}"#)));
+        assert!(set_done(details, &[2], true).unwrap().ends_with(r#"{"type":"check","done":true}]}"#));
         assert_eq!(set_done(details, &[0], true), None); // not tickable
         assert_eq!(set_done(details, &[5], true), None);
     }

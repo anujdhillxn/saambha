@@ -721,13 +721,14 @@ pub mod tests {
         std::fs::create_dir_all(&w.services.skills_dir).unwrap();
         let (script, out) = (w.services.skills_dir.join("mark.sh"), w.services.skills_dir.join("ticked.json"));
         std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();
-        let card = crate::agent::reply::Component::Card { title: "A".into(), done: Some(true), on_done: vec!["sh".into(), script.display().to_string()],
+        let check = crate::agent::reply::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], text: String::new() };
+        let card = crate::agent::reply::Component::Card { title: "A".into(), check: Some(check),
             subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(), children: Vec::new() };
 
-        w.services.card_ticked(card).await;
+        w.services.ticked(card).await;
 
         let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
-        assert_eq!((ticked["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
+        assert_eq!((ticked["check"]["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
     }
 
     #[tokio::test]

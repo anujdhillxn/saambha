@@ -131,8 +131,8 @@ window.overlay {
   background-color: @control;
 }
 .ui-title { font-weight: 600; }
-.ui-card.done { opacity: 0.5; } /* marked done */
-.ui-card.done .ui-title { text-decoration: line-through; }
+.ui-card.done, .ui-check.done { opacity: 0.5; } /* marked done */
+.ui-card.done .ui-title, .ui-check.done .ui-text { text-decoration: line-through; }
 .ui-subtitle, .ui-name, .ui-heading { font-size: var(--text-small); color: @text_muted; }
 .ui-heading { font-weight: 600; }
 .ui-table { padding: var(--space-s) 0; }
