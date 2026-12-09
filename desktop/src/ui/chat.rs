@@ -70,13 +70,21 @@ pub fn cost(usage: &Usage) -> String {
     }
 }
 
+/// How long a run took: seconds to a tenth, or minutes and seconds.
+pub fn duration(usage: &Usage) -> String {
+    match usage.seconds {
+        s if s < 60.0 => format!("{s:.1}s"),
+        s => format!("{}m {}s", s as u64 / 60, s as u64 % 60),
+    }
+}
+
 /// What a run took, line by line.
 pub fn took(usage: &Usage) -> String {
     let count = |n: u64| tokens(n as usize);
     let turns = if usage.turns == 1 { "1 request".to_string() } else { format!("{} requests", usage.turns) };
     format!(
-        "{} · {:.1}s · {turns}\nIn {} · out {}\nCache read {} · written {}",
-        cost(usage), usage.seconds, count(usage.input_tokens), count(usage.output_tokens),
+        "{} · {} · {turns}\nIn {} · out {}\nCache read {} · written {}",
+        cost(usage), duration(usage), count(usage.input_tokens), count(usage.output_tokens),
         count(usage.cache_read_tokens), count(usage.cache_write_tokens),
     )
 }
@@ -172,6 +180,12 @@ mod tests {
     fn a_run_costs_to_the_cent_or_a_tenth_of_one() {
         assert_eq!(cost(&Usage { cost_usd: 0.1234, ..Usage::default() }), "$0.12");
         assert_eq!(cost(&Usage { cost_usd: 0.0042, ..Usage::default() }), "$0.004");
+    }
+
+    #[test]
+    fn a_run_lasts_seconds_or_minutes() {
+        assert_eq!(duration(&Usage { seconds: 4.26, ..Usage::default() }), "4.3s");
+        assert_eq!(duration(&Usage { seconds: 125.0, ..Usage::default() }), "2m 5s");
     }
 
     #[test]

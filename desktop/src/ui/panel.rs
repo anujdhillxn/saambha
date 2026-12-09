@@ -727,11 +727,11 @@ fn taken(steps: &[String], usage: Option<&Usage>) -> gtk::Expander {
         1 => "1 step".to_string(),
         n => format!("{n} steps"),
     };
-    // the count on the left, the run's price on the right, with the rest of what it took on hover
+    // the count on the left, how long the run took on the right, with the rest of what it took on hover
     let label = gtk::Box::builder().hexpand(true).build();
     label.append(&gtk::Label::builder().label(count).hexpand(true).xalign(0.0).build());
     if let Some(usage) = usage {
-        label.append(&gtk::Label::builder().label(chat::cost(usage)).tooltip_text(chat::took(usage)).build());
+        label.append(&gtk::Label::builder().label(chat::duration(usage)).tooltip_text(chat::took(usage)).build());
     }
     gtk::Expander::builder().label_widget(&label).child(&list).css_classes(["steps"]).build()
 }

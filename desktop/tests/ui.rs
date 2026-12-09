@@ -359,7 +359,7 @@ fn send_stop_and_pause_are_one_size(world: &World) -> Result<(), String> {
 }
 
 /// The running command's steps are listed, the last with a spinner, the others checked, each's text
-/// a gap after its mark; a reply's steps are folded into one line, the run's price on its right end, that opens without anything
+/// a gap after its mark; a reply's steps are folded into one line, how long the run took on its right end, that opens without anything
 /// overlapping or poking out.
 fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
     let mut problems = Vec::new();
@@ -369,17 +369,17 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
         .into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).collect::<Vec<_>>();
     match folded.as_slice() {
         [reply] => match labels(reply).as_slice() {
-            [count, cost] if count.label() == "2 steps" && cost.label() == "$0.04" && !reply.is_expanded() => {
-                let (whole, price) = (bounds(&reply.label_widget().unwrap(), &world.card), bounds(cost, &world.card));
+            [count, time] if count.label() == "2 steps" && time.label() == "3.2s" && !reply.is_expanded() => {
+                let (whole, price) = (bounds(&reply.label_widget().unwrap(), &world.card), bounds(time, &world.card));
                 if (whole.x() + whole.width() - price.x() - price.width()).abs() > 0.5 {
-                    problems.push(format!("the run's price isn't on the right end: it ends at {}, the line at {}",
+                    problems.push(format!("the run's time isn't on the right end: it ends at {}, the line at {}",
                                           price.x() + price.width(), whole.x() + whole.width()));
                 }
-                if cost.tooltip_text().is_none_or(|tip| !tip.contains("Cache read")) {
-                    problems.push("the run's price doesn't say what it took on hover".into());
+                if time.tooltip_text().is_none_or(|tip| !tip.contains("Cache read")) {
+                    problems.push("the run's time doesn't say what it took on hover".into());
                 }
             }
-            shown => problems.push(format!("the reply's steps aren't one closed \"2 steps\" and \"$0.04\": {:?}, open: {}",
+            shown => problems.push(format!("the reply's steps aren't one closed \"2 steps\" and \"3.2s\": {:?}, open: {}",
                                            shown.iter().map(|l| l.label()).collect::<Vec<_>>(), reply.is_expanded())),
         },
         _ => problems.push(format!("the reply's steps aren't folded into one line: {} folded", folded.len())),
