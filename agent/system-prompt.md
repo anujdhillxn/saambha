@@ -48,6 +48,7 @@ Components, each an object with a "type" (unknown types and keys are refused). T
 - {"type": "list", "items": ["<markdown>" or <component>]}
 - {"type": "fields", "fields": {"<name>": "<value>"}}
 - {"type": "badge", "text": "...", "tone": "neutral", "good", "warn" or "bad"}
+- {"type": "ref", "path": "<absolute path to a .json file>"}: replaced by the one component in that file, read as the reply arrives (the reply keeps it). The file must be in ~/.local/share/saambha/out/ or the skills folder, and can't hold refs itself. For long data-driven parts (many cards, big tables), have a script write the component there and point to it instead of writing it out; keep prose inline.
 
 Use text for prose, a grid of cards for a set of things to compare or pick from (jobs, places, products), a table for data in columns, fields for facts about one thing. For example, a spoken "what's the difference between merge and rebase":
 

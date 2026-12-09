@@ -1,8 +1,9 @@
 //! The agent's reply: one JSON document, {"say": "...", "reply": <component>, "next": "..."}. "say" is spoken
 //! aloud (spoken requests only); "reply" is drawn in the chat from the standard components below; "next"
 //! is what the user would likely send next, offered in the empty command field. Markdown is only ever
-//! the text of a component, never the reply itself. A reply that isn't valid is sent back to the agent
-//! with what's wrong (see check), and replies from before this format are read as they were written.
+//! the text of a component, never the reply itself. Any component can be a ref to a JSON file a script
+//! wrote (see resolve). A reply that isn't valid is sent back to the agent with what's wrong (see check),
+//! and replies from before this format are read as they were written.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -132,9 +133,13 @@ fn two() -> u32 {
 
 /// [text] as the agent wrote it, if it's a valid reply, else what's wrong with it, to tell the agent. A
 /// ```json fence around it is let through.
-pub fn check(text: &str, skills: &Path) -> Result<Reply, String> {
+pub fn check(text: &str, skills: &Path, refs: &Path) -> Result<Reply, String> {
     let json = unfenced(text.trim());
-    let document: Document = serde_json::from_str(json).map_err(|e| format!("it isn't a valid reply: {e}"))?;
+    let mut document: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("it isn't a valid reply: {e}"))?;
+    if let Some(reply) = document.get_mut("reply") {
+        resolve(reply, &[skills, refs], true)?;
+    }
+    let document: Document = serde_json::from_value(document).map_err(|e| format!("it isn't a valid reply: {e}"))?;
     if document.say.is_empty() && document.reply.is_none() {
         return Err("it has neither \"say\" nor \"reply\"".into());
     }
@@ -215,6 +220,35 @@ pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
     }
     at.checkbox_mut()?.done = done;
     Some(serde_json::to_string(&root).expect("a component as JSON"))
+}
+
+/// [value] with each {"type": "ref", "path": "<file>"} in it replaced by the component in that file, so a
+/// script can write a long reply and the agent only point to it. The file must be in one of [places], and
+/// is read now: the reply keeps what it held. A file can't hold refs itself ([outer] is false inside one).
+fn resolve(value: &mut serde_json::Value, places: &[&Path], outer: bool) -> Result<(), String> {
+    match value {
+        serde_json::Value::Object(object) if object.get("type").and_then(|t| t.as_str()) == Some("ref") => {
+            let path = object.get("path").and_then(|p| p.as_str()).ok_or("a ref has no \"path\"")?;
+            if !outer {
+                return Err(format!("{path} is a ref inside a ref's file: write the component itself there"));
+            }
+            if object.len() != 2 {
+                return Err(format!("a ref (to {path}) has only \"type\" and \"path\""));
+            }
+            let file = std::fs::canonicalize(path).ok().filter(|file| file.is_file()
+                && places.iter().filter_map(|place| std::fs::canonicalize(place).ok()).any(|place| file.starts_with(place)));
+            let Some(file) = file else {
+                let places = places.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" or ");
+                return Err(format!("a ref's path {path} isn't a file in {places}"));
+            };
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("a ref's file {path} can't be read: {e}"))?;
+            *value = serde_json::from_str(&text).map_err(|e| format!("a ref's file {path} isn't JSON: {e}"))?;
+            resolve(value, places, false)
+        }
+        serde_json::Value::Object(object) => object.values_mut().try_for_each(|v| resolve(v, places, outer)),
+        serde_json::Value::Array(items) => items.iter_mut().try_for_each(|v| resolve(v, places, outer)),
+        _ => Ok(()),
+    }
 }
 
 fn unfenced(text: &str) -> &str {
@@ -308,7 +342,7 @@ mod tests {
     use super::*;
 
     fn check_(text: &str) -> Result<Reply, String> {
-        check(text, Path::new("/nonexistent"))
+        check(text, Path::new("/nonexistent"), Path::new("/nonexistent"))
     }
 
     #[test]
@@ -318,12 +352,12 @@ mod tests {
         let script = skills.path().join("mark.py").display().to_string();
         let card = |on_done: serde_json::Value| format!(r#"{{"reply": {{"type": "card", "title": "A", "check": {{"done": false, "on_done": {on_done}}}}}}}"#);
 
-        assert!(check(&card(serde_json::json!(["python3", script])), skills.path()).is_ok());
-        assert!(check(&card(serde_json::json!([script, "--flag"])), skills.path()).is_ok());
-        assert!(check(&card(serde_json::json!(["rm", "-rf", "/"])), skills.path()).unwrap_err().contains("doesn't run a script in the skills folder"));
-        assert!(check(&card(serde_json::json!(["python3", "/etc/passwd"])), skills.path()).is_err());
+        assert!(check(&card(serde_json::json!(["python3", script])), skills.path(), skills.path()).is_ok());
+        assert!(check(&card(serde_json::json!([script, "--flag"])), skills.path(), skills.path()).is_ok());
+        assert!(check(&card(serde_json::json!(["rm", "-rf", "/"])), skills.path(), skills.path()).unwrap_err().contains("doesn't run a script in the skills folder"));
+        assert!(check(&card(serde_json::json!(["python3", "/etc/passwd"])), skills.path(), skills.path()).is_err());
         let undone = format!(r#"{{"reply": {{"type": "check", "on_done": ["python3", "{script}"]}}}}"#);
-        assert!(check(&undone, skills.path()).unwrap_err().contains("missing field `done`"));
+        assert!(check(&undone, skills.path(), skills.path()).unwrap_err().contains("missing field `done`"));
     }
 
     #[test]
@@ -334,6 +368,34 @@ mod tests {
         assert!(matches!(tickable_at(details, &[1, 1]), Some(Component::Card { title, .. }) if title == "B"));
         assert!(matches!(tickable_at(details, &[0]), Some(Component::Check(_))));
         assert_eq!(tickable_at(details, &[1, 0]), None);
+    }
+
+    #[test]
+    fn a_ref_is_replaced_by_its_file() {
+        let skills = tempfile::tempdir().unwrap();
+        let refs = tempfile::tempdir().unwrap();
+        let file = |dir: &tempfile::TempDir, name: &str, json: &str| {
+            std::fs::write(dir.path().join(name), json).unwrap();
+            dir.path().join(name).display().to_string()
+        };
+        let cards = file(&refs, "cards.json", r#"{"type": "grid", "children": [{"type": "card", "title": "DRW"}]}"#);
+        let note = file(&skills, "note.json", r#"{"type": "text", "text": "Hi"}"#);
+        let check = |reply: String| check(&format!(r#"{{"reply": {reply}}}"#), skills.path(), refs.path());
+
+        let reply = check(format!(r#"{{"type": "stack", "children": [{{"type": "ref", "path": "{note}"}}, {{"type": "ref", "path": "{cards}"}}]}}"#)).unwrap();
+        assert_eq!(as_text(&reply.details), "Hi\nDRW");
+        std::fs::write(&cards, "{}").unwrap();
+        assert!(component(&reply.details).is_some(), "the reply keeps what the file held");
+
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(outside.path(), r#"{"type": "text", "text": "x"}"#).unwrap();
+        assert!(check(format!(r#"{{"type": "ref", "path": "{}"}}"#, outside.path().display())).unwrap_err().contains("isn't a file in"));
+        let nested = file(&refs, "nested.json", &format!(r#"{{"type": "ref", "path": "{note}"}}"#));
+        assert!(check(format!(r#"{{"type": "ref", "path": "{nested}"}}"#)).unwrap_err().contains("ref inside a ref's file"));
+        let broken = file(&refs, "broken.json", "{");
+        assert!(check(format!(r#"{{"type": "ref", "path": "{broken}"}}"#)).unwrap_err().contains("isn't JSON"));
+        let bad = file(&refs, "bad.json", r#"{"type": "carousel"}"#);
+        assert!(check(format!(r#"{{"type": "ref", "path": "{bad}"}}"#)).unwrap_err().contains("unknown variant `carousel`"));
     }
 
     #[test]

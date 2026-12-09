@@ -53,6 +53,8 @@ pub struct Services {
     pub tasks: crate::tasks::Tasks,
     /// Where the skills are: the only scripts a check's on_done may run.
     pub skills_dir: std::path::PathBuf,
+    /// Where scripts write the components a reply's refs point to, besides the skills folder.
+    pub refs_dir: std::path::PathBuf,
     /// How long a check's on_done may run.
     pub on_done_timeout: std::time::Duration,
     /// Times a reply that isn't valid goes back to the agent to fix.
@@ -201,7 +203,7 @@ impl Services {
                 Answer::Saambha(text) => return reply::plain(&text),
                 Answer::Agent(text) => text,
             };
-            let why = match reply::check(&text, &self.skills_dir) {
+            let why = match reply::check(&text, &self.skills_dir, &self.refs_dir) {
                 Ok(reply) => return reply,
                 Err(why) => why,
             };
