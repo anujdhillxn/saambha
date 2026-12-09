@@ -10,16 +10,14 @@ pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// KEY=value lines from [path] that [is_set] doesn't already have, to set in the environment, so
-/// that the agent's own tools (e.g. the Spotify skill) see them too.
-pub fn env_file(path: &Path, is_set: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+/// The KEY=value lines of the env file at [path].
+pub fn env_file(path: &Path) -> Vec<(String, String)> {
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
     text.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
-        .filter(|(key, _)| !is_set(key))
         .collect()
 }
 
@@ -303,14 +301,12 @@ mod tests {
     }
 
     #[test]
-    fn the_env_file_fills_in_what_isnt_set() {
+    fn the_env_file_holds_its_settings_lines() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".env");
         std::fs::write(&path, "# secrets\nSPOTIFY_ID = abc\n\nSAAMBHA_HARNESS=pi\nnot a setting\n").unwrap();
 
-        let vars = env_file(&path, |key| key == "SAAMBHA_HARNESS");
-
-        assert_eq!(vars, [("SPOTIFY_ID".to_string(), "abc".to_string())]);
+        assert_eq!(env_file(&path), [("SPOTIFY_ID".into(), "abc".into()), ("SAAMBHA_HARNESS".into(), "pi".into())]);
     }
 
     #[test]
@@ -341,6 +337,6 @@ mod tests {
 
     #[test]
     fn no_env_file_sets_nothing() {
-        assert_eq!(env_file(Path::new("/nowhere/.env"), |_| false), []);
+        assert_eq!(env_file(Path::new("/nowhere/.env")), []);
     }
 }

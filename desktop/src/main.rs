@@ -39,7 +39,7 @@ fn main() -> glib::ExitCode {
         // SAFETY: no other threads yet.
         unsafe { std::env::set_var(name, value) };
     }
-    environment.extend(settings::env_file(&root.join(".env"), |_| false));
+    environment.extend(settings::env_file(&root.join(".env")));
     for (name, value) in environment {
         if std::env::var_os(&name).is_none() {
             // SAFETY: no other threads yet.
