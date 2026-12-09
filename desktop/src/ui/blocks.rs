@@ -11,12 +11,20 @@ use gtk::prelude::*;
 use crate::agent::reply::{Check, Component, Direction, Item, Tone};
 use crate::ui::{markdown, theme};
 
-/// Called when a check is ticked: its path in the reply (see reply::set_done) and whether it's done now.
-pub type OnDone = Rc<dyn Fn(&[usize], bool)>;
+/// A check was ticked: its path in the reply (see reply::set_done) and whether it's done now.
+pub type OnDone = Box<dyn Fn(&[usize], bool)>;
+/// Choices were submitted: their path in the reply and the options chosen.
+pub type OnChoose = Box<dyn Fn(&[usize], &[String])>;
+
+/// What a reply's components do when they're used.
+pub struct Actions {
+    pub done: OnDone,
+    pub choose: OnChoose,
+}
 
 /// [component] as a widget, as wide as the chat.
-pub fn widget(component: &Component, on_done: &OnDone) -> gtk::Widget {
-    let root = build(component, &[], on_done);
+pub fn widget(component: &Component, actions: &Rc<Actions>) -> gtk::Widget {
+    let root = build(component, &[], actions);
     root.add_css_class("ui");
     root.set_halign(gtk::Align::Fill);
     root.set_hexpand(true);
@@ -24,13 +32,13 @@ pub fn widget(component: &Component, on_done: &OnDone) -> gtk::Widget {
 }
 
 /// [component], at [path] in its reply.
-fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget {
-    let child = |i: usize, c: &Component| build(c, &[path, &[i]].concat(), on_done);
+fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::Widget {
+    let child = |i: usize, c: &Component| build(c, &[path, &[i]].concat(), actions);
     match component {
         Component::Text { text } => text_label(text, "ui-text").upcast(),
         Component::Check(check) => {
             let row = gtk::Box::builder().spacing(theme::SPACE_S).css_classes(["ui-check"]).build();
-            row.append(&done_box(check, &row, path, on_done));
+            row.append(&done_box(check, &row, path, actions));
             if !check.text.is_empty() {
                 let text = text_label(&check.text, "ui-text");
                 text.set_hexpand(true);
@@ -49,7 +57,7 @@ fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget
             let top = gtk::Box::builder().spacing(theme::SPACE_S).build();
             top.append(&label(&heading, "ui-title"));
             if let Some(check) = check {
-                top.append(&done_box(check, &card, path, on_done));
+                top.append(&done_box(check, &card, path, actions));
             }
             card.append(&top);
             if !subtitle.is_empty() {
@@ -122,6 +130,7 @@ fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget
             list.upcast()
         }
         Component::Fields { fields: f } => fields(f).upcast(),
+        Component::Choices { text, multiple, options, chosen } => choices(text, *multiple, options, chosen, path, actions).upcast(),
         Component::Badge { text, tone } => {
             let badge = badge(text, tone);
             badge.set_halign(gtk::Align::Start);
@@ -130,16 +139,64 @@ fn build(component: &Component, path: &[usize], on_done: &OnDone) -> gtk::Widget
     }
 }
 
+/// [options] to pick one of (or any of, if [multiple]) under the question [text], and a button that
+/// submits them; once [chosen], they show what was, the rest dimmed, and can't be picked again.
+fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], path: &[usize], actions: &Rc<Actions>) -> gtk::Box {
+    let column = column(theme::SPACE_XS);
+    column.add_css_class("ui-choices");
+    if !text.is_empty() {
+        column.append(&text_label(text, "ui-text"));
+    }
+    let answered = !chosen.is_empty();
+    let buttons: Vec<gtk::CheckButton> = options.iter().map(|option| {
+        // Its label wraps to the width it's given, as the chat's text does.
+        let label = gtk::Label::builder().label(option).xalign(0.0).hexpand(true).wrap(true)
+            .wrap_mode(pango::WrapMode::WordChar).max_width_chars(1).build();
+        let button = gtk::CheckButton::builder().child(&label).active(chosen.contains(option)).sensitive(!answered).build();
+        if answered && !chosen.contains(option) {
+            button.add_css_class("dimmed");
+        }
+        button
+    }).collect();
+    if !multiple {
+        for button in &buttons[1..] {
+            button.set_group(Some(&buttons[0]));
+        }
+    }
+    for button in &buttons {
+        column.append(button);
+    }
+    let submit = gtk::Button::builder().label("Submit").css_classes(["primary"]).halign(gtk::Align::Start).sensitive(false).visible(!answered).build();
+    for button in &buttons {
+        let (buttons, submit) = (buttons.clone(), submit.clone());
+        button.connect_toggled(move |_| submit.set_sensitive(buttons.iter().any(|b| b.is_active())));
+    }
+    let (options, path, actions) = (options.to_vec(), path.to_vec(), actions.clone());
+    submit.connect_clicked(move |submit| {
+        let picked: Vec<String> = buttons.iter().zip(&options).filter(|(b, _)| b.is_active()).map(|(_, o)| o.clone()).collect();
+        for button in &buttons {
+            button.set_sensitive(false);
+            if !button.is_active() {
+                button.add_css_class("dimmed");
+            }
+        }
+        submit.set_visible(false);
+        (actions.choose)(&path, &picked);
+    });
+    column.append(&submit);
+    column
+}
+
 /// The box that ticks [check], at [path], done, and dims [what] (the check, or its card) while it is.
-fn done_box(check: &Check, what: &gtk::Box, path: &[usize], on_done: &OnDone) -> gtk::CheckButton {
+fn done_box(check: &Check, what: &gtk::Box, path: &[usize], actions: &Rc<Actions>) -> gtk::CheckButton {
     let button = gtk::CheckButton::builder().active(check.done).valign(gtk::Align::Start).tooltip_text("Done").css_classes(["ui-done"]).build();
     if check.done {
         what.add_css_class("done");
     }
-    let (what, path, on_done) = (what.clone(), path.to_vec(), on_done.clone());
+    let (what, path, actions) = (what.clone(), path.to_vec(), actions.clone());
     button.connect_toggled(move |button| {
         if button.is_active() { what.add_css_class("done") } else { what.remove_css_class("done") }
-        on_done(&path, button.is_active());
+        (actions.done)(&path, button.is_active());
     });
     button
 }
