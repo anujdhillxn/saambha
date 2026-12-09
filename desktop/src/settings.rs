@@ -1,6 +1,6 @@
 //! Settings: every tunable value and external endpoint, in one place.
 //!
-//! Any of them can be overridden per user as SAAMBHA_<NAME> in desktop/.env (e.g. SAAMBHA_HARNESS=agy),
+//! Any of them can be overridden per user as SAAMBHA_<NAME> in desktop/.env (e.g. SAAMBHA_AGENT_TIMEOUT=300),
 //! which also holds secrets (e.g. the Spotify keys) for the agent's skills. See .env.sample.
 
 use std::path::{Path, PathBuf};
@@ -19,22 +19,6 @@ pub fn env_file(path: &Path) -> Vec<(String, String)> {
         .filter_map(|line| line.split_once('='))
         .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
         .collect()
-}
-
-/// Sets [key] to [value] in the env file at [path]: in place of the line that sets it, else on a line of
-/// its own at the end.
-pub fn keep_in_env_file(path: &Path, key: &str, value: &str) -> std::io::Result<()> {
-    let text = match std::fs::read_to_string(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        read => read?,
-    };
-    let line = format!("{key}={value}");
-    let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    match lines.iter_mut().find(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == key)) {
-        Some(set) => *set = line,
-        None => lines.push(line),
-    }
-    std::fs::write(path, lines.join("\n") + "\n")
 }
 
 /// The SAAMBHA_<NAME>s this run's command line set, left out when Saambha restarts itself with new flags.
@@ -167,7 +151,10 @@ settings! {
     session_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel.
     history_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.jsonl"),
-    /// The agent harness that runs commands (the chat can switch it): "builtin" (Saambha's own, with a local model), "agy"
+    /// The harness, model and effort picked in the chat: what new conversations start with, and what each
+    /// conversation last ran with.
+    preferences_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/preferences.json"),
+    /// The agent harness that runs commands until one is picked in the chat: "builtin" (Saambha's own, with a local model), "agy"
     /// (the Antigravity CLI) or "claude" (Claude Code).
     harness: String = |_, _| "claude".to_string(),
     /// The agent's working folder: system-prompt.md, Claude Code's .claude/ and agy's guard (.agy/) live here.
@@ -310,22 +297,6 @@ mod tests {
         std::fs::write(&path, "# secrets\nSPOTIFY_ID = abc\n\nSAAMBHA_HARNESS=agy\nnot a setting\n").unwrap();
 
         assert_eq!(env_file(&path), [("SPOTIFY_ID".into(), "abc".into()), ("SAAMBHA_HARNESS".into(), "agy".into())]);
-    }
-
-    #[test]
-    fn a_kept_setting_replaces_its_line_or_is_added() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".env");
-        std::fs::write(&path, "# SAAMBHA_BUILTIN_MODEL=old\nSPOTIFY_ID=abc\nSAAMBHA_BUILTIN_MODEL = saambha-a\n").unwrap();
-
-        keep_in_env_file(&path, "SAAMBHA_BUILTIN_MODEL", "saambha-b").unwrap();
-        keep_in_env_file(&path, "SAAMBHA_EFFORT", "low").unwrap();
-
-        assert_eq!(std::fs::read_to_string(&path).unwrap(),
-                   "# SAAMBHA_BUILTIN_MODEL=old\nSPOTIFY_ID=abc\nSAAMBHA_BUILTIN_MODEL=saambha-b\nSAAMBHA_EFFORT=low\n");
-        let new = dir.path().join("new.env");
-        keep_in_env_file(&new, "SAAMBHA_EFFORT", "low").unwrap();
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), "SAAMBHA_EFFORT=low\n");
     }
 
     #[test]

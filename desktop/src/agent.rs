@@ -7,6 +7,7 @@ pub mod builtin;
 pub mod claude_code;
 pub mod harnesses;
 pub mod model;
+pub mod preferences;
 pub mod process;
 pub mod reply;
 pub mod sessions;

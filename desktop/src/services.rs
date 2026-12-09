@@ -80,6 +80,7 @@ impl Services {
         let taken = steps.clone();
         let usage: Arc<Mutex<Option<Usage>>> = Arc::default();
         let took = usage.clone();
+        self.harnesses.unload_stale().await;
         let assistant = self.harnesses.assistant();
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
@@ -131,7 +132,10 @@ impl Services {
         // Kept before the panel is told the command is done, so it shows the reply. A run that never got a
         // session (it failed first, say on a usage limit) has no conversation to keep it in.
         match ran_in() {
-            Some(session) => self.history.add(text, source == Source::Saambha, &reply, &session, steps, usage.lock().unwrap().take()),
+            Some(session) => {
+                self.history.add(text, source == Source::Saambha, &reply, &session, steps, usage.lock().unwrap().take());
+                self.harnesses.ran(&session, handed_over.as_deref());
+            }
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
@@ -181,6 +185,7 @@ impl Services {
         match branched {
             Ok((from, to)) => {
                 self.history.branch(&from, &to);
+                self.harnesses.branched(&from, &to);
                 log::info!("Branched the conversation {from} as {to}");
                 true
             }
@@ -350,11 +355,13 @@ impl Services {
     /// Forgets the conversation: the next command starts a new one.
     pub fn new_conversation(&self) {
         self.harnesses.assistant().reset();
+        self.harnesses.open(None);
     }
 
     /// Carries on the conversation of [session] (see history::Conversation) with the next command.
     pub fn resume(&self, session: &str) {
         log::info!("Resuming the conversation {session}");
+        self.harnesses.open(Some(session));
         self.harnesses.assistant().resume(session);
     }
 

@@ -16,6 +16,7 @@ use crate::agent::builtin::Builtin;
 use crate::agent::claude_code::ClaudeCode;
 use crate::agent::sessions::{self, SessionStore};
 use crate::agent::harnesses::{Agent, Harnesses, Models};
+use crate::agent::preferences::Preferences;
 use crate::agent::{Assistant, Harness};
 use crate::server::{api, https};
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
@@ -105,9 +106,7 @@ fn harnesses(settings: &Settings, effort: &Arc<Choice>) -> Result<Harnesses, Str
         };
         agents.push(Agent { name, assistant: harness(settings, name, &model, effort)?, model, models, efforts });
     }
-    let env = crate::settings::root().join(".env");
-    Harnesses::new(agents, &settings.harness, effort.clone(),
-                   Box::new(move |setting, value| crate::settings::keep_in_env_file(&env, &format!("SAAMBHA_{setting}"), value)))
+    Harnesses::new(agents, &settings.harness, effort.clone(), Preferences::new(settings.preferences_file.clone()))
 }
 
 /// For the builtin harness's local model: keeps it loaded except while something heavy runs, or another

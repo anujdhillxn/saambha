@@ -20,7 +20,7 @@ This installs whatever is missing and starts Saambha. It keeps running in the ba
 
 ## Choosing the AI
 
-Set `SAAMBHA_HARNESS` in `desktop/.env`, or switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far.
+Switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far. New conversations start with what you picked last, and each conversation goes back to what it last ran with when you open it. Both are kept in `~/.local/share/saambha/preferences.json`; `SAAMBHA_HARNESS`, `SAAMBHA_EFFORT` and the `SAAMBHA_*_MODEL`s in `desktop/.env` only apply until you first pick.
 
 - `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `start.sh` sets it up; switch models from the chat.
 - `claude` (the default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.

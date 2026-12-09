@@ -275,6 +275,7 @@ pub mod tests {
     use crate::agent::model::ollama::Ollama;
     use crate::server::mouse::{Mouse, Pacer};
     use crate::agent::harnesses::{Agent, Harnesses, Models};
+    use crate::agent::preferences::Preferences;
     use crate::status::{Status, Step};
     use crate::voice_output::narrator::Speaker;
     use crate::voice_input::whisper::Transcriber;
@@ -504,8 +505,6 @@ pub mod tests {
         /// What the dot showed each time the history was written.
         pub shown_when_kept: Arc<Mutex<Vec<Option<String>>>>,
         pub ollama: Arc<FakeOllama>,
-        /// The settings kept for the next start.
-        pub kept: Arc<Mutex<Vec<(String, String)>>>,
         /// The flags Saambha was restarted with.
         pub restarts: Arc<Mutex<Vec<Vec<String>>>>,
         pub dir: tempfile::TempDir,
@@ -534,10 +533,9 @@ pub mod tests {
             shown.lock().unwrap().push(status.activity().task);
             clock()
         } };
-        let (ollama, kept) = (Arc::new(FakeOllama::default()), Arc::new(Mutex::new(Vec::new())));
+        let ollama = Arc::new(FakeOllama::default());
         let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
         let restarted_with = restarts.clone();
-        let keep = kept.clone();
         let services = Arc::new(Services {
             skills_dir: std::env::temp_dir().join("saambha-test-skills"),
             refs_dir: std::env::temp_dir().join("saambha-test-refs"),
@@ -549,10 +547,7 @@ pub mod tests {
                         models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
                 Agent { name: "claude", assistant: claude.clone(), model: Arc::new(Choice::new("haiku")),
                         models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
-            ], "builtin", Arc::new(Choice::new("off")), Box::new(move |setting, value| {
-                keep.lock().unwrap().push((setting.into(), value.into()));
-                Ok(())
-            })).unwrap(),
+            ], "builtin", Arc::new(Choice::new("off")), Preferences::new(dir.path().join("preferences.json"))).unwrap(),
             devices: devices.clone(),
             pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
             speaker: speaker.clone(),
@@ -576,7 +571,7 @@ pub mod tests {
             runs,
             restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
         });
-        World { services, assistant, claude, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, kept, restarts, dir }
+        World { services, assistant, claude, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, restarts, dir }
     }
 
     /// A request as from [from], with [token] if given: its status and JSON reply.
@@ -1014,6 +1009,12 @@ pub mod tests {
         assert_eq!(conversations.len(), 1);
         assert_eq!(conversations[0].session, "claude-session");
         assert_eq!(conversations[0].entries.iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play Starboy", "louder", "thanks"]);
+
+        w.services.harnesses.switch_harness("builtin");
+        w.services.resume("claude-session");
+        assert_eq!(w.services.harnesses.current().name, "claude"); // the one it ran in last
+        w.services.new_conversation();
+        assert_eq!(w.services.harnesses.current().name, "builtin"); // the one picked last
     }
 
     #[tokio::test]
@@ -1025,7 +1026,8 @@ pub mod tests {
 
         assert_eq!(w.services.harnesses.current().model.get(), "saambha-gemma4:12b");
         assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
-        assert_eq!(*w.kept.lock().unwrap(), [("BUILTIN_MODEL".to_string(), "saambha-gemma4:12b".to_string())]);
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.model("builtin").as_deref(), Some("saambha-gemma4:12b"));
     }
 
     /// Serves the API over plain TCP, every connection as from [from]: its address.
