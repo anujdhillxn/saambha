@@ -5,7 +5,9 @@
 pub mod agy;
 pub mod builtin;
 pub mod claude_code;
+pub mod harnesses;
 pub mod model;
+pub mod preferences;
 pub mod process;
 pub mod reply;
 pub mod sessions;
@@ -17,7 +19,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::model::ModelChoice;
+use crate::agent::model::Choice;
 use process::RunResult;
 use sessions::SessionStore;
 
@@ -69,6 +71,8 @@ pub trait Assistant: Send + Sync {
     fn session(&self) -> Option<String>;
     /// Makes [session] (one that session() gave) the conversation the next command continues.
     fn resume(&self, session: &str);
+    /// Whether [session] is a conversation of this harness's, which it can continue.
+    fn knows(&self, session: &str) -> bool;
     /// Copies the conversation [from] (one that session() gave) into a new one, which the next command
     /// continues: its session, or why it can't.
     fn branch(&self, from: &str) -> Result<String, String>;
@@ -107,9 +111,9 @@ pub struct Harness {
     pub system_prompt_file: PathBuf,
     /// The $names the system prompt can use, and their values.
     pub prompt_vars: Vec<(String, String)>,
-    pub model: Arc<ModelChoice>,
-    /// "off", "low", "medium" or "high".
-    pub effort: String,
+    pub model: Arc<Choice>,
+    /// "off", "low", "medium" or "high": the chat can switch it, as the model.
+    pub effort: Arc<Choice>,
     pub sessions: SessionStore,
     pub timeout: Duration,
     /// One command at a time: concurrent runs would write to the same session.
@@ -327,8 +331,8 @@ pub mod tests {
             workspace: fakes.workspace.clone(),
             system_prompt_file: fakes.dir.path().join("system-prompt.md"),
             prompt_vars: vec![("workspace".into(), "/workspace".into())],
-            model: Arc::new(ModelChoice::new(model)),
-            effort: effort.into(),
+            model: Arc::new(Choice::new(model)),
+            effort: Arc::new(Choice::new(effort)),
             sessions: SessionStore::new(fakes.dir.path().join("session_id"), 3600.0, now),
             timeout: Duration::from_secs(5),
             lock: tokio::sync::Mutex::new(()),

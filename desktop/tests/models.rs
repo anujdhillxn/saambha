@@ -268,7 +268,7 @@ fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Set
     Settings::new(&app(), &glib::home_dir(), |name| vars.get(name).cloned()).unwrap()
 }
 
-/// Every file under [folder], but the chat history, the harnesses' sessions (the live server's) and agy's
+/// Every file under [folder], but the chat history, the picks, the harnesses' sessions (the live server's) and agy's
 /// folder, which each command writes anew.
 fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
@@ -276,7 +276,7 @@ fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
     while let Some(dir) = folders.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path == settings.history_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.agy_workspace) {
+            if path == settings.history_file || path == settings.preferences_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.agy_workspace) {
                 continue;
             }
             if path.is_dir() {
@@ -346,13 +346,13 @@ fn main() {
         let label = format!("{harness}:{model}");
         // Loaded once first, so the first command isn't timed loading it.
         let warm = tempfile::tempdir().unwrap();
-        let warmed = { let settings = settings_for(harness, model, &workspace, warm.path()); compose::harness(&settings, &compose::model(&settings)).unwrap() };
+        let warmed = { let settings = settings_for(harness, model, &workspace, warm.path()); compose::configured_harness(&settings).unwrap() };
         runtime.block_on(warmed.ask("Say OK.", &|_| {}));
         for (task, run) in tasks().into_iter().filter(|(task, _)| only.as_deref().is_none_or(|o| o == *task)) {
             for n in 1..=runs {
                 let session = tempfile::tempdir().unwrap();
                 let settings = settings_for(harness, model, &workspace, session.path());
-                let mut agent = Agent { harness: compose::harness(&settings, &compose::model(&settings)).unwrap(), replies: Vec::new() };
+                let mut agent = Agent { harness: compose::configured_harness(&settings).unwrap(), replies: Vec::new() };
                 let before = snapshot(&data, &user);
                 let outcome = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(600), run(&mut agent)).await });
                 let changed = put_back(&data, &before, &user);

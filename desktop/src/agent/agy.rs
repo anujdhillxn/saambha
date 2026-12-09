@@ -20,14 +20,20 @@ pub struct Agy {
     pub skills_dir: PathBuf,
     /// The hooks.json with the guard.
     pub guard: PathBuf,
+    /// Where agy keeps its conversations, one <id>.db each.
+    pub conversations: PathBuf,
+    /// The conversations it ran, besides those kept there.
+    ran: std::sync::Mutex<Vec<String>>,
 }
 
 impl Agy {
-    /// Makes agy's folder, and has agy trust it in its settings at [agy_settings].
+    /// Makes agy's folder, and has agy trust it in its settings at [agy_settings] (its conversations are
+    /// kept next to them).
     pub fn new(base: Harness, binary: String, skills_dir: PathBuf, guard: PathBuf, agy_settings: &Path) -> Result<Agy, String> {
         std::fs::create_dir_all(&base.workspace).map_err(|e| format!("Can't make {}: {e}", base.workspace.display()))?;
         trust(agy_settings, &base.workspace)?;
-        Ok(Agy { base, binary, skills_dir, guard })
+        let conversations = agy_settings.parent().expect("agy's settings folder").join("conversations");
+        Ok(Agy { base, binary, skills_dir, guard, conversations, ran: Default::default() })
     }
 
     /// Writes the prompt, guard and skills into agy's folder, as they are now.
@@ -70,12 +76,15 @@ impl Agy {
     /// is kept as the open one unless another than [opened] was opened meanwhile.
     async fn run(&self, text: &str, session: Option<&str>, opened: Option<&str>, on_event: EventHandler<'_>)
                  -> Result<Answer, String> {
-        let effort = if self.base.effort == "off" { "low" } else { &self.base.effort }; // agy can't turn it off
+        let effort = match self.base.effort.get() {
+            off if off == "off" => "low".to_string(), // agy can't turn it off
+            effort => effort,
+        };
         let mut cmd: Vec<String> = [
             &self.binary, "-p", text,
             "--output-format", "stream-json",
             "--model", &self.base.model.get(),
-            "--effort", effort,
+            "--effort", &effort,
             "--dangerously-skip-permissions", // nobody is there to ask; the guard still blocks what it should
         ].map(String::from).into();
         if let Some(session) = session {
@@ -116,6 +125,7 @@ impl Agy {
                     reply = result["response"].as_str().unwrap_or_default().trim().to_string();
                     if let Some(id) = result["conversation_id"].as_str() {
                         self.base.sessions.keep(opened, id);
+                        self.ran.lock().unwrap().push(id.to_string());
                     }
                     on_event(Event::Usage(usage(result)));
                 } else {
@@ -135,6 +145,10 @@ impl Agy {
 }
 
 impl Assistant for Agy {
+    fn knows(&self, session: &str) -> bool {
+        self.ran.lock().unwrap().iter().any(|ran| ran == session) || self.conversations.join(format!("{session}.db")).is_file()
+    }
+
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             let session = self.base.sessions.load(); // the one open now, not once its turn comes
@@ -334,6 +348,20 @@ mod tests {
         let reply = tokio::time::timeout(Duration::from_secs(5), ask(&agy, "hello")).await.unwrap().0;
 
         assert_eq!(reply, Answer::Saambha(TIMEOUT_REPLY.into()));
+    }
+
+    #[tokio::test]
+    async fn it_knows_the_conversations_it_keeps_or_ran() {
+        let fakes = Fakes::default();
+        let agy = agy(&fakes);
+        std::fs::create_dir_all(fakes.dir.path().join("conversations")).unwrap();
+        std::fs::write(fakes.dir.path().join("conversations/conv-1.db"), "").unwrap();
+
+        assert!(agy.knows("conv-1"));
+        assert!(!agy.knows("conv-2"));
+        ask(&agy, "hi").await; // conv-1 again, as the fake numbers them: run, but not kept
+        ask(&agy, "again").await;
+        assert!(agy.knows("conv-1"));
     }
 
     #[test]

@@ -111,7 +111,7 @@ pub const CONTEXT_MARK_HEIGHT: i32 = SPACE_L;
 pub const CONTEXT_MARK_WIDTH: i32 = SPACE_XXS;
 
 pub const SIDEBAR_WIDTH: i32 = 210;
-/// The most characters of the model's name shown, past which it's cut short: so the footer's row fits
+/// The most characters of the harness and model shown, past which it's cut short: so the footer's row fits
 /// beside Send, Stop and Pause whatever the font.
 pub const MODEL_NAME_CHARS: i32 = 12;
 /// The conversation's side of the panel.

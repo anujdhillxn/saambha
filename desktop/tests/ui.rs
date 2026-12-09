@@ -132,6 +132,7 @@ fn world() -> World {
         ("HISTORY_FILE", path("history.jsonl")), ("SESSION_FILE", path("session_id")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")),
         ("TASKS_DIR", path("tasks")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
+        ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
     let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());
@@ -153,7 +154,7 @@ fn world() -> World {
     };
     panel.show(Some(&busy));
     panel.focus();
-    wait_for(|| all(&card, "choice").len() == 2, "the models to switch to");
+    wait_for(|| all(&card, "choice").len() == 3, "the harness and models to switch to");
     World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
 }
 
@@ -309,13 +310,24 @@ fn the_headers_line_up_across_the_panel(world: &World) -> Result<(), String> {
     report(off)
 }
 
+/// The harnesses and models on the left under centred headings, then the efforts on a slider.
 fn the_models_pop_up_over_the_panel(world: &World) -> Result<(), String> {
     let model = find(&world.card, "model").unwrap();
     let popup = first_of::<gtk::Popover>(&model).ok_or("  the models aren't in a popup on the model button")?;
     let choices: Vec<String> = all(popup.upcast_ref(), "choice").iter()
-        .map(|choice| choice.downcast_ref::<gtk::Button>().unwrap().label().unwrap().to_string()).collect();
-    if choices != ["saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
+        .map(|choice| first_of::<gtk::Label>(choice).unwrap().label().to_string()).collect();
+    if choices != ["builtin", "saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
         return Err(format!("  the popup offers {choices:?}"));
+    }
+    if let Some(left) = all(popup.upcast_ref(), "choice").iter().map(|c| first_of::<gtk::Label>(c).unwrap()).find(|l| l.xalign() != 0.0) {
+        return Err(format!("  the choice {:?} isn't on the left", left.label()));
+    }
+    if let Some(off) = all(popup.upcast_ref(), "heading").iter().find(|h| h.halign() != gtk::Align::Center) {
+        return Err(format!("  the heading {:?} isn't centred", off.downcast_ref::<gtk::Label>().unwrap().label()));
+    }
+    let Some(slider) = first_of::<gtk::Scale>(popup.upcast_ref()) else { return Err("  there's no effort slider".into()) };
+    if (slider.adjustment().upper(), slider.value()) != (3.0, 0.0) {
+        return Err(format!("  the effort slider runs to {} and is at {}, not 4 efforts at \"off\"", slider.adjustment().upper(), slider.value()));
     }
     // Nothing of it in the panel: the card is the size it was placed at whether it's open or not.
     let (_, natural, _, _) = world.card.measure(gtk::Orientation::Horizontal, -1);
