@@ -181,7 +181,7 @@ impl Panel {
         let context = gtk::Button::builder().child(&context_bar(fill.clone(), server.auto_compact())).css_classes(["context"])
             .valign(gtk::Align::Center).visible(false).build();
         // Offering nothing to switch to until the models are listed (see show_models).
-        let (model_name, model_arrow) = (gtk::Label::new(None), gtk::Label::builder().label("▾").visible(false).build());
+        let (model_name, model_arrow) = (gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).max_width_chars(theme::MODEL_NAME_CHARS).build(), gtk::Label::builder().label("▾").visible(false).build());
         let model_parts = gtk::Box::builder().spacing(theme::SPACE_XS).build();
         model_parts.append(&model_name);
         model_parts.append(&model_arrow);
