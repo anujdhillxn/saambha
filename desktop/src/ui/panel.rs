@@ -64,7 +64,10 @@ pub struct Panel {
     /// Pictures pasted into the command, sent with it: their files, and their thumbnails above the entry.
     attached: RefCell<Vec<std::path::PathBuf>>,
     attachments: gtk::Box,
-    context: gtk::Label,
+    /// How full the model's context is: clicked, it compacts the conversation.
+    context: gtk::Button,
+    /// What the bar draws: the share used, and its colour.
+    fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>,
     model: gtk::Button,
     model_name: gtk::Label,
     model_arrow: gtk::Label,
@@ -165,7 +168,9 @@ impl Panel {
         compose.append(&field);
         compose.append(&send_button);
         let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-        let context = gtk::Label::builder().css_classes(["meta"]).xalign(0.0).hexpand(true).visible(false).build();
+        let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
+        let context = gtk::Button::builder().child(&context_bar(fill.clone(), server.auto_compact())).css_classes(["context"])
+            .valign(gtk::Align::Center).visible(false).build();
         // Offering nothing to switch to until the models are listed (see show_models).
         let (model_name, model_arrow) = (gtk::Label::new(None), gtk::Label::builder().label("▾").visible(false).build());
         let model_parts = gtk::Box::builder().spacing(theme::SPACE_XS).build();
@@ -180,7 +185,7 @@ impl Panel {
         let meta = gtk::Box::builder().spacing(theme::SPACE_L).build();
         meta.append(&context);
         model.set_hexpand(true);
-        model.set_halign(gtk::Align::End); // on the right, with or without the context count
+        model.set_halign(gtk::Align::End); // on the right, with or without the context bar
         meta.append(&model);
         let footer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["footer"]).spacing(theme::SPACE_S).build();
         let attachments = gtk::Box::builder().spacing(theme::GAP).visible(false).build();
@@ -198,7 +203,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -212,6 +217,7 @@ impl Panel {
         }));
         close_button.connect_clicked(move |_| close());
         logs_button.connect_clicked(move |_| logs());
+        panel.context.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.compact()));
         panel.toggle.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             let Some(name) = panel.shown.borrow().as_ref().and_then(|(_, about)| about.as_ref().map(|(name, _)| name.clone())) else { return };
             let mut collapsed = panel.collapsed.load().unwrap_or_default();
@@ -368,10 +374,17 @@ impl Panel {
         self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), task.map(|task| (task.name, task.about)));
         let context = self.server.context();
         if let Some(context) = context {
-            let (used, level) = chat::context(context);
-            self.context.set_label(&used);
-            self.context.set_css_classes(&["meta", "context", level]);
-            self.context.set_tooltip_text(Some(&format!("Context: {} of {} tokens used", context.used, context.window)));
+            let fill = chat::fill(context, self.server.auto_compact());
+            let color = match fill.level {
+                "roomy" => theme::READY,
+                "filling" => theme::WORKING,
+                _ => theme::STOP,
+            };
+            self.fill.set((fill.share, color));
+            self.context.set_tooltip_text(Some(&fill.tip));
+            if let Some(bar) = self.context.child() {
+                bar.queue_draw();
+            }
         }
         self.context.set_visible(context.is_some());
         self.model_name.set_label(&self.server.model());
@@ -653,6 +666,29 @@ fn bar(parts: &[gtk::Widget]) -> gtk::Box {
 fn fitted(label: gtk::Label) -> gtk::Label {
     label.set_max_width_chars(1);
     label
+}
+
+/// The bar of how full the context is ([fill]: the share used and its colour), with a mark where it's
+/// compacted ([auto_compact]).
+fn context_bar(fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>, auto_compact: f64) -> gtk::DrawingArea {
+    let bar = gtk::DrawingArea::builder().content_width(theme::CONTEXT_BAR_WIDTH).content_height(theme::CONTEXT_MARK_HEIGHT).build();
+    bar.set_draw_func(move |_, cr, width, height| {
+        let (width, height) = (f64::from(width), f64::from(height));
+        let (bar_height, mark_width) = (f64::from(theme::CONTEXT_BAR_HEIGHT), f64::from(theme::CONTEXT_MARK_WIDTH));
+        let top = (height - bar_height) / 2.0;
+        let paint = |color: theme::Rgba| cr.set_source_rgba(color.red, color.green, color.blue, color.alpha);
+        let (share, color) = fill.get();
+        paint(theme::CONTROL_HOVER);
+        cr.rectangle(0.0, top, width, bar_height);
+        let _ = cr.fill();
+        paint(color);
+        cr.rectangle(0.0, top, width * share, bar_height);
+        let _ = cr.fill();
+        paint(theme::TEXT_MUTED);
+        cr.rectangle(width * auto_compact - mark_width / 2.0, 0.0, mark_width, height);
+        let _ = cr.fill();
+    });
+    bar
 }
 
 fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {

@@ -46,6 +46,10 @@ pub trait Assistant: Send + Sync {
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
     /// Forgets the conversation: the next command starts a new one.
     fn reset(&self);
+    /// Has the model summarize the conversation so far, to free its context.
+    fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err("this harness can't compact a conversation".to_string()) })
+    }
     /// The conversation's session, which the next command continues, if there is one.
     fn session(&self) -> Option<String>;
     /// Makes [session] (one that session() gave) the conversation the next command continues.

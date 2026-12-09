@@ -70,6 +70,7 @@ pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn 
             session_dir: settings.builtin_session_dir.clone(),
             new_session_id: Box::new(sessions::uuid),
             context_window: settings.ollama_context as usize,
+            auto_compact: settings.auto_compact,
         })),
         "pi" => Ok(Arc::new(Pi {
             base: base("pi"),
@@ -143,6 +144,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         skills_dir: settings.skills_dir.clone(),
         on_done_timeout: Duration::from_secs(settings.on_done_timeout),
         reply_tries: settings.reply_tries,
+        auto_compact: settings.auto_compact,
         assistant: harness(settings, &model)?,
         model,
         local_models,

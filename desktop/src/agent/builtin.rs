@@ -32,9 +32,11 @@ pub struct Builtin {
     pub skills_dir: PathBuf,
     pub session_dir: PathBuf,
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
-    /// Tokens the model can take in: past three quarters of it, the conversation is compacted (the rest
-    /// is room for the reply), keeping about a quarter as it was.
+    /// Tokens the model can take in.
     pub context_window: usize,
+    /// The share of the window past which the conversation is compacted (the rest is room for the reply),
+    /// keeping about a quarter of the window as it was.
+    pub auto_compact: f64,
 }
 
 /// A session's messages, in its file.
@@ -108,28 +110,24 @@ impl Builtin {
         }
     }
 
-    /// If [messages] (the system prompt, then the conversation) with [tools] no longer leave room for a
-    /// reply, has the model summarize the older ones and keeps that summary in their place.
-    async fn compact(&self, conversation: &Conversation, messages: &mut Vec<Value>, tools: &[Value]) {
+    /// If [messages] (the system prompt, then the conversation) with [tools] take more than [past] tokens,
+    /// has the model summarize all but the last [keep]'s worth and keeps that summary in their place.
+    async fn compact_past(&self, conversation: &Conversation, messages: &mut Vec<Value>, tools: &[Value], past: usize,
+                          keep: usize) -> Result<(), String> {
         let used = compaction::used(messages, tools);
-        if used <= self.context_window - self.context_window / 4 {
-            return;
+        if used <= past {
+            return Ok(());
         }
-        let Some(plan) = compaction::plan(&messages[1..], self.context_window / 4) else { return };
+        let Some(plan) = compaction::plan(&messages[1..], keep) else { return Ok(()) };
         let summary = self.complete(&compaction::request(&plan), &[], "off").await
             .and_then(|message| message["content"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
-                .ok_or_else(|| "it summarized nothing".to_string()));
-        match summary {
-            Ok(summary) => {
-                let compacted: Vec<Value> = [compaction::summary_message(&summary)].into_iter().chain(plan.keep).collect();
-                conversation.replace(&compacted);
-                messages.truncate(1);
-                messages.extend(compacted);
-                let now = compaction::used(messages, tools);
-                log::info!("Compacted the conversation from about {used} tokens to {now}");
-            }
-            Err(why) => log::warn!("Can't compact the conversation: {why}"),
-        }
+                .ok_or_else(|| "it summarized nothing".to_string()))?;
+        let compacted: Vec<Value> = [compaction::summary_message(&summary)].into_iter().chain(plan.keep).collect();
+        conversation.replace(&compacted);
+        messages.truncate(1);
+        messages.extend(compacted);
+        log::info!("Compacted the conversation from about {used} tokens to {}", compaction::used(messages, tools));
+        Ok(())
     }
 
     /// Asks the model, runs the tools it calls, and asks again until it answers. Each step is saved
@@ -143,7 +141,10 @@ impl Builtin {
         let tools = tools::definitions();
         let mut acted = false;
         loop {
-            self.compact(conversation, &mut messages, &tools).await;
+            let past = (self.context_window as f64 * self.auto_compact) as usize;
+            if let Err(why) = self.compact_past(conversation, &mut messages, &tools, past, self.context_window / 4).await {
+                log::warn!("Can't compact the conversation: {why}");
+            }
             let message = match self.complete(&messages, &tools, &self.base.effort).await {
                 Ok(message) => message,
                 Err(why) => {
@@ -196,6 +197,20 @@ impl Assistant for Builtin {
 
     fn reset(&self) {
         self.base.sessions.clear();
+    }
+
+    fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let _one_at_a_time = self.base.lock.lock().await;
+            let session = self.base.sessions.load().ok_or("there's no conversation to compact")?;
+            let conversation = self.conversation(&session);
+            let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
+            messages.extend(conversation.load());
+            let tools = tools::definitions();
+            // Asked for, it keeps a quarter of what's there, however little.
+            let keep = compaction::used(&messages, &tools) / 4;
+            self.compact_past(&conversation, &mut messages, &tools, 0, keep).await
+        })
     }
 
     fn session(&self) -> Option<String> {
@@ -298,6 +313,7 @@ mod tests {
             session_dir: fakes.dir.path().join("sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),
             context_window: 16384,
+            auto_compact: 0.75,
         }
     }
 
@@ -471,6 +487,21 @@ mod tests {
         let saved = conversation.load();
         assert_eq!(saved[..saved.len() - 1], compacted[1..]);
         assert_eq!(saved.last().unwrap()["content"], "You said: the last");
+    }
+
+    #[tokio::test]
+    async fn compacting_on_demand_summarizes_however_full_it_is() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        let builtin = builtin(&fakes, chat.clone()); // a window the conversation is far from filling
+        let conversation = long_session(&fakes, 8);
+        chat.says("## Facts and preferences\n- locker 4821");
+
+        builtin.compact().await.unwrap();
+
+        let saved = conversation.load();
+        assert_eq!(saved[0], compaction::summary_message("## Facts and preferences\n- locker 4821"));
+        assert!(saved.len() < 8 * 2);
     }
 
     #[tokio::test]

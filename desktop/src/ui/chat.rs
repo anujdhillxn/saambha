@@ -33,15 +33,24 @@ pub fn title(conversation: &Conversation) -> String {
     conversation.entries.first().map(|entry| entry.said.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
 }
 
-/// How much of the model's context is used, e.g. "2.2K/16K", and how that looks: "roomy" under half,
-/// "filling" up to three quarters, where the builtin harness compacts the conversation, "full" past it.
-pub fn context(context: Context) -> (String, &'static str) {
-    let level = match context.used * 4 / context.window.max(1) {
-        0 | 1 => "roomy",
-        2 => "filling",
-        _ => "full",
-    };
-    (format!("{}/{}", tokens(context.used), tokens(context.window)), level)
+/// How full the model's context is, as the bar under the command field shows it.
+#[derive(Debug, PartialEq)]
+pub struct Fill {
+    /// The share of the window used, at most 1.
+    pub share: f64,
+    /// "roomy" under half of [auto_compact], "filling" up to it, "full" past it.
+    pub level: &'static str,
+    /// What it is in tokens, for hovering over the bar.
+    pub tip: String,
+}
+
+/// [context] as the bar shows it, with the conversation compacted past [auto_compact] of the window.
+pub fn fill(context: Context, auto_compact: f64) -> Fill {
+    let share = context.used as f64 / context.window.max(1) as f64;
+    let level = if share < auto_compact / 2.0 { "roomy" } else if share < auto_compact { "filling" } else { "full" };
+    let tip = format!("Context: {} of {} tokens ({:.0}%). Compacted past {:.0}%, or click to compact now.",
+                      tokens(context.used), tokens(context.window), share * 100.0, auto_compact * 100.0);
+    Fill { share: share.min(1.0), level, tip }
 }
 
 /// [n] tokens, in K (1024, as context windows are counted) from 1024 on.
@@ -147,11 +156,11 @@ mod tests {
 
     #[test]
     fn the_context_used_of_the_window() {
-        assert_eq!(context(Context { used: 2268, window: 16384 }), ("2.2K/16K".into(), "roomy"));
-        assert_eq!(context(Context { used: 800, window: 16384 }), ("800/16K".into(), "roomy"));
-        assert_eq!(context(Context { used: 8192, window: 16384 }), ("8K/16K".into(), "filling"));
-        assert_eq!(context(Context { used: 12288, window: 16384 }), ("12K/16K".into(), "full"));
-        assert_eq!(context(Context { used: 20000, window: 16384 }), ("19.5K/16K".into(), "full"));
+        let level = |used| fill(Context { used, window: 16384 }, 0.75).level;
+        assert_eq!([level(800), level(6000), level(8192), level(12288), level(20000)], ["roomy", "roomy", "filling", "full", "full"]);
+        assert_eq!(fill(Context { used: 2268, window: 16384 }, 0.75).tip,
+                   "Context: 2.2K of 16K tokens (14%). Compacted past 75%, or click to compact now.");
+        assert_eq!(fill(Context { used: 20000, window: 16384 }, 0.75).share, 1.0);
     }
 
     #[test]

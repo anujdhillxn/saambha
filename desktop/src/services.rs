@@ -57,6 +57,8 @@ pub struct Services {
     pub on_done_timeout: std::time::Duration,
     /// Times a reply that isn't valid goes back to the agent to fix.
     pub reply_tries: u64,
+    /// The share of the model's context a conversation may fill before it's compacted.
+    pub auto_compact: f64,
     /// Told to stop the commands running.
     pub stop: tokio::sync::Notify,
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
@@ -76,7 +78,6 @@ impl Services {
     /// [typed] commands were typed, not spoken, and get a full answer instead of one made for speech.
     pub async fn run_command(&self, text: &str, speak: bool, typed: bool) -> Reply {
         log::info!("INPUT: {text:?}");
-        self.status.set_task(Some("Thinking".into()));
         let status = self.status.clone();
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
         let taken = steps.clone();
@@ -102,8 +103,10 @@ impl Services {
             }
             status.set_steps(steps.clone(), in_session.lock().unwrap().clone());
         };
+        self.compact_if_full(&*self.assistant).await;
         // Typed commands are marked, so the agent answers them in full instead of as speech.
         let asked = if !typed { text.to_string() } else { format!("[typed] {text}") };
+        self.status.set_task(Some("Thinking".into()));
         let answer = self.ask(&*self.assistant, &asked, &on_event).await;
         let ran_in = || ran_in.lock().unwrap().clone();
         let reply = self.checked(&*self.assistant, answer, &on_event, || self.assistant.session() == ran_in()).await;
@@ -126,6 +129,7 @@ impl Services {
     pub async fn run_task(&self, name: &str, text: &str) -> Result<Reply, String> {
         let agent = self.tasks.agent(name)?;
         log::info!("TASK {name}: {text:?}");
+        self.compact_if_full(&*agent).await;
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
         let answer = self.ask(&*agent, &asked, &|_| {}).await;
         let reply = self.checked(&*agent, answer, &|_| {}, || true).await;
@@ -134,6 +138,31 @@ impl Services {
             None => log::warn!("Not keeping task {name}'s run in the history: it has no session"),
         }
         Ok(reply)
+    }
+
+    /// Compacts the open conversation, to free the model's context.
+    pub async fn compact(&self) -> Result<(), String> {
+        self.status.set_task(Some("Compacting".into()));
+        let compacted = self.assistant.compact().await;
+        self.status.set_task(None);
+        match &compacted {
+            Ok(()) => log::info!("Compacted the conversation"),
+            Err(why) => log::warn!("Can't compact the conversation: {why}"),
+        }
+        compacted
+    }
+
+    /// Compacts [agent]'s conversation if it fills more than auto_compact of the model's context.
+    async fn compact_if_full(&self, agent: &dyn Assistant) {
+        let Some(context) = agent.context() else { return };
+        if (context.used as f64) < context.window as f64 * self.auto_compact {
+            return;
+        }
+        log::info!("The conversation fills {} of {} tokens: compacting it first", context.used, context.window);
+        self.status.set_task(Some("Compacting".into()));
+        if let Err(why) = agent.compact().await {
+            log::warn!("Can't compact the conversation: {why}");
+        }
     }
 
     /// [agent]'s answer to [text], unless it's stopped first (which kills its run).

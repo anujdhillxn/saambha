@@ -322,7 +322,7 @@ pub mod tests {
 
     use super::*;
     use crate::BoxFuture;
-    use crate::agent::{Answer, Assistant, Event, EventHandler};
+    use crate::agent::{Answer, Assistant, Context, Event, EventHandler};
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
     use crate::history::ChatHistory;
     use crate::logs::LogFile;
@@ -347,6 +347,10 @@ pub mod tests {
         /// The steps the panel showed after each thing it did.
         pub steps: Mutex<Vec<Vec<Step>>>,
         pub status: Mutex<Option<Arc<Status>>>,
+        /// How full its conversation is, if it says.
+        pub context: Mutex<Option<Context>>,
+        /// Times it was asked to compact, each emptying its context to a tenth.
+        pub compacted: AtomicUsize,
     }
 
     impl Assistant for FakeAssistant {
@@ -377,6 +381,18 @@ pub mod tests {
 
         fn resume(&self, session: &str) {
             *self.session.lock().unwrap() = Some(session.into());
+        }
+
+        fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
+            self.compacted.fetch_add(1, Ordering::SeqCst);
+            if let Some(context) = self.context.lock().unwrap().as_mut() {
+                context.used /= 10;
+            }
+            Box::pin(async { Ok(()) })
+        }
+
+        fn context(&self) -> Option<Context> {
+            *self.context.lock().unwrap()
         }
 
         fn busy(&self) -> bool {
@@ -544,6 +560,7 @@ pub mod tests {
             skills_dir: std::env::temp_dir().join("saambha-test-skills"),
             on_done_timeout: std::time::Duration::from_secs(5),
             reply_tries: 2,
+            auto_compact: 0.75,
             assistant: assistant.clone(),
             model: Arc::new(ModelChoice::new("saambha-gemma4:e4b")),
             local_models: Some(LocalModels {
@@ -729,6 +746,19 @@ pub mod tests {
 
         let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
         assert_eq!((ticked["check"]["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
+    }
+
+    #[tokio::test]
+    async fn a_conversation_past_auto_compact_is_compacted_before_the_command() {
+        let w = world();
+        *w.assistant.context.lock().unwrap() = Some(Context { used: 700, window: 1000 });
+
+        call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local(), None).await;
+        assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 0); // under three quarters
+
+        *w.assistant.context.lock().unwrap() = Some(Context { used: 800, window: 1000 });
+        call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local(), None).await;
+        assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
