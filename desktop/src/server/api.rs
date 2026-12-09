@@ -337,6 +337,12 @@ pub mod tests {
             *self.session.lock().unwrap() = Some(session.into());
         }
 
+        fn branch(&self, from: &str) -> Result<String, String> {
+            let session = format!("{from}-branch");
+            self.resume(&session);
+            Ok(session)
+        }
+
         fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
             self.compacted.fetch_add(1, Ordering::SeqCst);
             if let Some(context) = self.context.lock().unwrap().as_mut() {
@@ -730,6 +736,28 @@ pub mod tests {
 
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] carry on"]);
         assert!(w.services.history.entries()[0].automatic);
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_branches_carries_on_in_a_copy_of_the_conversation() {
+        let w = world();
+        *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
+        w.services.run_command("let's discuss options elsewhere", false, Source::Typed).await;
+        *w.assistant.reply.lock().unwrap() = None;
+
+        while w.assistant.asked.lock().unwrap().len() < 2 || w.services.history.entries().len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(w.assistant.asked.lock().unwrap()[1], "[typed] Discuss options");
+        assert_eq!(w.assistant.session().as_deref(), Some("fake-session-branch"));
+        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.conversations().into_iter()
+            .map(|c| (c.session, c.entries.into_iter().map(|e| e.said).collect())).collect();
+        conversations.sort();
+        assert_eq!(conversations, [
+            ("fake-session".to_string(), vec!["let's discuss options elsewhere".to_string()]),
+            ("fake-session-branch".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
+        ]);
     }
 
     #[tokio::test]

@@ -67,12 +67,11 @@ impl Server {
         }
     }
 
-    /// The session of the conversation the next command continues, if any.
-    /// Ticks the check (or card with one) at [path] in the reply at [time] [done], in the history: the
+    /// Ticks the check (or card with one) at [path] in the reply at [time] in [session] [done], in the history: the
     /// reply's details now. Then runs its on_done, if it has one, in the background.
-    pub fn set_done(&self, time: f64, path: &[usize], done: bool) -> Option<String> {
+    pub fn set_done(&self, session: &str, time: f64, path: &[usize], done: bool) -> Option<String> {
         let mut now = None;
-        self.services.history.change_details(time, |details| {
+        self.services.history.change_details(session, time, |details| {
             now = crate::agent::reply::set_done(details, path, done);
             now.clone()
         });
@@ -158,5 +157,10 @@ impl Server {
 
     pub fn resume(&self, session: &str) {
         self.services.resume(session);
+    }
+
+    /// Opens a copy of the open conversation, to carry on in apart from it.
+    pub fn branch(&self) {
+        self.services.branch();
     }
 }

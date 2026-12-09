@@ -54,6 +54,8 @@ pub struct Panel {
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
+    /// Opens a copy of the conversation: there for one that's said something and isn't a task's.
+    branch: gtk::Button,
     /// Above the chat, not scrolled with it: what the task is, when the conversation is a task's.
     pinned: gtk::Box,
     /// Beside a task's name in the header: shows or hides its card.
@@ -115,6 +117,8 @@ impl Panel {
 
         let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
+        let branch = icon_button(icon::BRANCH, "Branch: carry on in a copy of this conversation");
+        branch.set_visible(false);
         let logs_button = icon_button(icon::LOGS, "Detailed logs");
         let close_button = icon_button(icon::CLOSE, "Close");
         // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room:
@@ -127,7 +131,7 @@ impl Panel {
         let named = gtk::Box::builder().hexpand(true).build();
         named.append(&title);
         named.append(&toggle);
-        let header = bar(&[list_button.clone().upcast(), named.upcast(),
+        let header = bar(&[list_button.clone().upcast(), named.upcast(), branch.clone().upcast(),
                            logs_button.clone().upcast(), close_button.clone().upcast()]);
 
         let asking = fitted(gtk::Label::builder().hexpand(true).xalign(0.0).wrap(true).build());
@@ -224,7 +228,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, pending, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, pending, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -247,6 +251,11 @@ impl Panel {
             }
             panel.collapsed.save(&collapsed);
             panel.fold(&name);
+        }));
+        panel.branch.connect_clicked(glib::clone!(#[weak] panel, move |_| {
+            panel.server.branch();
+            panel.show(None);
+            panel.focus();
         }));
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.viewing.replace(None);
@@ -403,6 +412,7 @@ impl Panel {
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
+        self.branch.set_visible(task.is_none() && conversation.is_some());
         self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), task.map(|task| (task.name, task.about)));
         let context = self.server.context();
         if let Some(context) = context {
@@ -598,6 +608,7 @@ impl Panel {
         let next = entries.last().map(|entry| entry.next.clone()).unwrap_or_default();
         self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
         *self.next.borrow_mut() = next;
+        let session = entries.first().map(|entry| entry.session.clone()).unwrap_or_default();
         let rows = chat::rows(&entries, &glib::DateTime::now_local().expect("the time now"));
         *self.shown.borrow_mut() = Some(shown);
         clear(&self.chat);
@@ -645,7 +656,7 @@ impl Panel {
                 Row::Reply(text) => bubble("reply", &text).upcast(),
                 // A reply's components, drawn; or, from before them, its markdown.
                 Row::Details(text, time) => match crate::agent::reply::component(&text) {
-                    Some(component) => crate::ui::blocks::widget(&component, &self.on_done(time)),
+                    Some(component) => crate::ui::blocks::widget(&component, &self.on_done(&session, time)),
                     None => bubble("details", &text).upcast(),
                 },
             };
@@ -664,12 +675,12 @@ impl Panel {
         self.toggle.set_tooltip_text(Some(if collapsed { "Show the task's details" } else { "Hide the task's details" }));
     }
 
-    /// What ticking a card in the reply at [time] does: changes it in the history, and in what's shown,
-    /// so it isn't drawn again for it.
-    fn on_done(&self, time: f64) -> crate::ui::blocks::OnDone {
-        let (server, shown) = (self.server.clone(), self.shown.clone());
+    /// What ticking a card in the reply at [time] in [session] does: changes it in the history, and in
+    /// what's shown, so it isn't drawn again for it.
+    fn on_done(&self, session: &str, time: f64) -> crate::ui::blocks::OnDone {
+        let (server, shown, session) = (self.server.clone(), self.shown.clone(), session.to_string());
         Rc::new(move |path: &[usize], done| {
-            let Some(details) = server.set_done(time, path, done) else { return };
+            let Some(details) = server.set_done(&session, time, path, done) else { return };
             if let Some((entries, _)) = shown.borrow_mut().as_mut() {
                 for entry in entries.iter_mut().filter(|entry| entry.time == time) {
                     entry.details = details.clone();

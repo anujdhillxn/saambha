@@ -1,6 +1,7 @@
 //! The agent's reply: one JSON document, {"say": "...", "reply": <component>, "next": "..."}. "say" is spoken
 //! aloud (spoken requests only); "reply" is drawn in the chat from the standard components below; "next"
-//! is what the user would likely send next, offered in the empty command field. Markdown is only ever
+//! is what the user would likely send next, offered in the empty command field; "branch", a message to
+//! carry on with in a copy of the conversation, which then opens (see Services::branch). Markdown is only ever
 //! the text of a component, never the reply itself. Any component can be a ref to a JSON file a script
 //! wrote (see resolve). A reply that isn't valid is sent back to the agent with what's wrong (see check),
 //! and replies from before this format are read as they were written.
@@ -18,6 +19,8 @@ pub struct Reply {
     pub details: String,
     /// The command offered next, that Tab fills in.
     pub next: String,
+    /// What to carry on with in a branch of the conversation, if anything.
+    pub branch: String,
 }
 
 /// The reply as the agent writes it.
@@ -30,6 +33,8 @@ pub struct Document {
     pub reply: Option<Component>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub next: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
 }
 
 /// A standard UI component. Those with children nest any others.
@@ -150,13 +155,13 @@ pub fn check(text: &str, skills: &Path, refs: &Path) -> Result<Reply, String> {
         reply.check(skills)?;
     }
     let details = document.reply.as_ref().map(|reply| serde_json::to_string(reply).expect("a component as JSON")).unwrap_or_default();
-    Ok(Reply { summary: document.say, details, next: document.next.trim().to_string() })
+    Ok(Reply { summary: document.say, details, next: document.next.trim().to_string(), branch: document.branch.trim().to_string() })
 }
 
 /// A reply that's text, not JSON (Saambha's own, like "Stopped.", or the agent's, once it has been told
 /// how to fix it and still didn't): it's said, and shown as text.
 pub fn plain(text: &str) -> Reply {
-    Reply { summary: text.trim().to_string(), details: String::new(), next: String::new() }
+    Reply { summary: text.trim().to_string(), details: String::new(), next: String::new(), branch: String::new() }
 }
 
 /// The component [details] holds, if it's one (older replies' details are markdown).
@@ -400,7 +405,14 @@ mod tests {
 
     #[test]
     fn say_alone() {
-        assert_eq!(check_(r#"{"say": "Done, Starboy's playing."}"#), Ok(Reply { summary: "Done, Starboy's playing.".into(), details: String::new(), next: String::new() }));
+        assert_eq!(check_(r#"{"say": "Done, Starboy's playing."}"#), Ok(Reply { summary: "Done, Starboy's playing.".into(), details: String::new(), next: String::new(), branch: String::new() }));
+    }
+
+    #[test]
+    fn a_branch_is_what_to_carry_on_with() {
+        let reply = check_(r#"{"say": "Over there.", "branch": " Discuss selectable options "}"#).unwrap();
+
+        assert_eq!(reply.branch, "Discuss selectable options");
     }
 
     #[test]

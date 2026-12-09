@@ -151,6 +151,18 @@ impl Assistant for Pi {
         self.base.resume(session);
     }
 
+    /// pi names a session's file by when it started and its id.
+    fn branch(&self, from: &str) -> Result<String, String> {
+        let file = std::fs::read_dir(&self.session_dir).into_iter().flatten().flatten().map(|entry| entry.path())
+            .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(&format!("{from}.jsonl"))))
+            .ok_or_else(|| format!("pi has no session {from}"))?;
+        let session = (self.new_session_id)();
+        let name = file.file_name().expect("a file name").to_string_lossy().replace(from, &session);
+        crate::agent::copy_session(&file, &self.session_dir.join(name), from, &session)?;
+        self.base.resume(&session);
+        Ok(session)
+    }
+
     fn busy(&self) -> bool {
         self.base.busy()
     }
@@ -175,6 +187,22 @@ mod tests {
             session_dir: fakes.dir.path().join("pi-sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),
         }
+    }
+
+    #[tokio::test]
+    async fn a_branch_carries_on_a_copy_of_the_session() {
+        let fakes = Fakes::default();
+        let pi = pi(&fakes);
+        let dir = fakes.dir.path().join("pi-sessions");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("2026-01-01T00-00-00-000Z_session-9.jsonl"), "{\"id\":\"session-9\"}\n").unwrap();
+
+        assert_eq!(pi.branch("session-9").unwrap(), "session-1");
+        ask(&pi, "over here").await;
+
+        assert_eq!(std::fs::read_to_string(dir.join("2026-01-01T00-00-00-000Z_session-1.jsonl")).unwrap(), "{\"id\":\"session-1\"}\n");
+        assert_eq!(fakes.calls("pi")[0].after("--session-id"), "session-1");
+        assert!(pi.branch("session-none").is_err());
     }
 
     async fn ask(pi: &Pi, text: &str) -> (Answer, Vec<Event>) {

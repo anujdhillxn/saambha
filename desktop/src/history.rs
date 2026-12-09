@@ -108,14 +108,22 @@ impl ChatHistory {
         conversations
     }
 
-    /// Changes the details of the exchange at [time] with [change] (None: leave them): whether it did.
-    pub fn change_details(&self, time: f64, change: impl FnOnce(&str) -> Option<String>) -> bool {
+    /// Copies the conversation [from] as [to]'s beginning: a branch of it.
+    pub fn branch(&self, from: &str, to: &str) {
+        for entry in self.entries().into_iter().filter(|entry| entry.session == from) {
+            self.write(&Entry { session: to.into(), ..entry });
+        }
+    }
+
+    /// Changes the details of the exchange at [time] in [session] with [change] (None: leave them): whether
+    /// it did.
+    pub fn change_details(&self, session: &str, time: f64, change: impl FnOnce(&str) -> Option<String>) -> bool {
         let _writing = self.writing.lock().unwrap();
         let Ok(text) = std::fs::read_to_string(&self.path) else { return false };
         let mut change = Some(change);
         let mut changed = false;
         let lines: Vec<String> = text.lines().map(|line| {
-            let Some(mut entry) = read(line).filter(|entry| !entry.new_conversation && entry.time == time) else { return line.to_string() };
+            let Some(mut entry) = read(line).filter(|entry| !entry.new_conversation && entry.session == session && entry.time == time) else { return line.to_string() };
             let Some(details) = change.take().and_then(|change| change(&entry.details)) else { return line.to_string() };
             entry.details = details;
             changed = true;
@@ -176,15 +184,34 @@ mod tests {
         now.store(2000, Ordering::SeqCst);
         history.add("more", false, &reply("", "other"), "s1", Vec::new(), None);
 
-        assert!(history.change_details(1000.0, |details| Some(format!("{details}, after"))));
-        assert!(!history.change_details(3000.0, |_| Some("none".into())));
+        assert!(history.change_details("s1", 1000.0, |details| Some(format!("{details}, after"))));
+        assert!(!history.change_details("s1", 3000.0, |_| Some("none".into())));
+        assert!(!history.change_details("s2", 2000.0, |_| Some("none".into())));
 
         let details: Vec<String> = history.entries().into_iter().map(|e| e.details).collect();
         assert_eq!(details, ["before, after", "other"]);
     }
 
+    #[test]
+    fn a_branch_starts_with_its_conversation_and_goes_its_own_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let (history, now) = history(&dir);
+        history.add("a1", false, &reply("ok", "before"), "a", Vec::new());
+        history.add("b1", false, &reply("ok", ""), "b", Vec::new());
+
+        history.branch("a", "c");
+        now.store(2000, Ordering::SeqCst);
+        history.add("c2", false, &reply("ok", ""), "c", Vec::new());
+        history.change_details("c", 1000.0, |_| Some("ticked".into()));
+
+        assert_eq!(sessions(&history.conversations()), [("c", vec!["a1", "c2"]), ("a", vec!["a1"]), ("b", vec!["b1"])]);
+        let details: Vec<(String, String)> = history.entries().into_iter().map(|e| (e.session, e.details)).collect();
+        assert_eq!(details[0], ("a".into(), "before".into()));
+        assert_eq!(details[2], ("c".into(), "ticked".into()));
+    }
+
     fn reply(summary: &str, details: &str) -> Reply {
-        Reply { summary: summary.into(), details: details.into(), next: String::new() }
+        Reply { summary: summary.into(), details: details.into(), next: String::new(), branch: String::new() }
     }
 
     /// A history whose clock is moved on by hand, and the clock.

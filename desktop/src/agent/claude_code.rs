@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, copy_session, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -142,6 +142,13 @@ impl Assistant for ClaudeCode {
 
     fn resume(&self, session: &str) {
         self.base.resume(session);
+    }
+
+    fn branch(&self, from: &str) -> Result<String, String> {
+        let session = crate::agent::sessions::uuid();
+        copy_session(&self.transcripts.join(format!("{from}.jsonl")), &self.transcripts.join(format!("{session}.jsonl")), from, &session)?;
+        self.base.resume(&session);
+        Ok(session)
     }
 
     /// From the session's transcript: what its last request to the model sent, of the model's window (as
@@ -330,6 +337,22 @@ mod tests {
         claude.ask("again", &|_| {}).await;
 
         assert_eq!(fakes.calls("claude")[0].after("--resume"), "sess-9");
+    }
+
+    #[tokio::test]
+    async fn a_branch_resumes_a_copy_of_the_transcript() {
+        let fakes = Fakes::default();
+        let mut claude = claude(&fakes);
+        claude.transcripts = fakes.dir.path().join("transcripts");
+        std::fs::create_dir_all(&claude.transcripts).unwrap();
+        std::fs::write(claude.transcripts.join("sess-1.jsonl"), "{\"sessionId\":\"sess-1\"}\n").unwrap();
+
+        let branch = claude.branch("sess-1").unwrap();
+        claude.ask("over here", &|_| {}).await;
+
+        assert_eq!(std::fs::read_to_string(claude.transcripts.join(format!("{branch}.jsonl"))).unwrap(), format!("{{\"sessionId\":\"{branch}\"}}\n"));
+        assert_eq!(fakes.calls("claude")[0].after("--resume"), branch);
+        assert!(claude.branch("sess-none").is_err());
     }
 
     #[tokio::test]
