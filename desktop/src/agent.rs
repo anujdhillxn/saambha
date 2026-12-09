@@ -10,7 +10,7 @@ pub mod process;
 pub mod reply;
 pub mod sessions;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +54,9 @@ pub trait Assistant: Send + Sync {
     fn session(&self) -> Option<String>;
     /// Makes [session] (one that session() gave) the conversation the next command continues.
     fn resume(&self, session: &str);
+    /// Copies the conversation [from] (one that session() gave) into a new one, which the next command
+    /// continues: its session, or why it can't.
+    fn branch(&self, from: &str) -> Result<String, String>;
     /// How much of the model's context the conversation fills, where the harness knows.
     fn context(&self) -> Option<Context> {
         None
@@ -131,6 +134,13 @@ impl Harness {
         }
         run
     }
+}
+
+/// Copies the session file [from], of the session [old], to [to], as the session [new]: what's in it
+/// names its session.
+pub fn copy_session(from: &Path, to: &Path, old: &str, new: &str) -> Result<(), String> {
+    let text = std::fs::read_to_string(from).map_err(|e| format!("can't read {}: {e}", from.display()))?;
+    std::fs::write(to, text.replace(old, new)).map_err(|e| format!("can't write {}: {e}", to.display()))
 }
 
 /// [template] with each $name or ${name} in [vars] filled in, and $$ as $; other $s are left as they are.
@@ -323,6 +333,17 @@ pub mod tests {
         assert_eq!(skill_in("/home/me/skills/spotify/SKILL.md"), Some("spotify"));
         assert_eq!(skill_in("spotify/SKILL.md"), Some("spotify"));
         assert_eq!(skill_in("/home/me/notes.md"), None);
+    }
+
+    #[test]
+    fn a_copied_session_is_named_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.jsonl"), "{\"sessionId\":\"a1\",\"text\":\"hi\"}\n").unwrap();
+
+        copy_session(&dir.path().join("a.jsonl"), &dir.path().join("b.jsonl"), "a1", "b2").unwrap();
+
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.jsonl")).unwrap(), "{\"sessionId\":\"b2\",\"text\":\"hi\"}\n");
+        assert!(copy_session(&dir.path().join("none.jsonl"), &dir.path().join("c.jsonl"), "a1", "c3").is_err());
     }
 
     #[test]

@@ -222,6 +222,13 @@ impl Assistant for Builtin {
         self.base.resume(session);
     }
 
+    fn branch(&self, from: &str) -> Result<String, String> {
+        let session = (self.new_session_id)();
+        crate::agent::copy_session(&self.conversation(from).path, &self.conversation(&session).path, from, &session)?;
+        self.base.resume(&session);
+        Ok(session)
+    }
+
     fn context(&self) -> Option<Context> {
         let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
         if let Some(session) = self.base.session() {
@@ -568,6 +575,23 @@ mod tests {
 
         let said: Vec<Value> = chat.last_messages()[1..].iter().map(|m| m["content"].clone()).collect();
         assert_eq!(said, ["My locker code is 4821.", "You said: My locker code is 4821.", "What was it?"]);
+    }
+
+    #[tokio::test]
+    async fn a_branch_remembers_the_conversation_and_leaves_it_as_it_was() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        let builtin = builtin(&fakes, chat.clone());
+        ask(&builtin, "My locker code is 4821.").await;
+        let earlier = builtin.session().unwrap();
+
+        let branch = builtin.branch(&earlier).unwrap();
+        ask(&builtin, "What was it?").await;
+
+        assert_eq!(builtin.session(), Some(branch));
+        let said: Vec<Value> = chat.last_messages()[1..].iter().map(|m| m["content"].clone()).collect();
+        assert_eq!(said, ["My locker code is 4821.", "You said: My locker code is 4821.", "What was it?"]);
+        assert_eq!(builtin.conversation(&earlier).load().len(), 2);
     }
 
     #[tokio::test]
