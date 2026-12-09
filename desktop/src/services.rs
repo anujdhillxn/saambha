@@ -83,13 +83,14 @@ impl Services {
         let taken = steps.clone();
         // A new conversation's session is only known once the harness starts it.
         let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(self.assistant.session()));
+        self.status.set_steps(Vec::new(), ran_in.lock().unwrap().clone());
         let in_session = ran_in.clone();
         let on_event = move |event: Event| {
             let mut steps = taken.lock().unwrap();
             // A step is done once the agent moves on: to its next step, or to saying something.
             let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
             match event {
-                Event::Session(session) => return *in_session.lock().unwrap() = Some(session),
+                Event::Session(session) => *in_session.lock().unwrap() = Some(session),
                 Event::Text(text) => {
                     log::info!("STREAM text: {text:?}");
                     move_on();

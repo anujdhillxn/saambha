@@ -42,6 +42,8 @@ pub struct Panel {
     pairing: gtk::Box,
     asking: gtk::Label,
     stop: gtk::Button,
+    /// Pauses the reply being spoken, and carries it on.
+    pause: gtk::ToggleButton,
     chat: gtk::Box,
     /// The steps of the command being worked on, at the end of the chat.
     working: gtk::Box,
@@ -142,7 +144,6 @@ impl Panel {
             .child(&chat)
             .build();
 
-        let stop = gtk::Button::builder().label("Stop").halign(gtk::Align::Center).visible(false).build();
         let text = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
         // As wide as the field, whatever it says (an offered command can be long): cut short past that.
         let placeholder = gtk::Label::builder().label(PLACEHOLDER).css_classes(["placeholder"]).xalign(0.0)
@@ -163,10 +164,18 @@ impl Panel {
         field.set_hexpand(true);
         let send_button = icon_button(icon::SEND, "Send");
         send_button.add_css_class("primary");
-        send_button.set_valign(gtk::Align::End); // its own size, at the bottom, as the field grows
-        let compose = gtk::Box::builder().spacing(theme::GAP).build();
-        compose.append(&field);
-        compose.append(&send_button);
+        let stop = icon_button(icon::STOP, "Stop");
+        for button in [&send_button, &stop] {
+            button.add_css_class("action");
+        }
+        stop.add_css_class("stop");
+        stop.set_visible(false);
+        let pause = gtk::ToggleButton::builder().child(&icon::new(icon::PAUSE)).css_classes(["icon", "action"]).tooltip_text("Pause the reply").visible(false).build();
+        pause.connect_toggled(|pause| {
+            let paused = pause.is_active();
+            pause.set_child(Some(&icon::new(if paused { icon::PLAY } else { icon::PAUSE })));
+            pause.set_tooltip_text(Some(if paused { "Carry on with the reply" } else { "Pause the reply" }));
+        });
         let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
         let context = gtk::Button::builder().child(&context_bar(fill.clone(), server.auto_compact())).css_classes(["context"])
@@ -187,9 +196,14 @@ impl Panel {
         model.set_hexpand(true);
         model.set_halign(gtk::Align::End); // on the right, with or without the context bar
         meta.append(&model);
+        let actions = gtk::Box::builder().spacing(theme::SPACE_XS).build();
+        for button in [send_button.upcast_ref::<gtk::Widget>(), stop.upcast_ref(), pause.upcast_ref()] {
+            actions.append(button);
+        }
+        meta.append(&actions);
         let footer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["footer"]).spacing(theme::SPACE_S).build();
         let attachments = gtk::Box::builder().spacing(theme::GAP).visible(false).build();
-        for part in [stop.upcast_ref::<gtk::Widget>(), attachments.upcast_ref(), compose.upcast_ref(), meta.upcast_ref()] {
+        for part in [attachments.upcast_ref::<gtk::Widget>(), field.upcast_ref(), meta.upcast_ref()] {
             footer.append(part);
         }
 
@@ -203,7 +217,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -273,6 +287,7 @@ impl Panel {
             button.connect_clicked(move |_| server.answer_pairing(allowed));
         }
         panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop()));
+        panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
         let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         paste.connect_key_pressed(glib::clone!(#[weak] panel, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, modifiers| {
@@ -347,13 +362,19 @@ impl Panel {
         if let Some(status) = status {
             self.pairing.set_visible(status.pairing.is_some());
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
-            self.stop.set_visible(status.speaking || status.task.is_some());
             *self.activity.borrow_mut() = status.clone();
         }
         let conversations = self.server.conversations();
         let current = self.server.session();
         let activity = self.activity.borrow().clone();
-        self.show_working(if activity.working_in == current { &activity.steps } else { &[] });
+        // Each conversation is its own: only the one the command runs in shows its steps and Stop.
+        let here = activity.working_in == current;
+        self.show_working(if here { &activity.steps } else { &[] });
+        self.stop.set_visible(activity.speaking || (here && activity.task.is_some()));
+        if !activity.speaking {
+            self.pause.set_active(false);
+        }
+        self.pause.set_visible(activity.speaking);
         self.show_conversations(&conversations, current.as_deref());
         self.show_tasks();
         let conversation = current.as_deref().and_then(|session| self.server.conversation(session));

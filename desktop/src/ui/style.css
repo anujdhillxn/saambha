@@ -77,7 +77,12 @@ window.overlay {
 .card button.icon:hover { background: @control; }
 .card button.icon.on { color: @accent; }
 .card button.icon.toggle, .card button.icon.toggle:hover { color: @text; opacity: 1; } /* as its task's name */
-.card button.icon.primary { min-width: var(--icon); padding: var(--space-m); background: @accent; }
+/* Send, Stop and Pause: one size, whatever their icons' widths. */
+.card button.icon.action { min-width: var(--icon); padding: var(--space-m); }
+.card button.icon.action:checked { background: @control; }
+.card button.icon.primary { background: @accent; }
+.card button.icon.stop { background: @stop; color: @on_accent; }
+.card button.icon.stop:hover { background: @stop_hover; }
 .card button.icon.primary:hover { background: @accent_hover; }
 
 .pairing {

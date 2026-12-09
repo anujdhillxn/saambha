@@ -10,6 +10,8 @@ pub trait Speaker: Send + Sync {
     /// Speaks [text], replacing any narration already playing.
     fn speak(&self, text: &str);
     fn stop(&self);
+    /// Pauses the narration playing, if [paused], else carries it on.
+    fn pause(&self, paused: bool);
 }
 
 /// Speaks replies on the desktop, one at a time, and says through [on_speaking] when it starts and stops.
@@ -40,6 +42,9 @@ impl Narrator {
             if unsafe { libc::killpg(group, libc::SIGTERM) } == 0 {
                 log::info!("Stopped narration");
             }
+            // A paused narration only ends once it carries on.
+            // SAFETY: as above.
+            unsafe { libc::killpg(group, libc::SIGCONT) };
             (self.on_speaking)(false);
         }
     }
@@ -79,6 +84,13 @@ impl Speaker for Narrator {
 
     fn stop(&self) {
         self.stop_locked(&mut self.speech.lock().unwrap());
+    }
+
+    fn pause(&self, paused: bool) {
+        if let Some((group, _)) = *self.speech.lock().unwrap() {
+            // SAFETY: a plain syscall; the group may have ended already, which is fine.
+            unsafe { libc::killpg(group, if paused { libc::SIGSTOP } else { libc::SIGCONT }) };
+        }
     }
 }
 
@@ -186,6 +198,29 @@ mod tests {
         spoken.narrator.stop();
 
         assert!(wait_until(|| !running(spoken.piper())));
+        assert_eq!(spoken.speaking(), [true, false]);
+    }
+
+    fn state(pid: i32) -> Option<String> {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?.split_whitespace().nth(2).map(str::to_string)
+    }
+
+    #[test]
+    fn a_paused_narration_carries_on_or_stops() {
+        let spoken = Spoken::new();
+        std::fs::write(spoken.dir.path().join("speech_seconds"), "30").unwrap();
+        spoken.narrator.speak("hello");
+        assert!(wait_until(|| spoken.text() == "hello"));
+        let piper = spoken.piper();
+
+        spoken.narrator.pause(true);
+        assert!(wait_until(|| state(piper).as_deref() == Some("T")));
+        spoken.narrator.pause(false);
+        assert!(wait_until(|| state(piper).as_deref() == Some("S")));
+        spoken.narrator.pause(true);
+        spoken.narrator.stop();
+
+        assert!(wait_until(|| !running(piper)));
         assert_eq!(spoken.speaking(), [true, false]);
     }
 

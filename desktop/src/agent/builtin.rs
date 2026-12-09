@@ -79,8 +79,8 @@ impl Builtin {
         Conversation { path: self.session_dir.join(format!("{session}.jsonl")) }
     }
 
-    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> Answer {
-        let before = self.base.sessions.load();
+    /// Runs [text] in [before], the conversation open when it was sent (None: a new one).
+    async fn ask_locked(&self, text: &str, before: Option<String>, on_event: EventHandler<'_>) -> Answer {
         let session = before.clone().unwrap_or_else(|| (self.new_session_id)());
         on_event(Event::Session(session.clone()));
         let conversation = self.conversation(&session);
@@ -190,8 +190,9 @@ impl Builtin {
 impl Assistant for Builtin {
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
+            let session = self.base.sessions.load(); // the one open now, not once its turn comes
             let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(text, on_event).await
+            self.ask_locked(text, session, on_event).await
         })
     }
 

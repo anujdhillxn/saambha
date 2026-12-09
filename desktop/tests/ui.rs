@@ -34,6 +34,8 @@ struct World {
     /// The size its placement assumes, and the size it's laid out at.
     placed: Cell<(i32, i32)>,
     laid_out: Cell<(i32, i32)>,
+    /// What it shows as going on.
+    busy: Activity,
     _window: gtk::Window,
     _runtime: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
@@ -45,7 +47,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 10] = [
+    let checks: [(&str, Check); 12] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -56,6 +58,8 @@ fn main() {
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
+        ("stop_shows_only_in_the_commands_conversation", stop_shows_only_in_the_commands_conversation),
+        ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -143,7 +147,7 @@ fn world() -> World {
     panel.show(Some(&busy));
     panel.focus();
     wait_for(|| all(&card, "choice").len() == 2, "the models to switch to");
-    World { panel, card, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
+    World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
 }
 
 /// Runs the main loop until [done], at most a few seconds.
@@ -245,8 +249,9 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
     }
     let entry = bounds(&find(&world.card, "field").unwrap(), &world.card);
     on("the text box", entry.x(), left);
-    let send = bounds(&button(&world.card, "Send").unwrap(), &world.card);
-    on("the send button", send.x() + send.width(), right);
+    let last = all(&world.card, "action").into_iter().filter(|b| shown_in(b, &world.card)).last().unwrap();
+    let last = bounds(&last, &world.card);
+    on("the last of Send, Stop and Pause", last.x() + last.width(), right);
     let meta = bounds(&find(&world.card, "meta").unwrap().parent().unwrap(), &world.card);
     on("the context count and model", meta.x() + meta.width(), right);
     let pairing = bounds(&find(&world.card, "pairing").unwrap(), &world.card);
@@ -323,6 +328,32 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
         return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
     }
     Ok(())
+}
+
+/// Stop shows in the conversation the command runs in, not in another one.
+fn stop_shows_only_in_the_commands_conversation(world: &World) -> Result<(), String> {
+    let stop = || button(&world.card, "Stop").is_some_and(|b| b.get_visible());
+    let running_in = |session: &str| Activity { task: Some("Thinking".into()), working_in: Some(session.into()), ..Activity::default() };
+    world.panel.show(Some(&running_in("other")));
+    let elsewhere = stop();
+    world.panel.show(Some(&running_in("current")));
+    let here = stop();
+    world.panel.show(Some(&world.busy));
+    match (elsewhere, here) {
+        (false, true) => Ok(()),
+        _ => Err(format!("  Stop shown in another conversation: {elsewhere}, in the command's: {here}")),
+    }
+}
+
+/// Send, Stop and Pause (all shown: a reply is being spoken) are the same size.
+fn send_stop_and_pause_are_one_size(world: &World) -> Result<(), String> {
+    let sizes: Vec<(String, f32, f32)> = all(&world.card, "action").iter().filter(|b| shown_in(b, &world.card))
+        .map(|b| { let r = bounds(b, &world.card); (b.tooltip_text().unwrap_or_default().to_string(), r.width(), r.height()) }).collect();
+    let one_size = sizes.windows(2).all(|w| (w[0].1 - w[1].1).abs() < EPSILON && (w[0].2 - w[1].2).abs() < EPSILON);
+    match (sizes.len(), one_size) {
+        (3, true) => Ok(()),
+        _ => Err(format!("  the buttons (name, width, height): {sizes:?}")),
+    }
 }
 
 /// The running command's steps are listed, the last with a spinner, the others checked, each's text

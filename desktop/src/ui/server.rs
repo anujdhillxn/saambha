@@ -127,6 +127,11 @@ impl Server {
         self.services.status.answer(allow);
     }
 
+    /// Pauses the reply being spoken, if [paused], else carries it on.
+    pub fn pause_speaking(&self, paused: bool) {
+        self.services.speaker.pause(paused);
+    }
+
     pub fn stop_speaking(&self) {
         self.services.speaker.stop();
     }
