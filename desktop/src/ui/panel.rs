@@ -115,9 +115,9 @@ impl Panel {
         let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
         let menu_button = icon_button(icon::MENU, "Menu");
-        let branch = menu_item("Branch", "Carry on in a copy of this conversation");
+        let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
         branch.set_visible(false);
-        let logs_button = menu_item("Detailed logs", "");
+        let logs_button = menu_item(icon::LOGS, "Detailed logs", "");
         let menu_items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         menu_items.append(&branch);
         menu_items.append(&logs_button);
@@ -751,10 +751,14 @@ fn context_bar(fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>, auto_compact: f64)
     bar
 }
 
-/// A choice in a popup, styled like the models'.
-fn menu_item(label: &str, tooltip: &str) -> gtk::Button {
-    let button = gtk::Button::builder().label(label).css_classes(["item"]).build();
-    button.child().and_downcast::<gtk::Label>().unwrap().set_xalign(0.0);
+/// A choice in a popup, its icon before its name.
+fn menu_item(strokes: icon::Strokes, label: &str, tooltip: &str) -> gtk::Button {
+    let parts = gtk::Box::builder().spacing(theme::SPACE_S).build();
+    let mark = icon::new(strokes);
+    mark.set_width_request(theme::ICON); // icons of any width, names lined up
+    parts.append(&mark);
+    parts.append(&gtk::Label::builder().label(label).xalign(0.0).build());
+    let button = gtk::Button::builder().child(&parts).css_classes(["item"]).build();
     if !tooltip.is_empty() {
         button.set_tooltip_text(Some(tooltip));
     }
