@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 # Sets up what Saambha needs on this machine, only what's missing, so start.sh runs it every time.
-# Installs what the configured harness needs (SAAMBHA_HARNESS / SAAMBHA_PI_MODEL in .env, see
-# src/settings.rs).
+# Installs what the configured harness needs (SAAMBHA_HARNESS in .env, see src/settings.rs).
 set -euo pipefail
 cd "$(dirname "$0")/../desktop"
-
-PI_PACKAGE="@earendil-works/pi-coding-agent@1.1.0"
-NODE_MIN="22.19.0"
-NODE_DIR="$HOME/.local/share/node22"
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -92,49 +87,14 @@ else
     echo "created (empty): put your skills repo here, or set SAAMBHA_SKILLS_DIR in .env"
 fi
 
-node_ok() {  # is `node` at least $NODE_MIN?
-    command -v node &>/dev/null &&
-        [ "$(printf '%s\n%s\n' "$NODE_MIN" "$(node --version | tr -d v)" | sort -V | head -1)" = "$NODE_MIN" ]
-}
-
-install_node22() {  # latest Node 22 LTS into $NODE_DIR, checksum-verified
-    local version file tmp
-    version=$(curl -fsSL https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt | grep -oE 'node-v22[0-9.]+-linux-x64\.tar\.xz' | grep -oE 'v22[0-9.]+[0-9]')
-    file="node-$version-linux-x64.tar.xz"
-    tmp=$(mktemp -d)
-    curl -fsSL -o "$tmp/$file" "https://nodejs.org/dist/$version/$file"
-    curl -fsSL -o "$tmp/SHASUMS256.txt" "https://nodejs.org/dist/$version/SHASUMS256.txt"
-    (cd "$tmp" && grep " $file\$" SHASUMS256.txt | sha256sum -c -)
-    mkdir -p "$NODE_DIR"
-    tar -xJf "$tmp/$file" -C "$NODE_DIR" --strip-components=1
-    rm -rf "$tmp"
-}
-
-setup_pi() {
-    step "pi"
-    if command -v pi &>/dev/null; then
-        echo "found $(pi --version)"
+setup_agy() {
+    step "Antigravity CLI (agy)"
+    if command -v agy &>/dev/null || [ -x "$HOME/.local/bin/agy" ]; then
+        echo "found"
     else
-        mkdir -p "$HOME/.local/bin"
-        if node_ok; then
-            npm install -g --prefix "$HOME/.local" --ignore-scripts "$PI_PACKAGE"
-        else
-            [ -x "$NODE_DIR/bin/node" ] || install_node22
-            PATH="$NODE_DIR/bin:$PATH" "$NODE_DIR/bin/npm" install -g --ignore-scripts "$PI_PACKAGE"
-            # pi needs Node >= $NODE_MIN, newer than this system's, so run it on our own.
-            cat > "$HOME/.local/bin/pi" <<WRAPPER
-#!/bin/sh
-PATH="$NODE_DIR/bin:\$PATH" exec "$NODE_DIR/bin/node" "$NODE_DIR/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" "\$@"
-WRAPPER
-            chmod +x "$HOME/.local/bin/pi"
-        fi
-        echo "installed $("$HOME/.local/bin/pi" --version)"
+        curl -fsSL https://antigravity.google/cli/install.sh | bash
+        echo "Sign in once: run \`agy\`"
     fi
-
-    case "$PI_MODEL" in
-        ollama/*) setup_ollama "${PI_MODEL#ollama/}" ;;
-        *) echo "Log pi in to the model's provider once: run \`pi\`, then /login" ;;
-    esac
 }
 
 setup_ollama() {  # $1: the model, e.g. saambha-gemma4:e4b
@@ -152,7 +112,6 @@ setup_ollama() {  # $1: the model, e.g. saambha-gemma4:e4b
         ollama create "$model" -f "$modelfile"
         rm "$modelfile"
     fi
-    # pi only knows the models in its config: the app tells it about this one, in ~/.pi/agent/models.json, as it starts.
     echo "ok"
 }
 
@@ -168,9 +127,9 @@ setup_claude() {
 
 case "$HARNESS" in
     builtin) setup_ollama "$BUILTIN_MODEL" ;;
-    pi) setup_pi ;;
+    agy) setup_agy ;;
     claude) setup_claude ;;
-    *) echo "Unknown harness '$HARNESS' (SAAMBHA_HARNESS): use builtin, pi or claude" >&2; exit 1 ;;
+    *) echo "Unknown harness '$HARNESS' (SAAMBHA_HARNESS): use builtin, agy or claude" >&2; exit 1 ;;
 esac
 
 service() {  # service <name> <description> <command>: a user service that runs while you're logged in

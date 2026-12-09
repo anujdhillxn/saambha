@@ -24,19 +24,19 @@ Set `SAAMBHA_HARNESS` in `desktop/.env`:
 
 - `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `start.sh` sets it up; switch models from the chat.
 - `claude` (the default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
-- `pi`: [pi](https://pi.dev), with `SAAMBHA_PI_MODEL`. Log in once: run `pi`, then `/login`.
+- `agy`: the [Antigravity CLI](https://antigravity.google/docs/cli), with `SAAMBHA_AGY_MODEL` (one of `agy models`, without its effort). Sign in once: run `agy`.
 
 ### How they compare
 
-Saambha with its own agent, next to pi and Claude Code as you'd run them yourself, measured the same way. The replies are timed against a stand-in model that answers at once, so only each app's own time shows.
+Saambha with its own agent, next to Claude Code as you'd run it yourself, measured the same way. The replies are timed against a stand-in model that answers at once, so only each app's own time shows.
 
-| | Saambha (builtin) | pi | Claude Code |
-|---|---|---|---|
-| Install | 8 MB | 370 MB (with its own Node) | 250 MB |
-| Launch to first reply | 0.07 s | 0.26 s | 0.26 s |
-| Each reply after that | 2 ms | 1 ms | 19 ms |
-| Memory, idle | 37 MB | 78 MB | 174 MB |
-| CPU, idle | 0% | 1% of a core | 1% of a core |
+| | Saambha (builtin) | Claude Code |
+|---|---|---|
+| Install | 8 MB | 250 MB |
+| Launch to first reply | 0.07 s | 0.26 s |
+| Each reply after that | 2 ms | 19 ms |
+| Memory, idle | 37 MB | 174 MB |
+| CPU, idle | 0% | 1% of a core |
 
 ## Phone and watch apps
 

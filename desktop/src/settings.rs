@@ -1,6 +1,6 @@
 //! Settings: every tunable value and external endpoint, in one place.
 //!
-//! Any of them can be overridden per user as SAAMBHA_<NAME> in desktop/.env (e.g. SAAMBHA_HARNESS=pi),
+//! Any of them can be overridden per user as SAAMBHA_<NAME> in desktop/.env (e.g. SAAMBHA_HARNESS=agy),
 //! which also holds secrets (e.g. the Spotify keys) for the agent's skills. See .env.sample.
 
 use std::path::{Path, PathBuf};
@@ -167,10 +167,10 @@ settings! {
     session_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel.
     history_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.jsonl"),
-    /// The agent harness that runs commands: "builtin" (Saambha's own, with a local model), "pi"
-    /// (https://pi.dev) or "claude" (Claude Code).
+    /// The agent harness that runs commands: "builtin" (Saambha's own, with a local model), "agy"
+    /// (the Antigravity CLI) or "claude" (Claude Code).
     harness: String = |_, _| "claude".to_string(),
-    /// The agent's working folder: system-prompt.md, and Claude Code's .claude/ and pi's .pi/, live here.
+    /// The agent's working folder: system-prompt.md, Claude Code's .claude/ and agy's guard (.agy/) live here.
     workspace: PathBuf = |root: &Path, _| root.parent().expect("the repo").join("agent"),
     /// The agent's skills (a separate git repo), shared by both harnesses.
     skills_dir: PathBuf = |_, home: &Path| home.join("saambha-skills"),
@@ -189,11 +189,14 @@ settings! {
     /// "saambha-<model>" from "<model>" with ollama_context.
     builtin_model: String = |_, _| "saambha-gemma4:e4b".to_string(),
     builtin_session_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/sessions"),
-    pi_bin: String = |_, home: &Path| which("pi", home),
-    /// provider/model; "ollama/..." models run locally and are unloaded during heavy tasks.
-    pi_model: String = |_, _| "anthropic/claude-haiku-5-5".to_string(),
-    pi_session_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/pi-sessions"),
-    /// How hard the model thinks before it acts: "off", "low", "medium" or "high" (Claude Code's least is "low").
+    agy_bin: String = |_, home: &Path| which("agy", home),
+    /// One of `agy models`, without its effort (see effort).
+    agy_model: String = |_, _| "gemini-4-hydrogen".to_string(),
+    /// agy's own working folder, outside this repo (see agent/agy.rs).
+    agy_workspace: PathBuf = |_, home: &Path| home.join(".local/share/saambha/agy"),
+    /// agy's settings, where it's told to trust agy_workspace.
+    agy_settings: PathBuf = |_, home: &Path| home.join(".gemini/antigravity-cli/settings.json"),
+    /// How hard the model thinks before it acts: "off", "low", "medium" or "high" (Claude Code's and agy's least is "low").
     effort: String = |_, _| "off".to_string(),
     claude_bin: String = |_, home: &Path| which("claude", home),
     claude_model: String = |_, _| "claude-haiku-5-5".to_string(),
@@ -251,8 +254,8 @@ impl Settings {
         self.workspace.join("system-prompt.md")
     }
 
-    pub fn pi_extensions(&self) -> Vec<PathBuf> {
-        vec![self.workspace.join(".pi/guard.ts")]
+    pub fn agy_guard(&self) -> PathBuf {
+        self.workspace.join(".agy/hooks.json")
     }
 }
 
@@ -280,10 +283,10 @@ mod tests {
 
     #[test]
     fn an_override_is_read_as_the_settings_kind() {
-        let s = settings(&[("SAAMBHA_HARNESS", "pi"), ("SAAMBHA_PORT", "9000"), ("SAAMBHA_HEAVY_CPU_LOAD", "1.5"),
+        let s = settings(&[("SAAMBHA_HARNESS", "agy"), ("SAAMBHA_PORT", "9000"), ("SAAMBHA_HEAVY_CPU_LOAD", "1.5"),
                            ("SAAMBHA_SKILLS_DIR", "~/projects/skills")]).unwrap();
 
-        assert_eq!((s.harness.as_str(), s.port, s.heavy_cpu_load), ("pi", 9000, 1.5));
+        assert_eq!((s.harness.as_str(), s.port, s.heavy_cpu_load), ("agy", 9000, 1.5));
         assert_eq!(s.skills_dir, PathBuf::from("/home/me/projects/skills"));
     }
 
@@ -304,9 +307,9 @@ mod tests {
     fn the_env_file_holds_its_settings_lines() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".env");
-        std::fs::write(&path, "# secrets\nSPOTIFY_ID = abc\n\nSAAMBHA_HARNESS=pi\nnot a setting\n").unwrap();
+        std::fs::write(&path, "# secrets\nSPOTIFY_ID = abc\n\nSAAMBHA_HARNESS=agy\nnot a setting\n").unwrap();
 
-        assert_eq!(env_file(&path), [("SPOTIFY_ID".into(), "abc".into()), ("SAAMBHA_HARNESS".into(), "pi".into())]);
+        assert_eq!(env_file(&path), [("SPOTIFY_ID".into(), "abc".into()), ("SAAMBHA_HARNESS".into(), "agy".into())]);
     }
 
     #[test]
@@ -327,9 +330,9 @@ mod tests {
 
     #[test]
     fn settings_on_the_command_line_are_overrides() {
-        let args = ["--claude-model", "opus", "settings", "--harness=pi"].map(String::from);
+        let args = ["--claude-model", "opus", "settings", "--harness=agy"].map(String::from);
         assert_eq!(from_args(&args), Ok((
-            vec![("SAAMBHA_CLAUDE_MODEL".into(), "opus".into()), ("SAAMBHA_HARNESS".into(), "pi".into())],
+            vec![("SAAMBHA_CLAUDE_MODEL".into(), "opus".into()), ("SAAMBHA_HARNESS".into(), "agy".into())],
             vec!["settings".into()],
         )));
         assert_eq!(from_args(&["--effort".into()]), Err("--effort needs a value".into()));

@@ -1,6 +1,6 @@
-//! Saambha's own harness, in this process, doing what Saambha needs of pi as pi does it: the model gets
-//! Saambha's prompt, the skills and the tools (read, bash, edit, write), and is asked again with what
-//! its tools did until it answers. Each session's conversation is kept in session_dir, one JSON line per
+//! Saambha's own harness, in this process, doing what an agent CLI does as pi (https://pi.dev) does it:
+//! the model gets Saambha's prompt, the skills and the tools (read, bash, edit, write), and is asked
+//! again with what its tools did until it answers. Each session's conversation is kept in session_dir, one JSON line per
 //! message, so it survives a restart, and is compacted as it nears the model's context window.
 
 pub mod chat;

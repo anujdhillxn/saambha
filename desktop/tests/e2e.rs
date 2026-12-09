@@ -41,6 +41,8 @@ async fn saambha(harness: &'static str) -> Saambha {
     assert!(made.status.success(), "{made:?}");
     std::fs::create_dir_all(dir.join("agent")).unwrap();
     std::fs::copy(app().join("../agent/system-prompt.md"), dir.join("agent/system-prompt.md")).unwrap();
+    std::fs::create_dir_all(dir.join("agent/.agy")).unwrap();
+    std::fs::copy(app().join("../agent/.agy/hooks.json"), dir.join("agent/.agy/hooks.json")).unwrap();
     copy_dir(&app().join("tests/fixtures/skills"), &dir.join("skills"));
     let fake = |name: &str| app().join("tests/fakes").join(name).to_string_lossy().into_owned();
     let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
@@ -49,7 +51,9 @@ async fn saambha(harness: &'static str) -> Saambha {
         ("WORKSPACE", path("agent")),
         ("SKILLS_DIR", path("skills")),
         ("CLAUDE_BIN", fake("claude")),
-        ("PI_BIN", fake("pi")),
+        ("AGY_BIN", fake("agy")),
+        ("AGY_WORKSPACE", path("agy")),
+        ("AGY_SETTINGS", path("agy-settings.json")),
         ("PIPER_BIN", fake("piper")),
         ("PIPER_VOICE", path("voice/voice.onnx")),
         ("APLAY_BIN", fake("aplay")),
@@ -104,14 +108,15 @@ impl Saambha {
 
     /// The fake agent's runs, oldest first.
     fn agent_calls(&self) -> Vec<Vec<String>> {
-        self.file(&format!("agent/{}_calls.jsonl", self.harness)).lines()
+        let folder = if self.harness == "agy" { "agy" } else { "agent" }; // agy runs in its own
+        self.file(&format!("{folder}/{}_calls.jsonl", self.harness)).lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap()["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect())
             .collect()
     }
 
-    /// The session an agent run used: a new one is given --session-id (Claude Code resumes with --resume).
-    fn session_of(&self, args: &[String]) -> Option<String> {
-        args.iter().position(|a| a == "--session-id" || a == "--resume").map(|at| args[at + 1].clone())
+    /// The session an agent run resumed (Claude Code with --resume, agy with -r).
+    fn resumed(&self, args: &[String]) -> Option<String> {
+        args.iter().position(|a| a == "--resume" || a == "-r").map(|at| args[at + 1].clone())
     }
 
     /// POST /pair from [ip], answered on the desktop as the panel does: the reply, and what the dot showed.
@@ -182,7 +187,7 @@ fn running(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.split_whitespace().nth(2) != Some("Z"))
 }
 
-const HARNESSES: [&str; 2] = ["pi", "claude"];
+const HARNESSES: [&str; 2] = ["agy", "claude"];
 
 #[tokio::test]
 async fn only_clients_trusting_our_ca_can_connect() {
@@ -248,9 +253,9 @@ async fn a_follow_up_continues_the_conversation() {
         device.post("/command", Some(json!({"text": "second", "speak": "none"}))).await;
 
         let [first, second] = s.agent_calls().try_into().unwrap();
-        let expected = s.session_of(&first); // saambha picks the id up front
-        assert!(expected.is_some());
-        assert_eq!(s.session_of(&second), expected, "{harness}");
+        assert_eq!(s.resumed(&first), None, "{harness}");
+        assert!(s.resumed(&second).is_some(), "{harness}");
+        assert_eq!(s.resumed(&second), s.services.assistant.session(), "{harness}");
     }
 }
 

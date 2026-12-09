@@ -1,11 +1,11 @@
-//! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code or pi), in
+//! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code or agy), in
 //! the workspace, one command at a time, continuing its session across commands until it expires or is
 //! reset; the model it runs; and its reply, read into what's spoken and what's only shown.
 
+pub mod agy;
 pub mod builtin;
 pub mod claude_code;
 pub mod model;
-pub mod pi;
 pub mod process;
 pub mod reply;
 pub mod sessions;
@@ -101,7 +101,7 @@ pub const SILENT_REPLY: &str = "Sorry, I didn't get anywhere with that. Please t
 pub const CONVERSATION_VAR: &str = "SAAMBHA_CONVERSATION";
 
 pub struct Harness {
-    /// For logs, e.g. "pi".
+    /// For logs, e.g. "agy".
     pub name: &'static str,
     pub workspace: PathBuf,
     pub system_prompt_file: PathBuf,

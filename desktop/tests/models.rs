@@ -9,7 +9,7 @@
 //!
 //! It runs the real models, so it costs usage and takes a while, and only when asked:
 //!     cargo test --test models -- --run
-//! compares the configured claude_model, builtin_model and pi_model at the configured effort
+//! compares the configured claude_model, builtin_model and agy_model at the configured effort
 //! (SAAMBHA_EFFORT=low to change it); `--models claude:claude-haiku-5-5,builtin:saambha-gemma4:e4b`
 //! picks others (an Ollama
 //! model has to be pulled already), `--runs 1` for a quick look, `--only <task>` for one task.
@@ -22,12 +22,11 @@ use std::time::{Duration, Instant};
 
 use gtk::glib;
 use saambha::agent::Assistant;
-use saambha::agent::pi::with_ollama_model;
 use saambha::compose;
 use saambha::agent::Answer;
 use saambha::agent::reply::{self as replies, as_text, plain};
 use saambha::settings::{self, Settings};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Words: about 15 seconds spoken.
 const LONG_REPLY: usize = 40;
@@ -247,7 +246,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// The real prompt and guards, with the sample skills and the benchmark's own.
 fn bench_workspace(dir: &Path) -> PathBuf {
     let workspace = dir.join("workspace");
-    for file in ["system-prompt.md", ".claude/settings.json", ".pi/guard.ts"] {
+    for file in ["system-prompt.md", ".claude/settings.json", ".agy/hooks.json"] {
         std::fs::create_dir_all(workspace.join(file).parent().unwrap()).unwrap();
         std::fs::copy(app().join("../agent").join(file), workspace.join(file)).unwrap();
     }
@@ -263,32 +262,21 @@ fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Set
     for (name, value) in [("HARNESS", harness.to_string()), (&format!("{harness}_MODEL").to_uppercase(), model.to_string()),
                           ("WORKSPACE", workspace.to_string_lossy().into()), ("SKILLS_DIR", workspace.join("skills").to_string_lossy().into()),
                           ("SESSION_FILE", dir.join("session_id").to_string_lossy().into()),
-                          ("BUILTIN_SESSION_DIR", dir.join("sessions").to_string_lossy().into()),
-                          ("PI_SESSION_DIR", dir.join("pi-sessions").to_string_lossy().into())] {
+                          ("BUILTIN_SESSION_DIR", dir.join("sessions").to_string_lossy().into())] {
         vars.insert(format!("SAAMBHA_{name}"), value);
     }
-    let mut settings = Settings::new(&app(), &glib::home_dir(), |name| vars.get(name).cloned()).unwrap();
-    if let Some(local) = model.strip_prefix("ollama/").filter(|_| harness == "pi") {
-        // pi only knows the Ollama models listed in its config, so give it one listing this model.
-        let agent_dir = dir.join("pi-agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::write(agent_dir.join("models.json"), with_ollama_model(json!({}), &settings.ollama_url, local, settings.ollama_context).to_string()).unwrap();
-        let wrapper = dir.join("pi");
-        std::fs::write(&wrapper, format!("#!/bin/sh\nPI_CODING_AGENT_DIR='{}' exec '{}' \"$@\"\n", agent_dir.display(), settings.pi_bin)).unwrap();
-        std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        settings.pi_bin = wrapper.to_string_lossy().into();
-    }
-    settings
+    Settings::new(&app(), &glib::home_dir(), |name| vars.get(name).cloned()).unwrap()
 }
 
-/// Every file under [folder], but the chat history and the harnesses' sessions (the live server's).
+/// Every file under [folder], but the chat history, the harnesses' sessions (the live server's) and agy's
+/// folder, which each command writes anew.
 fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(dir) = folders.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path == settings.history_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.pi_session_dir) {
+            if path == settings.history_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.agy_workspace) {
                 continue;
             }
             if path.is_dir() {
@@ -345,7 +333,7 @@ fn main() {
     }).unwrap();
     let models: Vec<(String, String)> = match option("--models") {
         Some(chosen) => chosen.split(',').map(|pair| pair.split_once(':').map(|(h, m)| (h.into(), m.into())).unwrap()).collect(),
-        None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("pi".into(), user.pi_model.clone())],
+        None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("agy".into(), user.agy_model.clone())],
     };
     let only = option("--only");
     let data = user.history_file.parent().unwrap().to_path_buf();

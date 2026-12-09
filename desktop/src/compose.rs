@@ -8,11 +8,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gtk::glib;
 use tokio::net::TcpListener;
 
+use crate::agent::agy::Agy;
 use crate::agent::builtin::chat::OpenAiChat;
 use crate::agent::builtin::tools::Tools;
 use crate::agent::builtin::Builtin;
 use crate::agent::claude_code::ClaudeCode;
-use crate::agent::pi::{self, Pi};
 use crate::agent::sessions::{self, SessionStore};
 use crate::agent::{Assistant, Harness};
 use crate::server::{api, https};
@@ -38,7 +38,7 @@ fn now() -> f64 {
 pub fn model(settings: &Settings) -> Arc<ModelChoice> {
     Arc::new(ModelChoice::new(match settings.harness.as_str() {
         "builtin" => &settings.builtin_model,
-        "pi" => &settings.pi_model,
+        "agy" => &settings.agy_model,
         _ => &settings.claude_model,
     }))
 }
@@ -72,33 +72,19 @@ pub fn harness(settings: &Settings, model: &Arc<ModelChoice>) -> Result<Arc<dyn 
             context_window: settings.ollama_context as usize,
             auto_compact: settings.auto_compact,
         })),
-        "pi" => Ok(Arc::new(Pi {
-            base: base("pi"),
-            binary: settings.pi_bin.clone(),
-            skills_dir: settings.skills_dir.clone(),
-            extensions: settings.pi_extensions(),
-            session_dir: settings.pi_session_dir.clone(),
-            new_session_id: Box::new(sessions::uuid),
-        })),
+        "agy" => Ok(Arc::new(Agy::new(Harness { workspace: settings.agy_workspace.clone(), ..base("agy") }, settings.agy_bin.clone(),
+                                      settings.skills_dir.clone(), settings.agy_guard(), &settings.agy_settings)?)),
         "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir, Box::new(sessions::uuid))?)),
-        other => Err(format!("Unknown harness {other:?}: use \"builtin\", \"pi\" or \"claude\"")),
+        other => Err(format!("Unknown harness {other:?}: use \"builtin\", \"agy\" or \"claude\"")),
     }
 }
 
-/// The local Ollama model the harness uses, if it does: the builtin harness's, or pi's "ollama/<model>".
-fn ollama_model(settings: &Settings) -> Option<&str> {
-    match settings.harness.as_str() {
-        "builtin" => Some(&settings.builtin_model),
-        "pi" => settings.pi_model.strip_prefix("ollama/"),
-        _ => None,
-    }
-}
-
-/// For a local model: keeps it loaded except while something heavy runs, following a switch of
-/// [model] (the builtin harness's).
+/// For the builtin harness's local model: keeps it loaded except while something heavy runs, following
+/// a switch of [model].
 fn model_warden(settings: &Settings, model: &Arc<ModelChoice>, assistant: Arc<dyn Assistant>, status: Arc<Status>) -> Option<Arc<ModelWarden>> {
-    let local = ollama_model(settings)?;
-    let model = if settings.harness == "builtin" { model.clone() } else { Arc::new(ModelChoice::new(local)) };
+    if settings.harness != "builtin" {
+        return None;
+    }
     let (gpu_mb, ram_mb, load) = (settings.heavy_gpu_mb, settings.heavy_min_free_ram_mb, settings.heavy_cpu_load);
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let detector = HeavyTaskDetector::new(vec![
@@ -109,7 +95,7 @@ fn model_warden(settings: &Settings, model: &Arc<ModelChoice>, assistant: Arc<dy
     let started = Instant::now();
     Some(Arc::new(ModelWarden::new(
         Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(120))),
-        model,
+        model.clone(),
         Arc::new(move || detector.heavy_task()),
         move || assistant.busy(),
         move |reason| status.set_model_cold(reason),
@@ -185,11 +171,6 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
 
 /// Starts serving on the current runtime: the services, which the dot shows and asks things of too.
 pub async fn start(settings: &Settings) -> Result<Arc<Services>, String> {
-    if let Some(model) = ollama_model(settings).filter(|_| settings.harness == "pi") {
-        let models = glib::home_dir().join(".pi/agent/models.json");
-        pi::ensure_ollama_model(&models, &settings.ollama_url, model, settings.ollama_context)
-            .map_err(|e| format!("Can't tell pi about {model}: {e}"))?;
-    }
     let services = services(settings)?;
     let tls = https::tls(&settings.cert_file, &settings.key_file)?;
     let address = SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, settings.port));
@@ -214,6 +195,8 @@ mod tests {
         std::fs::write(dir.path().join("system-prompt.md"), "Work in $workspace, skills in $skills_dir.").unwrap();
         let mut vars: HashMap<String, String> = overrides.iter().map(|(k, v)| (format!("SAAMBHA_{k}"), v.to_string())).collect();
         vars.insert("SAAMBHA_WORKSPACE".into(), dir.path().to_string_lossy().into());
+        vars.insert("SAAMBHA_AGY_WORKSPACE".into(), dir.path().join("agy").to_string_lossy().into());
+        vars.insert("SAAMBHA_AGY_SETTINGS".into(), dir.path().join("agy-settings.json").to_string_lossy().into());
         vars.entry("SAAMBHA_SKILLS_DIR".into()).or_insert(dir.path().join("skills").to_string_lossy().into());
         Settings::new(dir.path(), dir.path(), |name| vars.get(name).cloned()).unwrap()
     }
@@ -222,12 +205,12 @@ mod tests {
     fn the_three_harnesses_are_there_and_no_others() {
         let dir = tempfile::tempdir().unwrap();
 
-        for name in ["builtin", "pi", "claude"] {
+        for name in ["builtin", "agy", "claude"] {
             let settings = settings(&dir, &[("HARNESS", name)]);
             assert!(harness(&settings, &model(&settings)).is_ok(), "{name}");
         }
         let codex = settings(&dir, &[("HARNESS", "codex")]);
-        assert_eq!(harness(&codex, &model(&codex)).err(), Some("Unknown harness \"codex\": use \"builtin\", \"pi\" or \"claude\"".into()));
+        assert_eq!(harness(&codex, &model(&codex)).err(), Some("Unknown harness \"codex\": use \"builtin\", \"agy\" or \"claude\"".into()));
     }
 
     #[test]
@@ -242,29 +225,28 @@ mod tests {
     }
 
     #[test]
-    fn the_model_warden_is_only_for_a_local_model() {
+    fn the_model_warden_is_only_for_the_local_model() {
         let dir = tempfile::tempdir().unwrap();
-        for (harness, model, local) in [("builtin", "gemma4:e4b", Some("gemma4:e4b")), ("pi", "ollama/gemma4:e4b", Some("gemma4:e4b")),
-                                        ("pi", "anthropic/claude-haiku-5-5", None), ("claude", "ollama/gemma4:e4b", None)] {
-            let settings = settings(&dir, &[("HARNESS", harness), ("BUILTIN_MODEL", model), ("PI_MODEL", model)]);
+        for (harness, local) in [("builtin", true), ("agy", false), ("claude", false)] {
+            let settings = settings(&dir, &[("HARNESS", harness)]);
             let services = services(&settings).unwrap();
 
             let built = model_warden(&settings, &services.model, services.assistant.clone(), services.status.clone());
 
-            assert_eq!(built.is_some(), local.is_some(), "{harness} {model}");
-            assert_eq!(ollama_model(&settings), local);
+            assert_eq!(built.is_some(), local, "{harness}");
         }
     }
 
     #[tokio::test]
     async fn the_prompt_names_the_real_workspace_and_skills() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(&dir, &[("HARNESS", "pi"), ("PI_BIN", &crate::agent::tests::fake("pi"))]);
+        std::fs::create_dir_all(dir.path().join(".agy")).unwrap();
+        std::fs::copy(crate::agent::tests::real_workspace().join(".agy/hooks.json"), dir.path().join(".agy/hooks.json")).unwrap();
+        let settings = settings(&dir, &[("HARNESS", "agy"), ("AGY_BIN", &crate::agent::tests::fake("agy"))]);
 
         harness(&settings, &model(&settings)).unwrap().ask("hi", &|_| {}).await;
 
-        let calls = std::fs::read_to_string(dir.path().join("pi_calls.jsonl")).unwrap();
-        let expected = format!("Work in {}, skills in {}.", dir.path().display(), dir.path().join("skills").display());
-        assert!(calls.contains(&serde_json::to_string(&expected).unwrap()), "{calls}");
+        let prompt = std::fs::read_to_string(dir.path().join("agy/AGENTS.md")).unwrap();
+        assert_eq!(prompt, format!("Work in {}, skills in {}.", dir.path().display(), dir.path().join("skills").display()));
     }
 }
