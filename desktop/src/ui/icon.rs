@@ -11,6 +11,8 @@ pub type Strokes = &'static [&'static [(f64, f64)]];
 
 // Each spans a width that comes to whole pixels (see whole_pixels_wide), so its ink fills its box exactly.
 pub const MENU: Strokes = &[&[(4.0, 6.0), (20.0, 6.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 18.0), (20.0, 18.0)]];
+pub const LOGS: Strokes = &[&[(4.0, 6.0), (20.0, 6.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 18.0), (14.0, 18.0)]];
+pub const BRANCH: Strokes = &[&[(7.0, 4.0), (7.0, 20.0)], &[(7.0, 15.0), (17.0, 10.0), (17.0, 4.0)]];
 pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 12.0)]];
 pub const CLOSE: Strokes = &[&[(5.5, 12.0), (18.5, 12.0)]];
 pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
@@ -65,7 +67,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [MENU, NEW, CLOSE, CONVERSATIONS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY] {
+        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }
