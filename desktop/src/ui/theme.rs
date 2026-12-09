@@ -57,6 +57,7 @@ pub const LISTENING: Rgba = Rgba::hex(0xf5554f);
 pub const WORKING: Rgba = Rgba::hex(0xffb81a);
 pub const ASKING: Rgba = Rgba::hex(0x4da8fa);
 pub const STOP: Rgba = Rgba::hex(0xf5554f);
+pub const STOP_HOVER: Rgba = Rgba::hex(0xf76d68);
 
 pub const SURFACE: Rgba = Rgba::hex_alpha(0x18181b, 0.97);
 pub const SURFACE_DEEP: Rgba = Rgba::hex(0x141416);
@@ -108,6 +109,9 @@ pub const CONTEXT_MARK_HEIGHT: i32 = SPACE_L;
 pub const CONTEXT_MARK_WIDTH: i32 = SPACE_XXS;
 
 pub const SIDEBAR_WIDTH: i32 = 210;
+/// The most characters of the model's name shown, past which it's cut short: so the footer's row fits
+/// beside Send, Stop and Pause whatever the font.
+pub const MODEL_NAME_CHARS: i32 = 12;
 /// The conversation's side of the panel.
 pub const CONVERSATION_WIDTH: i32 = 400;
 pub const PANEL_TALLEST: i32 = 740;
@@ -155,6 +159,7 @@ pub fn stylesheet() -> String {
         ("working", WORKING),
         ("asking", ASKING),
         ("stop", STOP),
+        ("stop_hover", STOP_HOVER),
         ("surface", SURFACE),
         ("surface_deep", SURFACE_DEEP),
         ("control", CONTROL),

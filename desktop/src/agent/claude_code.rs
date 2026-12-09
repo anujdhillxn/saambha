@@ -34,20 +34,21 @@ impl ClaudeCode {
         Ok(ClaudeCode { base, binary, transcripts })
     }
 
-    async fn ask_locked(&self, text: &str, on_event: EventHandler<'_>) -> Answer {
-        let session = self.base.sessions.load();
-        let mut outcome = self.run(text, session.as_deref(), on_event).await;
+    /// Runs [text] in [session], the conversation open when it was sent.
+    async fn ask_locked(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Answer {
+        let mut outcome = self.run(text, session, session, on_event).await;
         if outcome.is_err() && session.is_some() {
             // e.g. the saved session no longer exists (or is another harness's): start fresh rather than fail.
             log::warn!("Resume failed, retrying with a new session");
-            self.base.sessions.clear();
-            outcome = self.run(text, None, on_event).await;
+            outcome = self.run(text, None, session, on_event).await;
         }
         outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
-    /// The reply, or why it failed.
-    async fn run(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Result<Answer, String> {
+    /// The reply to [text] in [session] (None: a new one), or why it failed. The session it ran in is
+    /// kept as the open one unless another than [opened] was opened meanwhile.
+    async fn run(&self, text: &str, session: Option<&str>, opened: Option<&str>, on_event: EventHandler<'_>)
+                 -> Result<Answer, String> {
         let effort = if self.base.effort == "off" { "low" } else { &self.base.effort }; // Claude Code can't turn it off
         let model = self.base.model.get();
         let mut cmd: Vec<String> = [
@@ -100,7 +101,7 @@ impl ClaudeCode {
                 }
                 if let Some(id) = event["session_id"].as_str() {
                     on_event(Event::Session(id.to_string()));
-                    self.base.sessions.keep(session, id);
+                    self.base.sessions.keep(opened, id);
                 }
                 // the model's context window, kept for context()
                 let window = event["modelUsage"].as_object().and_then(|models| models.values().filter_map(|m| m["contextWindow"].as_u64()).max());
@@ -124,8 +125,9 @@ impl ClaudeCode {
 impl Assistant for ClaudeCode {
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
+            let session = self.base.sessions.load(); // the one open now, not once its turn comes
             let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(text, on_event).await
+            self.ask_locked(text, session.as_deref(), on_event).await
         })
     }
 
@@ -147,7 +149,7 @@ impl Assistant for ClaudeCode {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
             let session = self.base.sessions.load().ok_or("there's no conversation to compact")?;
-            self.run("/compact", Some(&session), &|_| {}).await.map(|_| ())
+            self.run("/compact", Some(&session), Some(&session), &|_| {}).await.map(|_| ())
         })
     }
 

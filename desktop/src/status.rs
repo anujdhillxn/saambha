@@ -31,7 +31,7 @@ pub struct Activity {
     pub task: Option<String>,
     /// The steps the agent has taken on the command it's working on.
     pub steps: Vec<Step>,
-    /// The conversation (session) those steps are in, once it has one.
+    /// The conversation (session) the command runs in, once it has one.
     pub working_in: Option<String>,
     pub speaking: bool,
     /// The device waiting to be allowed, e.g. "Pixel Watch 4 (192.168.0.12)".

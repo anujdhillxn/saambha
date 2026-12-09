@@ -374,6 +374,7 @@ pub mod tests {
     pub struct FakeSpeaker {
         pub spoken: Mutex<Vec<String>>,
         pub stops: AtomicUsize,
+        pub paused: Mutex<Vec<bool>>,
     }
 
     impl Speaker for FakeSpeaker {
@@ -383,6 +384,10 @@ pub mod tests {
 
         fn stop(&self) {
             self.stops.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn pause(&self, paused: bool) {
+            self.paused.lock().unwrap().push(paused);
         }
     }
 
