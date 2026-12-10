@@ -37,8 +37,9 @@ pub struct Desktop {
     app: gtk::Application,
     server: Server,
     saved: Saved<Point>,
-    /// Whether to open the panel once the dot is placed (Saambha was started on a conversation).
-    open_at_start: std::cell::Cell<bool>,
+    /// Whether to open the panel once the stage knows its screen and the dot is placed: it was asked
+    /// for before then (Saambha was started on a conversation, or a device asked to pair at once).
+    open_once_placed: std::cell::Cell<bool>,
     dot_window: gtk::Window,
     dot: DotView,
     stage: gtk::Window,
@@ -98,7 +99,7 @@ impl Desktop {
                 app: app.clone(),
                 server,
                 saved,
-                open_at_start: std::cell::Cell::new(open),
+                open_once_placed: std::cell::Cell::new(open),
                 dot_window,
                 dot,
                 stage,
@@ -270,7 +271,7 @@ impl Desktop {
         self.state.borrow_mut().screen = screen;
         self.close_panel();
         self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
-        if self.open_at_start.take() {
+        if self.open_once_placed.take() {
             self.open_panel();
         }
     }
@@ -318,6 +319,10 @@ impl Desktop {
     }
 
     fn open_panel(self: &Rc<Self>) {
+        if self.state.borrow().screen.width == 0 {
+            self.open_once_placed.set(true); // placing it would close it
+            return;
+        }
         // Again, in case the window manager has moved the stage since the dot was placed.
         let at = self.state.borrow().at;
         self.place_dot_window(at);
