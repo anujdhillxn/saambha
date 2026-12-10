@@ -1,0 +1,244 @@
+//! The app as its users and devices meet it: the release binary, on its own port and files, with the
+//! fakes in desktop/tests/fakes standing in for the agent CLIs, whisper and piper. Its settings are
+//! the documented SAAMBHA_<NAME> variables; what it shows on the desktop is read, and clicked, through
+//! the accessibility tree (support/desktop.py).
+
+#![allow(dead_code)] // each test program uses part of it
+
+use std::net::{IpAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+
+pub const LAN: [u8; 4] = [127, 0, 0, 2];
+pub const STRANGER: [u8; 4] = [127, 0, 0, 3];
+/// This machine: the hotkey and the agent.
+pub const HERE: [u8; 4] = [127, 0, 0, 1];
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+/// The build under test: SAAMBHA_BIN, or the release build.
+fn binary() -> PathBuf {
+    let path = std::env::var_os("SAAMBHA_BIN").map(PathBuf::from).unwrap_or_else(|| repo().join("desktop/target/release/saambha"));
+    assert!(path.is_file(), "no {}: `cargo build --release` in desktop/, or set SAAMBHA_BIN", path.display());
+    path
+}
+
+pub fn fake(name: &str) -> String {
+    repo().join("desktop/tests/fakes").join(name).to_string_lossy().into_owned()
+}
+
+pub fn has_desktop() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
+}
+
+pub struct App {
+    process: Child,
+    pub url: String,
+    pub work: tempfile::TempDir,
+    pub harness: &'static str,
+    ca: reqwest::Certificate,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl App {
+    /// The app with [harness] and [extra] settings, [history] its chat history (JSON lines), once it answers.
+    pub async fn start(harness: &'static str, extra: &[(&str, &str)], history: &[Value]) -> App {
+        assert!(has_desktop(), "a desktop session (or xvfb-run)");
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path();
+        let made = Command::new(repo().join("scripts/gen_certs.sh")).arg(dir).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        for folder in ["agent/.agy", "skills", "voice", "whisper", "state"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        std::fs::write(dir.join("agent/system-prompt.md"), "Reply to the user.").unwrap();
+        std::fs::write(dir.join("agent/.agy/hooks.json"), "{}").unwrap();
+        std::fs::write(dir.join("history.jsonl"), history.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let port = free_port();
+        let settings = [
+            ("PORT", port.to_string()),
+            ("HARNESS", harness.into()),
+            ("CERT_FILE", path("cert.pem")),
+            ("KEY_FILE", path("key.pem")),
+            ("DEVICES_FILE", path("devices.json")),
+            ("HISTORY_FILE", path("history.jsonl")),
+            ("LOG_FILE", path("saambha.log")),
+            ("WORKSPACE", path("agent")),
+            ("SKILLS_DIR", path("skills")),
+            ("CLAUDE_BIN", fake("claude")),
+            ("AGY_BIN", fake("agy")),
+            ("AGY_WORKSPACE", path("agy")),
+            ("AGY_SETTINGS", path("agy-settings.json")),
+            ("PIPER_BIN", fake("piper")),
+            ("PIPER_VOICE", path("voice/voice.onnx")),
+            ("APLAY_BIN", fake("aplay")),
+            ("WHISPER_BIN", fake("whisper-cli")),
+            ("WHISPER_MODEL", path("whisper/model.bin")),
+            ("UINPUT_PATH", path("no-uinput")), // so it can't move the real mouse
+        ];
+        let mut command = Command::new(binary());
+        // Only these settings: none inherited from a Saambha this runs under.
+        for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("SAAMBHA_")) {
+            command.env_remove(name);
+        }
+        let process = command
+            .envs(settings.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value.as_str())))
+            .envs(extra.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), *value)))
+            .env("HOME", dir)
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().unwrap();
+        let ca = reqwest::Certificate::from_pem(&std::fs::read(dir.join("ca.pem")).unwrap()).unwrap();
+        let app = App { process, url: format!("https://127.0.0.1:{port}"), work, harness, ca };
+        let probe = app.device(HERE, None);
+        let answers = async || probe.http.get(format!("{}/discover", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK);
+        assert!(eventually(answers).await, "it never answered");
+        app
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.process.id()
+    }
+
+    /// A client connecting from [ip], trusting only the app's CA, like the phone and watch apps.
+    pub fn device(&self, ip: [u8; 4], token: Option<&str>) -> Client {
+        let http = reqwest::Client::builder().tls_certs_only([self.ca.clone()]).local_address(IpAddr::from(ip))
+            .timeout(Duration::from_secs(30)).build().unwrap();
+        Client { http, url: self.url.clone(), token: token.map(String::from) }
+    }
+
+    pub fn ca_pem(&self) -> Vec<u8> {
+        std::fs::read(self.work.path().join("ca.pem")).unwrap()
+    }
+
+    pub fn file(&self, path: &str) -> String {
+        std::fs::read_to_string(self.work.path().join(path)).unwrap_or_default()
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        std::fs::write(self.work.path().join(path), text).unwrap();
+    }
+
+    /// What the fake piper was last given to say.
+    pub fn spoken(&self) -> String {
+        self.file("voice/spoken.txt")
+    }
+
+    /// The fake piper speaking it.
+    pub fn piper(&self) -> i32 {
+        self.file("voice/piper.pid").trim().parse().unwrap()
+    }
+
+    /// The fake agent's runs (their arguments), oldest first.
+    pub fn agent_calls(&self) -> Vec<Vec<String>> {
+        let folder = if self.harness == "agy" { "agy" } else { "agent" }; // agy runs in its own
+        self.file(&format!("{folder}/{}_calls.jsonl", self.harness)).lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["args"].as_array().unwrap()
+                .iter().map(|a| a.as_str().unwrap().to_string()).collect())
+            .collect()
+    }
+
+    /// Every name and description it shows on the desktop.
+    pub async fn on_screen(&self) -> Vec<String> {
+        let out = desktop(self.pid(), &["names"]).await;
+        String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+    }
+
+    /// Whether it comes to show [text] on the desktop.
+    pub async fn shows(&self, text: &str) -> bool {
+        eventually(async || self.on_screen().await.iter().any(|shown| shown == text)).await
+    }
+
+    /// Clicks the button named [name] on the desktop, once it's there.
+    pub async fn click(&self, name: &str) {
+        assert!(eventually(async || desktop(self.pid(), &["click", name]).await.status.success()).await, "no {name} button");
+    }
+
+    /// POST /pair from [ip], answered on the desktop as a person would: the reply, and whether it asked.
+    pub async fn ask_to_pair(&self, ip: [u8; 4], name: &str, allow: bool) -> (StatusCode, Value, bool) {
+        let device = self.device(ip, None);
+        let body = json!({ "name": name });
+        let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
+        let asked = self.shows(&format!("{name} ({}) wants to connect", IpAddr::from(ip))).await;
+        self.click(if allow { "Allow" } else { "Deny" }).await;
+        let (status, reply) = asking.await.unwrap();
+        (status, reply, asked)
+    }
+
+    pub async fn pair(&self, name: &str) -> String {
+        let (status, reply, _) = self.ask_to_pair(LAN, name, true).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        reply["token"].as_str().unwrap().to_string()
+    }
+}
+
+async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {
+    tokio::process::Command::new("python3").arg(repo().join("tests/support/desktop.py")).arg(pid.to_string()).args(args)
+        .output().await.unwrap()
+}
+
+pub struct Client {
+    pub http: reqwest::Client,
+    pub url: String,
+    token: Option<String>,
+}
+
+impl Client {
+    pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+        let request = match &self.token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        };
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    pub async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.send(self.http.get(format!("{}{path}", self.url))).await
+    }
+
+    pub async fn post(&self, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let request = self.http.post(format!("{}{path}", self.url));
+        self.send(match body {
+            Some(body) => request.json(&body),
+            None => request,
+        }).await
+    }
+
+    pub async fn delete(&self, path: &str) -> (StatusCode, Value) {
+        self.send(self.http.delete(format!("{}{path}", self.url))).await
+    }
+}
+
+/// Whether [condition] comes true within 10 seconds.
+pub async fn eventually(condition: impl AsyncFn() -> bool) -> bool {
+    for _ in 0..100 {
+        if condition().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+pub fn running(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.split_whitespace().nth(2) != Some("Z"))
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}

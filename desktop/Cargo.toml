@@ -24,7 +24,6 @@ tower = { version = "=0.5.3", features = ["util"] }
 
 [dev-dependencies]
 futures-util = "=0.3.34"
-reqwest = { version = "=0.13.5", default-features = false, features = ["json", "multipart", "rustls"] }
 tokio = { version = "=1.53.1", features = ["test-util"] }
 tokio-tungstenite = "=0.29.0"  # the touchpad's WebSocket, as the apps open it
 

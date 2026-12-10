@@ -1,21 +1,21 @@
-//! The app, left alone, must cost next to nothing, and little more with its chat open. It runs the
-//! release build on its own port and files (a second dot shows meanwhile) and measures what it uses while
-//! it sits idle. The desktop is in use meanwhile, so it judges the quietest of a few windows.
-//!
-//! It needs a desktop session and the release build, so it runs on demand:
-//!     cargo test --release --test cost -- --ignored
+//! COST-1, COST-2 (specs/cost.md): the app, left alone, must cost next to nothing, and little more with
+//! its chat open. It runs the release build on its own port and files (a second dot shows meanwhile) and
+//! measures what it uses while it sits idle. The desktop is in use meanwhile, so it judges the quietest
+//! of a few windows. It needs a desktop session and takes about a minute, so it runs on demand:
+//!     cargo test --test cost -- --ignored
+
+mod support;
 
 use std::collections::HashMap;
 use std::fs;
-use std::net::TcpListener;
-use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
-use std::thread::sleep;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use support::App;
+use tokio::sync::Mutex;
+use tokio::time::sleep;
 
-const SETTLE: Duration = Duration::from_secs(10); // to start up
+const SETTLE: Duration = Duration::from_secs(5); // after it first answers
 const WINDOW: Duration = Duration::from_secs(5);
 const WINDOWS: usize = 3; // to judge the quietest
 /// Budgets, a little lenient: left alone, and with the chat open on a conversation of EXCHANGES.
@@ -26,7 +26,7 @@ const EXCHANGES: usize = 30;
 const TICKS_PER_S: f64 = 100.0; // USER_HZ, the unit of /proc/<pid>/stat's CPU times
 
 /// One app at a time, so neither is measured with the other's load.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
 /// Of one core, a second, MB.
 #[derive(Debug)]
@@ -36,17 +36,19 @@ struct Use {
     memory: f64,
 }
 
-#[test]
-#[ignore = "needs the desktop session and the release build: see tests/cost.rs"]
-fn the_app_left_alone_costs_next_to_nothing() {
-    within(measure(&[], &[]), IDLE);
+/// COST-1
+#[tokio::test]
+#[ignore = "takes a minute on a desktop session: see tests/cost.rs"]
+async fn the_app_left_alone_costs_next_to_nothing() {
+    within(measure(&[], &[]).await, IDLE);
 }
 
-#[test]
-#[ignore = "needs the desktop session and the release build: see tests/cost.rs"]
-fn the_open_chat_left_alone_costs_little() {
+/// COST-2
+#[tokio::test]
+#[ignore = "takes a minute on a desktop session: see tests/cost.rs"]
+async fn the_open_chat_left_alone_costs_little() {
     let session = "bench-conversation";
-    within(measure(&[("SAAMBHA_OPEN_CONVERSATION", session)], &conversation(session, EXCHANGES)), OPEN);
+    within(measure(&[("OPEN_CONVERSATION", session)], &conversation(session, EXCHANGES)).await, OPEN);
 }
 
 fn within(used: Use, budget: Use) {
@@ -56,49 +58,21 @@ fn within(used: Use, budget: Use) {
     assert!(used.memory < budget.memory, "{:.0} MB", used.memory);
 }
 
-/// Killed however the measuring ends.
-struct App(Child);
-
-impl Drop for App {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Runs the app on its own port and files, with [extra] settings and [history] (its chat history), lets
-/// it settle, and returns what it uses at its quietest.
-fn measure(extra: &[(&str, &str)], history: &[Value]) -> Use {
-    if cfg!(debug_assertions) {
-        panic!("measures the release build: cargo test --release --test cost -- --ignored");
-    }
-    assert!(std::env::var_os("WAYLAND_DISPLAY").or(std::env::var_os("DISPLAY")).is_some(), "a desktop session");
-    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let work = tempfile::tempdir().unwrap();
-    let file = |name: &str| work.path().join(name);
-    fs::write(file("history.jsonl"), history.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-    let app = App(Command::new(env!("CARGO_BIN_EXE_saambha"))
-        .env("XDG_STATE_HOME", work.path()) // where the dot was left
-        .env("SAAMBHA_PORT", free_port().to_string())
-        .env("SAAMBHA_DEVICES_FILE", file("devices.json"))
-        .env("SAAMBHA_HISTORY_FILE", file("history.jsonl"))
-        .env("SAAMBHA_SESSION_FILE", file("session_id"))
-        .env("SAAMBHA_LOG_FILE", file("saambha.log"))
-        // Not the running Saambha's, inherited after a restart: those would replay its prompt.
-        .env("SAAMBHA_OPEN_CONVERSATION", "")
-        .env("SAAMBHA_PROMPT", "")
-        .envs(extra.iter().copied())
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .spawn().unwrap());
-    let pid = app.0.id();
-    sleep(SETTLE);
-    let windows: Vec<(f64, f64)> = (0..WINDOWS).map(|_| {
+/// Runs the app with [extra] settings and [history] (its chat history), lets it settle, and returns what
+/// it uses at its quietest.
+async fn measure(extra: &[(&str, &str)], history: &[Value]) -> Use {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let app = App::start("claude", extra, history).await;
+    let pid = app.pid();
+    sleep(SETTLE).await;
+    let mut windows = Vec::new();
+    for _ in 0..WINDOWS {
         let before = counters(pid);
-        sleep(WINDOW);
+        sleep(WINDOW).await;
         let after = counters(pid);
         let seconds = WINDOW.as_secs_f64();
-        (growth(&before.cpu, &after.cpu) / seconds, growth(&before.switches, &after.switches) / seconds)
-    }).collect();
+        windows.push((growth(&before.cpu, &after.cpu) / seconds, growth(&before.switches, &after.switches) / seconds));
+    }
     Use {
         cpu: windows.iter().map(|w| w.0).fold(f64::INFINITY, f64::min),
         wakeups: windows.iter().map(|w| w.1).fold(f64::INFINITY, f64::min),
@@ -157,11 +131,6 @@ fn memory_mb(pid: u32) -> f64 {
         rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.split_whitespace().next()?.parse().ok()).unwrap_or(0.0)
     };
     processes(pid).into_iter().map(kb).sum::<f64>() / 1024.0
-}
-
-/// A port nothing's listening on.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
 /// A long conversation, its replies drawn from every kind of component, as the open chat shows it.

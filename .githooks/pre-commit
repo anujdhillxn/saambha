@@ -9,3 +9,6 @@ staged=$(git diff --cached --name-only --diff-filter=ACMRD)
 if grep -qE '^(desktop|agent)/' <<<"$staged"; then
     (cd desktop && cargo clippy --quiet --all-targets -- -D warnings && cargo test --quiet --lib)
 fi
+if grep -qE '^tests/' <<<"$staged"; then
+    (cd tests && cargo clippy --quiet --all-targets -- -D warnings)
+fi
