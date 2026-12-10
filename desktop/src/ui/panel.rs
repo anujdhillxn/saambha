@@ -19,9 +19,29 @@ use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, s
 
 mod widgets;
 
-/// A task as listed: its name, session, last time, whether its timer is on, whether it's running, and its
-/// description.
-type TaskRow = (String, Option<String>, Option<f64>, Option<bool>, bool, String);
+/// A task as listed in the sidebar.
+#[derive(PartialEq)]
+struct ListedTask {
+    name: String,
+    /// Its conversation, once it has run.
+    session: Option<String>,
+    /// When it last said something.
+    last: Option<f64>,
+    /// Whether its timer is on, if it has one.
+    on: Option<bool>,
+    running: bool,
+    description: String,
+}
+
+/// A conversation as listed in the sidebar.
+#[derive(PartialEq)]
+struct ListedConversation {
+    session: String,
+    title: String,
+    /// When it last said something.
+    time: f64,
+    running: bool,
+}
 
 /// The task a conversation is: its name, and what it is, for the card atop the chat.
 type TaskCard = (String, crate::tasks::About);
@@ -79,15 +99,15 @@ pub struct Panel {
     model_arrow: gtk::Label,
     models: gtk::Box,
     models_popup: gtk::Popover,
-    /// The Tasks section, its list, the tasks listed (name, session, last time, timer on, running), and when
-    /// each was last looked at (kept in [seen_file]), for the dot on those with something new.
+    /// The Tasks section, its list, the tasks listed, and when each was last looked at (kept in
+    /// [seen_file]), for the dot on those with something new.
     tasks_section: gtk::Box,
     tasks: gtk::ListBox,
-    tasks_listed: RefCell<Vec<TaskRow>>,
+    tasks_listed: RefCell<Vec<ListedTask>>,
     seen: RefCell<std::collections::HashMap<String, f64>>,
     seen_file: Saved<std::collections::HashMap<String, f64>>,
-    /// The conversations listed, in order: their session, title and last time.
-    listed: RefCell<Vec<(String, String, f64, bool)>>,
+    /// The conversations listed, in order.
+    listed: RefCell<Vec<ListedConversation>>,
     shown: Rc<RefCell<Option<Shown>>>,
     /// A task opened that has no conversation yet (it hasn't run): its card shows over a new conversation.
     viewing: RefCell<Option<String>>,
@@ -271,7 +291,7 @@ impl Panel {
             panel.focus();
         }));
         panel.tasks.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
-            let task = panel.tasks_listed.borrow().get(row.index() as usize).map(|(name, session, last, ..)| (name.clone(), session.clone(), *last));
+            let task = panel.tasks_listed.borrow().get(row.index() as usize).map(|task| (task.name.clone(), task.session.clone(), task.last));
             let Some((name, session, last)) = task else { return };
             match session {
                 Some(session) => {
@@ -297,7 +317,7 @@ impl Panel {
             glib::ControlFlow::Continue
         }));
         panel.conversations.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
-            let session = panel.listed.borrow().get(row.index() as usize).map(|(session, ..)| session.clone());
+            let session = panel.listed.borrow().get(row.index() as usize).map(|listed| listed.session.clone());
             if let Some(session) = session {
                 panel.viewing.replace(None);
                 panel.server.resume(&session);
@@ -493,13 +513,13 @@ impl Panel {
         let listed: Vec<_> = self.server.tasks().into_iter()
             .map(|(task, last)| {
                 let running = task.running || task.conversation.as_ref().is_some_and(|session| self.activity.borrow().running.contains(session));
-                (task.name, task.conversation, last, task.on, running, task.about.description)
+                ListedTask { name: task.name, session: task.conversation, last, on: task.on, running, description: task.about.description }
             }).collect();
         self.tasks_section.set_visible(!listed.is_empty());
         if *self.tasks_listed.borrow() != listed {
             self.tasks.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for (name, session, last, on, running, description) in &listed {
+            for ListedTask { name, session, last, on, running, description } in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
                 if !description.is_empty() {
                     row.set_tooltip_text(Some(description));
@@ -536,7 +556,7 @@ impl Panel {
             *self.tasks_listed.borrow_mut() = listed;
         }
         let current = self.server.open_conversation();
-        let at = current.and_then(|current| self.tasks_listed.borrow().iter().position(|(_, session, ..)| session.as_deref() == Some(current.as_str())));
+        let at = current.and_then(|current| self.tasks_listed.borrow().iter().position(|task| task.session.as_deref() == Some(current.as_str())));
         match at.and_then(|at| self.tasks.row_at_index(at as i32)) {
             Some(row) => self.tasks.select_row(Some(&row)),
             None => self.tasks.unselect_all(),
@@ -546,13 +566,14 @@ impl Panel {
     /// Lists [conversations], [current] (a session) selected.
     fn show_conversations(&self, conversations: &[Conversation], current: Option<&str>) {
         let running = self.activity.borrow().running.clone();
-        let listed: Vec<(String, String, f64, bool)> = conversations.iter()
-            .map(|c| (c.session.clone(), chat::title(c), c.entries.last().map_or(0.0, |e| e.time), running.contains(&c.session)))
+        let listed: Vec<ListedConversation> = conversations.iter()
+            .map(|c| ListedConversation { session: c.session.clone(), title: chat::title(c), time: c.entries.last().map_or(0.0, |e| e.time),
+                                          running: running.contains(&c.session) })
             .collect();
         if *self.listed.borrow() != listed {
             self.conversations.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for (session, title, time, running) in &listed {
+            for ListedConversation { session, title, time, running } in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
                 let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                 text.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
@@ -565,7 +586,7 @@ impl Panel {
             }
             *self.listed.borrow_mut() = listed;
         }
-        let at = current.and_then(|current| self.listed.borrow().iter().position(|(session, ..)| session == current));
+        let at = current.and_then(|current| self.listed.borrow().iter().position(|listed| listed.session == current));
         match at.and_then(|at| self.conversations.row_at_index(at as i32)) {
             Some(row) => self.conversations.select_row(Some(&row)),
             None => self.conversations.unselect_all(),
