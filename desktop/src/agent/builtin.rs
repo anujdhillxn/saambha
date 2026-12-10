@@ -5,10 +5,10 @@
 
 pub mod chat;
 pub mod compaction;
+pub mod conversation;
 pub mod skills;
 pub mod tools;
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
 use chat::Chat;
+use conversation::Conversation;
 use tools::Tools;
 
 /// A model error that may pass (see chat::ChatError) is retried this many times, the first after
@@ -39,40 +40,14 @@ pub struct Builtin {
     pub auto_compact: f64,
 }
 
-/// A session's messages, in its file.
-struct Conversation {
-    path: PathBuf,
-}
-
-impl Conversation {
-    fn load(&self) -> Vec<Value> {
-        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
-        text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
-    }
-
-    fn append(&self, messages: &[Value]) {
-        let lines: String = messages.iter().map(|message| format!("{message}\n")).collect();
-        let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&self.path))
-            .and_then(|mut file| file.write_all(lines.as_bytes()));
-        if let Err(e) = written {
-            log::error!("Can't save the conversation to {}: {e}", self.path.display());
-        }
-    }
-
-    /// Saves [messages] in place of what's saved.
-    fn replace(&self, messages: &[Value]) {
-        let lines: String = messages.iter().map(|message| format!("{message}\n")).collect();
-        let replacing = self.path.with_extension("jsonl.new");
-        if let Err(e) = std::fs::write(&replacing, lines).and_then(|_| std::fs::rename(&replacing, &self.path)) {
-            log::error!("Can't save the compacted conversation to {}: {e}", self.path.display());
-        }
-    }
-}
-
 impl Builtin {
     fn system_prompt(&self) -> String {
         format!("{}\n\n{}", self.base.system_prompt(), skills::prompt(&skills::find(&self.skills_dir)))
+    }
+
+    /// What the model is given: the system prompt, then [saved], the conversation so far.
+    fn with_prompt(&self, saved: Vec<Value>) -> Vec<Value> {
+        [json!({"role": "system", "content": self.system_prompt()})].into_iter().chain(saved).collect()
     }
 
     fn conversation(&self, session: &str) -> Conversation {
@@ -137,8 +112,7 @@ impl Builtin {
     async fn converse(&self, id: &str, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> Answer {
         let user = json!({"role": "user", "content": text});
         conversation.append(std::slice::from_ref(&user));
-        let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
-        messages.extend(conversation.load());
+        let mut messages = self.with_prompt(conversation.load());
         let tools = tools::definitions();
         let mut acted = false;
         loop {
@@ -205,8 +179,7 @@ impl Assistant for Builtin {
             let _one_at_a_time = self.base.lock.lock().await;
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
             let conversation = self.conversation(&session);
-            let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
-            messages.extend(conversation.load());
+            let mut messages = self.with_prompt(conversation.load());
             let tools = tools::definitions();
             // Asked for, it keeps a quarter of what's there, however little.
             let keep = compaction::used(&messages, &tools) / 4;
@@ -223,10 +196,8 @@ impl Assistant for Builtin {
     }
 
     fn context(&self, conversation: &str) -> Option<Context> {
-        let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
-        if let Some(session) = self.base.sessions.get(conversation) {
-            messages.extend(self.conversation(&session).load());
-        }
+        let saved = self.base.sessions.get(conversation).map(|session| self.conversation(&session).load()).unwrap_or_default();
+        let messages = self.with_prompt(saved);
         Some(Context { used: compaction::used(&messages, &tools::definitions()), window: self.context_window })
     }
 
