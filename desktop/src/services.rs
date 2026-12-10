@@ -186,7 +186,8 @@ impl Services {
         log::info!("Branched the conversation {from} as {to}");
     }
 
-    /// Runs [text] as the task [name], in its own conversation: the reply, kept in the history.
+    /// Runs [text] as the task [name], in its own conversation: the reply, kept in the history with the
+    /// steps and usage it took.
     pub async fn run_task(&self, name: &str, text: &str) -> Result<Reply, String> {
         let agent = self.tasks.agent(name)?;
         let conversation = self.tasks.conversation(name).unwrap_or_else(|| {
@@ -199,9 +200,15 @@ impl Services {
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
         let time = self.history.asked(text, true, &conversation);
         let run = self.runs.start(&conversation, false);
-        let answer = self.ask(&*agent, &conversation, &asked, &|_| {}, &run).await;
-        let reply = self.checked(&*agent, &conversation, answer, &|_| {}, &run).await;
-        self.history.answered(&conversation, time, &reply, Vec::new(), None);
+        let (steps, usage) = (Mutex::new(Vec::new()), Mutex::new(None));
+        let on_event = |event: Event| match event {
+            Event::ToolUse(tool) => steps.lock().unwrap().push(tool),
+            Event::Usage(took) => *usage.lock().unwrap() = Some(took),
+            Event::Text(_) => {}
+        };
+        let answer = self.ask(&*agent, &conversation, &asked, &on_event, &run).await;
+        let reply = self.checked(&*agent, &conversation, answer, &on_event, &run).await;
+        self.history.answered(&conversation, time, &reply, steps.into_inner().unwrap(), usage.into_inner().unwrap());
         Ok(reply)
     }
 
