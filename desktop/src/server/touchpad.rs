@@ -66,7 +66,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::server::api::tests::{lan, local, paired, serve_as, world};
+    use crate::server::api::tests::{lan, local, paired, serve_as};
+    use crate::services::fakes::world;
 
     type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 

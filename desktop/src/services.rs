@@ -368,3 +368,143 @@ impl Services {
         (self.restart)(args);
     }
 }
+
+#[cfg(test)]
+pub mod fakes;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::agent::preferences::Preferences;
+    use crate::services::fakes::world;
+
+    #[tokio::test]
+    async fn ticking_a_card_runs_its_on_done_with_the_card() {
+        let w = world();
+        std::fs::create_dir_all(&w.services.skills_dir).unwrap();
+        let (script, out) = (w.services.skills_dir.join("mark.sh"), w.services.skills_dir.join("ticked.json"));
+        std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();
+        let check = crate::agent::reply::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], text: String::new() };
+        let card = crate::agent::reply::Component::Card { title: "A".into(), check: Some(check),
+            subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(), children: Vec::new() };
+
+        w.services.ticked(card).await;
+
+        let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!((ticked["check"]["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
+    }
+
+    #[tokio::test]
+    async fn what_saambha_sends_itself_is_answered_as_typed_and_kept_as_its_own() {
+        let w = world();
+
+        w.services.run_command("carry on", false, Source::Saambha).await;
+
+        assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] carry on"]);
+        assert!(w.services.history.entries()[0].automatic);
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_branches_carries_on_in_a_copy_of_the_conversation() {
+        let w = world();
+        *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
+        w.services.run_command("let's discuss options elsewhere", false, Source::Typed).await;
+        *w.assistant.reply.lock().unwrap() = None;
+
+        while w.assistant.asked.lock().unwrap().len() < 2 || w.services.history.entries().len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(w.assistant.asked.lock().unwrap()[1], "[typed] Discuss options");
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-2"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
+        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.conversations().into_iter()
+            .map(|c| (c.session, c.entries.into_iter().map(|e| e.said).collect())).collect();
+        conversations.sort();
+        assert_eq!(conversations, [
+            ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
+            ("conv-2".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
+        ]);
+    }
+
+    #[tokio::test]
+    async fn the_first_command_opens_a_conversation_with_it_and_the_reply_follows() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let services = w.services.clone();
+        let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
+        while w.assistant.asked.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
+        assert_eq!(w.services.status.activity().working_in.as_deref(), Some("conv-1"));
+        let conversations = w.services.history.conversations();
+        assert_eq!((conversations[0].session.as_str(), conversations[0].entries[0].said.as_str(), conversations[0].entries[0].reply.as_str()),
+                   ("conv-1", "play music", ""));
+
+        w.assistant.hold.notify_waiters();
+        command.await.unwrap();
+        assert_eq!(w.services.history.entries()[0].reply, "You said: [typed] play music");
+        assert_eq!(w.services.status.activity().working_in, None);
+    }
+
+    #[tokio::test]
+    async fn stop_stops_the_command_but_not_a_task_running_beside_it() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let services = w.services.clone();
+        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
+        let services = w.services.clone();
+        let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
+        while w.assistant.asked.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+
+        w.services.stop_commands();
+        assert_eq!(command.await.unwrap().summary, "Stopped.");
+        w.assistant.hold.notify_waiters();
+
+        assert_eq!(task.await.unwrap().unwrap().summary, "You said: [typed] [task job-search, run on its own: nobody is watching as it runs] find jobs");
+    }
+
+    #[tokio::test]
+    async fn stopping_a_conversation_stops_only_what_runs_in_it() {
+        let w = world();
+        w.services.tasks.keep("job-search", "task-conversation");
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let services = w.services.clone();
+        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
+        while w.services.status.activity().running != ["task-conversation"] {
+            tokio::task::yield_now().await;
+        }
+
+        w.services.stop_in("other-conversation");
+        w.services.stop_in("task-conversation");
+
+        assert_eq!(task.await.unwrap().unwrap().summary, "Stopped.");
+        assert!(w.services.status.activity().running.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_models_to_switch_to_are_those_made_for_saambha() {
+        assert_eq!(world().services.harnesses.models().await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
+    }
+
+    #[tokio::test]
+    async fn switching_the_model_unloads_the_old_one_and_keeps_the_choice() {
+        let w = world();
+
+        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
+        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
+
+        assert_eq!(w.services.harnesses.current().model.get(), "saambha-gemma4:12b");
+        assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.model("builtin").as_deref(), Some("saambha-gemma4:12b"));
+    }
+}
