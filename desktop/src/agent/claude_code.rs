@@ -24,8 +24,6 @@ pub struct ClaudeCode {
     pub transcripts: PathBuf,
     /// A new session's id, chosen up front so its commands know their conversation from the start.
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
-    /// The sessions it ran, besides those with a transcript.
-    ran: std::sync::Mutex<Vec<String>>,
 }
 
 impl ClaudeCode {
@@ -36,7 +34,7 @@ impl ClaudeCode {
         // Claude Code names a project's folder by its path, each character but letters and digits a dash.
         let project: String = base.workspace.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let transcripts = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude/projects").join(project);
-        Ok(ClaudeCode { base, binary, transcripts, new_session_id, ran: Default::default() })
+        Ok(ClaudeCode { base, binary, transcripts, new_session_id })
     }
 
     /// Runs [text] in [session], the conversation open when it was sent.
@@ -117,8 +115,7 @@ impl ClaudeCode {
                 }
                 if let Some(id) = event["session_id"].as_str() {
                     on_event(Event::Session(id.to_string()));
-                    self.base.sessions.keep(opened, id);
-                    self.ran.lock().unwrap().push(id.to_string());
+                    self.base.ran(opened, id);
                 }
                 on_event(Event::Usage(usage(event)));
                 // the model's context window, kept for context()
@@ -142,7 +139,7 @@ impl ClaudeCode {
 
 impl Assistant for ClaudeCode {
     fn knows(&self, session: &str) -> bool {
-        self.ran.lock().unwrap().iter().any(|ran| ran == session) || self.transcripts.join(format!("{session}.jsonl")).is_file()
+        self.base.has_run(session) || self.transcripts.join(format!("{session}.jsonl")).is_file()
     }
 
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {

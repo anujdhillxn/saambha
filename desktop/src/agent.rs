@@ -99,11 +99,11 @@ pub const DONE_REPLY: &str = "Done.";
 /// When it did nothing at all.
 pub const SILENT_REPLY: &str = "Sorry, I didn't get anywhere with that. Please try again.";
 
-/// What the harnesses share.
 /// Tells the agent's commands which conversation they run in (e.g. for `saambha restart --open-conversation`):
 /// the one open in the chat may have changed since.
 pub const CONVERSATION_VAR: &str = "SAAMBHA_CONVERSATION";
 
+/// What the harnesses share.
 pub struct Harness {
     /// For logs, e.g. "agy".
     pub name: &'static str,
@@ -118,6 +118,8 @@ pub struct Harness {
     pub timeout: Duration,
     /// One command at a time: concurrent runs would write to the same session.
     pub lock: tokio::sync::Mutex<()>,
+    /// The sessions it ran, which an agent CLI may not have kept yet.
+    pub ran: std::sync::Mutex<Vec<String>>,
 }
 
 impl Harness {
@@ -140,6 +142,17 @@ impl Harness {
 
     pub fn resume(&self, session: &str) {
         self.sessions.save(session);
+    }
+
+    /// Notes that a run [opened] in one session ended in [session], which it keeps as the open one.
+    pub fn ran(&self, opened: Option<&str>, session: &str) {
+        self.sessions.keep(opened, session);
+        self.ran.lock().unwrap().push(session.to_string());
+    }
+
+    /// Whether it ran [session].
+    pub fn has_run(&self, session: &str) -> bool {
+        self.ran.lock().unwrap().iter().any(|ran| ran == session)
     }
 
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], passing each JSON event to [handle].
@@ -336,6 +349,7 @@ pub mod tests {
             sessions: SessionStore::new(fakes.dir.path().join("session_id"), 3600.0, now),
             timeout: Duration::from_secs(5),
             lock: tokio::sync::Mutex::new(()),
+            ran: Default::default(),
         }
     }
 

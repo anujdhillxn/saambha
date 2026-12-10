@@ -63,6 +63,7 @@ pub fn harness(settings: &Settings, name: &str, model: &Arc<Choice>, effort: &Ar
         sessions: SessionStore::new(settings.session_file.clone(), settings.session_ttl as f64, now),
         timeout: Duration::from_secs(settings.agent_timeout),
         lock: tokio::sync::Mutex::new(()),
+        ran: Default::default(),
     };
     match name {
         "builtin" => Ok(Arc::new(Builtin {
