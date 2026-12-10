@@ -3,8 +3,7 @@
 //! is what the user would likely send next, offered in the empty command field; "branch", a message to
 //! carry on with in a copy of the conversation, which then opens (see Services::branch). Markdown is only ever
 //! the text of a component, never the reply itself. Any component can be a ref to a JSON file a script
-//! wrote (see resolve). A reply that isn't valid is sent back to the agent with what's wrong (see check),
-//! and replies from before this format are read as they were written.
+//! wrote (see resolve). A reply that isn't valid is sent back to the agent with what's wrong (see check).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub struct Reply {
     /// Spoken aloud, and the reply's line in the chat.
     pub summary: String,
-    /// Only shown in the chat: the "reply" component as JSON (in older replies, markdown).
+    /// Only shown in the chat: the "reply" component as JSON, if it has one.
     pub details: String,
     /// The command offered next, that Tab fills in.
     pub next: String,
@@ -175,14 +174,14 @@ pub fn plain(text: &str) -> Reply {
     Reply { summary: text.trim().to_string(), details: String::new(), next: String::new(), branch: String::new() }
 }
 
-/// The component [details] holds, if it's one (older replies' details are markdown).
+/// The component [details] holds, if the reply has one.
 pub fn component(details: &str) -> Option<Component> {
-    details.trim_start().starts_with('{').then(|| serde_json::from_str(details).ok()).flatten()
+    serde_json::from_str(details).ok()
 }
 
 /// What [details] says, as text, for where components can't be drawn (the phone, the watch).
 pub fn as_text(details: &str) -> String {
-    component(details).map_or_else(|| details.to_string(), |c| c.text())
+    component(details).map(|c| c.text()).unwrap_or_default()
 }
 
 /// What a check's [on_done] runs: a script in [skills] (the skills folder), or python3, sh or bash running
@@ -558,12 +557,6 @@ mod tests {
         assert!(set_done(details, &[2], true).unwrap().ends_with(r#"{"type":"check","done":true}]}"#));
         assert_eq!(set_done(details, &[0], true), None); // not tickable
         assert_eq!(set_done(details, &[5], true), None);
-    }
-
-    #[test]
-    fn details_from_before_are_markdown() {
-        assert_eq!(component("Merge adds a commit."), None);
-        assert_eq!(as_text("Merge adds a commit."), "Merge adds a commit.");
     }
 
     #[test]

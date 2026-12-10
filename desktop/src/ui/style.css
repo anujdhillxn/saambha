@@ -129,7 +129,7 @@ window.overlay {
   border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-tail);
   background-color: @control;
 }
-.details { /* under its reply, only shown here: never spoken */
+.details { /* a task's command, under its schedule */
   padding: 0 var(--field-x);
   font-size: var(--text-body);
   color: @text_muted;

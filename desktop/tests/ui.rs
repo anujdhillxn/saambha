@@ -102,7 +102,7 @@ fn world() -> World {
     };
     let history = [
         said(1_796_000_000.0, "what's the difference between git merge and git rebase", "Merge keeps both histories, rebase rewrites yours.",
-             "Merge joins the branches with a merge commit.\n\nRebase replays your commits on top of the other branch.", "earlier"),
+             &json!({"type": "text", "text": "Merge joins the branches with a merge commit.\n\nRebase replays your commits on top of the other branch."}).to_string(), "earlier"),
         json!({"time": 1_796_100_000.0, "said": "play some music", "reply": "Playing Starboy.", "session": "current",
                "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"],
                "usage": {"cost_usd": 0.042, "seconds": 3.2, "turns": 2, "input_tokens": 10, "output_tokens": 300,
@@ -453,7 +453,7 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
 /// Ctrl+C copies from it, without being selected whole when it does.
 fn messages_can_be_copied(world: &World) -> Result<(), String> {
     let mut problems = Vec::new();
-    let labels: Vec<gtk::Label> = ["said", "reply", "details", "ui-text", "ui-cell", "ui-value"].iter()
+    let labels: Vec<gtk::Label> = ["said", "reply", "ui-text", "ui-cell", "ui-value"].iter()
         .flat_map(|class| all(&world.card, class)).filter_map(|w| w.downcast::<gtk::Label>().ok()).collect();
     if labels.is_empty() {
         problems.push("no messages to copy from".into());
