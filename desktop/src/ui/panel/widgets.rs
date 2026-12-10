@@ -124,7 +124,7 @@ pub(super) fn step(what: &str, done: bool) -> gtk::Box {
     row
 }
 
-/// A message: the agent's (reply and details) in markdown, what was said as written.
+/// A message: the agent's reply in markdown, what was said as written.
 pub(super) fn bubble(kind: &str, text: &str) -> gtk::Label {
     let (label, markup) = if kind == "said" { (text.to_string(), false) } else { (crate::ui::markdown::to_pango(text), true) };
     gtk::Label::builder()

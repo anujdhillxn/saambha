@@ -159,11 +159,12 @@ mod tests {
 
     #[test]
     fn details_follow_their_reply() {
-        let entries = [Entry { details: "Merge adds a commit.".into(), ..exchange(at(15, 5, 10), "merge or rebase", "Merge keeps both.") }];
+        let details = r#"{"type":"text","text":"Merge adds a commit."}"#;
+        let entries = [Entry { details: details.into(), ..exchange(at(15, 5, 10), "merge or rebase", "Merge keeps both.") }];
 
         assert_eq!(rows(&entries, &now()), [
             Row::When("15:05".into()), Row::Said("merge or rebase".into()), Row::Reply("Merge keeps both.".into()),
-            Row::Details("Merge adds a commit.".into(), at(15, 5, 10)),
+            Row::Details(details.into(), at(15, 5, 10)),
         ]);
     }
 

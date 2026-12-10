@@ -657,11 +657,10 @@ impl Panel {
                 Row::Said(text) => bubble("said", &text).upcast(),
                 Row::Steps(steps, usage) => taken(&steps, usage.as_ref()).upcast(),
                 Row::Reply(text) => bubble("reply", &text).upcast(),
-                // A reply's components, drawn; or, from before them, its markdown.
-                Row::Details(text, time) => match crate::agent::reply::component(&text) {
-                    Some(component) => crate::ui::blocks::widget(&component, &self.actions(&session, time)),
-                    None => bubble("details", &text).upcast(),
-                },
+                Row::Details(text, time) => {
+                    let Some(component) = crate::agent::reply::component(&text) else { continue };
+                    crate::ui::blocks::widget(&component, &self.actions(&session, time))
+                }
             };
             self.chat.append(&widget);
         }
