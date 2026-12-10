@@ -208,298 +208,20 @@ async fn status(State(s): Shared) -> Json<Value> {
 
 #[cfg(test)]
 pub mod tests {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     use axum::body::Body;
     use axum::http::Method;
+    use tokio::net::TcpListener;
+    use tower::ServiceExt;
 
     use super::*;
+    use crate::agent::Context;
     use crate::server::https::serve_connection;
-    use tower::ServiceExt;
-    use tokio::net::TcpListener;
-    use crate::BoxFuture;
-    use crate::agent::{Answer, Assistant, Context, Event, EventHandler};
-    use crate::server::auth::{Ask, DeviceRegistry, Pairing};
-    use crate::history::ChatHistory;
-    use crate::logs::LogFile;
-    use crate::open_conversation::OpenConversation;
-    use crate::agent::model::Choice;
-    use crate::agent::model::ollama::Ollama;
-    use crate::server::mouse::{Mouse, Pacer};
-    use crate::agent::harnesses::{Agent, Harnesses, Models};
-    use crate::agent::preferences::Preferences;
-    use crate::status::{Status, Step};
-    use crate::voice_output::narrator::Speaker;
-    use crate::voice_input::whisper::Transcriber;
+    use crate::services::fakes::{World, world};
+    use crate::status::Step;
 
     const LAN: [u8; 4] = [192, 168, 0, 12];
-
-    #[derive(Default)]
-    pub struct FakeAssistant {
-        pub asked: Mutex<Vec<String>>,
-        /// The conversation each command ran in.
-        pub ran_in: Mutex<Vec<String>>,
-        /// Whether it knows only the conversations it ran, rather than any.
-        strict: bool,
-        /// Else {"say": "You said: ..."}.
-        pub reply: Mutex<Option<String>>,
-        /// What the dot showed while it worked.
-        pub tasks: Mutex<Vec<Option<String>>>,
-        /// The steps the panel showed after each thing it did.
-        pub steps: Mutex<Vec<Vec<Step>>>,
-        pub status: Mutex<Option<Arc<Status>>>,
-        /// How full its conversation is, if it says.
-        pub context: Mutex<Option<Context>>,
-        /// Times it was asked to compact, each emptying its context to a tenth.
-        pub compacted: AtomicUsize,
-        /// While set, each run waits for [hold] before it answers.
-        pub holding: AtomicBool,
-        pub hold: tokio::sync::Notify,
-    }
-
-    impl Assistant for FakeAssistant {
-        fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-            Box::pin(async move {
-                let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().task);
-                self.tasks.lock().unwrap().extend(shown());
-                self.asked.lock().unwrap().push(text.into());
-                self.ran_in.lock().unwrap().push(conversation.into());
-                if self.holding.load(Ordering::SeqCst) {
-                    self.hold.notified().await;
-                }
-                let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
-                on_event(Event::ToolUse("skill spotify".into()));
-                self.tasks.lock().unwrap().extend(shown());
-                self.steps.lock().unwrap().extend(steps());
-                on_event(Event::Text(format!("You said: {text}")));
-                self.steps.lock().unwrap().extend(steps());
-                Answer::Agent(self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string()))
-            })
-        }
-
-        fn knows(&self, conversation: &str) -> bool {
-            !self.strict || self.ran_in.lock().unwrap().iter().any(|ran| ran == conversation)
-        }
-
-        fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn compact<'a>(&'a self, _conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
-            self.compacted.fetch_add(1, Ordering::SeqCst);
-            if let Some(context) = self.context.lock().unwrap().as_mut() {
-                context.used /= 10;
-            }
-            Box::pin(async { Ok(()) })
-        }
-
-        fn context(&self, _conversation: &str) -> Option<Context> {
-            *self.context.lock().unwrap()
-        }
-
-        fn busy(&self) -> bool {
-            false
-        }
-    }
-
-    /// Ollama with two models made for Saambha and one not; records what's unloaded.
-    #[derive(Default)]
-    pub struct FakeOllama {
-        pub unloaded: Mutex<Vec<String>>,
-    }
-
-    impl Ollama for FakeOllama {
-        fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
-            Box::pin(async { Ok(vec!["gemma4:e4b".into(), "saambha-gemma4:e4b".into(), "saambha-gemma4:12b".into()]) })
-        }
-
-        fn loaded_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn load<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn unload<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>> {
-            self.unloaded.lock().unwrap().push(model.into());
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    #[derive(Default)]
-    pub struct FakeSpeaker {
-        pub spoken: Mutex<Vec<String>>,
-        pub stops: AtomicUsize,
-        pub paused: Mutex<Vec<bool>>,
-    }
-
-    impl Speaker for FakeSpeaker {
-        fn speak(&self, text: &str) {
-            self.spoken.lock().unwrap().push(text.into());
-        }
-
-        fn stop(&self) {
-            self.stops.fetch_add(1, Ordering::SeqCst);
-        }
-
-        fn pause(&self, paused: bool) {
-            self.paused.lock().unwrap().push(paused);
-        }
-    }
-
-    pub struct FakeTranscriber {
-        pub result: Arc<Mutex<Result<String, String>>>,
-        pub uploads: Arc<Mutex<Vec<Vec<u8>>>>,
-    }
-
-    impl Transcriber for FakeTranscriber {
-        fn transcribe<'a>(&'a self, audio: &'a Path) -> BoxFuture<'a, Result<String, String>> {
-            Box::pin(async move {
-                self.uploads.lock().unwrap().push(std::fs::read(audio).unwrap());
-                self.result.lock().unwrap().clone()
-            })
-        }
-    }
-
-    /// What the touchpad's mouse was told to do, whether it's on the desktop, and the error it fails with.
-    #[derive(Default)]
-    pub struct Desk {
-        pub done: Mutex<Vec<(String, Instant)>>,
-        pub there: AtomicBool,
-        pub error: Mutex<Option<i32>>,
-    }
-
-    struct FakeMouse(Arc<Desk>);
-
-    impl FakeMouse {
-        fn did(&self, what: String) -> std::io::Result<()> {
-            self.0.done.lock().unwrap().push((what, Instant::now()));
-            Ok(())
-        }
-    }
-
-    impl Mouse for FakeMouse {
-        fn move_by(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
-            self.did(format!("move {dx} {dy}"))
-        }
-
-        fn click(&mut self, right: bool) -> std::io::Result<()> {
-            self.did(format!("click {}", if right { "right" } else { "left" }))
-        }
-
-        fn scroll(&mut self, notches: i32) -> std::io::Result<()> {
-            self.did(format!("scroll {notches}"))
-        }
-    }
-
-    impl Drop for FakeMouse {
-        fn drop(&mut self) {
-            self.0.there.store(false, Ordering::SeqCst);
-        }
-    }
-
-    impl Desk {
-        pub fn done(&self) -> Vec<String> {
-            self.done.lock().unwrap().iter().map(|(what, _)| what.clone()).collect()
-        }
-    }
-
-    pub struct NoTimers;
-
-    impl crate::tasks::Timers for NoTimers {
-        fn list(&self) -> Vec<(String, bool)> {
-            Vec::new()
-        }
-
-        fn set(&self, _: &str, _: bool) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
-    pub struct World {
-        pub services: Arc<Services>,
-        /// The builtin harness's, in use at first.
-        pub assistant: Arc<FakeAssistant>,
-        /// The claude harness's: it knows only its own conversations.
-        pub claude: Arc<FakeAssistant>,
-        pub speaker: Arc<FakeSpeaker>,
-        pub transcript: Arc<Mutex<Result<String, String>>>,
-        pub uploads: Arc<Mutex<Vec<Vec<u8>>>>,
-        pub desk: Arc<Desk>,
-        /// Whether the desktop allows a device, and the devices it was asked about.
-        pub allow: Arc<AtomicBool>,
-        pub asked: Arc<Mutex<Vec<(String, String)>>>,
-        pub now: Arc<AtomicU64>,
-        pub ollama: Arc<FakeOllama>,
-        /// The flags Saambha was restarted with.
-        pub restarts: Arc<Mutex<Vec<Vec<String>>>>,
-        pub dir: tempfile::TempDir,
-    }
-
-    pub fn world() -> World {
-        let dir = tempfile::tempdir().unwrap();
-        let now = Arc::new(AtomicU64::new(1_000_000));
-        let clock = { let now = now.clone(); move || now.load(Ordering::SeqCst) as f64 };
-        let devices = Arc::new(DeviceRegistry::new(dir.path().join("devices.json")));
-        let (allow, asked) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
-        let ask: Ask = { let (allow, asked) = (allow.clone(), asked.clone()); Box::new(move |ip, name| {
-            asked.lock().unwrap().push((ip, name));
-            let allowed = allow.load(Ordering::SeqCst);
-            Box::pin(async move { allowed })
-        }) };
-        let (assistant, speaker, desk) = (Arc::new(FakeAssistant::default()), Arc::new(FakeSpeaker::default()), Arc::new(Desk::default()));
-        let claude = Arc::new(FakeAssistant { strict: true, ..FakeAssistant::default() });
-        let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
-        let status = Arc::new(Status::new(Duration::from_secs(5)));
-        *assistant.status.lock().unwrap() = Some(status.clone());
-        let runs = crate::runs::Runs::new(status.clone());
-        let mouse_desk = desk.clone();
-        let conversations = AtomicUsize::new(0);
-        let ollama = Arc::new(FakeOllama::default());
-        let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-        let restarted_with = restarts.clone();
-        let services = Arc::new(Services {
-            skills_dir: std::env::temp_dir().join("saambha-test-skills"),
-            refs_dir: std::env::temp_dir().join("saambha-test-refs"),
-            on_done_timeout: std::time::Duration::from_secs(5),
-            reply_tries: 2,
-            auto_compact: 0.75,
-            harnesses: Harnesses::new(vec![
-                Agent { name: "builtin", assistant: assistant.clone(), model: Arc::new(Choice::new("saambha-gemma4:e4b")),
-                        models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
-                Agent { name: "claude", assistant: claude.clone(), model: Arc::new(Choice::new("haiku")),
-                        models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
-            ], "builtin", Arc::new(Choice::new("off")), Preferences::new(dir.path().join("preferences.json"))).unwrap(),
-            devices: devices.clone(),
-            pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
-            speaker: speaker.clone(),
-            status,
-            open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
-            new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
-            history: ChatHistory::new(dir.path().join("history.jsonl"), clock.clone()),
-            log: LogFile::new(dir.path().join("saambha.log"), 1000),
-            transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),
-            mouse: Box::new(move || {
-                if let Some(code) = *mouse_desk.error.lock().unwrap() {
-                    return Err(std::io::Error::from_raw_os_error(code));
-                }
-                mouse_desk.there.store(true, Ordering::SeqCst);
-                Ok(Box::new(FakeMouse(mouse_desk.clone())))
-            }),
-            pacer: Box::new(|| Pacer::new(1.0, 0.15)),
-            hostname: "desktop".into(),
-            tasks: crate::tasks::Tasks::new(dir.path().join("tasks"), {
-                let assistant = assistant.clone();
-                Box::new(move || Ok(assistant.clone() as Arc<dyn crate::agent::Assistant>))
-            }, Box::new(NoTimers)),
-            runs,
-            restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
-        });
-        World { services, assistant, claude, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, dir }
-    }
 
     /// A request as from [from], with [token] if given: its status and JSON reply.
     pub async fn call(w: &World, method: Method, path: &str, body: Option<Value>, from: IpAddr, token: Option<&str>) -> (StatusCode, Value) {
@@ -637,22 +359,6 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn ticking_a_card_runs_its_on_done_with_the_card() {
-        let w = world();
-        std::fs::create_dir_all(&w.services.skills_dir).unwrap();
-        let (script, out) = (w.services.skills_dir.join("mark.sh"), w.services.skills_dir.join("ticked.json"));
-        std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();
-        let check = crate::agent::reply::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], text: String::new() };
-        let card = crate::agent::reply::Component::Card { title: "A".into(), check: Some(check),
-            subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(), children: Vec::new() };
-
-        w.services.ticked(card).await;
-
-        let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
-        assert_eq!((ticked["check"]["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
-    }
-
-    #[tokio::test]
     async fn a_conversation_past_auto_compact_is_compacted_before_the_command() {
         let w = world();
         *w.assistant.context.lock().unwrap() = Some(Context { used: 700, window: 1000 });
@@ -663,39 +369,6 @@ pub mod tests {
         *w.assistant.context.lock().unwrap() = Some(Context { used: 800, window: 1000 });
         call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local(), None).await;
         assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn what_saambha_sends_itself_is_answered_as_typed_and_kept_as_its_own() {
-        let w = world();
-
-        w.services.run_command("carry on", false, Source::Saambha).await;
-
-        assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] carry on"]);
-        assert!(w.services.history.entries()[0].automatic);
-    }
-
-    #[tokio::test]
-    async fn a_reply_that_branches_carries_on_in_a_copy_of_the_conversation() {
-        let w = world();
-        *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
-        w.services.run_command("let's discuss options elsewhere", false, Source::Typed).await;
-        *w.assistant.reply.lock().unwrap() = None;
-
-        while w.assistant.asked.lock().unwrap().len() < 2 || w.services.history.entries().len() < 3 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-
-        assert_eq!(w.assistant.asked.lock().unwrap()[1], "[typed] Discuss options");
-        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-2"]);
-        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
-        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.conversations().into_iter()
-            .map(|c| (c.session, c.entries.into_iter().map(|e| e.said).collect())).collect();
-        conversations.sort();
-        assert_eq!(conversations, [
-            ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
-            ("conv-2".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
-        ]);
     }
 
     #[tokio::test]
@@ -834,65 +507,6 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_command_opens_a_conversation_with_it_and_the_reply_follows() {
-        let w = world();
-        w.assistant.holding.store(true, Ordering::SeqCst);
-        let services = w.services.clone();
-        let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
-        while w.assistant.asked.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-
-        assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
-        assert_eq!(w.services.status.activity().working_in.as_deref(), Some("conv-1"));
-        let conversations = w.services.history.conversations();
-        assert_eq!((conversations[0].session.as_str(), conversations[0].entries[0].said.as_str(), conversations[0].entries[0].reply.as_str()),
-                   ("conv-1", "play music", ""));
-
-        w.assistant.hold.notify_waiters();
-        command.await.unwrap();
-        assert_eq!(w.services.history.entries()[0].reply, "You said: [typed] play music");
-        assert_eq!(w.services.status.activity().working_in, None);
-    }
-
-    #[tokio::test]
-    async fn stop_stops_the_command_but_not_a_task_running_beside_it() {
-        let w = world();
-        w.assistant.holding.store(true, Ordering::SeqCst);
-        let services = w.services.clone();
-        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
-        let services = w.services.clone();
-        let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
-        while w.assistant.asked.lock().unwrap().len() < 2 {
-            tokio::task::yield_now().await;
-        }
-
-        w.services.stop_commands();
-        assert_eq!(command.await.unwrap().summary, "Stopped.");
-        w.assistant.hold.notify_waiters();
-
-        assert_eq!(task.await.unwrap().unwrap().summary, "You said: [typed] [task job-search, run on its own: nobody is watching as it runs] find jobs");
-    }
-
-    #[tokio::test]
-    async fn stopping_a_conversation_stops_only_what_runs_in_it() {
-        let w = world();
-        w.services.tasks.keep("job-search", "task-conversation");
-        w.assistant.holding.store(true, Ordering::SeqCst);
-        let services = w.services.clone();
-        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
-        while w.services.status.activity().running != ["task-conversation"] {
-            tokio::task::yield_now().await;
-        }
-
-        w.services.stop_in("other-conversation");
-        w.services.stop_in("task-conversation");
-
-        assert_eq!(task.await.unwrap().unwrap().summary, "Stopped.");
-        assert!(w.services.status.activity().running.is_empty());
-    }
-
-    #[tokio::test]
     async fn only_this_machine_can_restart() {
         let w = world();
         let token = paired(&w);
@@ -927,11 +541,6 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_models_to_switch_to_are_those_made_for_saambha() {
-        assert_eq!(world().services.harnesses.models().await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
-    }
-
-    #[tokio::test]
     async fn a_conversation_switched_to_another_harness_carries_on_there_with_its_chat() {
         let w = world();
         call(&w, Method::POST, "/command", Some(json!({"text": "play Starboy", "speak": "none"})), local(), None).await;
@@ -956,19 +565,6 @@ pub mod tests {
         assert_eq!(w.services.harnesses.current().name, "builtin"); // the one picked last
     }
 
-    #[tokio::test]
-    async fn switching_the_model_unloads_the_old_one_and_keeps_the_choice() {
-        let w = world();
-
-        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
-        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
-
-        assert_eq!(w.services.harnesses.current().model.get(), "saambha-gemma4:12b");
-        assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
-        let kept = Preferences::new(w.dir.path().join("preferences.json"));
-        assert_eq!(kept.model("builtin").as_deref(), Some("saambha-gemma4:12b"));
-    }
-
     /// Serves the API over plain TCP, every connection as from [from]: its address.
     pub async fn serve_as(w: &World, from: IpAddr) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -981,5 +577,4 @@ pub mod tests {
         });
         address
     }
-
 }
