@@ -11,11 +11,13 @@ use gtk::{glib, pango};
 use crate::history::{Conversation, Entry};
 use crate::status::{Activity, Step};
 use crate::ui::chat::{self, Row};
-use crate::agent::Usage;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
 use crate::ui::theme;
+use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, spinner_or_stop, step, taken};
+
+mod widgets;
 
 /// A task as listed: its name, session, last time, whether its timer is on, whether it's running, and its
 /// description.
@@ -27,8 +29,7 @@ type TaskCard = (String, crate::tasks::About);
 /// What the chat shows: the conversation's exchanges, and its task's card if it's a task's.
 type Shown = (Vec<Entry>, Option<TaskCard>);
 
-const BUBBLE_CHARS: i32 = 40;
-const PLACEHOLDER: &str = "Type a command"; // a bubble's widest, roughly
+const PLACEHOLDER: &str = "Type a command";
 
 pub struct Panel {
     server: Server,
@@ -808,133 +809,6 @@ impl Panel {
     }
 }
 
-/// A header: the sidebar's and the conversation's are one height, with [parts] on its centre line. They
-/// come with their own room around them (theme::ICON_PAD), so none goes between.
-fn bar(parts: &[gtk::Widget]) -> gtk::Box {
-    let bar = gtk::Box::builder().css_classes(["bar"]).build();
-    for part in parts {
-        part.set_valign(gtk::Align::Center);
-        bar.append(part);
-    }
-    bar
-}
-
-/// [label], which shortens or wraps its text, asking only for the width it's given rather than its
-/// text's: otherwise a long line would widen the panel past the size its placement assumes.
-fn fitted(label: gtk::Label) -> gtk::Label {
-    label.set_max_width_chars(1);
-    label
-}
-
-/// The bar of how full the context is ([fill]: the share used and its colour), with a mark where it's
-/// compacted ([auto_compact]).
-fn context_bar(fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>, auto_compact: f64) -> gtk::DrawingArea {
-    let bar = gtk::DrawingArea::builder().content_width(theme::CONTEXT_BAR_WIDTH).content_height(theme::CONTEXT_MARK_HEIGHT).build();
-    bar.set_draw_func(move |_, cr, width, height| {
-        let (width, height) = (f64::from(width), f64::from(height));
-        let (bar_height, mark_width) = (f64::from(theme::CONTEXT_BAR_HEIGHT), f64::from(theme::CONTEXT_MARK_WIDTH));
-        let top = (height - bar_height) / 2.0;
-        let paint = |color: theme::Rgba| cr.set_source_rgba(color.red, color.green, color.blue, color.alpha);
-        let (share, color) = fill.get();
-        paint(theme::CONTROL_HOVER);
-        cr.rectangle(0.0, top, width, bar_height);
-        let _ = cr.fill();
-        paint(color);
-        cr.rectangle(0.0, top, width * share, bar_height);
-        let _ = cr.fill();
-        paint(theme::TEXT_MUTED);
-        cr.rectangle(width * auto_compact - mark_width / 2.0, 0.0, mark_width, height);
-        let _ = cr.fill();
-    });
-    bar
-}
-
-/// A choice in a popup, its icon before its name.
-fn menu_item(strokes: icon::Strokes, label: &str, tooltip: &str) -> gtk::Button {
-    let parts = gtk::Box::builder().spacing(theme::SPACE_S).build();
-    let mark = icon::new(strokes);
-    mark.set_width_request(theme::ICON); // icons of any width, names lined up
-    parts.append(&mark);
-    parts.append(&gtk::Label::builder().label(label).xalign(0.0).build());
-    let button = gtk::Button::builder().child(&parts).css_classes(["item"]).build();
-    if !tooltip.is_empty() {
-        button.set_tooltip_text(Some(tooltip));
-    }
-    button
-}
-
-fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {
-    gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
-}
-
-/// A spinner that fades into a stop button under the pointer, and stays one once it's clicked.
-fn spinner_or_stop() -> gtk::Button {
-    let marks = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(theme::FADE_MS).build();
-    marks.add_named(&gtk::Spinner::builder().spinning(true).build(), Some("running"));
-    marks.add_named(&icon::new(icon::STOP), Some("stop"));
-    let button = gtk::Button::builder().child(&marks).css_classes(["icon", "running"]).valign(gtk::Align::Center).tooltip_text("Stop").build();
-    let hover = gtk::EventControllerMotion::new();
-    hover.connect_enter(glib::clone!(#[weak] marks, move |_, _, _| marks.set_visible_child_name("stop")));
-    hover.connect_leave(glib::clone!(#[weak] marks, #[weak] button, move |_| if !button.has_css_class("stopping") {
-        marks.set_visible_child_name("running");
-    }));
-    button.add_controller(hover);
-    button
-}
-
-/// A reply's [steps], folded into one line that opens to list them.
-fn taken(steps: &[String], usage: Option<&Usage>) -> gtk::Expander {
-    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).margin_top(theme::SPACE_S).build();
-    for what in steps {
-        list.append(&step(what, true));
-    }
-    let count = match steps.len() {
-        1 => "1 step".to_string(),
-        n => format!("{n} steps"),
-    };
-    // the count on the left, how long the run took on the right, with the rest of what it took on hover
-    let label = gtk::Box::builder().hexpand(true).build();
-    label.append(&gtk::Label::builder().label(count).hexpand(true).xalign(0.0).build());
-    if let Some(usage) = usage {
-        label.append(&gtk::Label::builder().label(chat::duration(usage)).tooltip_text(chat::took(usage)).build());
-    }
-    gtk::Expander::builder().label_widget(&label).child(&list).css_classes(["steps"]).build()
-}
-
-/// A step: a check once it's done, a spinner while it runs. The marks share one width, so the steps'
-/// text lines up.
-fn step(what: &str, done: bool) -> gtk::Box {
-    let mark: gtk::Widget = match done {
-        true => gtk::DrawingArea::upcast(icon::new(icon::DONE)),
-        false => gtk::Spinner::builder().spinning(true).build().upcast(),
-    };
-    if done {
-        mark.add_css_class("done");
-    }
-    let slot = gtk::CenterBox::builder().center_widget(&mark).width_request(theme::ICON).valign(gtk::Align::Center).build();
-    let row = gtk::Box::builder().spacing(theme::GAP).build();
-    row.append(&slot);
-    row.append(&fitted(gtk::Label::builder().label(what).tooltip_text(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build()));
-    row
-}
-
-/// A message: the agent's (reply and details) in markdown, what was said as written.
-fn bubble(kind: &str, text: &str) -> gtk::Label {
-    let (label, markup) = if kind == "said" { (text.to_string(), false) } else { (crate::ui::markdown::to_pango(text), true) };
-    gtk::Label::builder()
-        .label(label)
-        .use_markup(markup)
-        .selectable(true) // to copy from
-        .focusable(false) // so opening the chat doesn't select a whole message
-        .css_classes([kind])
-        .halign(if kind == "said" { gtk::Align::End } else { gtk::Align::Start })
-        .xalign(0.0)
-        .wrap(true)
-        .wrap_mode(pango::WrapMode::WordChar)
-        .max_width_chars(BUBBLE_CHARS)
-        .build()
-}
-
 /// A task's name as a title: "job-search" is "Job search".
 fn task_title(name: &str) -> String {
     let mut title = name.replace('-', " ");
@@ -951,10 +825,4 @@ fn with_pictures(typed: &str, pictures: &[std::path::PathBuf]) -> String {
     }
     let files: Vec<String> = pictures.iter().map(|p| p.display().to_string()).collect();
     format!("{typed}\n\n[Pasted pictures, read them to see them: {}]", files.join(", ")).trim().to_string()
-}
-
-fn clear(container: &gtk::Box) {
-    while let Some(child) = container.first_child() {
-        container.remove(&child);
-    }
 }
