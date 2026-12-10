@@ -1,6 +1,6 @@
 //! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code or agy), in
-//! the workspace, one command at a time, continuing its session across commands until it expires or is
-//! reset; the model it runs; and its reply, read into what's spoken and what's only shown.
+//! the workspace, one command at a time, each in a conversation of Saambha's, which it carries on in a
+//! session of its own; the model it runs; and its reply, read into what's spoken and what's only shown.
 
 pub mod agy;
 pub mod builtin;
@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::BoxFuture;
 use crate::agent::model::Choice;
 use process::RunResult;
-use sessions::SessionStore;
+use sessions::Sessions;
 
 /// What the agent is doing as it works.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,8 +30,6 @@ pub enum Event {
     Text(String),
     /// A step it takes, a tool it runs, as [step] tells it.
     ToolUse(String),
-    /// The conversation (session) it runs in, once known.
-    Session(String),
     /// What the run took, once it's done, from harnesses that report it.
     Usage(Usage),
 }
@@ -59,25 +57,19 @@ pub struct Context {
 }
 
 pub trait Assistant: Send + Sync {
-    /// Runs [text] as a command: the agent's reply. Tells [on_event] what it's doing as it works.
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
-    /// Forgets the conversation: the next command starts a new one.
-    fn reset(&self);
-    /// Has the model summarize the conversation so far, to free its context.
-    fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
+    /// Runs [text] as a command in [conversation] (one of Saambha's): the agent's reply. Tells [on_event]
+    /// what it's doing as it works.
+    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
+    /// Has the model summarize [conversation] so far, to free its context.
+    fn compact<'a>(&'a self, _conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Err("this harness can't compact a conversation".to_string()) })
     }
-    /// The conversation's session, which the next command continues, if there is one.
-    fn session(&self) -> Option<String>;
-    /// Makes [session] (one that session() gave) the conversation the next command continues.
-    fn resume(&self, session: &str);
-    /// Whether [session] is a conversation of this harness's, which it can continue.
-    fn knows(&self, session: &str) -> bool;
-    /// Copies the conversation [from] (one that session() gave) into a new one, which the next command
-    /// continues: its session, or why it can't.
-    fn branch(&self, from: &str) -> Result<String, String>;
-    /// How much of the model's context the conversation fills, where the harness knows.
-    fn context(&self) -> Option<Context> {
+    /// Whether it has a session of [conversation] to carry on; else it starts one, handed the chat so far.
+    fn knows(&self, conversation: &str) -> bool;
+    /// Copies its session of [from] for [to], a branch of it.
+    fn branch(&self, from: &str, to: &str) -> Result<(), String>;
+    /// How much of the model's context [conversation] fills, where the harness knows.
+    fn context(&self, _conversation: &str) -> Option<Context> {
         None
     }
     /// Whether a command is running right now.
@@ -114,12 +106,11 @@ pub struct Harness {
     pub model: Arc<Choice>,
     /// "off", "low", "medium" or "high": the chat can switch it, as the model.
     pub effort: Arc<Choice>,
-    pub sessions: SessionStore,
+    /// Its session of each conversation.
+    pub sessions: Sessions,
     pub timeout: Duration,
     /// One command at a time: concurrent runs would write to the same session.
     pub lock: tokio::sync::Mutex<()>,
-    /// The sessions it ran, which an agent CLI may not have kept yet.
-    pub ran: std::sync::Mutex<Vec<String>>,
 }
 
 impl Harness {
@@ -136,23 +127,10 @@ impl Harness {
         self.lock.try_lock().is_err()
     }
 
-    pub fn session(&self) -> Option<String> {
-        self.sessions.load()
-    }
-
-    pub fn resume(&self, session: &str) {
-        self.sessions.save(session);
-    }
-
-    /// Notes that a run [opened] in one session ended in [session], which it keeps as the open one.
-    pub fn ran(&self, opened: Option<&str>, session: &str) {
-        self.sessions.keep(opened, session);
-        self.ran.lock().unwrap().push(session.to_string());
-    }
-
-    /// Whether it ran [session].
-    pub fn has_run(&self, session: &str) -> bool {
-        self.ran.lock().unwrap().iter().any(|ran| ran == session)
+    /// Its session of [conversation]: the one it last ran it in, else, for a conversation from before
+    /// Saambha gave them ids of their own (named by a harness's session), that one if it's its own ([own]).
+    pub fn session(&self, conversation: &str, own: impl Fn(&str) -> bool) -> Option<String> {
+        self.sessions.get(conversation).or_else(|| own(conversation).then(|| conversation.to_string()))
     }
 
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], passing each JSON event to [handle].
@@ -338,7 +316,6 @@ pub mod tests {
 
     /// A harness named [name], with its sessions in the throwaway folder.
     pub fn harness(fakes: &Fakes, name: &'static str, model: &str, effort: &str) -> Harness {
-        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
         Harness {
             name,
             workspace: fakes.workspace.clone(),
@@ -346,10 +323,9 @@ pub mod tests {
             prompt_vars: vec![("workspace".into(), "/workspace".into())],
             model: Arc::new(Choice::new(model)),
             effort: Arc::new(Choice::new(effort)),
-            sessions: SessionStore::new(fakes.dir.path().join("session_id"), 3600.0, now),
+            sessions: Sessions::new(fakes.dir.path().join("harness-sessions").join(name)),
             timeout: Duration::from_secs(5),
             lock: tokio::sync::Mutex::new(()),
-            ran: Default::default(),
         }
     }
 

@@ -1,6 +1,6 @@
 //! Saambha's own harness, in this process, doing what an agent CLI does as pi (https://pi.dev) does it:
 //! the model gets Saambha's prompt, the skills and the tools (read, bash, edit, write), and is asked
-//! again with what its tools did until it answers. Each session's conversation is kept in session_dir, one JSON line per
+//! again with what its tools did until it answers. Each session is kept in session_dir, one JSON line per
 //! message, so it survives a restart, and is compacted as it nears the model's context window.
 
 pub mod chat;
@@ -79,18 +79,24 @@ impl Builtin {
         Conversation { path: self.session_dir.join(format!("{session}.jsonl")) }
     }
 
-    /// Runs [text] in [before], the conversation open when it was sent (None: a new one).
-    async fn ask_locked(&self, text: &str, before: Option<String>, on_event: EventHandler<'_>) -> Answer {
-        let session = before.clone().unwrap_or_else(|| (self.new_session_id)());
-        on_event(Event::Session(session.clone()));
-        let conversation = self.conversation(&session);
-        let reply = tokio::time::timeout(self.base.timeout, self.converse(&session, &conversation, text, on_event)).await
+    /// Its session of [conversation], if it has one.
+    fn session(&self, conversation: &str) -> Option<String> {
+        self.base.session(conversation, |id| self.conversation(id).path.is_file())
+    }
+
+    /// Runs [text] in [conversation], in its session of it (a new one, if it has none).
+    async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
+        let session = self.session(conversation).unwrap_or_else(|| {
+            let new = (self.new_session_id)();
+            self.base.sessions.set(conversation, &new);
+            new
+        });
+        let messages = self.conversation(&session);
+        tokio::time::timeout(self.base.timeout, self.converse(conversation, &messages, text, on_event)).await
             .unwrap_or_else(|_| {
                 log::error!("{} timed out after {}s", self.base.name, self.base.timeout.as_secs());
                 Answer::Saambha(TIMEOUT_REPLY.into())
-            });
-        self.base.sessions.keep(before.as_deref(), &session);
-        reply
+            })
     }
 
     /// The model's next message, retrying an error that may pass.
@@ -130,10 +136,10 @@ impl Builtin {
         Ok(())
     }
 
-    /// Asks the model in [session], runs the tools it calls, and asks again until it answers. Each step is saved
-    /// whole (the model's message with what its tools gave back), so a timeout leaves the conversation
-    /// as it was after the last.
-    async fn converse(&self, session: &str, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> Answer {
+    /// Asks the model in [conversation] (Saambha's [id]), runs the tools it calls, and asks again until it
+    /// answers. Each step is saved whole (the model's message with what its tools gave back), so a timeout
+    /// leaves the conversation as it was after the last.
+    async fn converse(&self, id: &str, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> Answer {
         let user = json!({"role": "user", "content": text});
         conversation.append(std::slice::from_ref(&user));
         let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
@@ -178,7 +184,7 @@ impl Builtin {
                     args => args.clone(),
                 };
                 on_event(Event::ToolUse(super::step(name, &args)));
-                let result = self.tools.run(name, &args, session).await;
+                let result = self.tools.run(name, &args, id).await;
                 step.push(json!({"role": "tool", "tool_call_id": call["id"], "content": result}));
             }
             conversation.append(&step);
@@ -188,26 +194,21 @@ impl Builtin {
 }
 
 impl Assistant for Builtin {
-    fn knows(&self, session: &str) -> bool {
-        self.session_dir.join(format!("{session}.jsonl")).is_file()
+    fn knows(&self, conversation: &str) -> bool {
+        self.session(conversation).is_some()
     }
 
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
-            let session = self.base.sessions.load(); // the one open now, not once its turn comes
             let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(text, session, on_event).await
+            self.ask_locked(conversation, text, on_event).await
         })
     }
 
-    fn reset(&self) {
-        self.base.sessions.clear();
-    }
-
-    fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
+    fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
-            let session = self.base.sessions.load().ok_or("there's no conversation to compact")?;
+            let session = self.session(conversation).ok_or("there's no conversation to compact")?;
             let conversation = self.conversation(&session);
             let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
             messages.extend(conversation.load());
@@ -218,24 +219,17 @@ impl Assistant for Builtin {
         })
     }
 
-    fn session(&self) -> Option<String> {
-        self.base.session()
-    }
-
-    fn resume(&self, session: &str) {
-        self.base.resume(session);
-    }
-
-    fn branch(&self, from: &str) -> Result<String, String> {
+    fn branch(&self, from: &str, to: &str) -> Result<(), String> {
+        let from = self.session(from).ok_or("it has no session of the conversation")?;
         let session = (self.new_session_id)();
-        crate::agent::copy_session(&self.conversation(from).path, &self.conversation(&session).path, from, &session)?;
-        self.base.resume(&session);
-        Ok(session)
+        crate::agent::copy_session(&self.conversation(&from).path, &self.conversation(&session).path, &from, &session)?;
+        self.base.sessions.set(to, &session);
+        Ok(())
     }
 
-    fn context(&self) -> Option<Context> {
+    fn context(&self, conversation: &str) -> Option<Context> {
         let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
-        if let Some(session) = self.base.session() {
+        if let Some(session) = self.session(conversation) {
             messages.extend(self.conversation(&session).load());
         }
         Some(Context { used: compaction::used(&messages, &tools::definitions()), window: self.context_window })
@@ -254,6 +248,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::agent::sessions::Sessions;
     use crate::agent::tests::{Fakes, harness};
     use chat::ChatError;
 
@@ -331,7 +326,7 @@ mod tests {
 
     async fn ask(builtin: &Builtin, text: &str) -> (Answer, Vec<Event>) {
         let events = Mutex::new(Vec::new());
-        let reply = builtin.ask(text, &|e| events.lock().unwrap().push(e)).await;
+        let reply = builtin.ask("c1", text, &|e| events.lock().unwrap().push(e)).await;
         (reply, events.into_inner().unwrap())
     }
 
@@ -342,7 +337,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, Arc::default()), "hello").await;
 
         assert_eq!(reply, Answer::Agent("You said: hello".into()));
-        assert_eq!(events, [Event::Session("session-1".into()), Event::Text("You said: hello".into())]);
+        assert_eq!(events, [Event::Text("You said: hello".into())]);
     }
 
     #[tokio::test]
@@ -370,7 +365,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "play some music").await;
 
         assert_eq!(reply, Answer::Agent("Playing music".into()));
-        assert_eq!(events, [Event::Session("session-1".into()), Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into())]);
+        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into())]);
         let skill = &chat.last_messages()[3];
         assert_eq!((&skill["role"], &skill["tool_call_id"]), (&json!("tool"), &json!("call_0")));
         assert!(skill["content"].as_str().unwrap().contains("playerctl"));
@@ -385,7 +380,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "move the sound").await;
 
         assert_eq!(reply, Answer::Agent("Switched it".into()));
-        assert_eq!(events, [Event::Session("session-1".into()), Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
+        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
         assert_eq!(chat.last_messages()[3]["content"], "91");
     }
 
@@ -475,7 +470,7 @@ mod tests {
             json!({"role": "user", "content": long(format!("ask {i}"))}), json!({"role": "assistant", "content": long(format!("reply {i}"))}),
         ]).collect();
         conversation.append(&messages);
-        std::fs::write(fakes.dir.path().join("session_id"), "session-1").unwrap();
+        Sessions::new(fakes.dir.path().join("harness-sessions/builtin")).set("c1", "session-1");
         conversation
     }
 
@@ -509,7 +504,7 @@ mod tests {
         let conversation = long_session(&fakes, 8);
         chat.says("## Facts and preferences\n- locker 4821");
 
-        builtin.compact().await.unwrap();
+        builtin.compact("c1").await.unwrap();
 
         let saved = conversation.load();
         assert_eq!(saved[0], compaction::summary_message("## Facts and preferences\n- locker 4821"));
@@ -543,7 +538,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_follow_up_continues_the_conversation_and_reset_starts_a_new_one() {
+    async fn a_follow_up_continues_the_conversation_and_another_has_a_session_of_its_own() {
         let fakes = Fakes::default();
         let chat = Arc::new(FakeChat::default());
         chat.calls("", &[("bash", json!({"command": "echo 4821"}))]);
@@ -551,9 +546,8 @@ mod tests {
 
         ask(&builtin, "first").await;
         ask(&builtin, "second").await;
-        assert!(builtin.session().is_some());
-        builtin.reset();
-        ask(&builtin, "third").await;
+        assert!(builtin.knows("c1") && !builtin.knows("c2"));
+        builtin.ask("c2", "third", &|_| {}).await;
 
         let roles = |messages: Vec<Value>| messages.iter().map(|m| m["role"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(roles(chat.messages(2)), ["system", "user", "assistant", "tool", "assistant", "user"]);
@@ -570,11 +564,8 @@ mod tests {
         let chat = Arc::new(FakeChat::default());
         let builtin = builtin(&fakes, chat.clone());
         ask(&builtin, "My locker code is 4821.").await;
-        let earlier = builtin.session().unwrap();
-        builtin.reset();
-        ask(&builtin, "something else").await;
+        builtin.ask("c2", "something else", &|_| {}).await;
 
-        builtin.resume(&earlier);
         ask(&builtin, "What was it?").await;
 
         let said: Vec<Value> = chat.last_messages()[1..].iter().map(|m| m["content"].clone()).collect();
@@ -587,26 +578,25 @@ mod tests {
         let chat = Arc::new(FakeChat::default());
         let builtin = builtin(&fakes, chat.clone());
         ask(&builtin, "My locker code is 4821.").await;
-        let earlier = builtin.session().unwrap();
 
-        let branch = builtin.branch(&earlier).unwrap();
-        ask(&builtin, "What was it?").await;
+        builtin.branch("c1", "c2").unwrap();
+        builtin.ask("c2", "What was it?", &|_| {}).await;
 
-        assert_eq!(builtin.session(), Some(branch));
         let said: Vec<Value> = chat.last_messages()[1..].iter().map(|m| m["content"].clone()).collect();
         assert_eq!(said, ["My locker code is 4821.", "You said: My locker code is 4821.", "What was it?"]);
-        assert_eq!(builtin.conversation(&earlier).load().len(), 2);
+        assert_eq!(builtin.conversation("session-1").load().len(), 2);
+        assert!(builtin.branch("none", "c3").is_err());
     }
 
     #[tokio::test]
     async fn the_context_used_is_the_prompt_the_tools_and_the_conversation() {
         let fakes = Fakes::default();
         let builtin = builtin(&fakes, Arc::default());
-        let fresh = builtin.context().unwrap();
+        let fresh = builtin.context("c1").unwrap();
 
         ask(&builtin, &"word ".repeat(400)).await;
 
-        let after = builtin.context().unwrap();
+        let after = builtin.context("c1").unwrap();
         assert_eq!((fresh.window, after.window), (16384, 16384));
         assert!(fresh.used > 500 && after.used > fresh.used + 2 * 400 * 5 / 4, "{fresh:?} {after:?}");
     }

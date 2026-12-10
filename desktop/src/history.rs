@@ -1,5 +1,5 @@
-//! The chat history: each command and Saambha's reply, with the agent session (the conversation) it was
-//! in, one JSON object per line.
+//! The chat history: each command, kept as it's sent, and Saambha's reply once it comes, with the
+//! conversation it's in, one JSON object per line.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Usage;
 use crate::agent::reply::Reply;
 
-/// A command and its reply. Lines written before sessions were kept have none, and mark where a new
-/// conversation started instead.
+/// A command and its reply (none yet while it runs). Lines written before conversations were kept have
+/// none, and mark where a new one started instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub time: f64,
@@ -49,7 +49,7 @@ impl Entry {
     }
 }
 
-/// A conversation's exchanges, oldest first, and the session to resume it by.
+/// A conversation's exchanges, oldest first, and its id (its [session] in the history).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conversation {
     pub session: String,
@@ -68,11 +68,28 @@ impl ChatHistory {
         ChatHistory { path, clock: Box::new(clock), writing: std::sync::Mutex::new(()) }
     }
 
-    /// Keeps [reply] to [said] (the user's, or Saambha's own if [automatic]), in the conversation [session].
-    pub fn add(&self, said: &str, automatic: bool, reply: &Reply, session: &str, steps: Vec<String>, usage: Option<Usage>) {
-        self.write(&Entry {
-            steps, usage, automatic, next: reply.next.clone(), ..Entry::exchange((self.clock)(), said, &reply.summary, &reply.details, session)
+    /// Keeps [said] (the user's, or Saambha's own if [automatic]) as it's sent in [conversation]: its time,
+    /// which answered() goes by.
+    pub fn asked(&self, said: &str, automatic: bool, conversation: &str) -> f64 {
+        let time = (self.clock)();
+        self.write(&Entry { automatic, ..Entry::exchange(time, said, "", "", conversation) });
+        time
+    }
+
+    /// Keeps [reply] to what was asked at [time] in [conversation], and the [steps] and [usage] it took.
+    pub fn answered(&self, conversation: &str, time: f64, reply: &Reply, steps: Vec<String>, usage: Option<Usage>) {
+        let mut answer = Some((reply, steps, usage));
+        let kept = self.rewrite(|entry| {
+            if entry.session != conversation || entry.time != time {
+                return false;
+            }
+            let Some((reply, steps, usage)) = answer.take() else { return false };
+            (entry.reply, entry.details, entry.next, entry.steps, entry.usage) = (reply.summary.clone(), reply.details.clone(), reply.next.clone(), steps, usage);
+            true
         });
+        if !kept {
+            log::warn!("Not keeping the reply in the history: what it answers isn't there");
+        }
     }
 
     /// Every exchange, oldest first.
@@ -81,9 +98,8 @@ impl ChatHistory {
         text.lines().filter_map(read).filter(|entry| !entry.new_conversation).collect()
     }
 
-    /// The conversations, the latest first. Lines from before sessions were kept form conversations
-    /// between their new-conversation marks, each with a session of its own for the harness to start
-    /// under (it won't remember them).
+    /// The conversations, the latest first. Lines from before conversations were kept form conversations
+    /// between their new-conversation marks, each with an id of its own (the harnesses won't know them).
     pub fn conversations(&self) -> Vec<Conversation> {
         let Ok(text) = std::fs::read_to_string(&self.path) else { return Vec::new() };
         let mut conversations: Vec<Conversation> = Vec::new();
@@ -127,17 +143,6 @@ impl ChatHistory {
             entry.details = details;
             true
         })
-    }
-
-    /// Moves the conversation [from] to the session [to], which carries it on (in another harness).
-    pub fn move_conversation(&self, from: &str, to: &str) {
-        self.rewrite(|entry| {
-            let moved = entry.session == from;
-            if moved {
-                entry.session = to.into();
-            }
-            moved
-        });
     }
 
     /// Rewrites the history with each entry as [change] leaves it, if it changed any (said by returning
@@ -205,9 +210,9 @@ mod tests {
     fn an_exchanges_details_are_changed_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
-        history.add("jobs", false, &reply("", "before"), "s1", Vec::new(), None);
+        add(&history, "jobs", false, &reply("", "before"), "s1", Vec::new(), None);
         now.store(2000, Ordering::SeqCst);
-        history.add("more", false, &reply("", "other"), "s1", Vec::new(), None);
+        add(&history, "more", false, &reply("", "other"), "s1", Vec::new(), None);
 
         assert!(history.change_details("s1", 1000.0, |details| Some(format!("{details}, after"))));
         assert!(!history.change_details("s1", 3000.0, |_| Some("none".into())));
@@ -218,36 +223,43 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_moved_to_another_session_is_carried_on_there() {
+    fn a_command_is_kept_as_its_sent_and_its_reply_once_it_comes() {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
-        history.add("first", false, &reply("One", ""), "claude-1", Vec::new(), None);
-        now.store(2000, Ordering::SeqCst);
-        history.add("other", false, &reply("Other", ""), "claude-2", Vec::new(), None);
+        let asked = history.asked("play music", false, "c1");
+        now.store(1060, Ordering::SeqCst);
+        let other = history.asked("louder", false, "c2");
+        assert_eq!(history.entries()[0], Entry::exchange(1000.0, "play music", "", "", "c1"));
 
-        history.move_conversation("claude-1", "agy-1");
-        now.store(3000, Ordering::SeqCst);
-        history.add("second", false, &reply("Two", ""), "agy-1", Vec::new(), None);
+        history.answered("c1", asked, &reply("Playing", "More."), vec!["skill spotify".into()], None);
+        history.answered("c1", other, &reply("Not this one", ""), Vec::new(), None);
 
-        assert_eq!(sessions(&history.conversations()), [("agy-1", vec!["first", "second"]), ("claude-2", vec!["other"])]);
+        assert_eq!(history.entries()[0], Entry { steps: vec!["skill spotify".into()], ..Entry::exchange(1000.0, "play music", "Playing", "More.", "c1") });
+        assert_eq!(history.entries()[1], Entry::exchange(1060.0, "louder", "", "", "c2"));
     }
 
     #[test]
     fn a_branch_starts_with_its_conversation_and_goes_its_own_way() {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
-        history.add("a1", false, &reply("ok", "before"), "a", Vec::new(), None);
-        history.add("b1", false, &reply("ok", ""), "b", Vec::new(), None);
+        add(&history, "a1", false, &reply("ok", "before"), "a", Vec::new(), None);
+        add(&history, "b1", false, &reply("ok", ""), "b", Vec::new(), None);
 
         history.branch("a", "c");
         now.store(2000, Ordering::SeqCst);
-        history.add("c2", false, &reply("ok", ""), "c", Vec::new(), None);
+        add(&history, "c2", false, &reply("ok", ""), "c", Vec::new(), None);
         history.change_details("c", 1000.0, |_| Some("ticked".into()));
 
         assert_eq!(sessions(&history.conversations()), [("c", vec!["a1", "c2"]), ("a", vec!["a1"]), ("b", vec!["b1"])]);
         let details: Vec<(String, String)> = history.entries().into_iter().map(|e| (e.session, e.details)).collect();
         assert_eq!(details[0], ("a".into(), "before".into()));
         assert_eq!(details[2], ("c".into(), "ticked".into()));
+    }
+
+    /// Keeps [said] and its [reply] at once.
+    fn add(history: &ChatHistory, said: &str, automatic: bool, reply: &Reply, conversation: &str, steps: Vec<String>, usage: Option<Usage>) {
+        let time = history.asked(said, automatic, conversation);
+        history.answered(conversation, time, reply, steps, usage);
     }
 
     fn reply(summary: &str, details: &str) -> Reply {
@@ -278,7 +290,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (history, _) = history(&dir);
 
-        history.add("play music", false, &reply("Playing", ""), "s1", vec!["skill spotify".into(), "bash: spotify play".into()], Some(Usage { cost_usd: 0.01, ..Usage::default() }));
+        add(&history, "play music", false, &reply("Playing", ""), "s1", vec!["skill spotify".into(), "bash: spotify play".into()], Some(Usage { cost_usd: 0.01, ..Usage::default() }));
 
         assert_eq!(history.entries()[0].steps, ["skill spotify", "bash: spotify play"]);
         assert_eq!(history.entries()[0].usage, Some(Usage { cost_usd: 0.01, ..Usage::default() }));
@@ -289,9 +301,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
 
-        history.add("play music", false, &reply("Playing Enter Hallownest", ""), "s1", Vec::new(), None);
+        add(&history, "play music", false, &reply("Playing Enter Hallownest", ""), "s1", Vec::new(), None);
         now.store(1060, Ordering::SeqCst);
-        history.add("say \"hi\"\nthen stop", false, &reply("Hi", "It said hi."), "s1", Vec::new(), None);
+        add(&history, "say \"hi\"\nthen stop", false, &reply("Hi", "It said hi."), "s1", Vec::new(), None);
 
         assert_eq!(history.entries(), [
             Entry::exchange(1000.0, "play music", "Playing Enter Hallownest", "", "s1"),
@@ -304,7 +316,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
         for (said, session) in [("a1", "a"), ("b1", "b"), ("a2", "a"), ("c1", "c"), ("b2", "b")] {
-            history.add(said, false, &reply("ok", ""), session, Vec::new(), None);
+            add(&history, said, false, &reply("ok", ""), session, Vec::new(), None);
             now.fetch_add(60, Ordering::SeqCst);
         }
 
@@ -322,7 +334,7 @@ mod tests {
             r#"{"time": 3.5, "new_conversation": true}"#, "\n",
             r#"{"time": 4.5, "said": "louder", "reply": "Done"}"#, "\n",
         )).unwrap();
-        history.add("hi", false, &reply("Hi", ""), "s1", Vec::new(), None);
+        add(&history, "hi", false, &reply("Hi", ""), "s1", Vec::new(), None);
 
         assert_eq!(history.entries()[..2], [Entry::exchange(1.5, "play music", "Playing", "", ""), Entry::exchange(2.5, "merge?", "Merge.", "More.", "")]);
         assert_eq!(sessions(&history.conversations()), [("s1", vec!["hi"]), ("history-4", vec!["louder"]), ("history-1", vec!["play music", "merge?"])]);
@@ -332,7 +344,7 @@ mod tests {
     fn an_entry_a_crash_left_padded_with_nothing_is_read() {
         let dir = tempfile::tempdir().unwrap();
         let (history, _) = history(&dir);
-        history.add("play music", false, &reply("Playing", ""), "s1", Vec::new(), None);
+        add(&history, "play music", false, &reply("Playing", ""), "s1", Vec::new(), None);
         let path = dir.path().join("saambha/history.jsonl");
         std::fs::write(&path, "\0".repeat(125) + &std::fs::read_to_string(&path).unwrap()).unwrap();
 
@@ -343,10 +355,10 @@ mod tests {
     fn a_line_that_cant_be_read_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let (history, _) = history(&dir);
-        history.add("play music", false, &reply("Playing", ""), "s1", Vec::new(), None);
+        add(&history, "play music", false, &reply("Playing", ""), "s1", Vec::new(), None);
         let path = dir.path().join("saambha/history.jsonl");
         std::fs::write(&path, std::fs::read_to_string(&path).unwrap() + "{\"time\": 1, \"sa\n").unwrap();
-        history.add("louder", false, &reply("Done", ""), "s1", Vec::new(), None);
+        add(&history, "louder", false, &reply("Done", ""), "s1", Vec::new(), None);
 
         assert_eq!(history.entries().iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play music", "louder"]);
     }

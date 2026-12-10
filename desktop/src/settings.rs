@@ -142,13 +142,16 @@ settings! {
     cert_file: PathBuf = |root: &Path, _| root.join("cert.pem"),
     key_file: PathBuf = |root: &Path, _| root.join("key.pem"),
     devices_file: PathBuf = |root: &Path, _| root.join("devices.json"),
-    session_file: PathBuf = |_, home: &Path| home.join(".config/saambha/session_id"),
+    /// The conversation open in the chat.
+    conversation_file: PathBuf = |_, home: &Path| home.join(".config/saambha/conversation"),
+    /// Each harness's session of each conversation: <harness_sessions_dir>/<harness>/<conversation>.
+    harness_sessions_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/harness-sessions"),
     /// Each task's conversation (see tasks.rs).
     tasks_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/tasks"),
     /// The systemd user timers that run tasks: <task_timers><name>.timer.
     task_timers: String = |_, _| "saambha-task-".to_string(),
-    /// Seconds without use before the conversation starts over.
-    session_ttl: u64 = |_, _| 3600,
+    /// Seconds without use before the next command starts a new conversation.
+    conversation_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel.
     history_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.jsonl"),
     /// The harness, model and effort picked in the chat: what new conversations start with, and what each
@@ -187,7 +190,7 @@ settings! {
     effort: String = |_, _| "off".to_string(),
     claude_bin: String = |_, home: &Path| which("claude", home),
     claude_model: String = |_, _| "claude-haiku-5-5".to_string(),
-    /// A conversation (session id) to resume, with the chat panel open, at start: e.g.
+    /// A conversation to resume, with the chat panel open, at start: e.g.
     /// `saambha --open-conversation <id>`, or set in the service's environment across a restart.
     open_conversation: String = |_, _| String::new(),
     /// A command to run at start, typed (in the open conversation if there is one): e.g. after a restart,

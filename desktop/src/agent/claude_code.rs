@@ -22,7 +22,7 @@ pub struct ClaudeCode {
     pub binary: String,
     /// Where Claude Code keeps its sessions' transcripts, for how much of the context they fill.
     pub transcripts: PathBuf,
-    /// A new session's id, chosen up front so its commands know their conversation from the start.
+    /// A new session's id, chosen up front.
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
 }
 
@@ -37,20 +37,26 @@ impl ClaudeCode {
         Ok(ClaudeCode { base, binary, transcripts, new_session_id })
     }
 
-    /// Runs [text] in [session], the conversation open when it was sent.
-    async fn ask_locked(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Answer {
-        let mut outcome = self.run(text, session, session, on_event).await;
+    /// Its session of [conversation], if it has one.
+    fn session(&self, conversation: &str) -> Option<String> {
+        self.base.session(conversation, |id| self.transcripts.join(format!("{id}.jsonl")).is_file())
+    }
+
+    /// Runs [text] in [conversation], in its session of it.
+    async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
+        let session = self.session(conversation);
+        let mut outcome = self.run(conversation, text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
-            // e.g. the saved session no longer exists (or is another harness's): start fresh rather than fail.
+            // e.g. the session no longer exists: start a new one rather than fail.
             log::warn!("Resume failed, retrying with a new session");
-            outcome = self.run(text, None, session, on_event).await;
+            outcome = self.run(conversation, text, None, on_event).await;
         }
         outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
-    /// The reply to [text] in [session] (None: a new one), or why it failed. The session it ran in is
-    /// kept as the open one unless another than [opened] was opened meanwhile.
-    async fn run(&self, text: &str, session: Option<&str>, opened: Option<&str>, on_event: EventHandler<'_>)
+    /// The reply to [text] in [conversation], run in [session] (None: a new one, which it's then carried
+    /// on in), or why it failed.
+    async fn run(&self, conversation: &str, text: &str, session: Option<&str>, on_event: EventHandler<'_>)
                  -> Result<Answer, String> {
         let effort = match self.base.effort.get() {
             off if off == "off" => "low".to_string(), // Claude Code can't turn it off
@@ -69,27 +75,17 @@ impl ClaudeCode {
             "--system-prompt", &self.base.system_prompt(),
             "--verbose",
         ].map(String::from).into();
-        let conversation = match session {
+        match session {
             Some(session) => {
                 log::info!("Resuming session {session}");
                 cmd.extend(["--resume".to_string(), session.to_string()]);
-                session.to_string()
             }
-            None => {
-                let new = (self.new_session_id)();
-                cmd.extend(["--session-id".to_string(), new.clone()]);
-                new
-            }
-        };
+            None => cmd.extend(["--session-id".to_string(), (self.new_session_id)()]),
+        }
 
         let mut reply = String::new();
         let mut succeeded = false;
-        let run = self.base.run(&cmd, &conversation, &mut |event: &Value| match event["type"].as_str() {
-            Some("system") => {
-                if let Some(id) = event["session_id"].as_str() {
-                    on_event(Event::Session(id.to_string()));
-                }
-            }
+        let run = self.base.run(&cmd, conversation, &mut |event: &Value| match event["type"].as_str() {
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
@@ -114,8 +110,7 @@ impl ClaudeCode {
                     reply = result.to_string();
                 }
                 if let Some(id) = event["session_id"].as_str() {
-                    on_event(Event::Session(id.to_string()));
-                    self.base.ran(opened, id);
+                    self.base.sessions.set(conversation, id);
                 }
                 on_event(Event::Usage(usage(event)));
                 // the model's context window, kept for context()
@@ -138,49 +133,37 @@ impl ClaudeCode {
 }
 
 impl Assistant for ClaudeCode {
-    fn knows(&self, session: &str) -> bool {
-        self.base.has_run(session) || self.transcripts.join(format!("{session}.jsonl")).is_file()
+    fn knows(&self, conversation: &str) -> bool {
+        self.session(conversation).is_some()
     }
 
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
-            let session = self.base.sessions.load(); // the one open now, not once its turn comes
             let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(text, session.as_deref(), on_event).await
+            self.ask_locked(conversation, text, on_event).await
         })
     }
 
-    fn reset(&self) {
-        self.base.sessions.clear();
+    fn branch(&self, from: &str, to: &str) -> Result<(), String> {
+        let from = self.session(from).ok_or("it has no session of the conversation")?;
+        let session = (self.new_session_id)();
+        copy_session(&self.transcripts.join(format!("{from}.jsonl")), &self.transcripts.join(format!("{session}.jsonl")), &from, &session)?;
+        self.base.sessions.set(to, &session);
+        Ok(())
     }
 
-    fn session(&self) -> Option<String> {
-        self.base.session()
-    }
-
-    fn resume(&self, session: &str) {
-        self.base.resume(session);
-    }
-
-    fn branch(&self, from: &str) -> Result<String, String> {
-        let session = crate::agent::sessions::uuid();
-        copy_session(&self.transcripts.join(format!("{from}.jsonl")), &self.transcripts.join(format!("{session}.jsonl")), from, &session)?;
-        self.base.resume(&session);
-        Ok(session)
+    fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let _one_at_a_time = self.base.lock.lock().await;
+            let session = self.session(conversation).ok_or("there's no conversation to compact")?;
+            self.run(conversation, "/compact", Some(&session), &|_| {}).await.map(|_| ())
+        })
     }
 
     /// From the session's transcript: what its last request to the model sent, of the model's window (as
     /// the last run reported it).
-    fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let _one_at_a_time = self.base.lock.lock().await;
-            let session = self.base.sessions.load().ok_or("there's no conversation to compact")?;
-            self.run("/compact", Some(&session), Some(&session), &|_| {}).await.map(|_| ())
-        })
-    }
-
-    fn context(&self) -> Option<Context> {
-        let session = self.base.session()?;
+    fn context(&self, conversation: &str) -> Option<Context> {
+        let session = self.session(conversation)?;
         let reported: Option<usize> = std::fs::read_to_string(self.transcripts.join("saambha-context-window")).ok()
             .and_then(|window| window.trim().parse().ok());
         let transcript = std::fs::read_to_string(self.transcripts.join(format!("{session}.jsonl"))).ok()?;
@@ -271,10 +254,10 @@ mod tests {
         let fakes = Fakes::default();
         let events = Mutex::new(Vec::new());
 
-        let reply = claude(&fakes).ask("what time is it", &|e| events.lock().unwrap().push(e)).await;
+        let reply = claude(&fakes).ask("c1", "what time is it", &|e| events.lock().unwrap().push(e)).await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
-        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()), Event::Session("sess-1".into()),
+        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()),
             Event::Usage(Usage { cost_usd: 0.0123, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400 })]);
     }
 
@@ -282,10 +265,10 @@ mod tests {
     async fn compacting_runs_compact_in_the_session() {
         let fakes = Fakes::default();
         let claude = claude(&fakes);
-        assert!(claude.compact().await.is_err()); // no conversation yet
-        claude.ask("hi", &|_| {}).await;
+        assert!(claude.compact("c1").await.is_err()); // no conversation yet
+        claude.ask("c1", "hi", &|_| {}).await;
 
-        claude.compact().await.unwrap();
+        claude.compact("c1").await.unwrap();
 
         let [_, compact] = fakes.calls("claude").try_into().unwrap();
         assert_eq!((compact.after("-p"), compact.after("--resume")), ("/compact", "sess-1"));
@@ -297,22 +280,22 @@ mod tests {
         let mut claude = claude(&fakes);
         claude.transcripts = fakes.workspace.join("transcripts");
         std::fs::create_dir_all(&claude.transcripts).unwrap();
-        claude.base.resume("s1");
+        claude.base.sessions.set("c1", "s1");
         let request = r#"{"message": {"usage": {"input_tokens": 10, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 9000}}}"#;
         std::fs::write(claude.transcripts.join("s1.jsonl"), format!("{request}\n")).unwrap();
-        assert_eq!(claude.context(), Some(Context { used: 10_010, window: 200_000 }));
+        assert_eq!(claude.context("c1"), Some(Context { used: 10_010, window: 200_000 }));
 
         let compacted = r#"{"type": "system", "subtype": "compact_boundary", "compactMetadata": {"preTokens": 10010, "postTokens": 1500}}"#;
         std::fs::write(claude.transcripts.join("s1.jsonl"), format!("{request}\n{compacted}\n")).unwrap();
 
-        assert_eq!(claude.context(), Some(Context { used: 1500, window: 200_000 }));
+        assert_eq!(claude.context("c1"), Some(Context { used: 1500, window: 200_000 }));
     }
 
     #[tokio::test]
     async fn runs_in_the_workspace_with_model_and_system_prompt() {
         let fakes = Fakes::default();
 
-        claude(&fakes).ask("hi", &|_| {}).await;
+        claude(&fakes).ask("c1", "hi", &|_| {}).await;
 
         let [call] = fakes.calls("claude").try_into().unwrap();
         assert_eq!(call.cwd, fakes.workspace);
@@ -327,7 +310,7 @@ mod tests {
     async fn none_of_the_users_own_claude_code_setup() {
         let fakes = Fakes::default();
 
-        claude(&fakes).ask("hi", &|_| {}).await;
+        claude(&fakes).ask("c1", "hi", &|_| {}).await;
 
         let [call] = fakes.calls("claude").try_into().unwrap();
         assert_eq!(call.after("--setting-sources"), "project");
@@ -335,27 +318,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_follow_up_resumes_the_session() {
+    async fn a_follow_up_resumes_the_conversations_session() {
         let fakes = Fakes::default();
         let claude = claude(&fakes);
+        assert!(!claude.knows("c1"));
 
-        claude.ask("first", &|_| {}).await;
-        claude.ask("second", &|_| {}).await;
+        claude.ask("c1", "first", &|_| {}).await;
+        claude.ask("c1", "second", &|_| {}).await;
 
         let [first, second] = fakes.calls("claude").try_into().unwrap();
         assert!(!first.args.iter().any(|a| a == "--resume"));
-        assert_eq!((first.after("--session-id"), first.conversation.as_str()), ("sess-1", "sess-1"));
-        assert_eq!((second.after("--resume"), second.conversation.as_str()), ("sess-1", "sess-1"));
-        assert!(claude.session().is_some());
+        assert_eq!((first.after("--session-id"), first.conversation.as_str()), ("sess-1", "c1"));
+        assert_eq!((second.after("--resume"), second.conversation.as_str()), ("sess-1", "c1"));
+        assert!(claude.knows("c1"));
     }
 
     #[tokio::test]
-    async fn an_earlier_session_is_resumed() {
+    async fn each_conversation_has_a_session_of_its_own() {
         let fakes = Fakes::default();
         let claude = claude(&fakes);
 
-        claude.resume("sess-9");
-        claude.ask("again", &|_| {}).await;
+        claude.ask("c1", "first", &|_| {}).await;
+        claude.ask("c2", "second", &|_| {}).await;
+
+        let [first, second] = fakes.calls("claude").try_into().unwrap();
+        assert_eq!((first.after("--session-id"), second.after("--session-id")), ("sess-1", "sess-2"));
+    }
+
+    #[tokio::test]
+    async fn a_conversation_from_before_conversation_ids_carries_on_in_its_session() {
+        let fakes = Fakes::default();
+        let mut claude = claude(&fakes);
+        claude.transcripts = fakes.dir.path().join("transcripts");
+        std::fs::create_dir_all(&claude.transcripts).unwrap();
+        std::fs::write(claude.transcripts.join("sess-9.jsonl"), "").unwrap();
+
+        claude.ask("sess-9", "again", &|_| {}).await;
 
         assert_eq!(fakes.calls("claude")[0].after("--resume"), "sess-9");
     }
@@ -366,42 +364,31 @@ mod tests {
         let mut claude = claude(&fakes);
         claude.transcripts = fakes.dir.path().join("transcripts");
         std::fs::create_dir_all(&claude.transcripts).unwrap();
-        std::fs::write(claude.transcripts.join("sess-1.jsonl"), "{\"sessionId\":\"sess-1\"}\n").unwrap();
+        std::fs::write(claude.transcripts.join("old.jsonl"), "{\"sessionId\":\"old\"}\n").unwrap();
+        claude.base.sessions.set("c1", "old");
 
-        let branch = claude.branch("sess-1").unwrap();
-        claude.ask("over here", &|_| {}).await;
+        claude.branch("c1", "c2").unwrap();
+        claude.ask("c2", "over here", &|_| {}).await;
 
-        assert_eq!(std::fs::read_to_string(claude.transcripts.join(format!("{branch}.jsonl"))).unwrap(), format!("{{\"sessionId\":\"{branch}\"}}\n"));
-        assert_eq!(fakes.calls("claude")[0].after("--resume"), branch);
-        assert!(claude.branch("sess-none").is_err());
-    }
-
-    #[tokio::test]
-    async fn reset_forgets_the_session() {
-        let fakes = Fakes::default();
-        let claude = claude(&fakes);
-
-        claude.ask("first", &|_| {}).await;
-        claude.reset();
-        claude.ask("second", &|_| {}).await;
-
-        assert!(!fakes.calls("claude").iter().any(|call| call.args.iter().any(|a| a == "--resume")));
+        assert_eq!(std::fs::read_to_string(claude.transcripts.join("sess-1.jsonl")).unwrap(), "{\"sessionId\":\"sess-1\"}\n");
+        assert_eq!(fakes.calls("claude")[0].after("--resume"), "sess-1");
+        assert!(claude.branch("none", "c3").is_err());
     }
 
     #[tokio::test]
     async fn a_failed_resume_retries_with_a_new_session() {
         let fakes = Fakes::default();
         let claude = claude(&fakes);
-        claude.ask("first", &|_| {}).await;
+        claude.ask("c1", "first", &|_| {}).await;
         fakes.set_mode("claude", "fail-resume");
 
-        let reply = claude.ask("second", &|_| {}).await;
+        let reply = claude.ask("c1", "second", &|_| {}).await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: second"}"#.into()));
         let [_, failed, retried] = fakes.calls("claude").try_into().unwrap();
         assert!(failed.args.iter().any(|a| a == "--resume"));
         assert!(!retried.args.iter().any(|a| a == "--resume"));
-        assert_eq!(claude.base.sessions.load().as_deref(), Some("sess-2")); // the new one, not the one that failed
+        assert_eq!(claude.base.sessions.get("c1").as_deref(), Some("sess-2")); // the new one, not the one that failed
     }
 
     #[tokio::test]
@@ -410,8 +397,8 @@ mod tests {
         let claude = claude(&fakes);
         fakes.set_mode("claude", "fail");
 
-        assert_eq!(claude.ask("hello", &|_| {}).await, Answer::Saambha("Sorry, something went wrong: Not logged in. Please run /login".into()));
-        assert!(!claude.session().is_some());
+        assert_eq!(claude.ask("c1", "hello", &|_| {}).await, Answer::Saambha("Sorry, something went wrong: Not logged in. Please run /login".into()));
+        assert!(!claude.knows("c1"));
     }
 
     #[tokio::test]
@@ -420,7 +407,7 @@ mod tests {
         let mut claude = claude(&fakes);
         claude.binary = "/nowhere/claude".into();
 
-        assert!(matches!(claude.ask("hello", &|_| {}).await, Answer::Saambha(why) if why.starts_with("Sorry, something went wrong: can't run /nowhere/claude")));
+        assert!(matches!(claude.ask("c1", "hello", &|_| {}).await, Answer::Saambha(why) if why.starts_with("Sorry, something went wrong: can't run /nowhere/claude")));
     }
 
     #[tokio::test]
@@ -431,7 +418,7 @@ mod tests {
         let claude = claude_with(&fakes, base);
         fakes.set_mode("claude", "hang");
 
-        let reply = tokio::time::timeout(Duration::from_secs(5), claude.ask("hello", &|_| {})).await;
+        let reply = tokio::time::timeout(Duration::from_secs(5), claude.ask("c1", "hello", &|_| {})).await;
 
         assert_eq!(reply, Ok(Answer::Saambha(TIMEOUT_REPLY.into())));
     }
@@ -446,7 +433,7 @@ mod tests {
 
         let asking = tokio::spawn({
             let claude = claude.clone();
-            async move { claude.ask("hello", &|_| {}).await }
+            async move { claude.ask("c1", "hello", &|_| {}).await }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
 

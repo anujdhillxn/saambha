@@ -159,7 +159,6 @@ window.overlay {
 .ui-badge.good { background-color: alpha(@ready, 0.2); }
 .ui-badge.warn { background-color: alpha(@asking, 0.2); }
 .ui-badge.bad { background-color: alpha(@stop, 0.2); }
-.said.pending { opacity: 0.6; } /* sent, not answered yet */
 .steps {
   padding: var(--field-y) var(--field-x);
   border: var(--hairline) solid @border;

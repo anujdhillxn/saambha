@@ -1,11 +1,11 @@
 //! Tasks: commands run on a schedule, each in a conversation of its own, listed in the chat's Tasks section.
 //!
 //! A task <name> is a systemd user timer, saambha-task-<name>.timer, whose service runs
-//! `saambha task <name> <command>`. Its conversation's session is kept in <dir>/<name>.session, and it runs
-//! with an agent of its own, so it neither joins nor waits for the conversation open in the chat.
+//! `saambha task <name> <command>`. Its conversation is kept in <dir>/<name>.session, and it runs with an
+//! agent of its own, so it doesn't wait for the conversation open in the chat.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::agent::Assistant;
@@ -41,16 +41,16 @@ pub struct Task {
     /// Whether its timer is on; None if it has none (it was only run by hand).
     pub on: Option<bool>,
     /// Its conversation, once it has run.
-    pub session: Option<String>,
+    pub conversation: Option<String>,
     pub running: bool,
     pub about: About,
 }
 
-pub type MakeAssistant = Box<dyn Fn(&Path) -> Result<Arc<dyn Assistant>, String> + Send + Sync>;
+pub type MakeAssistant = Box<dyn Fn() -> Result<Arc<dyn Assistant>, String> + Send + Sync>;
 
 pub struct Tasks {
     dir: PathBuf,
-    /// An agent keeping its session in the given file.
+    /// A task's agent.
     make: MakeAssistant,
     agents: Mutex<HashMap<String, Arc<dyn Assistant>>>,
     timers: Box<dyn Timers>,
@@ -75,15 +75,26 @@ impl Tasks {
         if let Some(agent) = agents.get(name) {
             return Ok(agent.clone());
         }
-        let agent = (self.make)(&self.dir.join(format!("{name}.session")))?;
+        let agent = (self.make)()?;
         agents.insert(name.to_string(), agent.clone());
         Ok(agent)
     }
 
     /// [name]'s conversation, once it has run.
-    pub fn session(&self, name: &str) -> Option<String> {
-        let id = std::fs::read_to_string(self.dir.join(format!("{name}.session"))).ok()?;
+    pub fn conversation(&self, name: &str) -> Option<String> {
+        let id = std::fs::read_to_string(self.file(name)).ok()?;
         Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    }
+
+    /// Keeps [conversation] as [name]'s.
+    pub fn keep(&self, name: &str, conversation: &str) {
+        if let Err(e) = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(self.file(name), conversation)) {
+            log::error!("Can't keep task {name}'s conversation: {e}");
+        }
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.session"))
     }
 
     /// The tasks, by name: those with timers and those that have run.
@@ -98,7 +109,7 @@ impl Tasks {
         let agents = self.agents.lock().unwrap();
         names.into_iter().map(|name| Task {
             on: on.remove(&name),
-            session: self.session(&name),
+            conversation: self.conversation(&name),
             running: agents.get(&name).is_some_and(|agent| agent.busy()),
             about: self.timers.about(&name),
             name,
@@ -201,12 +212,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("job-search.session"), "sess-1\n").unwrap();
         std::fs::write(dir.path().join("by-hand.session"), "sess-2").unwrap();
-        let tasks = Tasks::new(dir.path().into(), Box::new(|_| Err("unused".into())),
+        let tasks = Tasks::new(dir.path().into(), Box::new(|| Err("unused".into())),
                                Box::new(FakeTimers(vec![("job-search".into(), true), ("paused".into(), false)])));
 
         let list = tasks.list();
 
-        let names: Vec<_> = list.iter().map(|t| (t.name.as_str(), t.on, t.session.as_deref())).collect();
+        let names: Vec<_> = list.iter().map(|t| (t.name.as_str(), t.on, t.conversation.as_deref())).collect();
         assert_eq!(names, [("by-hand", None, Some("sess-2")), ("job-search", Some(true), Some("sess-1")), ("paused", Some(false), None)]);
     }
 

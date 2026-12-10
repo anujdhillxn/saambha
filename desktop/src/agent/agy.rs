@@ -55,24 +55,30 @@ impl Agy {
         Ok(())
     }
 
-    /// Runs [text] in [session], the conversation open when it was sent.
-    async fn ask_locked(&self, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Answer {
+    /// Its conversation (agy's) of [conversation] (Saambha's), if it has one.
+    fn session(&self, conversation: &str) -> Option<String> {
+        self.base.session(conversation, |id| self.conversations.join(format!("{id}.db")).is_file())
+    }
+
+    /// Runs [text] in [conversation], in its own conversation of it.
+    async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
         if let Err(why) = self.prepare() {
             log::error!("Can't set up agy's folder: {why}");
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
-        let mut outcome = self.run(text, session, session, on_event).await;
+        let session = self.session(conversation);
+        let mut outcome = self.run(conversation, text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
-            // e.g. the saved conversation no longer exists (or is another harness's): start fresh rather than fail.
+            // e.g. agy's conversation no longer exists: start a new one rather than fail.
             log::warn!("Resume failed, retrying in a new conversation");
-            outcome = self.run(text, None, session, on_event).await;
+            outcome = self.run(conversation, text, None, on_event).await;
         }
         outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
-    /// The reply to [text] in [session] (None: a new one), or why it failed. The conversation it ran in
-    /// is kept as the open one unless another than [opened] was opened meanwhile.
-    async fn run(&self, text: &str, session: Option<&str>, opened: Option<&str>, on_event: EventHandler<'_>)
+    /// The reply to [text] in [conversation], run in agy's conversation [session] (None: a new one, which
+    /// it's then carried on in), or why it failed.
+    async fn run(&self, conversation: &str, text: &str, session: Option<&str>, on_event: EventHandler<'_>)
                  -> Result<Answer, String> {
         let effort = match self.base.effort.get() {
             off if off == "off" => "low".to_string(), // agy can't turn it off
@@ -91,12 +97,7 @@ impl Agy {
         }
 
         let (mut reply, mut said, mut error, mut succeeded) = (String::new(), String::new(), None::<String>, false);
-        let run = self.base.run(&cmd, session.unwrap_or_default(), &mut |event: &Value| match event["event"].as_str() {
-            Some("init") => {
-                if let Some(id) = event["conversation_id"].as_str() {
-                    on_event(Event::Session(id.to_string()));
-                }
-            }
+        let run = self.base.run(&cmd, conversation, &mut |event: &Value| match event["event"].as_str() {
             Some("step_update") => {
                 let update = &event["step_update"];
                 match update["step_type"].as_str() {
@@ -122,7 +123,7 @@ impl Agy {
                     succeeded = true;
                     reply = result["response"].as_str().unwrap_or_default().trim().to_string();
                     if let Some(id) = result["conversation_id"].as_str() {
-                        self.base.ran(opened, id);
+                        self.base.sessions.set(conversation, id);
                     }
                     on_event(Event::Usage(usage(result)));
                 } else {
@@ -142,31 +143,18 @@ impl Agy {
 }
 
 impl Assistant for Agy {
-    fn knows(&self, session: &str) -> bool {
-        self.base.has_run(session) || self.conversations.join(format!("{session}.db")).is_file()
+    fn knows(&self, conversation: &str) -> bool {
+        self.session(conversation).is_some()
     }
 
-    fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
-            let session = self.base.sessions.load(); // the one open now, not once its turn comes
             let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(text, session.as_deref(), on_event).await
+            self.ask_locked(conversation, text, on_event).await
         })
     }
 
-    fn reset(&self) {
-        self.base.sessions.clear();
-    }
-
-    fn session(&self) -> Option<String> {
-        self.base.session()
-    }
-
-    fn resume(&self, session: &str) {
-        self.base.resume(session);
-    }
-
-    fn branch(&self, _from: &str) -> Result<String, String> {
+    fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {
         Err("agy can't copy a conversation".to_string())
     }
 
@@ -229,7 +217,7 @@ mod tests {
 
     async fn ask(agy: &Agy, text: &str) -> (Answer, Vec<Event>) {
         let events = Mutex::new(Vec::new());
-        let reply = agy.ask(text, &|e| events.lock().unwrap().push(e)).await;
+        let reply = agy.ask("c1", text, &|e| events.lock().unwrap().push(e)).await;
         (reply, events.into_inner().unwrap())
     }
 
@@ -240,7 +228,7 @@ mod tests {
         let (reply, events) = ask(&agy(&fakes), "play music").await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: play music"}"#.into()));
-        assert_eq!(events, [Event::Session("conv-1".into()), Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: play music"}"#.into()),
+        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: play music"}"#.into()),
             Event::Usage(Usage { seconds: 2.5, turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, ..Usage::default() })]);
     }
 
@@ -300,30 +288,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_follow_up_continues_the_conversation_and_reset_starts_a_new_one() {
+    async fn a_follow_up_carries_on_agys_conversation_and_another_starts_its_own() {
         let fakes = Fakes::default();
         let agy = agy(&fakes);
 
         ask(&agy, "first").await;
         ask(&agy, "second").await;
-        agy.reset();
-        ask(&agy, "third").await;
+        agy.ask("c2", "third", &|_| {}).await;
 
         let resumed: Vec<Option<String>> = fakes.calls("agy").iter()
             .map(|c| c.args.iter().position(|a| a == "-r").map(|at| c.args[at + 1].clone())).collect();
         assert_eq!(resumed, [None, Some("conv-1".into()), None]);
-        assert_eq!(fakes.calls("agy")[1].conversation, "conv-1");
+        assert_eq!(fakes.calls("agy")[1].conversation, "c1");
     }
 
     #[tokio::test]
     async fn a_conversation_that_cant_be_resumed_starts_anew() {
         let fakes = Fakes::default();
         let agy = agy(&fakes);
-        agy.resume("conv-gone");
+        agy.base.sessions.set("c1", "conv-gone");
         fakes.set_mode("agy", "fail-resume");
 
         assert_eq!(ask(&agy, "hello").await.0, Answer::Agent(r#"{"say":"You said: hello"}"#.into()));
-        assert_eq!(agy.session(), Some("conv-2".into()));
+        assert_eq!(agy.session("c1"), Some("conv-2".into()));
     }
 
     #[tokio::test]
@@ -348,21 +335,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_knows_the_conversations_it_keeps_or_ran() {
+    async fn it_knows_the_conversations_it_ran_and_those_named_by_its_own() {
         let fakes = Fakes::default();
         let agy = agy(&fakes);
         std::fs::create_dir_all(fakes.dir.path().join("conversations")).unwrap();
-        std::fs::write(fakes.dir.path().join("conversations/conv-1.db"), "").unwrap();
+        std::fs::write(fakes.dir.path().join("conversations/conv-9.db"), "").unwrap();
 
-        assert!(agy.knows("conv-1"));
-        assert!(!agy.knows("conv-2"));
-        ask(&agy, "hi").await; // conv-1 again, as the fake numbers them: run, but not kept
-        ask(&agy, "again").await;
-        assert!(agy.knows("conv-1"));
+        assert!(agy.knows("conv-9")); // from before Saambha's conversations had ids of their own
+        assert!(!agy.knows("c1"));
+        ask(&agy, "hi").await;
+        assert!(agy.knows("c1"));
     }
 
     #[test]
     fn it_cant_branch() {
-        assert!(agy(&Fakes::default()).branch("conv-1").is_err());
+        assert!(agy(&Fakes::default()).branch("c1", "c2").is_err());
     }
 }

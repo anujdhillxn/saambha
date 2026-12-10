@@ -119,6 +119,11 @@ impl Saambha {
         args.iter().position(|a| a == "--resume" || a == "-r").map(|at| args[at + 1].clone())
     }
 
+    /// The harness's session of [conversation].
+    fn session(&self, conversation: &str) -> Option<String> {
+        std::fs::read_to_string(self.work.path().join(".local/share/saambha/harness-sessions").join(self.harness).join(conversation)).ok()
+    }
+
     /// POST /pair from [ip], answered on the desktop as the panel does: the reply, and what the dot showed.
     async fn ask_to_pair(&self, ip: [u8; 4], name: &str, allow: bool) -> (StatusCode, Value, String) {
         let device = self.device(ip, None);
@@ -255,7 +260,7 @@ async fn a_follow_up_continues_the_conversation() {
         let [first, second] = s.agent_calls().try_into().unwrap();
         assert_eq!(s.resumed(&first), None, "{harness}");
         assert!(s.resumed(&second).is_some(), "{harness}");
-        assert_eq!(s.resumed(&second), s.services.harnesses.assistant().session(), "{harness}");
+        assert_eq!(s.resumed(&second), s.session(&s.services.open.get().unwrap()), "{harness}");
     }
 }
 

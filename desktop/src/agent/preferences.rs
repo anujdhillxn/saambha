@@ -23,7 +23,7 @@ struct Kept {
     /// Each harness's model.
     #[serde(default)]
     models: BTreeMap<String, String>,
-    /// By session (see history::Conversation).
+    /// By conversation.
     #[serde(default)]
     conversations: BTreeMap<String, Picks>,
 }
@@ -68,19 +68,15 @@ impl Preferences {
         });
     }
 
-    /// What the conversation of [session] last ran with.
-    pub fn conversation(&self, session: &str) -> Option<Picks> {
-        self.kept.lock().unwrap().conversations.get(session).cloned()
+    /// What [conversation] last ran with.
+    pub fn conversation(&self, conversation: &str) -> Option<Picks> {
+        self.kept.lock().unwrap().conversations.get(conversation).cloned()
     }
 
-    /// The conversation of [session] ran with [picks], in place of [was] (the session it had before a
-    /// handoff), if any.
-    pub fn ran(&self, session: &str, picks: &Picks, was: Option<&str>) {
+    /// [conversation] ran with [picks].
+    pub fn ran(&self, conversation: &str, picks: &Picks) {
         self.change(|kept| {
-            if let Some(was) = was {
-                kept.conversations.remove(was);
-            }
-            kept.conversations.insert(session.into(), picks.clone());
+            kept.conversations.insert(conversation.into(), picks.clone());
         });
     }
 
@@ -121,7 +117,7 @@ mod tests {
 
         preferences.pick(&picks("agy", "gemini", "high"));
         preferences.pick(&picks("claude", "opus", "low"));
-        preferences.ran("s1", &picks("agy", "gemini", "high"), None);
+        preferences.ran("s1", &picks("agy", "gemini", "high"));
 
         let again = Preferences::new(path);
         assert_eq!((again.harness(), again.effort()), (Some("claude".into()), Some("low".into())));
@@ -130,16 +126,16 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_keeps_its_picks_through_a_handoff_and_a_branch() {
+    fn a_conversation_keeps_its_latest_picks_and_a_branch_takes_them() {
         let dir = tempfile::tempdir().unwrap();
         let preferences = Preferences::new(dir.path().join("preferences.json"));
-        preferences.ran("s1", &picks("claude", "opus", "low"), None);
+        preferences.ran("s1", &picks("claude", "opus", "low"));
 
-        preferences.ran("s2", &picks("agy", "gemini", "low"), Some("s1"));
-        preferences.branch("s2", "s3");
+        preferences.ran("s1", &picks("agy", "gemini", "low"));
+        preferences.branch("s1", "s2");
 
-        assert_eq!(preferences.conversation("s1"), None);
-        assert_eq!(preferences.conversation("s3"), Some(picks("agy", "gemini", "low")));
+        assert_eq!(preferences.conversation("s2"), Some(picks("agy", "gemini", "low")));
+        assert_eq!(preferences.conversation("s3"), None);
     }
 
     #[test]

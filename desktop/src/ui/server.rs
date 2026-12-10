@@ -29,25 +29,25 @@ impl Server {
 
     /// The conversations, the latest first, but for the tasks'.
     pub fn conversations(&self) -> Vec<Conversation> {
-        let tasks: Vec<String> = self.services.tasks.list().into_iter().filter_map(|task| task.session).collect();
+        let tasks: Vec<String> = self.services.tasks.list().into_iter().filter_map(|task| task.conversation).collect();
         self.services.history.conversations().into_iter().filter(|c| !tasks.contains(&c.session)).collect()
     }
 
-    /// The conversation of [session], a task's or not.
-    pub fn conversation(&self, session: &str) -> Option<Conversation> {
-        self.services.history.conversations().into_iter().find(|c| c.session == session)
+    /// [id]'s conversation, a task's or not.
+    pub fn conversation(&self, id: &str) -> Option<Conversation> {
+        self.services.history.conversations().into_iter().find(|c| c.session == id)
     }
 
-    /// The task whose conversation [session] is, if it's one.
-    pub fn task_of(&self, session: &str) -> Option<crate::tasks::Task> {
-        self.services.tasks.list().into_iter().find(|task| task.session.as_deref() == Some(session))
+    /// The task whose conversation [conversation] is, if it's one.
+    pub fn task_of(&self, conversation: &str) -> Option<crate::tasks::Task> {
+        self.services.tasks.list().into_iter().find(|task| task.conversation.as_deref() == Some(conversation))
     }
 
     /// The tasks, by name, each with when it last said something, if it has.
     pub fn tasks(&self) -> Vec<(crate::tasks::Task, Option<f64>)> {
         let conversations = self.services.history.conversations();
         self.services.tasks.list().into_iter().map(|task| {
-            let last = conversations.iter().find(|c| Some(&c.session) == task.session.as_ref())
+            let last = conversations.iter().find(|c| Some(&c.session) == task.conversation.as_ref())
                 .and_then(|c| c.entries.last()).map(|e| e.time);
             (task, last)
         }).collect()
@@ -104,13 +104,14 @@ impl Server {
         self.services.auto_compact
     }
 
-    pub fn session(&self) -> Option<String> {
-        self.services.harnesses.assistant().session()
+    /// The conversation open, which the next command carries on.
+    pub fn open_conversation(&self) -> Option<String> {
+        self.services.open.get()
     }
 
-    /// How much of the model's context the conversation fills, where the harness knows.
+    /// How much of the model's context the open conversation fills, where the harness knows.
     pub fn context(&self) -> Option<Context> {
-        self.services.harnesses.assistant().context()
+        self.services.harnesses.assistant().context(&self.services.open.get()?)
     }
 
     /// The harness the next command runs in, and those it can be switched to.
@@ -164,11 +165,10 @@ impl Server {
         self.services.speaker.stop();
     }
 
-    /// Stops what runs in the conversation [session] (None: a new one, so the user's command), and any
-    /// speech.
-    pub fn stop(&self, session: Option<&str>) {
-        match session {
-            Some(session) => self.services.stop_in(session),
+    /// Stops what runs in [conversation] (None: none is open, so the user's commands), and any speech.
+    pub fn stop(&self, conversation: Option<&str>) {
+        match conversation {
+            Some(conversation) => self.services.stop_in(conversation),
             None => self.services.stop_commands(),
         }
     }
@@ -184,8 +184,8 @@ impl Server {
         self.services.new_conversation();
     }
 
-    pub fn resume(&self, session: &str) {
-        self.services.resume(session);
+    pub fn resume(&self, conversation: &str) {
+        self.services.resume(conversation);
     }
 
     /// Opens a copy of the open conversation, to carry on in apart from it.
