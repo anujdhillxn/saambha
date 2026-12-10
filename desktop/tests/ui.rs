@@ -47,7 +47,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 13] = [
+    let checks: [(&str, Check); 14] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -61,6 +61,7 @@ fn main() {
         ("running_conversations_are_marked_on_the_right", running_conversations_are_marked_on_the_right),
         ("stop_shows_only_in_the_commands_conversation", stop_shows_only_in_the_commands_conversation),
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
+        ("messages_can_be_copied", messages_can_be_copied),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -445,6 +446,30 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
         reply.set_expanded(false);
         show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
     }
+    report(problems)
+}
+
+/// Every message, and the text in a reply's components, can be selected and take the keyboard, so
+/// Ctrl+C copies from it, without being selected whole when it does.
+fn messages_can_be_copied(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let labels: Vec<gtk::Label> = ["said", "reply", "details", "ui-text", "ui-cell", "ui-value"].iter()
+        .flat_map(|class| all(&world.card, class)).filter_map(|w| w.downcast::<gtk::Label>().ok()).collect();
+    if labels.is_empty() {
+        problems.push("no messages to copy from".into());
+    }
+    for label in &labels {
+        if !label.is_selectable() || !label.is_focusable() {
+            problems.push(format!("{}: selectable {}, takes the keyboard {}", name(label.upcast_ref()), label.is_selectable(), label.is_focusable()));
+        }
+    }
+    if let Some(label) = labels.first() {
+        label.grab_focus();
+        if label.selection_bounds().is_some() {
+            problems.push(format!("{}: selected whole on taking the keyboard", name(label.upcast_ref())));
+        }
+    }
+    world.panel.focus();
     report(problems)
 }
 

@@ -130,8 +130,7 @@ pub(super) fn bubble(kind: &str, text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(label)
         .use_markup(markup)
-        .selectable(true) // to copy from
-        .focusable(false) // so opening the chat doesn't select a whole message
+        .selectable(true)
         .css_classes([kind])
         .halign(if kind == "said" { gtk::Align::End } else { gtk::Align::Start })
         .xalign(0.0)

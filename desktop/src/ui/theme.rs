@@ -201,6 +201,9 @@ pub fn apply(display: &gdk::Display) {
     let settings = gtk::Settings::for_display(display);
     settings.set_gtk_theme_name(Some("Adwaita"));
     settings.set_gtk_application_prefer_dark_theme(true);
+    // Messages take the keyboard when clicked, for Ctrl+C to copy what's selected in them, without
+    // being selected whole when they do.
+    settings.set_gtk_label_select_on_focus(false);
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&stylesheet());
     gtk::style_context_add_provider_for_display(display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);

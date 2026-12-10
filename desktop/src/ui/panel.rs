@@ -650,7 +650,7 @@ impl Panel {
             for (text, class) in [(about.description, "title"), (about.schedule, "when"), (about.command, "details")] {
                 if !text.is_empty() {
                     card.append(&gtk::Label::builder().label(text).css_classes([class]).xalign(0.0).wrap(true)
-                        .wrap_mode(pango::WrapMode::WordChar).selectable(true).focusable(false).build());
+                        .wrap_mode(pango::WrapMode::WordChar).selectable(true).build());
                 }
             }
             card.append(&run);

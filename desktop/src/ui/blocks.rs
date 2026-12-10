@@ -243,7 +243,6 @@ fn label(markup: &str, class: &str) -> gtk::Label {
         .wrap_mode(pango::WrapMode::WordChar)
         .max_width_chars(1) // as wide as it's given, not as its text
         .selectable(true)
-        .focusable(false)
         .build()
 }
 
