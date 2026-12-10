@@ -124,13 +124,13 @@ fn world() -> World {
             {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
     ].join("\n");
     std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
-    std::fs::write(dir.path().join("session_id"), "current").unwrap();
+    std::fs::write(dir.path().join("conversation"), "current").unwrap();
     // a task that has run, with a long name, to list in the sidebar too
     std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
     std::fs::write(dir.path().join("tasks/a-task-with-a-rather-long-name.session"), "task-session").unwrap();
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
-        ("HISTORY_FILE", path("history.jsonl")), ("SESSION_FILE", path("session_id")), ("BUILTIN_SESSION_DIR", path("sessions")),
+        ("HISTORY_FILE", path("history.jsonl")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")),
         ("TASKS_DIR", path("tasks")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), // only the builtin harness to switch to

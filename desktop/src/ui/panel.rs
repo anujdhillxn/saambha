@@ -48,8 +48,6 @@ pub struct Panel {
     pause: gtk::ToggleButton,
     chat: gtk::Box,
     /// The steps of the command being worked on, at the end of the chat.
-    /// The command running in the conversation shown, until its reply is in the history.
-    pending: gtk::Label,
     working: gtk::Box,
     working_on: RefCell<Vec<Step>>,
     /// What's going on, as last told: its steps show only in the conversation they're in.
@@ -153,10 +151,6 @@ impl Panel {
 
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
-        let pending = bubble("said", "");
-        pending.add_css_class("pending");
-        pending.set_visible(false);
-        chat.append(&pending);
         chat.append(&working);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -237,7 +231,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, pending, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -315,7 +309,7 @@ impl Panel {
             let server = panel.server.clone();
             button.connect_clicked(move |_| server.answer_pairing(allowed));
         }
-        panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.session().as_deref())));
+        panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.open_conversation().as_deref())));
         panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
         let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -394,14 +388,11 @@ impl Panel {
             *self.activity.borrow_mut() = status.clone();
         }
         let conversations = self.server.conversations();
-        let current = self.server.session();
+        let current = self.server.open_conversation();
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = activity.working_in == current;
         self.show_working(if here { &activity.steps } else { &[] });
-        let pending = activity.command.as_deref().filter(|_| here);
-        self.pending.set_label(pending.unwrap_or_default());
-        self.pending.set_visible(pending.is_some());
         let running_here = current.as_ref().is_some_and(|current| activity.running.contains(current));
         self.stop.set_visible(activity.speaking || running_here || (here && activity.task.is_some()));
         if !activity.speaking {
@@ -476,8 +467,8 @@ impl Panel {
         self.text.grab_focus();
     }
 
-    /// Runs what's typed, with any pictures pasted, as a command, showing it at once; the reply comes with
-    /// the history.
+    /// Runs what's typed, with any pictures pasted, as a command: it shows with the history, kept as it's
+    /// sent, and so does the reply.
     fn send(self: &Rc<Self>) {
         let buffer = self.text.buffer();
         let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().to_string();
@@ -489,12 +480,6 @@ impl Panel {
         clear(&self.attachments);
         self.attachments.set_visible(false);
         let text = with_pictures(&typed, &pictures);
-        if let Some(empty) = self.chat.first_child().filter(|c| c.has_css_class("empty")) {
-            self.chat.remove(&empty);
-        }
-        self.pending.set_label(&text);
-        self.pending.set_visible(true);
-        self.scroll_to_end();
         let panel = self.clone();
         glib::spawn_future_local(async move {
             panel.server.send_command(&text, crate::services::Source::Typed).await;
@@ -507,8 +492,8 @@ impl Panel {
     fn show_tasks(&self) {
         let listed: Vec<_> = self.server.tasks().into_iter()
             .map(|(task, last)| {
-                let running = task.running || task.session.as_ref().is_some_and(|session| self.activity.borrow().running.contains(session));
-                (task.name, task.session, last, task.on, running, task.about.description)
+                let running = task.running || task.conversation.as_ref().is_some_and(|session| self.activity.borrow().running.contains(session));
+                (task.name, task.conversation, last, task.on, running, task.about.description)
             }).collect();
         self.tasks_section.set_visible(!listed.is_empty());
         if *self.tasks_listed.borrow() != listed {
@@ -550,7 +535,7 @@ impl Panel {
             }
             *self.tasks_listed.borrow_mut() = listed;
         }
-        let current = self.server.session();
+        let current = self.server.open_conversation();
         let at = current.and_then(|current| self.tasks_listed.borrow().iter().position(|(_, session, ..)| session.as_deref() == Some(current.as_str())));
         match at.and_then(|at| self.tasks.row_at_index(at as i32)) {
             Some(row) => self.tasks.select_row(Some(&row)),
@@ -680,7 +665,6 @@ impl Panel {
             };
             self.chat.append(&widget);
         }
-        self.chat.append(&self.pending);
         self.chat.append(&self.working);
         self.scroll_to_end();
     }

@@ -68,10 +68,9 @@ impl Harnesses {
         Picks { harness: agent.name.into(), model: agent.model.get(), effort: self.effort() }
     }
 
-    /// Goes back to what the conversation of [session] last ran with, or for a new one ([None]), to what
-    /// was last picked.
-    pub fn open(&self, session: Option<&str>) {
-        let picks = session.and_then(|session| self.preferences.conversation(session)).unwrap_or_else(|| Picks {
+    /// Goes back to what [conversation] last ran with, or for a new one ([None]), to what was last picked.
+    pub fn open(&self, conversation: Option<&str>) {
+        let picks = conversation.and_then(|conversation| self.preferences.conversation(conversation)).unwrap_or_else(|| Picks {
             harness: self.preferences.harness().unwrap_or(self.current.get()),
             model: String::new(),
             effort: self.preferences.effort().unwrap_or(self.effort.get()),
@@ -89,9 +88,9 @@ impl Harnesses {
         }
     }
 
-    /// The conversation of [session] ran with what's picked now, in place of [was] if it was handed over.
-    pub fn ran(&self, session: &str, was: Option<&str>) {
-        self.preferences.ran(session, &self.picks(), was);
+    /// [conversation] ran with what's picked now.
+    pub fn ran(&self, conversation: &str) {
+        self.preferences.ran(conversation, &self.picks());
     }
 
     /// The conversation [to], branched from [from], runs with what that does.
@@ -286,10 +285,10 @@ mod tests {
         let h = harnesses(&fakes, dir.path());
         h.switch_harness("claude");
         h.switch_model("opus").await;
-        h.ran("s1", None);
+        h.ran("s1");
         h.switch_harness("agy");
         h.switch_effort("high");
-        h.ran("s2", None);
+        h.ran("s2");
 
         h.open(Some("s1"));
         assert_eq!(h.picks(), picks("claude", "opus", "low"));

@@ -14,7 +14,7 @@ use crate::agent::builtin::chat::OpenAiChat;
 use crate::agent::builtin::tools::Tools;
 use crate::agent::builtin::Builtin;
 use crate::agent::claude_code::ClaudeCode;
-use crate::agent::sessions::{self, SessionStore};
+use crate::agent::sessions::{self, Sessions};
 use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::preferences::Preferences;
 use crate::agent::{Assistant, Harness};
@@ -22,6 +22,7 @@ use crate::server::{api, https};
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
+use crate::open_conversation::OpenConversation;
 use crate::agent::model::activity::{self, HeavyTaskDetector};
 use crate::agent::model::Choice;
 use crate::agent::model::ollama::OllamaClient;
@@ -60,10 +61,9 @@ pub fn harness(settings: &Settings, name: &str, model: &Arc<Choice>, effort: &Ar
         ],
         model: model.clone(),
         effort: effort.clone(),
-        sessions: SessionStore::new(settings.session_file.clone(), settings.session_ttl as f64, now),
+        sessions: Sessions::new(settings.harness_sessions_dir.join(name)),
         timeout: Duration::from_secs(settings.agent_timeout),
         lock: tokio::sync::Mutex::new(()),
-        ran: Default::default(),
     };
     match name {
         "builtin" => Ok(Arc::new(Builtin {
@@ -161,11 +161,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         harnesses,
         tasks: crate::tasks::Tasks::new(settings.tasks_dir.clone(), {
             let (settings, model) = (settings.clone(), task_model);
-            Box::new(move |session_file| {
-                // Its own session, kept as long as the task is
-                let settings = Settings { session_file: session_file.into(), session_ttl: u64::MAX / 2, ..settings.clone() };
-                harness(&settings, &settings.harness, &model, &effort)
-            })
+            Box::new(move || harness(&settings, &settings.harness, &model, &effort))
         }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
         runs: crate::runs::Runs::new(status.clone()),
         restart: Box::new(|args| {
@@ -183,6 +179,8 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         devices,
         speaker: Arc::new(Narrator::new(&settings.piper_bin, &settings.piper_voice, &settings.aplay_bin, move |on| speaking.set_speaking(on))),
         status,
+        open: OpenConversation::new(settings.conversation_file.clone(), settings.conversation_ttl as f64, now),
+        new_conversation_id: Box::new(sessions::uuid),
         history: ChatHistory::new(settings.history_file.clone(), now),
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),
@@ -276,7 +274,7 @@ mod tests {
         std::fs::copy(crate::agent::tests::real_workspace().join(".agy/hooks.json"), dir.path().join(".agy/hooks.json")).unwrap();
         let settings = settings(&dir, &[("HARNESS", "agy"), ("AGY_BIN", &crate::agent::tests::fake("agy"))]);
 
-        harness(&settings, "agy", &model(&settings, "agy"), &Arc::new(Choice::new("off"))).unwrap().ask("hi", &|_| {}).await;
+        harness(&settings, "agy", &model(&settings, "agy"), &Arc::new(Choice::new("off"))).unwrap().ask("c1", "hi", &|_| {}).await;
 
         let prompt = std::fs::read_to_string(dir.path().join("agy/AGENTS.md")).unwrap();
         assert_eq!(prompt, format!("Work in {}, skills in {}.", dir.path().display(), dir.path().join("skills").display()));

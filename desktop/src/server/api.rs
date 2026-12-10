@@ -203,7 +203,7 @@ async fn restart(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, r
 }
 
 async fn status(State(s): Shared) -> Json<Value> {
-    Json(json!({ "ok": true, "has_session": s.harnesses.assistant().session().is_some() }))
+    Json(json!({ "ok": true, "has_session": s.open.get().is_some() }))
 }
 
 #[cfg(test)]
@@ -224,6 +224,7 @@ pub mod tests {
     use crate::server::auth::{Ask, DeviceRegistry, Pairing};
     use crate::history::ChatHistory;
     use crate::logs::LogFile;
+    use crate::open_conversation::OpenConversation;
     use crate::agent::model::Choice;
     use crate::agent::model::ollama::Ollama;
     use crate::server::mouse::{Mouse, Pacer};
@@ -238,13 +239,10 @@ pub mod tests {
     #[derive(Default)]
     pub struct FakeAssistant {
         pub asked: Mutex<Vec<String>>,
-        /// The open conversation, which the harnesses share (as they share the file that keeps it).
-        session: Arc<Mutex<Option<String>>>,
-        /// A new conversation's session: "fake-session" if none.
-        new_session: &'static str,
-        /// Whether it knows only the conversations it started, rather than any.
+        /// The conversation each command ran in.
+        pub ran_in: Mutex<Vec<String>>,
+        /// Whether it knows only the conversations it ran, rather than any.
         strict: bool,
-        started: Mutex<Vec<String>>,
         /// Else {"say": "You said: ..."}.
         pub reply: Mutex<Option<String>>,
         /// What the dot showed while it worked.
@@ -256,27 +254,21 @@ pub mod tests {
         pub context: Mutex<Option<Context>>,
         /// Times it was asked to compact, each emptying its context to a tenth.
         pub compacted: AtomicUsize,
-        /// The command the panel showed as running, as each run started.
-        pub commands: Mutex<Vec<Option<String>>>,
         /// While set, each run waits for [hold] before it answers.
         pub holding: AtomicBool,
         pub hold: tokio::sync::Notify,
     }
 
     impl Assistant for FakeAssistant {
-        fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
             Box::pin(async move {
                 let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().task);
                 self.tasks.lock().unwrap().extend(shown());
-                self.commands.lock().unwrap().extend(self.status.lock().unwrap().as_ref().map(|s| s.activity().command));
                 self.asked.lock().unwrap().push(text.into());
+                self.ran_in.lock().unwrap().push(conversation.into());
                 if self.holding.load(Ordering::SeqCst) {
                     self.hold.notified().await;
                 }
-                let new = if self.new_session.is_empty() { "fake-session" } else { self.new_session };
-                let session = self.session.lock().unwrap().get_or_insert_with(|| new.into()).clone();
-                self.started.lock().unwrap().push(session.clone());
-                on_event(Event::Session(session));
                 let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
                 on_event(Event::ToolUse("skill spotify".into()));
                 self.tasks.lock().unwrap().extend(shown());
@@ -287,29 +279,15 @@ pub mod tests {
             })
         }
 
-        fn reset(&self) {
-            *self.session.lock().unwrap() = None;
+        fn knows(&self, conversation: &str) -> bool {
+            !self.strict || self.ran_in.lock().unwrap().iter().any(|ran| ran == conversation)
         }
 
-        fn session(&self) -> Option<String> {
-            self.session.lock().unwrap().clone()
+        fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {
+            Ok(())
         }
 
-        fn resume(&self, session: &str) {
-            *self.session.lock().unwrap() = Some(session.into());
-        }
-
-        fn knows(&self, session: &str) -> bool {
-            !self.strict || self.started.lock().unwrap().iter().any(|s| s == session)
-        }
-
-        fn branch(&self, from: &str) -> Result<String, String> {
-            let session = format!("{from}-branch");
-            self.resume(&session);
-            Ok(session)
-        }
-
-        fn compact(&self) -> BoxFuture<'_, Result<(), String>> {
+        fn compact<'a>(&'a self, _conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
             self.compacted.fetch_add(1, Ordering::SeqCst);
             if let Some(context) = self.context.lock().unwrap().as_mut() {
                 context.used /= 10;
@@ -317,7 +295,7 @@ pub mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn context(&self) -> Option<Context> {
+        fn context(&self, _conversation: &str) -> Option<Context> {
             *self.context.lock().unwrap()
         }
 
@@ -455,8 +433,6 @@ pub mod tests {
         pub allow: Arc<AtomicBool>,
         pub asked: Arc<Mutex<Vec<(String, String)>>>,
         pub now: Arc<AtomicU64>,
-        /// What the dot showed each time the history was written.
-        pub shown_when_kept: Arc<Mutex<Vec<Option<String>>>>,
         pub ollama: Arc<FakeOllama>,
         /// The flags Saambha was restarted with.
         pub restarts: Arc<Mutex<Vec<Vec<String>>>>,
@@ -475,17 +451,13 @@ pub mod tests {
             Box::pin(async move { allowed })
         }) };
         let (assistant, speaker, desk) = (Arc::new(FakeAssistant::default()), Arc::new(FakeSpeaker::default()), Arc::new(Desk::default()));
-        let claude = Arc::new(FakeAssistant { session: assistant.session.clone(), new_session: "claude-session", strict: true, ..FakeAssistant::default() });
+        let claude = Arc::new(FakeAssistant { strict: true, ..FakeAssistant::default() });
         let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
         let status = Arc::new(Status::new(Duration::from_secs(5)));
         *assistant.status.lock().unwrap() = Some(status.clone());
         let runs = crate::runs::Runs::new(status.clone());
         let mouse_desk = desk.clone();
-        let shown_when_kept = Arc::new(Mutex::new(Vec::new()));
-        let history_clock = { let (status, shown, clock) = (status.clone(), shown_when_kept.clone(), clock.clone()); move || {
-            shown.lock().unwrap().push(status.activity().task);
-            clock()
-        } };
+        let conversations = AtomicUsize::new(0);
         let ollama = Arc::new(FakeOllama::default());
         let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
         let restarted_with = restarts.clone();
@@ -505,7 +477,9 @@ pub mod tests {
             pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
             speaker: speaker.clone(),
             status,
-            history: ChatHistory::new(dir.path().join("history.jsonl"), history_clock),
+            open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
+            new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
+            history: ChatHistory::new(dir.path().join("history.jsonl"), clock.clone()),
             log: LogFile::new(dir.path().join("saambha.log"), 1000),
             transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),
             mouse: Box::new(move || {
@@ -519,12 +493,12 @@ pub mod tests {
             hostname: "desktop".into(),
             tasks: crate::tasks::Tasks::new(dir.path().join("tasks"), {
                 let assistant = assistant.clone();
-                Box::new(move |_| Ok(assistant.clone() as Arc<dyn crate::agent::Assistant>))
+                Box::new(move || Ok(assistant.clone() as Arc<dyn crate::agent::Assistant>))
             }, Box::new(NoTimers)),
             runs,
             restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
         });
-        World { services, assistant, claude, speaker, transcript, uploads, desk, allow, asked, now, shown_when_kept, ollama, restarts, dir }
+        World { services, assistant, claude, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, dir }
     }
 
     /// A request as from [from], with [token] if given: its status and JSON reply.
@@ -643,7 +617,7 @@ pub mod tests {
         assert_eq!(w.speaker.stops.load(Ordering::SeqCst), 1); // cuts off the previous reply first
         let history = w.services.history.entries();
         assert_eq!((history[0].said.as_str(), history[0].reply.as_str()), ("play music", "You said: play music"));
-        assert_eq!(history[0].session, "fake-session"); // the conversation it's in
+        assert_eq!(history[0].session, "conv-1"); // the conversation it's in, new as it was sent
     }
 
     #[tokio::test]
@@ -713,13 +687,14 @@ pub mod tests {
         }
 
         assert_eq!(w.assistant.asked.lock().unwrap()[1], "[typed] Discuss options");
-        assert_eq!(w.assistant.session().as_deref(), Some("fake-session-branch"));
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-2"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
         let mut conversations: Vec<(String, Vec<String>)> = w.services.history.conversations().into_iter()
             .map(|c| (c.session, c.entries.into_iter().map(|e| e.said).collect())).collect();
         conversations.sort();
         assert_eq!(conversations, [
-            ("fake-session".to_string(), vec!["let's discuss options elsewhere".to_string()]),
-            ("fake-session-branch".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
+            ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
+            ("conv-2".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
         ]);
     }
 
@@ -747,14 +722,12 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_dot_shows_what_the_agent_is_doing_until_the_history_has_the_reply() {
+    async fn the_dot_shows_what_the_agent_is_doing_until_its_done() {
         let w = world();
 
         call(&w, Method::POST, "/command", Some(json!({"text": "play music"})), local(), None).await;
 
         assert_eq!(*w.assistant.tasks.lock().unwrap(), [Some("Thinking".into()), Some("Running skill spotify".into())]);
-        // so the panel, told the dot is done, shows the reply
-        assert_eq!(*w.shown_when_kept.lock().unwrap(), [Some("Running skill spotify".into())]);
         assert_eq!(w.services.status.activity().task, None);
     }
 
@@ -860,14 +833,25 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn the_users_command_shows_as_running_until_its_reply() {
+    async fn the_first_command_opens_a_conversation_with_it_and_the_reply_follows() {
         let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let services = w.services.clone();
+        let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
+        while w.assistant.asked.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
 
-        w.services.run_command("play music", false, Source::Typed).await;
-        w.services.run_command("carry on", false, Source::Saambha).await;
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
+        assert_eq!(w.services.status.activity().working_in.as_deref(), Some("conv-1"));
+        let conversations = w.services.history.conversations();
+        assert_eq!((conversations[0].session.as_str(), conversations[0].entries[0].said.as_str(), conversations[0].entries[0].reply.as_str()),
+                   ("conv-1", "play music", ""));
 
-        assert_eq!(*w.assistant.commands.lock().unwrap(), [Some("play music".into()), None]);
-        assert_eq!(w.services.status.activity().command, None);
+        w.assistant.hold.notify_waiters();
+        command.await.unwrap();
+        assert_eq!(w.services.history.entries()[0].reply, "You said: [typed] play music");
+        assert_eq!(w.services.status.activity().working_in, None);
     }
 
     #[tokio::test]
@@ -892,16 +876,16 @@ pub mod tests {
     #[tokio::test]
     async fn stopping_a_conversation_stops_only_what_runs_in_it() {
         let w = world();
-        w.assistant.resume("task-session");
+        w.services.tasks.keep("job-search", "task-conversation");
         w.assistant.holding.store(true, Ordering::SeqCst);
         let services = w.services.clone();
         let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
-        while w.services.status.activity().running != ["task-session"] {
+        while w.services.status.activity().running != ["task-conversation"] {
             tokio::task::yield_now().await;
         }
 
-        w.services.stop_in("other-session");
-        w.services.stop_in("task-session");
+        w.services.stop_in("other-conversation");
+        w.services.stop_in("task-conversation");
 
         assert_eq!(task.await.unwrap().unwrap().summary, "Stopped.");
         assert!(w.services.status.activity().running.is_empty());
@@ -936,8 +920,9 @@ pub mod tests {
         call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none"})), local(), None).await;
 
         w.services.resume("earlier");
+        call(&w, Method::POST, "/command", Some(json!({"text": "again", "speak": "none"})), local(), None).await;
 
-        assert_eq!(w.assistant.session().as_deref(), Some("earlier"));
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "earlier"]);
     }
 
     #[tokio::test]
@@ -960,11 +945,11 @@ pub mod tests {
         assert_eq!(asked[1], "thanks"); // its own conversation from then on
         let conversations = w.services.history.conversations();
         assert_eq!(conversations.len(), 1);
-        assert_eq!(conversations[0].session, "claude-session");
+        assert_eq!(conversations[0].session, "conv-1");
         assert_eq!(conversations[0].entries.iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play Starboy", "louder", "thanks"]);
 
         w.services.harnesses.switch_harness("builtin");
-        w.services.resume("claude-session");
+        w.services.resume("conv-1");
         assert_eq!(w.services.harnesses.current().name, "claude"); // the one it ran in last
         w.services.new_conversation();
         assert_eq!(w.services.harnesses.current().name, "builtin"); // the one picked last

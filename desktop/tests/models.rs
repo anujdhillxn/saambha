@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use gtk::glib;
 use saambha::agent::Assistant;
+use saambha::agent::sessions;
 use saambha::compose;
 use saambha::agent::Answer;
 use saambha::agent::reply::{self as replies, as_text, plain};
@@ -43,9 +44,10 @@ struct Reply {
     seconds: f64,
 }
 
-/// A harness that remembers each reply it's asked for and how long it took.
+/// A harness that remembers each reply it's asked for and how long it took, in a conversation of its own.
 struct Agent {
     harness: Arc<dyn Assistant>,
+    conversation: String,
     replies: Vec<Reply>,
 }
 
@@ -54,7 +56,7 @@ impl Agent {
     async fn ask(&mut self, text: &str) -> String {
         let start = Instant::now();
         // A reply that doesn't keep to the format is taken as text, and shows as such in what's checked.
-        let mut reply = match self.harness.ask(text, &|_| {}).await {
+        let mut reply = match self.harness.ask(&self.conversation, text, &|_| {}).await {
             Answer::Agent(raw) => replies::check(&raw, std::path::Path::new("/nonexistent"), std::path::Path::new("/nonexistent")).unwrap_or_else(|_| plain(&raw)),
             Answer::Saambha(text) => plain(&text),
         };
@@ -66,7 +68,7 @@ impl Agent {
     /// Says [texts] first, in the same conversation, without counting the replies.
     async fn chat(&self, texts: &[&str]) {
         for text in texts {
-            self.harness.ask(text, &|_| {}).await;
+            self.harness.ask(&self.conversation, text, &|_| {}).await;
         }
     }
 }
@@ -261,7 +263,7 @@ fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Set
     let mut vars: HashMap<String, String> = std::env::vars().chain(env).collect();
     for (name, value) in [("HARNESS", harness.to_string()), (&format!("{harness}_MODEL").to_uppercase(), model.to_string()),
                           ("WORKSPACE", workspace.to_string_lossy().into()), ("SKILLS_DIR", workspace.join("skills").to_string_lossy().into()),
-                          ("SESSION_FILE", dir.join("session_id").to_string_lossy().into()),
+                          ("HARNESS_SESSIONS_DIR", dir.join("harness-sessions").to_string_lossy().into()),
                           ("BUILTIN_SESSION_DIR", dir.join("sessions").to_string_lossy().into())] {
         vars.insert(format!("SAAMBHA_{name}"), value);
     }
@@ -276,7 +278,7 @@ fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
     while let Some(dir) = folders.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path == settings.history_file || path == settings.preferences_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.agy_workspace) {
+            if path == settings.history_file || path == settings.preferences_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.harness_sessions_dir) || path.starts_with(&settings.agy_workspace) {
                 continue;
             }
             if path.is_dir() {
@@ -347,12 +349,12 @@ fn main() {
         // Loaded once first, so the first command isn't timed loading it.
         let warm = tempfile::tempdir().unwrap();
         let warmed = { let settings = settings_for(harness, model, &workspace, warm.path()); compose::configured_harness(&settings).unwrap() };
-        runtime.block_on(warmed.ask("Say OK.", &|_| {}));
+        runtime.block_on(warmed.ask("warm-up", "Say OK.", &|_| {}));
         for (task, run) in tasks().into_iter().filter(|(task, _)| only.as_deref().is_none_or(|o| o == *task)) {
             for n in 1..=runs {
                 let session = tempfile::tempdir().unwrap();
                 let settings = settings_for(harness, model, &workspace, session.path());
-                let mut agent = Agent { harness: compose::configured_harness(&settings).unwrap(), replies: Vec::new() };
+                let mut agent = Agent { harness: compose::configured_harness(&settings).unwrap(), conversation: sessions::uuid(), replies: Vec::new() };
                 let before = snapshot(&data, &user);
                 let outcome = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(600), run(&mut agent)).await });
                 let changed = put_back(&data, &before, &user);
