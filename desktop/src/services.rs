@@ -382,6 +382,41 @@ mod tests {
     use crate::agent::preferences::Preferences;
     use crate::services::fakes::world;
 
+    /// Keeps an exchange in [conversation]: [said] (by Saambha itself if [automatic]) and the reply [reply].
+    fn exchange(w: &fakes::World, conversation: &str, said: &str, reply: &str, automatic: bool) {
+        w.now.fetch_add(1, Ordering::SeqCst);
+        let time = w.services.history.asked(said, automatic, conversation);
+        w.services.history.answered(conversation, time, &reply::plain(reply), Vec::new(), None);
+    }
+
+    #[test]
+    fn the_handoff_is_the_chat_oldest_first_with_saambhas_own_commands_unmarked() {
+        let w = world();
+        exchange(&w, "c1", "play Starboy", "Playing.", false);
+        exchange(&w, "c1", "check the jobs", "Two new.", true);
+        exchange(&w, "other", "elsewhere", "Not this one.", false);
+
+        let handoff = w.services.handoff("c1");
+
+        let chat = handoff.split_once("\n\n").unwrap().1.rsplit_once("[End of the chat so far").unwrap().0;
+        assert_eq!(chat, "User: play Starboy\nYou: Playing.\n\nYou: Two new.\n\n");
+        assert!(handoff.ends_with("The new message follows.]\n\n"));
+    }
+
+    #[test]
+    fn the_handoff_keeps_the_newest_of_a_long_chat_that_fit() {
+        let w = world();
+        let long = "word ".repeat(HANDOFF_CHARS / 5 / 3);
+        for i in 0..5 {
+            exchange(&w, "c1", &format!("ask {i}"), &long, false);
+        }
+
+        let handoff = w.services.handoff("c1");
+
+        assert!(handoff.len() < HANDOFF_CHARS + 1000, "{}", handoff.len());
+        assert!(!handoff.contains("User: ask 2\n") && handoff.contains("User: ask 3\n") && handoff.contains("User: ask 4\n"));
+    }
+
     #[tokio::test]
     async fn ticking_a_card_runs_its_on_done_with_the_card() {
         let w = world();
