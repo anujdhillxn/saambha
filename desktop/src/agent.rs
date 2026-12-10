@@ -127,12 +127,6 @@ impl Harness {
         self.lock.try_lock().is_err()
     }
 
-    /// Its session of [conversation]: the one it last ran it in, else, for a conversation from before
-    /// Saambha gave them ids of their own (named by a harness's session), that one if it's its own ([own]).
-    pub fn session(&self, conversation: &str, own: impl Fn(&str) -> bool) -> Option<String> {
-        self.sessions.get(conversation).or_else(|| own(conversation).then(|| conversation.to_string()))
-    }
-
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], passing each JSON event to [handle].
     /// A CLI that can't be run fails as one that exits saying why.
     pub async fn run(&self, cmd: &[String], conversation: &str, handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {

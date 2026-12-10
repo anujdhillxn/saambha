@@ -37,14 +37,9 @@ impl ClaudeCode {
         Ok(ClaudeCode { base, binary, transcripts, new_session_id })
     }
 
-    /// Its session of [conversation], if it has one.
-    fn session(&self, conversation: &str) -> Option<String> {
-        self.base.session(conversation, |id| self.transcripts.join(format!("{id}.jsonl")).is_file())
-    }
-
     /// Runs [text] in [conversation], in its session of it.
     async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
-        let session = self.session(conversation);
+        let session = self.base.sessions.get(conversation);
         let mut outcome = self.run(conversation, text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
             // e.g. the session no longer exists: start a new one rather than fail.
@@ -134,7 +129,7 @@ impl ClaudeCode {
 
 impl Assistant for ClaudeCode {
     fn knows(&self, conversation: &str) -> bool {
-        self.session(conversation).is_some()
+        self.base.sessions.get(conversation).is_some()
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
@@ -145,7 +140,7 @@ impl Assistant for ClaudeCode {
     }
 
     fn branch(&self, from: &str, to: &str) -> Result<(), String> {
-        let from = self.session(from).ok_or("it has no session of the conversation")?;
+        let from = self.base.sessions.get(from).ok_or("it has no session of the conversation")?;
         let session = (self.new_session_id)();
         copy_session(&self.transcripts.join(format!("{from}.jsonl")), &self.transcripts.join(format!("{session}.jsonl")), &from, &session)?;
         self.base.sessions.set(to, &session);
@@ -155,7 +150,7 @@ impl Assistant for ClaudeCode {
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
-            let session = self.session(conversation).ok_or("there's no conversation to compact")?;
+            let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
             self.run(conversation, "/compact", Some(&session), &|_| {}).await.map(|_| ())
         })
     }
@@ -163,7 +158,7 @@ impl Assistant for ClaudeCode {
     /// From the session's transcript: what its last request to the model sent, of the model's window (as
     /// the last run reported it).
     fn context(&self, conversation: &str) -> Option<Context> {
-        let session = self.session(conversation)?;
+        let session = self.base.sessions.get(conversation)?;
         let reported: Option<usize> = std::fs::read_to_string(self.transcripts.join("saambha-context-window")).ok()
             .and_then(|window| window.trim().parse().ok());
         let transcript = std::fs::read_to_string(self.transcripts.join(format!("{session}.jsonl"))).ok()?;
@@ -343,19 +338,6 @@ mod tests {
 
         let [first, second] = fakes.calls("claude").try_into().unwrap();
         assert_eq!((first.after("--session-id"), second.after("--session-id")), ("sess-1", "sess-2"));
-    }
-
-    #[tokio::test]
-    async fn a_conversation_from_before_conversation_ids_carries_on_in_its_session() {
-        let fakes = Fakes::default();
-        let mut claude = claude(&fakes);
-        claude.transcripts = fakes.dir.path().join("transcripts");
-        std::fs::create_dir_all(&claude.transcripts).unwrap();
-        std::fs::write(claude.transcripts.join("sess-9.jsonl"), "").unwrap();
-
-        claude.ask("sess-9", "again", &|_| {}).await;
-
-        assert_eq!(fakes.calls("claude")[0].after("--resume"), "sess-9");
     }
 
     #[tokio::test]

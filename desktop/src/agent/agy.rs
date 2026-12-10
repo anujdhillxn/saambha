@@ -20,18 +20,14 @@ pub struct Agy {
     pub skills_dir: PathBuf,
     /// The hooks.json with the guard.
     pub guard: PathBuf,
-    /// Where agy keeps its conversations, one <id>.db each.
-    pub conversations: PathBuf,
 }
 
 impl Agy {
-    /// Makes agy's folder, and has agy trust it in its settings at [agy_settings] (its conversations are
-    /// kept next to them).
+    /// Makes agy's folder, and has agy trust it in its settings at [agy_settings].
     pub fn new(base: Harness, binary: String, skills_dir: PathBuf, guard: PathBuf, agy_settings: &Path) -> Result<Agy, String> {
         std::fs::create_dir_all(&base.workspace).map_err(|e| format!("Can't make {}: {e}", base.workspace.display()))?;
         trust(agy_settings, &base.workspace)?;
-        let conversations = agy_settings.parent().expect("agy's settings folder").join("conversations");
-        Ok(Agy { base, binary, skills_dir, guard, conversations })
+        Ok(Agy { base, binary, skills_dir, guard })
     }
 
     /// Writes the prompt, guard and skills into agy's folder, as they are now.
@@ -55,18 +51,13 @@ impl Agy {
         Ok(())
     }
 
-    /// Its conversation (agy's) of [conversation] (Saambha's), if it has one.
-    fn session(&self, conversation: &str) -> Option<String> {
-        self.base.session(conversation, |id| self.conversations.join(format!("{id}.db")).is_file())
-    }
-
     /// Runs [text] in [conversation], in its own conversation of it.
     async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
         if let Err(why) = self.prepare() {
             log::error!("Can't set up agy's folder: {why}");
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
-        let session = self.session(conversation);
+        let session = self.base.sessions.get(conversation);
         let mut outcome = self.run(conversation, text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
             // e.g. agy's conversation no longer exists: start a new one rather than fail.
@@ -144,7 +135,7 @@ impl Agy {
 
 impl Assistant for Agy {
     fn knows(&self, conversation: &str) -> bool {
-        self.session(conversation).is_some()
+        self.base.sessions.get(conversation).is_some()
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
@@ -310,7 +301,7 @@ mod tests {
         fakes.set_mode("agy", "fail-resume");
 
         assert_eq!(ask(&agy, "hello").await.0, Answer::Agent(r#"{"say":"You said: hello"}"#.into()));
-        assert_eq!(agy.session("c1"), Some("conv-2".into()));
+        assert_eq!(agy.base.sessions.get("c1"), Some("conv-2".into()));
     }
 
     #[tokio::test]
@@ -335,13 +326,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_knows_the_conversations_it_ran_and_those_named_by_its_own() {
+    async fn it_knows_the_conversations_it_ran() {
         let fakes = Fakes::default();
         let agy = agy(&fakes);
-        std::fs::create_dir_all(fakes.dir.path().join("conversations")).unwrap();
-        std::fs::write(fakes.dir.path().join("conversations/conv-9.db"), "").unwrap();
 
-        assert!(agy.knows("conv-9")); // from before Saambha's conversations had ids of their own
         assert!(!agy.knows("c1"));
         ask(&agy, "hi").await;
         assert!(agy.knows("c1"));

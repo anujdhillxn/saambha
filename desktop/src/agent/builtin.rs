@@ -79,14 +79,9 @@ impl Builtin {
         Conversation { path: self.session_dir.join(format!("{session}.jsonl")) }
     }
 
-    /// Its session of [conversation], if it has one.
-    fn session(&self, conversation: &str) -> Option<String> {
-        self.base.session(conversation, |id| self.conversation(id).path.is_file())
-    }
-
     /// Runs [text] in [conversation], in its session of it (a new one, if it has none).
     async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
-        let session = self.session(conversation).unwrap_or_else(|| {
+        let session = self.base.sessions.get(conversation).unwrap_or_else(|| {
             let new = (self.new_session_id)();
             self.base.sessions.set(conversation, &new);
             new
@@ -195,7 +190,7 @@ impl Builtin {
 
 impl Assistant for Builtin {
     fn knows(&self, conversation: &str) -> bool {
-        self.session(conversation).is_some()
+        self.base.sessions.get(conversation).is_some()
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
@@ -208,7 +203,7 @@ impl Assistant for Builtin {
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             let _one_at_a_time = self.base.lock.lock().await;
-            let session = self.session(conversation).ok_or("there's no conversation to compact")?;
+            let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
             let conversation = self.conversation(&session);
             let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
             messages.extend(conversation.load());
@@ -220,7 +215,7 @@ impl Assistant for Builtin {
     }
 
     fn branch(&self, from: &str, to: &str) -> Result<(), String> {
-        let from = self.session(from).ok_or("it has no session of the conversation")?;
+        let from = self.base.sessions.get(from).ok_or("it has no session of the conversation")?;
         let session = (self.new_session_id)();
         crate::agent::copy_session(&self.conversation(&from).path, &self.conversation(&session).path, &from, &session)?;
         self.base.sessions.set(to, &session);
@@ -229,7 +224,7 @@ impl Assistant for Builtin {
 
     fn context(&self, conversation: &str) -> Option<Context> {
         let mut messages = vec![json!({"role": "system", "content": self.system_prompt()})];
-        if let Some(session) = self.session(conversation) {
+        if let Some(session) = self.base.sessions.get(conversation) {
             messages.extend(self.conversation(&session).load());
         }
         Some(Context { used: compaction::used(&messages, &tools::definitions()), window: self.context_window })

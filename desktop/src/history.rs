@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Usage;
 use crate::agent::reply::Reply;
 
-/// A command and its reply (none yet while it runs). Lines written before conversations were kept have
-/// none, and mark where a new one started instead.
+/// A command and its reply (none yet while it runs).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub time: f64,
@@ -24,7 +23,6 @@ pub struct Entry {
     /// Only shown in the chat.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub details: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
     /// Whether Saambha sent it itself (a task's timer, the prompt it restarted with), not the user: then
     /// only its reply is shown.
@@ -39,13 +37,11 @@ pub struct Entry {
     /// What the run took, if the harness said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    #[serde(default, skip_serializing)]
-    pub new_conversation: bool,
 }
 
 impl Entry {
     pub fn exchange(time: f64, said: &str, reply: &str, details: &str, session: &str) -> Entry {
-        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), usage: None, new_conversation: false }
+        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), usage: None }
     }
 }
 
@@ -95,27 +91,16 @@ impl ChatHistory {
     /// Every exchange, oldest first.
     pub fn entries(&self) -> Vec<Entry> {
         let Ok(text) = std::fs::read_to_string(&self.path) else { return Vec::new() };
-        text.lines().filter_map(read).filter(|entry| !entry.new_conversation).collect()
+        text.lines().filter_map(read).collect()
     }
 
-    /// The conversations, the latest first. Lines from before conversations were kept form conversations
-    /// between their new-conversation marks, each with an id of its own (the harnesses won't know them).
+    /// The conversations, the latest first.
     pub fn conversations(&self) -> Vec<Conversation> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return Vec::new() };
         let mut conversations: Vec<Conversation> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::new();
-        let mut unkept: Option<String> = None;
-        for entry in text.lines().filter_map(read) {
-            if entry.new_conversation {
-                unkept = None;
-                continue;
-            }
-            let session = match entry.session.as_str() {
-                "" => unkept.get_or_insert_with(|| format!("history-{}", entry.time as i64)).clone(),
-                session => session.to_string(),
-            };
-            let at = *index.entry(session.clone()).or_insert_with(|| {
-                conversations.push(Conversation { session, entries: Vec::new() });
+        for entry in self.entries() {
+            let at = *index.entry(entry.session.clone()).or_insert_with(|| {
+                conversations.push(Conversation { session: entry.session.clone(), entries: Vec::new() });
                 conversations.len() - 1
             });
             conversations[at].entries.push(entry);
@@ -152,7 +137,7 @@ impl ChatHistory {
         let Ok(text) = std::fs::read_to_string(&self.path) else { return false };
         let mut changed = false;
         let lines: Vec<String> = text.lines().map(|line| {
-            let Some(mut entry) = read(line).filter(|entry| !entry.new_conversation) else { return line.to_string() };
+            let Some(mut entry) = read(line) else { return line.to_string() };
             if !change(&mut entry) {
                 return line.to_string();
             }
@@ -278,6 +263,17 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_finds_what_it_answers_whatever_the_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = ChatHistory::new(dir.path().join("history.jsonl"), || 1_796_881_163.739_027_5);
+
+        let time = history.asked("hi", false, "c1");
+        history.answered("c1", time, &reply("Hi", ""), Vec::new(), None);
+
+        assert_eq!(history.entries()[0].reply, "Hi");
+    }
+
+    #[test]
     fn nothing_said_yet() {
         let dir = tempfile::tempdir().unwrap();
 
@@ -321,23 +317,6 @@ mod tests {
         }
 
         assert_eq!(sessions(&history.conversations()), [("b", vec!["b1", "b2"]), ("c", vec!["c1"]), ("a", vec!["a1", "a2"])]);
-    }
-
-    #[test]
-    fn lines_from_before_sessions_are_conversations_between_their_marks() {
-        let dir = tempfile::tempdir().unwrap();
-        let (history, _) = history(&dir);
-        std::fs::create_dir_all(dir.path().join("saambha")).unwrap();
-        std::fs::write(dir.path().join("saambha/history.jsonl"), concat!(
-            r#"{"time": 1.5, "said": "play music", "reply": "Playing"}"#, "\n",
-            r#"{"time": 2.5, "said": "merge?", "reply": "Merge.", "details": "More."}"#, "\n",
-            r#"{"time": 3.5, "new_conversation": true}"#, "\n",
-            r#"{"time": 4.5, "said": "louder", "reply": "Done"}"#, "\n",
-        )).unwrap();
-        add(&history, "hi", false, &reply("Hi", ""), "s1", Vec::new(), None);
-
-        assert_eq!(history.entries()[..2], [Entry::exchange(1.5, "play music", "Playing", "", ""), Entry::exchange(2.5, "merge?", "Merge.", "More.", "")]);
-        assert_eq!(sessions(&history.conversations()), [("s1", vec!["hi"]), ("history-4", vec!["louder"]), ("history-1", vec!["play music", "merge?"])]);
     }
 
     #[test]
