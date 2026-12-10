@@ -22,8 +22,6 @@ pub struct Agy {
     pub guard: PathBuf,
     /// Where agy keeps its conversations, one <id>.db each.
     pub conversations: PathBuf,
-    /// The conversations it ran, besides those kept there.
-    ran: std::sync::Mutex<Vec<String>>,
 }
 
 impl Agy {
@@ -33,7 +31,7 @@ impl Agy {
         std::fs::create_dir_all(&base.workspace).map_err(|e| format!("Can't make {}: {e}", base.workspace.display()))?;
         trust(agy_settings, &base.workspace)?;
         let conversations = agy_settings.parent().expect("agy's settings folder").join("conversations");
-        Ok(Agy { base, binary, skills_dir, guard, conversations, ran: Default::default() })
+        Ok(Agy { base, binary, skills_dir, guard, conversations })
     }
 
     /// Writes the prompt, guard and skills into agy's folder, as they are now.
@@ -124,8 +122,7 @@ impl Agy {
                     succeeded = true;
                     reply = result["response"].as_str().unwrap_or_default().trim().to_string();
                     if let Some(id) = result["conversation_id"].as_str() {
-                        self.base.sessions.keep(opened, id);
-                        self.ran.lock().unwrap().push(id.to_string());
+                        self.base.ran(opened, id);
                     }
                     on_event(Event::Usage(usage(result)));
                 } else {
@@ -146,7 +143,7 @@ impl Agy {
 
 impl Assistant for Agy {
     fn knows(&self, session: &str) -> bool {
-        self.ran.lock().unwrap().iter().any(|ran| ran == session) || self.conversations.join(format!("{session}.db")).is_file()
+        self.base.has_run(session) || self.conversations.join(format!("{session}.db")).is_file()
     }
 
     fn ask<'a>(&'a self, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
