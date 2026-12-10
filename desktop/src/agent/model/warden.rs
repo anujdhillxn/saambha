@@ -22,8 +22,17 @@ pub struct ModelWarden {
     resume_after: f64,
     /// Seconds, from any start.
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
-    /// Why the model isn't loaded, when something heavy last ran, and whether it's kept loaded.
-    state: Mutex<(Option<String>, f64, bool)>,
+    state: Mutex<State>,
+}
+
+/// What the warden last saw and did.
+struct State {
+    /// Why the model isn't loaded, or None once it is.
+    cold: Option<String>,
+    /// When something heavy last ran, by the clock.
+    heavy_at: f64,
+    /// Whether it's keeping the model loaded.
+    kept_loaded: bool,
 }
 
 impl ModelWarden {
@@ -34,7 +43,7 @@ impl ModelWarden {
                clock: impl Fn() -> f64 + Send + Sync + 'static) -> ModelWarden {
         ModelWarden {
             ollama, model, heavy_task, busy: Box::new(busy), in_use: Box::new(in_use), on_cold: Box::new(on_cold), resume_after,
-            clock: Box::new(clock), state: Mutex::new((None, f64::NEG_INFINITY, false)),
+            clock: Box::new(clock), state: Mutex::new(State { cold: None, heavy_at: f64::NEG_INFINITY, kept_loaded: false }),
         }
     }
 
@@ -44,7 +53,7 @@ impl ModelWarden {
             self.set_aside().await;
             return;
         }
-        self.state.lock().unwrap().2 = true;
+        self.state.lock().unwrap().kept_loaded = true;
         if let Err(e) = self.try_check().await {
             self.set_cold(Some("Ollama isn't responding".into()), &e);
         }
@@ -56,7 +65,7 @@ impl ModelWarden {
         let now = (self.clock)();
         let model = self.model.get();
         if let Some(heavy) = heavy {
-            self.state.lock().unwrap().1 = now;
+            self.state.lock().unwrap().heavy_at = now;
             if (self.busy)() {
                 return Ok(()); // a command is running: leave the model alone until it's done
             }
@@ -64,7 +73,7 @@ impl ModelWarden {
                 self.ollama.unload(&model).await?;
             }
             self.set_cold(Some(format!("Paused: {heavy}")), "");
-        } else if now - self.state.lock().unwrap().1 >= self.resume_after {
+        } else if now - self.state.lock().unwrap().heavy_at >= self.resume_after {
             if !self.ollama.loaded_models().await?.contains(&model) {
                 self.set_cold(Some("Loading the model".into()), "");
             }
@@ -78,7 +87,7 @@ impl ModelWarden {
 
     /// Unloads the model, if it was kept loaded and no command still uses it, and says nothing of it.
     async fn set_aside(&self) {
-        if !self.state.lock().unwrap().2 || (self.busy)() {
+        if !self.state.lock().unwrap().kept_loaded || (self.busy)() {
             return;
         }
         let model = self.model.get();
@@ -87,22 +96,22 @@ impl ModelWarden {
         }
         log::info!("{model}: unloaded, as another harness is in use");
         let mut state = self.state.lock().unwrap();
-        state.2 = false;
-        if state.0.take().is_some() {
+        state.kept_loaded = false;
+        if state.cold.take().is_some() {
             (self.on_cold)(None);
         }
     }
 
     fn set_cold(&self, reason: Option<String>, detail: &str) {
         let mut state = self.state.lock().unwrap();
-        if reason == state.0 {
+        if reason == state.cold {
             return;
         }
         match (&reason, detail) {
             (Some(reason), detail) if !detail.is_empty() => log::warn!("{}: {reason} ({detail})", self.model.get()),
             (reason, _) => log::info!("{}: {}", self.model.get(), reason.as_deref().unwrap_or("loaded")),
         }
-        state.0 = reason.clone();
+        state.cold = reason.clone();
         (self.on_cold)(reason);
     }
 
