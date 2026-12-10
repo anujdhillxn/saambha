@@ -135,14 +135,11 @@ impl Agy {
 
 impl Assistant for Agy {
     fn knows(&self, conversation: &str) -> bool {
-        self.base.sessions.get(conversation).is_some()
+        self.base.knows(conversation)
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(async move {
-            let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(conversation, text, on_event).await
-        })
+        Box::pin(self.base.one_at_a_time(self.ask_locked(conversation, text, on_event)))
     }
 
     fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {

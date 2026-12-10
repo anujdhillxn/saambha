@@ -164,19 +164,15 @@ impl Builtin {
 
 impl Assistant for Builtin {
     fn knows(&self, conversation: &str) -> bool {
-        self.base.sessions.get(conversation).is_some()
+        self.base.knows(conversation)
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(async move {
-            let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(conversation, text, on_event).await
-        })
+        Box::pin(self.base.one_at_a_time(self.ask_locked(conversation, text, on_event)))
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let _one_at_a_time = self.base.lock.lock().await;
+        Box::pin(self.base.one_at_a_time(async move {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
             let conversation = self.conversation(&session);
             let mut messages = self.with_prompt(conversation.load());
@@ -184,15 +180,11 @@ impl Assistant for Builtin {
             // Asked for, it keeps a quarter of what's there, however little.
             let keep = compaction::used(&messages, &tools) / 4;
             self.compact_past(&conversation, &mut messages, &tools, 0, keep).await
-        })
+        }))
     }
 
     fn branch(&self, from: &str, to: &str) -> Result<(), String> {
-        let from = self.base.sessions.get(from).ok_or("it has no session of the conversation")?;
-        let session = (self.new_session_id)();
-        crate::agent::copy_session(&self.conversation(&from).path, &self.conversation(&session).path, &from, &session)?;
-        self.base.sessions.set(to, &session);
-        Ok(())
+        self.base.branch(from, to, &(self.new_session_id)(), |session| self.conversation(session).path)
     }
 
     fn context(&self, conversation: &str) -> Option<Context> {

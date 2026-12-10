@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, copy_session, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -129,30 +129,22 @@ impl ClaudeCode {
 
 impl Assistant for ClaudeCode {
     fn knows(&self, conversation: &str) -> bool {
-        self.base.sessions.get(conversation).is_some()
+        self.base.knows(conversation)
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(async move {
-            let _one_at_a_time = self.base.lock.lock().await;
-            self.ask_locked(conversation, text, on_event).await
-        })
+        Box::pin(self.base.one_at_a_time(self.ask_locked(conversation, text, on_event)))
     }
 
     fn branch(&self, from: &str, to: &str) -> Result<(), String> {
-        let from = self.base.sessions.get(from).ok_or("it has no session of the conversation")?;
-        let session = (self.new_session_id)();
-        copy_session(&self.transcripts.join(format!("{from}.jsonl")), &self.transcripts.join(format!("{session}.jsonl")), &from, &session)?;
-        self.base.sessions.set(to, &session);
-        Ok(())
+        self.base.branch(from, to, &(self.new_session_id)(), |session| self.transcripts.join(format!("{session}.jsonl")))
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let _one_at_a_time = self.base.lock.lock().await;
+        Box::pin(self.base.one_at_a_time(async move {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
             self.run(conversation, "/compact", Some(&session), &|_| {}).await.map(|_| ())
-        })
+        }))
     }
 
     /// From the session's transcript: what its last request to the model sent, of the model's window (as

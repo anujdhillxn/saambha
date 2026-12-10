@@ -12,7 +12,7 @@ pub mod process;
 pub mod reply;
 pub mod sessions;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -123,8 +123,30 @@ impl Harness {
         substitute(template.trim(), &self.prompt_vars)
     }
 
+    /// Whether it has a session of [conversation].
+    pub fn knows(&self, conversation: &str) -> bool {
+        self.sessions.get(conversation).is_some()
+    }
+
+    /// Does [work] once no other command is running.
+    pub async fn one_at_a_time<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        let _locked = self.lock.lock().await;
+        work.await
+    }
+
     pub fn busy(&self) -> bool {
         self.lock.try_lock().is_err()
+    }
+
+    /// Carries [from] on in [to], in a copy of its session as the session [new]: [file] is a session's
+    /// file, and what's in it names its session.
+    pub fn branch(&self, from: &str, to: &str, new: &str, file: impl Fn(&str) -> PathBuf) -> Result<(), String> {
+        let old = self.sessions.get(from).ok_or("it has no session of the conversation")?;
+        let (from, into) = (file(&old), file(new));
+        let text = std::fs::read_to_string(&from).map_err(|e| format!("can't read {}: {e}", from.display()))?;
+        std::fs::write(&into, text.replace(&old, new)).map_err(|e| format!("can't write {}: {e}", into.display()))?;
+        self.sessions.set(to, new);
+        Ok(())
     }
 
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], passing each JSON event to [handle].
@@ -142,13 +164,6 @@ impl Harness {
         }
         run
     }
-}
-
-/// Copies the session file [from], of the session [old], to [to], as the session [new]: what's in it
-/// names its session.
-pub fn copy_session(from: &Path, to: &Path, old: &str, new: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(from).map_err(|e| format!("can't read {}: {e}", from.display()))?;
-    std::fs::write(to, text.replace(old, new)).map_err(|e| format!("can't write {}: {e}", to.display()))
 }
 
 /// [template] with each $name or ${name} in [vars] filled in, and $$ as $; other $s are left as they are.
@@ -345,14 +360,21 @@ pub mod tests {
     }
 
     #[test]
-    fn a_copied_session_is_named_anew() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.jsonl"), "{\"sessionId\":\"a1\",\"text\":\"hi\"}\n").unwrap();
+    fn a_branch_carries_on_in_a_copy_of_the_session_named_anew() {
+        let fakes = Fakes::default();
+        let base = harness(&fakes, "claude", "haiku", "low");
+        let file = |session: &str| fakes.dir.path().join(format!("{session}.jsonl"));
+        std::fs::write(file("a1"), "{\"sessionId\":\"a1\",\"text\":\"hi\"}\n").unwrap();
+        base.sessions.set("c1", "a1");
 
-        copy_session(&dir.path().join("a.jsonl"), &dir.path().join("b.jsonl"), "a1", "b2").unwrap();
+        base.branch("c1", "c2", "b2", file).unwrap();
 
-        assert_eq!(std::fs::read_to_string(dir.path().join("b.jsonl")).unwrap(), "{\"sessionId\":\"b2\",\"text\":\"hi\"}\n");
-        assert!(copy_session(&dir.path().join("none.jsonl"), &dir.path().join("c.jsonl"), "a1", "c3").is_err());
+        assert_eq!(std::fs::read_to_string(file("b2")).unwrap(), "{\"sessionId\":\"b2\",\"text\":\"hi\"}\n");
+        assert_eq!(base.sessions.get("c2").as_deref(), Some("b2"));
+        assert!(base.branch("c3", "c4", "d4", file).is_err()); // no session to copy
+        base.sessions.set("c5", "gone");
+        assert!(base.branch("c5", "c6", "f6", file).is_err()); // its file is missing
+        assert_eq!(base.sessions.get("c6"), None);
     }
 
     #[test]
