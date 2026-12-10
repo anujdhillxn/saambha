@@ -1,4 +1,4 @@
-# The checks from CLAUDE.md's "Before finishing" that run anywhere. The benchmarks (desktop/bench) and
+# The checks from CLAUDE.md's "Before finishing" that run anywhere. The cost benchmark (tests/cost.rs) and
 # the model comparison (tests/models.rs) need the desktop session, the models and a Claude login, so they
 # stay on the machine.
 name: CI
