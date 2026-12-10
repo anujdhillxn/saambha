@@ -396,7 +396,7 @@ impl Panel {
         let current = self.server.session();
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
-        let here = activity.working_in == current;
+        let here = activity.is_in(current.as_deref());
         self.show_working(if here { &activity.steps } else { &[] });
         let pending = activity.command.as_deref().filter(|_| here);
         self.pending.set_label(pending.unwrap_or_default());

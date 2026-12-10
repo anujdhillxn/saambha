@@ -93,7 +93,7 @@ impl Services {
         // A new conversation's session is only known once the harness starts it.
         let ran_in: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(assistant.session()));
         self.status.set_steps(Vec::new(), ran_in.lock().unwrap().clone());
-        self.status.set_command((source != Source::Saambha).then(|| text.to_string()));
+        self.status.set_command((source != Source::Saambha).then(|| text.to_string()), ran_in.lock().unwrap().clone());
         let in_session = ran_in.clone();
         let run = self.runs.start(ran_in.lock().unwrap().clone(), source != Source::Saambha);
         let this_run = &run;
@@ -139,7 +139,7 @@ impl Services {
             None => log::warn!("Not keeping the exchange in the history: it has no session"),
         }
         self.status.set_steps(Vec::new(), None);
-        self.status.set_command(None);
+        self.status.set_command(None, None);
         self.status.set_task(None);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);

@@ -36,6 +36,9 @@ pub struct Activity {
     pub steps: Vec<Step>,
     /// The conversation (session) the command runs in, once it has one.
     pub working_in: Option<String>,
+    /// The conversation the command was sent in (none: a new one, which only becomes the open one once the
+    /// reply comes).
+    pub sent_in: Option<String>,
     pub speaking: bool,
     /// The conversations (sessions) with a run going on, a command's or a task's.
     pub running: Vec<String>,
@@ -44,6 +47,12 @@ pub struct Activity {
 }
 
 impl Activity {
+    /// Whether the command being worked on shows in [conversation] (None: a new one): the one it runs in,
+    /// or the one it was sent in.
+    pub fn is_in(&self, conversation: Option<&str>) -> bool {
+        self.working_in.as_deref() == conversation || self.sent_in.as_deref() == conversation
+    }
+
     /// The state the dot shows (its colour) and the status line: the most pressing thing going on.
     pub fn look(&self) -> (State, String) {
         if let Some(device) = &self.pairing {
@@ -108,8 +117,12 @@ impl Status {
         });
     }
 
-    pub fn set_command(&self, command: Option<String>) {
-        self.activity.send_modify(|a| a.command = command);
+    /// Sets the command being worked on and the conversation it was sent in.
+    pub fn set_command(&self, command: Option<String>, sent_in: Option<String>) {
+        self.activity.send_modify(|a| {
+            a.command = command;
+            a.sent_in = sent_in;
+        });
     }
 
     pub fn set_steps(&self, steps: Vec<Step>, working_in: Option<String>) {
@@ -158,6 +171,17 @@ mod tests {
     }
 
     #[test]
+    fn a_command_shows_in_the_conversation_it_was_sent_in_and_the_one_it_runs_in() {
+        let new = Activity { command: Some("hi".into()), working_in: Some("started".into()), sent_in: None, ..Activity::default() };
+        assert!(new.is_in(None));
+        assert!(new.is_in(Some("started")));
+        assert!(!new.is_in(Some("other")));
+        let resumed = Activity { working_in: Some("open".into()), sent_in: Some("open".into()), ..new };
+        assert!(resumed.is_in(Some("open")));
+        assert!(!resumed.is_in(None));
+    }
+
+    #[test]
     fn the_most_pressing_thing_shows() {
         let busy = Activity {
             model_cold: Some("Loading the model".into()),
@@ -166,6 +190,7 @@ mod tests {
             command: None,
             steps: Vec::new(),
             working_in: None,
+            sent_in: None,
             speaking: true,
             running: Vec::new(),
             pairing: None,
