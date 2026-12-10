@@ -804,16 +804,17 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_restart_waits_for_the_command_to_finish() {
+    async fn a_restart_waits_for_every_run_to_finish() {
         let w = world();
-        w.services.status.set_task(Some("Thinking".into()));
+        let (asking, other) = (w.services.runs.start("c1", true), w.services.runs.start("c2", true));
 
         let reply = call(&w, Method::POST, "/restart", Some(json!({"args": ["--prompt", "carry on"]})), local(), None).await;
         assert_eq!(reply.0, StatusCode::OK);
+        drop(asking);
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        assert!(w.restarts.lock().unwrap().is_empty());
+        assert!(w.restarts.lock().unwrap().is_empty()); // another conversation's command still runs
 
-        w.services.status.set_task(None);
+        drop(other);
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         assert_eq!(*w.restarts.lock().unwrap(), [vec!["--prompt".to_string(), "carry on".into()]]);
     }

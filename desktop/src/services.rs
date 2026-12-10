@@ -357,11 +357,11 @@ impl Services {
         self.open.open(conversation);
     }
 
-    /// Starts Saambha over with [args] once no command is running (so the one that asked can finish its
-    /// reply), and a moment more for the reply to be kept.
+    /// Starts Saambha over with [args] once nothing runs, in any conversation (so the run that asked can
+    /// finish its reply, and none is cut off), and a moment more for the reply to be shown.
     pub async fn restart_when_idle(&self, args: Vec<String>) {
         log::info!("Restarting with {args:?} once idle");
-        while self.status.activity().task.is_some() {
+        while !self.status.activity().running.is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
