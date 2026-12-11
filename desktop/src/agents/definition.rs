@@ -11,6 +11,7 @@
 //! network: on                          (on or off)
 //! writes: desktop, android, agent      (the repo's paths it may change: folders or files)
 //! reads: specs                         (and those it may only read; the rest aren't in its copy)
+//! watches: saambha-test                (other agents whose work it may read: their state and workspaces)
 //! cpus: 4                              (optional limits)
 //! memory: 8G
 //! time: 2h
@@ -33,6 +34,7 @@ pub struct Definition {
     pub network: bool,
     pub writes: Vec<String>,
     pub reads: Vec<String>,
+    pub watches: Vec<String>,
     pub limits: Limits,
     pub time: Option<Duration>,
     pub prompt: String,
@@ -47,7 +49,7 @@ impl Definition {
 
 pub fn parse(text: &str) -> Result<Definition, String> {
     let (fields, body) = frontmatter::parse(text).ok_or("it doesn't start with --- frontmatter")?;
-    let known = ["name", "description", "harness", "model", "tools", "credentials", "network", "writes", "reads", "cpus", "memory", "time"];
+    let known = ["name", "description", "harness", "model", "tools", "credentials", "network", "writes", "reads", "watches", "cpus", "memory", "time"];
     if let Some((key, _)) = fields.iter().find(|(key, _)| !known.contains(&key.as_str())) {
         return Err(format!("unknown field {key:?}"));
     }
@@ -77,12 +79,13 @@ pub fn parse(text: &str) -> Result<Definition, String> {
         network,
         writes: paths("writes")?,
         reads: paths("reads")?,
+        watches: list("watches"),
         limits: Limits { cpus, memory_mb },
         time: field(&fields, "time").map(duration).transpose()?,
         prompt: body.trim().to_string(),
     };
-    if definition.writes.is_empty() {
-        return Err("writes names nothing: an agent that changes nothing has nothing to hand back".into());
+    if definition.writes.is_empty() && definition.reads.is_empty() {
+        return Err("it names nothing to write or read: it would have nothing to work on".into());
     }
     Ok(definition)
 }
@@ -132,6 +135,7 @@ pub mod tests {
             network: true,
             writes: vec!["desktop".into(), "scripts/gen_certs.sh".into()],
             reads: vec!["specs".into()],
+            watches: Vec::new(),
             limits: Limits { cpus: Some(4.0), memory_mb: Some(8192) },
             time: Some(Duration::from_secs(7200)),
             prompt: "You implement changes to match the specs.".into(),
@@ -157,6 +161,8 @@ pub mod tests {
             assert!(parse(&format!("---\n{base}{extra}---\n")).unwrap_err().contains(why), "{extra}");
         }
         assert!(parse("---\nname: n\ndescription: d\nwrites: desktop\n---\n").unwrap_err().contains("harness is missing"));
-        assert!(parse("---\nname: n\ndescription: d\nharness: claude\n---\n").unwrap_err().contains("writes names nothing"));
+        assert!(parse("---\nname: n\ndescription: d\nharness: claude\n---\n").unwrap_err().contains("nothing to write or read"));
+        let auditor = parse("---\nname: n\ndescription: d\nharness: claude\nreads: desktop\nwatches: a, b\n---\n").unwrap();
+        assert_eq!((auditor.writes.len(), auditor.watches.clone()), (0, vec!["a".to_string(), "b".into()]));
     }
 }

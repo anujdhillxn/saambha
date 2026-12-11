@@ -85,8 +85,10 @@ impl Team {
     pub fn assistant(&self, conversation: &str) -> Result<Arc<dyn Assistant>, String> {
         let task = self.task(conversation).ok_or("it isn't an agent's task")?;
         let agent = self.agents()?.into_iter().find(|a| a.definition.name == task.agent).ok_or(format!("the agent {} is gone", task.agent))?;
-        let prompt = crate::agents::prompt::system_prompt(&agent.definition, &task.workspace.dir);
-        (self.make)(&agent, &task.workspace.dir, &prompt, &self.dir.join(&task.agent))
+        let state = self.dir.join(&task.agent);
+        std::fs::create_dir_all(state.join("inbox")).map_err(|e| format!("can't make {}'s inbox: {e}", task.agent))?;
+        let prompt = crate::agents::prompt::system_prompt(&agent.definition, &task.workspace.dir, &state);
+        (self.make)(&agent, &task.workspace.dir, &prompt, &state)
     }
 
     /// Hands back what the task in [conversation] changed so far, as one commit saying [message] on

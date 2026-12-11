@@ -54,6 +54,9 @@ impl Workspace {
     /// Applies its changes to the paths it writes, committed or not, to the checkout [into] (at the
     /// commit it was made from), staged there: the files they touch.
     pub fn carry_over(&self, into: &Path) -> Result<Vec<String>, String> {
+        if self.writes.is_empty() {
+            return Ok(Vec::new()); // git's diff of no paths would be every path
+        }
         git(&self.dir, &["add", "-A"])?;
         let diff = |extra: &[&str]| {
             let args: Vec<&str> = ["diff", "--cached"].iter().copied().chain(extra.iter().copied()).chain([self.base.as_str(), "--"])
@@ -223,5 +226,15 @@ mod tests {
         let code = Workspace::create(&w.repo, "master", &w.copies.join("code"), "code", &names(&["src", "specs"]), &names(&["src"])).unwrap();
 
         assert_eq!(code.carry_over(&w.repo).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_agent_that_writes_nothing_hands_back_nothing() {
+        let w = world();
+        let auditor = Workspace::create(&w.repo, "master", &w.copies.join("audit"), "audit", &names(&["src", "specs", "tests"]), &[]).unwrap();
+        std::fs::write(auditor.dir.join("src/main.rs"), "// changed\n").unwrap();
+
+        assert_eq!(auditor.carry_over(&w.repo).unwrap(), Vec::<String>::new());
+        assert_eq!(std::fs::read_to_string(w.repo.join("src/main.rs")).unwrap(), "fn main() { serve() }\n");
     }
 }

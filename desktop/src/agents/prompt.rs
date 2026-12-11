@@ -5,8 +5,8 @@ use std::path::Path;
 
 use crate::agents::definition::Definition;
 
-/// What [definition] is told, working in [workspace].
-pub fn system_prompt(definition: &Definition, workspace: &Path) -> String {
+/// What [definition] is told, working in [workspace], its own folder [state].
+pub fn system_prompt(definition: &Definition, workspace: &Path, state: &Path) -> String {
     let list = |paths: &[String]| paths.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
     let mut prompt = format!(
         "You are {name}, an agent main Saambha (another agent, working with the user) hands tasks to.\n\n\
@@ -18,6 +18,13 @@ pub fn system_prompt(definition: &Definition, workspace: &Path) -> String {
         prompt.push_str(&format!("You can read, but not change:\n{}\n\n", list(&definition.reads)));
     }
     prompt.push_str("Nothing else of the repo is in your copy, by design: don't look for it. Changes anywhere else aren't kept.\n\n");
+    prompt.push_str(&format!("Anything main Saambha hands you for a task (a built app to test, say) is in {}.\n\n", state.join("inbox").display()));
+    if !definition.watches.is_empty() {
+        let agents = state.parent().unwrap_or(state);
+        let watched = definition.watches.iter().map(|other| format!("- {other}: {}", agents.join(other).display())).collect::<Vec<_>>().join("\n");
+        prompt.push_str(&format!("You can read the work of other agents, in their folders: the transcripts of what they did in \
+                                  claude/projects/, their tasks' workspaces in tasks/ (one per conversation):\n{watched}\n\n"));
+    }
     prompt.push_str(&format!("## Your role\n\n{}\n\n", definition.prompt));
     prompt.push_str(
         "## Finishing\n\n\
@@ -39,12 +46,13 @@ mod tests {
     fn it_says_what_it_can_change_and_read_then_its_role() {
         let code = definition::parse(definition::tests::CODE).unwrap();
 
-        let prompt = system_prompt(&code, Path::new("/work/saambha-code"));
+        let prompt = system_prompt(&code, Path::new("/work/saambha-code"), Path::new("/agents/saambha-code"));
 
         assert!(prompt.contains("You work in /work/saambha-code"));
         assert!(prompt.contains("You can change:\n- desktop\n- scripts/gen_certs.sh\n"));
         assert!(prompt.contains("You can read, but not change:\n- specs\n"));
         assert!(prompt.find("You can change").unwrap() < prompt.find("You implement changes to match the specs.").unwrap());
         assert!(prompt.contains("- done:"));
+        assert!(prompt.contains("/agents/saambha-code/inbox"));
     }
 }
