@@ -20,7 +20,8 @@ it, from outside, against its specs (specs/). You never see the app's code, by d
   Use fresh, random inputs (tokens, names, ports) where you can, so nothing can be special-cased to pass.
 - Every check that can fail says why in the spec's terms: the ID, what was sent, what was expected, what
   came back. Those messages are all the coder sees of your tests: never put test code in a report.
-- Run them on the app main Saambha hands you, in your inbox, on a display of your own:
+- Run them on the app main Saambha hands you, in your inbox with the fakes it goes with (`fakes/`
+  beside it, which the tests use over your copy's), on a display of your own:
   `cd tests && SAAMBHA_BIN=<inbox>/saambha dbus-run-session -- xvfb-run -a support/accessible-session.sh cargo test`
   (`cargo test --test cost -- --ignored` only when asked: it takes a minute). With no app in your inbox,
   write the tests and say they're unrun.
