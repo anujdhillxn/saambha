@@ -1,13 +1,18 @@
 //! Settings: every tunable value and external endpoint, in one place.
 //!
-//! Any of them can be overridden per user as SAAMBHA_<NAME> in desktop/.env (e.g. SAAMBHA_AGENT_TIMEOUT=300),
+//! Any of them can be overridden per user as SAAMBHA_<NAME> in src/desktop/.env (e.g. SAAMBHA_AGENT_TIMEOUT=300),
 //! which also holds secrets (e.g. the Spotify keys) for the agent's skills. See .env.sample.
 
 use std::path::{Path, PathBuf};
 
-/// The app's folder (desktop/): its certificates, approved devices, log and .env live here.
+/// The app's folder (src/desktop/): its certificates, approved devices, log and .env live here.
 pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The repo the app's folder [root] is in, two folders up.
+pub fn repo(root: &Path) -> PathBuf {
+    root.ancestors().nth(2).expect("the repo").to_path_buf()
 }
 
 /// The KEY=value lines of the env file at [path].
@@ -21,7 +26,7 @@ pub fn env_file(path: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The variables this run set itself, from its command line, desktop/.env and its defaults: left out
+/// The variables this run set itself, from its command line, src/desktop/.env and its defaults: left out
 /// when Saambha restarts itself, so the new run sets them afresh (with its new flags, and .env as it is now).
 pub static OWN_VARS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
@@ -179,7 +184,7 @@ settings! {
     /// (the Antigravity CLI) or "claude" (Claude Code).
     harness: String = |_, _| "claude".to_string(),
     /// The agent's working folder: system-prompt.md, Claude Code's .claude/ and agy's guard (.agy/) live here.
-    workspace: PathBuf = |root: &Path, _| root.parent().expect("the repo").join("agent"),
+    workspace: PathBuf = |root: &Path, _| repo(root).join("agent"),
     /// The agent's skills (a separate git repo), shared by both harnesses.
     skills_dir: PathBuf = |_, home: &Path| home.join("saambha-skills"),
     /// Where scripts write components for the agent's replies to point to (a "ref"), besides the skills.
@@ -280,7 +285,7 @@ mod tests {
 
     fn settings(vars: &[(&str, &str)]) -> Result<Settings, String> {
         let vars: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Settings::new(Path::new("/repo/desktop"), Path::new("/home/me"), |key| vars.get(key).cloned())
+        Settings::new(Path::new("/repo/src/desktop"), Path::new("/home/me"), |key| vars.get(key).cloned())
     }
 
     fn pairs(vars: &[(&str, &str)]) -> Overrides {
@@ -320,7 +325,7 @@ mod tests {
         let s = settings(&[]).unwrap();
 
         assert_eq!(s.port, 8765);
-        assert_eq!(s.devices_file, PathBuf::from("/repo/desktop/devices.json"));
+        assert_eq!(s.devices_file, PathBuf::from("/repo/src/desktop/devices.json"));
         assert_eq!(s.workspace, PathBuf::from("/repo/agent"));
         assert_eq!(s.skills_dir, PathBuf::from("/home/me/saambha-skills"));
         assert_eq!(s.system_prompt_file(), PathBuf::from("/repo/agent/system-prompt.md"));

@@ -16,11 +16,11 @@ This installs whatever is missing and starts Saambha. It keeps running in the ba
 
 - **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**.
 - **Hotkey:** bind `scripts/saambha-trigger.sh` to a keyboard shortcut, press it and speak.
-- **Settings and secrets** go in `desktop/.env`; see `desktop/.env.sample`.
+- **Settings and secrets** go in `src/desktop/.env`; see `src/desktop/.env.sample`.
 
 ## Choosing the AI
 
-Switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far. New conversations start with what you picked last, and each conversation goes back to what it last ran with when you open it. Both are kept in `~/.local/share/saambha/preferences.json`; `SAAMBHA_HARNESS`, `SAAMBHA_EFFORT` and the `SAAMBHA_*_MODEL`s in `desktop/.env` only apply until you first pick.
+Switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far. New conversations start with what you picked last, and each conversation goes back to what it last ran with when you open it. Both are kept in `~/.local/share/saambha/preferences.json`; `SAAMBHA_HARNESS`, `SAAMBHA_EFFORT` and the `SAAMBHA_*_MODEL`s in `src/desktop/.env` only apply until you first pick.
 
 - `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `start.sh` sets it up; switch models from the chat.
 - `claude` (the default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
@@ -43,7 +43,7 @@ Saambha with its own agent, next to Claude Code as you'd run it yourself, measur
 Build them (needs JDK 17 and the Android SDK):
 
 ```bash
-cd android && ./gradlew assembleDebug
+cd src/android && ./gradlew assembleDebug
 ```
 
 Install over wireless debugging (Developer options → Wireless debugging → Pair new device):
@@ -51,11 +51,11 @@ Install over wireless debugging (Developer options → Wireless debugging → Pa
 ```bash
 adb pair <ip>:<pairing-port>
 adb connect <ip>:<port>
-adb install -r android/mobile/build/outputs/apk/debug/mobile-debug.apk   # or wear/.../wear-debug.apk
+adb install -r src/android/mobile/build/outputs/apk/debug/mobile-debug.apk   # or wear/.../wear-debug.apk
 ```
 
-Open the app on the same Wi-Fi and click **Allow** on the desktop the first time (to unpair a device, remove it from `desktop/devices.json`). **Mouse** turns the screen into a touchpad: slide to move, tap to click, hold to right-click, two fingers (or the watch's crown) to scroll.
+Open the app on the same Wi-Fi and click **Allow** on the desktop the first time (to unpair a device, remove it from `src/desktop/devices.json`). **Mouse** turns the screen into a touchpad: slide to move, tap to click, hold to right-click, two fingers (or the watch's crown) to scroll.
 
 ## Skills
 
-Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `SAAMBHA_SKILLS_DIR` in `desktop/.env` at it, and run `./start.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.
+Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `SAAMBHA_SKILLS_DIR` in `src/desktop/.env` at it, and run `./start.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.

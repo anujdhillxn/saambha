@@ -9,7 +9,7 @@ How a device other than this machine gets to use the API (specs/api.yaml).
   it has only just started. **Allow** answers 200 with a token that works from then on.
 - **PAIR-3** **Deny** answers 403, and a later request from the same address gets 403 straight away,
   without asking again.
-- **PAIR-4** Removing a device from the devices file (SAAMBHA_DEVICES_FILE, `desktop/devices.json` by
+- **PAIR-4** Removing a device from the devices file (SAAMBHA_DEVICES_FILE, `src/desktop/devices.json` by
   default) unpairs it: its token stops working, and other devices' tokens keep working.
 - **PAIR-5** While one device is waiting for an answer, another asking gets 429.
 - **PAIR-6** Nobody answering within SAAMBHA_APPROVAL_TIMEOUT seconds (a minute by default) counts as

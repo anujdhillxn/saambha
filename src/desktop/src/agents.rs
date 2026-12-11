@@ -76,7 +76,7 @@ mod tests {
 
     #[test]
     fn saambhas_own_agents_are_valid() {
-        let repo = crate::settings::root().parent().unwrap().to_path_buf();
+        let repo = crate::settings::repo(&crate::settings::root());
 
         let found = find(&[repo]).unwrap();
 

@@ -216,7 +216,7 @@ mod tests {
         assert!(mentioned("tests", "tests/e2e.rs: expects 401"));
         assert!(mentioned("tests", "Moves `tests/cost.rs`"));
         assert!(!mentioned("tests", "the unit tests pass"));
-        assert!(!mentioned("tests", "desktop/tests/ui.rs lays it out"));
+        assert!(!mentioned("tests", "src/desktop/tests/ui.rs lays it out"));
         assert!(mentioned("scripts/gen_certs.sh", "uses scripts/gen_certs.sh now"));
     }
 

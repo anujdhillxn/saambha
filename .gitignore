@@ -3,5 +3,5 @@
 saambha.log*
 devices.json
 agent/.claude/skills
-desktop/target/
+src/desktop/target/
 tests/target/

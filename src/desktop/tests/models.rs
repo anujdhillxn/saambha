@@ -250,7 +250,7 @@ fn bench_workspace(dir: &Path) -> PathBuf {
     let workspace = dir.join("workspace");
     for file in ["system-prompt.md", ".claude/settings.json", ".agy/hooks.json"] {
         std::fs::create_dir_all(workspace.join(file).parent().unwrap()).unwrap();
-        std::fs::copy(app().join("../agent").join(file), workspace.join(file)).unwrap();
+        std::fs::copy(app().join("../../agent").join(file), workspace.join(file)).unwrap();
     }
     copy_dir(&app().join("tests/fixtures/skills"), &workspace.join("skills"));
     copy_dir(&app().join("tests/models/skills"), &workspace.join("skills"));

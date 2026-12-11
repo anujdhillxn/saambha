@@ -2,7 +2,7 @@
 # Sets up what Saambha needs on this machine, only what's missing, so start.sh runs it every time.
 # Installs what the configured harness needs (SAAMBHA_HARNESS in .env, see src/settings.rs).
 set -euo pipefail
-cd "$(dirname "$0")/../desktop"
+cd "$(dirname "$0")/../src/desktop"
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -50,7 +50,7 @@ else
 fi
 
 step "HTTPS certificates"
-../scripts/gen_certs.sh .
+../../scripts/gen_certs.sh .
 echo "ok"
 
 step "Mouse (the apps' touchpad moves a virtual one)"
@@ -70,12 +70,12 @@ if ! command -v cargo &>/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
     echo "Installing Rust (rustup, into ~/.cargo) to build it"
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy --no-modify-path
 fi
-../scripts/gtk4-layer-shell.sh
+../../scripts/gtk4-layer-shell.sh
 PATH="$HOME/.cargo/bin:$PATH" cargo build --release
 echo "ok"
 
 step "Speech (whisper.cpp, piper and their models)"
-../scripts/speech.sh
+../../scripts/speech.sh
 echo "ok"
 
 # The settings the rest depends on, as the app sees them.
