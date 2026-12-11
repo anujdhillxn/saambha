@@ -4,7 +4,8 @@
 //! the drag started, so the pointer's positions there stay steady, and the stage draws the dot under
 //! the pointer instead; once dropped, the dot's window goes there. The stage shows the chat panel,
 //! growing out of the dot, and takes clicks only on the open card: clicks elsewhere go to the windows
-//! below, and the panel stays open until its close button (or Escape, or the dot).
+//! below, and the panel stays open until its close button (or Escape, or the dot). The chat can leave
+//! the card for a window of its own, and come back: while it's there, the dot is put away.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -13,6 +14,7 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 
+use crate::ui::chat_window::{ChatWindow, Placement};
 use crate::ui::dot::{self, DotView, Look};
 use crate::ui::layout::{self, Point, Rect, Size};
 use crate::ui::logs;
@@ -46,6 +48,7 @@ pub struct Desktop {
     fixed: gtk::Fixed,
     dragged: DotView,
     panel: Rc<Panel>,
+    window: Rc<ChatWindow>,
     state: RefCell<Stage>,
 }
 
@@ -56,6 +59,8 @@ struct Stage {
     drag_from: Option<Rect>, // where the dot was when the drag started
     settling: Option<glib::SourceId>,
     open: bool,
+    /// Whether the chat is in its window, not the card.
+    windowed: bool,
     status: Activity,
     asked: Option<String>, // the device last asking to connect
     card: layout::Panel,
@@ -72,8 +77,10 @@ struct Press {
 impl Desktop {
     /// Puts the dot and its stage on the screen.
     /// Where the dot was left is kept in [saved]; whether the panel lists the conversations, in
-    /// [conversations]. With [open], the panel opens once the dot is placed.
-    pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>, open: bool) -> Rc<Self> {
+    /// [conversations]; the chat's window, and whether the chat is in it, in [window]. With [open], the
+    /// panel opens once the dot is placed.
+    pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>,
+                 window: Saved<Placement>, open: bool) -> Rc<Self> {
         let look = Look { state: Activity::default().look().0, speaking: false, running: 0 };
         let dot = DotView::new(look, false);
         let dot_window = overlay_window(app, dot.widget(), Some((dot::BOX, dot::BOX)));
@@ -89,12 +96,19 @@ impl Desktop {
             let panel = Panel::new(
                 server.clone(),
                 conversations,
-                glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.close_panel())),
+                glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.close_chat())),
+                glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.pop())),
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| logs::open(&d.app, &d.server))),
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.panel_resized())),
             );
             panel.widget().set_visible(false);
             fixed.put(panel.widget(), 0.0, 0.0);
+            let window = ChatWindow::new(
+                app,
+                window,
+                glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.back_to_card(false))),
+                glib::clone!(#[strong] me, move |width| me.upgrade().iter().for_each(|d| d.panel.fit_column(width))),
+            );
             Desktop {
                 app: app.clone(),
                 server,
@@ -106,6 +120,7 @@ impl Desktop {
                 fixed,
                 dragged,
                 panel,
+                window,
                 state: RefCell::new(Stage {
                     screen: Size { width: 0, height: 0 },
                     at: Rect { x: 0, y: 0, width: dot::BOX, height: dot::BOX },
@@ -113,6 +128,7 @@ impl Desktop {
                     drag_from: None,
                     settling: None,
                     open: false,
+                    windowed: false,
                     status: Activity::default(),
                     asked: None,
                     card: layout::Panel { rect: Rect { x: 0, y: 0, width: 0, height: 0 }, up: false, from_right: false },
@@ -127,6 +143,9 @@ impl Desktop {
         desktop.wire_dot();
         desktop.wire_stage();
         desktop.watch_status();
+        if desktop.window.windowed() {
+            desktop.pop_out();
+        }
         desktop.stage.set_visible(true); // it then puts the dot where it goes, and shows it
         desktop
     }
@@ -249,16 +268,17 @@ impl Desktop {
         let (state, line) = status.look();
         self.dot.set_look(Look { state, speaking: status.just_speaking(), running: status.running.len() });
         self.dot.widget().set_tooltip_text(Some(&line));
-        let (open, asking) = {
+        let (shown, asking) = {
             let mut state = self.state.borrow_mut();
             let asking = status.pairing.is_some() && status.pairing != state.asked;
             state.asked = status.pairing.clone();
             state.status = status.clone();
-            (state.open, asking)
+            (state.open || state.windowed, asking)
         };
-        if open {
+        if shown {
             self.panel.show(Some(&status));
-        } else if asking {
+        }
+        if asking {
             self.open_panel(); // to allow or deny it there
         }
     }
@@ -287,7 +307,7 @@ impl Desktop {
         }
         let margins = [rect.x, rect.y, screen.width - rect.x - rect.width, screen.height - rect.y - rect.height];
         overlay::place_dot(&self.dot_window, &self.stage, margins);
-        self.dot_window.set_visible(true);
+        self.dot_window.set_visible(!self.state.borrow().windowed);
     }
 
     fn take_input(&self) {
@@ -307,7 +327,9 @@ impl Desktop {
     }
 
     fn panel_resized(&self) {
-        if self.state.borrow().open {
+        if self.state.borrow().windowed {
+            self.panel.fit_column(self.window.width());
+        } else if self.state.borrow().open {
             self.place_card();
             self.card_frame();
             self.take_input();
@@ -318,7 +340,15 @@ impl Desktop {
         if self.state.borrow().open { self.close_panel() } else { self.open_panel() }
     }
 
+    /// Opens the card, or, while the chat is in its window, brings that forward.
     fn open_panel(self: &Rc<Self>) {
+        if self.state.borrow().windowed {
+            self.window.raise();
+            let status = self.state.borrow().status.clone();
+            self.panel.show(Some(&status));
+            self.panel.focus();
+            return;
+        }
         if self.state.borrow().screen.width == 0 {
             self.open_once_placed.set(true); // placing it would close it
             return;
@@ -357,6 +387,69 @@ impl Desktop {
         self.take_input();
     }
 
+    /// Keeps what's to be kept of the chat's window, as Saambha quits.
+    pub fn quitting(&self) {
+        self.window.keep_now();
+    }
+
+    /// The chat's close button: it puts the card away, or from the window, puts the chat back in it.
+    fn close_chat(self: &Rc<Self>) {
+        if self.state.borrow().windowed { self.back_to_card(false) } else { self.close_panel() }
+    }
+
+    /// The chat's Pop out button, which reads Back to the card in the window.
+    fn pop(self: &Rc<Self>) {
+        if self.state.borrow().windowed { self.back_to_card(true) } else { self.pop_out() }
+    }
+
+    /// Moves the chat from the card, open or not, into its window, and puts the dot away.
+    fn pop_out(self: &Rc<Self>) {
+        let status = {
+            let mut state = self.state.borrow_mut();
+            state.windowed = true;
+            state.open = false;
+            state.grow = Tween::still(0.0);
+            state.fade = Tween::still(0.0);
+            state.status.clone()
+        };
+        if self.stage.is_realized() {
+            self.take_input();
+        }
+        self.dot_window.set_visible(false);
+        let card = self.panel.widget();
+        self.panel.keep_scroll(|| {
+            self.fixed.remove(card);
+            card.set_opacity(1.0);
+            card.set_visible(true);
+            self.panel.set_windowed(true);
+            self.window.show(card);
+        });
+        self.panel.show(Some(&status));
+        self.panel.take_keyboard();
+    }
+
+    /// Moves the chat from its window back into the card, [open] or hidden, and the dot back where it was.
+    fn back_to_card(self: &Rc<Self>, open: bool) {
+        if !std::mem::replace(&mut self.state.borrow_mut().windowed, false) {
+            return;
+        }
+        let card = self.panel.widget();
+        self.panel.keep_scroll(|| {
+            self.window.hide();
+            self.panel.set_windowed(false);
+            card.set_visible(false);
+            card.set_opacity(0.0);
+            self.fixed.put(card, 0.0, 0.0);
+        });
+        if self.state.borrow().screen.width > 0 {
+            let at = self.state.borrow().at;
+            self.place_dot_window(at);
+        }
+        if open {
+            self.open_panel();
+        }
+    }
+
     /// Grows the card out of the dot's corner, or shrinks it back in, a frame at a time.
     fn animate_card(self: &Rc<Self>) {
         if !self.card_frame() || std::mem::replace(&mut self.state.borrow_mut().card_ticking, true) {
@@ -377,6 +470,9 @@ impl Desktop {
     fn card_frame(&self) -> bool {
         let now = glib::monotonic_time();
         let state = self.state.borrow();
+        if state.windowed {
+            return false; // the card is in the window, not on the stage
+        }
         let place = state.card;
         let scale = (SHRUNK + (1.0 - SHRUNK) * state.grow.value(now)) as f32;
         let origin = graphene::Point::new(
@@ -389,7 +485,8 @@ impl Desktop {
             .translate(&graphene::Point::new(-origin.x(), -origin.y()));
         self.fixed.set_child_transform(self.panel.widget(), Some(&transform));
         self.panel.widget().set_opacity(state.fade.value(now));
-        let moving = !state.grow.done(now) || !state.fade.done(now);        if !moving && !state.open {
+        let moving = !state.grow.done(now) || !state.fade.done(now);
+        if !moving && !state.open {
             self.panel.widget().set_visible(false);
         }
         moving

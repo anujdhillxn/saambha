@@ -18,7 +18,7 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] } # the history finds an exchange by its time
 tempfile = "=3.27.0"  # the hotkey's recordings, for whisper to read
-tokio = { version = "=1.53.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "=1.53.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "=0.5.3", features = ["util"] }
 

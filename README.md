@@ -14,7 +14,7 @@ This installs whatever is missing and starts Saambha. It keeps running in the ba
 
 ## Using it
 
-- **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**.
+- **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**. **Pop out** (beside the close button) moves the chat into a window of its own, resizable and in Alt+Tab, with the dot put away until you close it or go **Back to the card**; F11 makes it fullscreen.
 - **Hotkey:** bind `scripts/saambha-trigger.sh` to a keyboard shortcut, press it and speak.
 - **Settings and secrets** go in `src/desktop/.env`; see `src/desktop/.env.sample`.
 
