@@ -22,3 +22,7 @@ path = "e2e.rs"
 [[test]]
 name = "cost"
 path = "cost.rs"
+
+[[test]]
+name = "components"
+path = "components.rs"

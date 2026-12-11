@@ -103,13 +103,20 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             stack.upcast()
         }
         Component::Table { columns, rows } => {
-            let table = gtk::Grid::builder().column_spacing(theme::SPACE_M).row_spacing(theme::SPACE_XS).css_classes(["ui-table"]).build();
-            for (x, heading) in columns.iter().enumerate() {
-                table.attach(&label(&glib_escape(heading), "ui-heading"), x as i32, 0, 1, 1);
-            }
-            for (y, row) in rows.iter().enumerate() {
+            let table = gtk::Grid::builder().overflow(gtk::Overflow::Hidden).css_classes(["ui-table"]).build();
+            let cells = std::iter::once(columns.iter().map(|heading| label(&glib_escape(heading), "ui-heading")).collect::<Vec<_>>())
+                .chain(rows.iter().map(|row| row.iter().map(|cell| text_label(cell, "ui-cell")).collect()));
+            for (y, row) in cells.enumerate() {
                 for (x, cell) in row.iter().enumerate() {
-                    table.attach(&text_label(cell, "ui-cell"), x as i32, y as i32 + 1, 1, 1);
+                    // Each cell draws the lines on its right and below; the outline closes the last ones.
+                    if x + 1 == row.len() {
+                        cell.add_css_class("last-column");
+                    }
+                    if y == rows.len() {
+                        cell.add_css_class("last-row");
+                    }
+                    cell.set_yalign(0.0);
+                    table.attach(cell, x as i32, y as i32, 1, 1);
                 }
             }
             table.upcast()
