@@ -51,7 +51,8 @@ def main(pid, command, *args):
         return 0
     if command == "click":
         for node in everything(root):
-            if node.get_role() == Atspi.Role.BUTTON and node.get_name() == args[0]:
+            # "push button" before AT-SPI 2.56, "button" since
+            if node.get_role_name() in ("button", "push button") and node.get_name() == args[0]:
                 return 0 if node.get_action_iface().do_action(0) else 1
         return 1
     raise SystemExit(f"unknown command {command}")
