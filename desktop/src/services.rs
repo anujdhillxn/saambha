@@ -21,6 +21,8 @@ use crate::voice_input::whisper::Transcriber;
 const HANDOFF_CHARS: usize = 24_000;
 
 pub struct Services {
+    /// The agents main Saambha hands tasks to, and their tasks.
+    pub team: crate::agents::team::Team,
     /// The harnesses that can run commands, and the one that runs them now.
     pub harnesses: Harnesses,
     pub devices: Arc<DeviceRegistry>,
@@ -80,9 +82,15 @@ impl Services {
     /// open): the agent's reply, kept in the history and, if [speak], spoken here. A reply that branches the
     /// conversation does so once it's shown.
     pub async fn run_command(self: &Arc<Self>, text: &str, speak: bool, source: Source) -> Reply {
-        log::info!("INPUT: {text:?}");
         let conversation = self.open.get().unwrap_or_else(|| (self.new_conversation_id)());
         self.open.open(&conversation); // and kept open a while longer
+        self.run_in(&conversation, text, speak, source).await
+    }
+
+    /// Runs [text] as a command in [conversation], open or not: as run_command does.
+    async fn run_in(self: &Arc<Self>, conversation: &str, text: &str, speak: bool, source: Source) -> Reply {
+        log::info!("INPUT: {text:?}");
+        let conversation = conversation.to_string();
         let status = self.status.clone();
         let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
         let taken = steps.clone();
@@ -202,6 +210,53 @@ impl Services {
         let reply = self.checked(&*agent, &conversation, answer, &|_| {}, &run).await;
         self.history.answered(&conversation, time, &reply, Vec::new(), None);
         Ok(reply)
+    }
+
+    /// Hands [text] to the agent [name] as a task, for [parent]: the task's conversation, once its
+    /// workspace is made. The agent works on it in the background; what it replies, and what it
+    /// changed, come back to [parent].
+    pub async fn delegate(self: &Arc<Self>, name: &str, parent: &str, text: &str) -> Result<String, String> {
+        let conversation = (self.new_conversation_id)();
+        let (me, made) = (self.clone(), conversation.clone());
+        let (name, parent) = (name.to_string(), parent.to_string());
+        tokio::task::spawn_blocking(move || me.team.start(&name, &parent, &made)).await.map_err(|e| e.to_string())??;
+        tokio::spawn(self.clone().work_on(conversation.clone(), text.to_string()));
+        Ok(conversation)
+    }
+
+    /// Carries the agent's task in [conversation] on with [text] (an answer, or more to do), in the background.
+    pub fn carry_on_task(self: &Arc<Self>, conversation: &str, text: &str) -> Result<(), String> {
+        self.team.task(conversation).ok_or("there's no agent's task in that conversation")?;
+        tokio::spawn(self.clone().work_on(conversation.to_string(), text.to_string()));
+        Ok(())
+    }
+
+    /// The agent works on [text] in its task's [conversation], then hands back what it changed, and
+    /// its parent is told both.
+    async fn work_on(self: Arc<Self>, conversation: String, text: String) {
+        let Some(task) = self.team.task(&conversation) else { return };
+        log::info!("AGENT {} in {conversation}: {text:?}", task.agent);
+        let time = self.history.asked(&text, false, &conversation);
+        let run = self.runs.start(&conversation, false);
+        self.status.set_task(&conversation, "Working");
+        let said = match self.team.assistant(&conversation) {
+            Ok(agent) => match self.ask(&*agent, &conversation, &text, &|_| {}, &run).await {
+                Answer::Agent(text) | Answer::Saambha(text) => text,
+            },
+            Err(why) => format!("blocked: it couldn't start: {why}"),
+        };
+        self.history.answered(&conversation, time, &reply::plain(&said), Vec::new(), None);
+        self.status.done(&conversation);
+        let summary: String = text.lines().next().unwrap_or_default().chars().take(72).collect();
+        let (me, from, message) = (self.clone(), conversation.clone(), format!("{}: {summary}", task.agent));
+        let changes = match tokio::task::spawn_blocking(move || me.team.hand_back(&from, &message)).await {
+            Ok(Ok(Some(handed))) => format!("Its changes are on the branch {} ({}).", handed.branch, handed.files.join(", ")),
+            Ok(Ok(None)) => "It changed nothing.".to_string(),
+            Ok(Err(why)) => format!("Its changes couldn't be handed back: {why}"),
+            Err(why) => format!("Its changes couldn't be handed back: {why}"),
+        };
+        let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{said}\n\n{changes}", task.agent);
+        self.run_in(&task.parent, &message, false, Source::Saambha).await;
     }
 
     /// Compacts the open conversation, to free the model's context.
@@ -387,6 +442,58 @@ mod tests {
         w.now.fetch_add(1, Ordering::SeqCst);
         let time = w.services.history.asked(said, automatic, conversation);
         w.services.history.answered(conversation, time, &reply::plain(reply), Vec::new(), None);
+    }
+
+    /// Waits for [done], a while.
+    async fn soon(done: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("it never happened");
+    }
+
+    #[tokio::test]
+    async fn an_agent_works_on_its_task_then_its_parent_is_told() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        *w.agent.reply.lock().unwrap() = Some("done: nothing needed changing".into());
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(*w.agent.ran_in.lock().unwrap(), std::slice::from_ref(&task));
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["parent"]);
+        let told = w.assistant.asked.lock().unwrap()[0].clone();
+        assert!(told.contains(&format!("[The agent saambha-code replied in its task's conversation {task}]")), "{told}");
+        assert!(told.contains("done: nothing needed changing") && told.contains("It changed nothing."), "{told}");
+        let exchange = w.services.history.conversations().into_iter().find(|c| c.session == task).unwrap().entries.remove(0);
+        assert_eq!((exchange.said.as_str(), exchange.reply.as_str()), ("Turn strangers away", "done: nothing needed changing"));
+        assert_eq!(w.services.open.get(), None); // what's open in the chat is left as it was
+    }
+
+    #[tokio::test]
+    async fn a_task_is_carried_on_in_its_own_conversation() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+        soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
+
+        w.services.carry_on_task(&task, "Log them too").unwrap();
+
+        soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
+        assert_eq!(*w.agent.ran_in.lock().unwrap(), [task.clone(), task]);
+        assert!(w.services.carry_on_task("conv-99", "more").unwrap_err().contains("no agent's task"));
+    }
+
+    #[tokio::test]
+    async fn there_is_no_agent_by_another_name() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+
+        assert!(w.services.delegate("coder", "parent", "Code").await.unwrap_err().contains("no agent \"coder\""));
     }
 
     #[test]

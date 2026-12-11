@@ -184,6 +184,11 @@ settings! {
     skills_dir: PathBuf = |_, home: &Path| home.join("saambha-skills"),
     /// Where scripts write components for the agent's replies to point to (a "ref"), besides the skills.
     refs_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/out"),
+    /// Repos, comma-separated, whose agents (in their .saambha/agents/) Saambha can hand tasks to,
+    /// besides its own.
+    agent_repos: String = |_, _| String::new(),
+    /// Each agent's state and its tasks' workspaces.
+    agents_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/agents"),
     /// Seconds a command may take.
     agent_timeout: u64 = |_, _| 120,
     /// Times a reply that isn't valid goes back to the agent, told what's wrong, before it's shown as text.

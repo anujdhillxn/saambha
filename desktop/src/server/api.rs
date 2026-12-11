@@ -36,6 +36,8 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/restart", post(restart))
         .route("/stop", post(stop))
         .route("/mouse", get(touchpad::touchpad))
+        .route("/agents", get(agents).post(delegate))
+        .route("/agents/continue", post(carry_on_task))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
         .layer(middleware::from_fn_with_state(services.clone(), require_paired_device))
         .layer(middleware::from_fn(log_request))
@@ -194,12 +196,56 @@ struct RestartRequest {
 /// Starts Saambha over with new command-line flags (`saambha restart ...`), once it's idle: only from
 /// this machine.
 async fn restart(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<RestartRequest>, JsonRejection>) -> Result<Json<Value>, Refusal> {
-    if !crate::server::auth::is_local(from.ip()) {
-        return Err(error(StatusCode::FORBIDDEN, "Only from this machine"));
-    }
+    only_here(from)?;
     let args = body(request)?.args;
     tokio::spawn(async move { s.restart_when_idle(args).await });
     Ok(Json(json!({ "ok": true, "message": "Restarting once idle" })))
+}
+
+/// Refused unless [from] is this machine: what only main Saambha, and the agents it runs, may do.
+fn only_here(from: SocketAddr) -> Result<(), Refusal> {
+    if crate::server::auth::is_local(from.ip()) { Ok(()) } else { Err(error(StatusCode::FORBIDDEN, "Only from this machine")) }
+}
+
+/// The agents tasks can be handed to (`saambha agents`).
+async fn agents(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>) -> Result<Json<Value>, Refusal> {
+    only_here(from)?;
+    let agents = s.team.agents().map_err(|why| error(StatusCode::INTERNAL_SERVER_ERROR, &why))?;
+    Ok(Json(json!(agents.iter().map(|a| json!({
+        "name": a.definition.name, "description": a.definition.description, "repo": a.repo,
+    })).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+struct DelegateRequest {
+    agent: String,
+    text: String,
+    /// The conversation it's for, told what the agent replies.
+    parent: String,
+}
+
+/// Hands a task to an agent (`saambha agent <name> <task>`): its conversation, once its workspace is made.
+async fn delegate(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<DelegateRequest>, JsonRejection>)
+                  -> Result<Json<Value>, Refusal> {
+    only_here(from)?;
+    let request = body(request)?;
+    let conversation = s.delegate(&request.agent, &request.parent, &request.text).await.map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+    Ok(Json(json!({ "conversation": conversation })))
+}
+
+#[derive(Deserialize)]
+struct CarryOnRequest {
+    conversation: String,
+    text: String,
+}
+
+/// Carries an agent's task on (`saambha agent --continue <conversation> <text>`).
+async fn carry_on_task(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<CarryOnRequest>, JsonRejection>)
+                       -> Result<Json<Value>, Refusal> {
+    only_here(from)?;
+    let request = body(request)?;
+    s.carry_on_task(&request.conversation, &request.text).map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+    Ok(Json(json!({ "conversation": request.conversation })))
 }
 
 async fn status(State(s): Shared) -> Json<Value> {
@@ -504,6 +550,37 @@ pub mod tests {
 
         let bad = call(&w, Method::POST, "/command", Some(json!({"text": "x", "task": "../etc"})), local(), None).await;
         assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn agents_are_listed_given_tasks_and_carried_on_from_this_machine_only() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let token = paired(&w);
+
+        let (status, listed) = call(&w, Method::GET, "/agents", None, local(), None).await;
+        assert_eq!((status, &listed[0]["name"], &listed[0]["description"]), (StatusCode::OK, &json!("saambha-code"), &json!("Codes")));
+        let (status, started) = call(&w, Method::POST, "/agents", Some(json!({"agent": "saambha-code", "text": "Code", "parent": "p"})), local(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let task = started["conversation"].as_str().unwrap();
+        let (status, _) = call(&w, Method::POST, "/agents/continue", Some(json!({"conversation": task, "text": "More"})), local(), None).await;
+        assert_eq!(status, StatusCode::OK);
+
+        assert_eq!(call(&w, Method::GET, "/agents", None, lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/agents", Some(json!({"agent": "saambha-code", "text": "Code", "parent": "p"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/agents/continue", Some(json!({"conversation": task, "text": "More"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn agent_mistakes_say_what_is_wrong() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+
+        let (status, reply) = call(&w, Method::POST, "/agents", Some(json!({"agent": "coder", "text": "Code", "parent": "p"})), local(), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(reply["detail"].as_str().unwrap().contains("no agent \"coder\""));
+        assert_eq!(call(&w, Method::POST, "/agents", Some(json!({"agent": "saambha-code", "text": "Code"})), local(), None).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(call(&w, Method::POST, "/agents/continue", Some(json!({"conversation": "none", "text": "More"})), local(), None).await.0, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

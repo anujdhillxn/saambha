@@ -22,7 +22,7 @@ pub struct Limits {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sandbox {
-    /// What it can see, and whether it can change it.
+    /// What it can see, and whether it can change it: a path inside another takes its own access.
     pub paths: Vec<(PathBuf, Access)>,
     /// Its whole environment (besides what each run adds).
     pub env: Vec<(String, String)>,
@@ -52,7 +52,10 @@ impl Sandbox {
         for hidden in [&self.home, &self.runtime_dir] {
             add(&["--tmpfs", &text(hidden)]);
         }
-        for (path, access) in &self.paths {
+        // Folders before what's in them: mounting a folder covers what was mounted in it before.
+        let mut paths: Vec<&(PathBuf, Access)> = self.paths.iter().collect();
+        paths.sort_by_key(|(path, _)| path.components().count());
+        for (path, access) in paths {
             let bind = if *access == Access::Write { "--bind-try" } else { "--ro-bind-try" };
             add(&[bind, &text(path), &text(path)]);
         }
@@ -79,11 +82,14 @@ impl Sandbox {
         self.under(path, |access| access == Access::Write)
     }
 
-    /// Whether [path], links and ".." followed, is under one of its paths whose access is [allowed].
+    /// Whether [path], links and ".." followed, is under one of its paths, the deepest of which has an
+    /// access that's [allowed].
     fn under(&self, path: &Path, allowed: impl Fn(Access) -> bool) -> bool {
         let Some(real) = real_path(path) else { return false };
-        self.paths.iter().filter(|(_, access)| allowed(*access))
-            .any(|(root, _)| real_path(root).is_some_and(|root| real.starts_with(root)))
+        self.paths.iter()
+            .filter_map(|(root, access)| real_path(root).filter(|root| real.starts_with(root)).map(|root| (root.components().count(), *access)))
+            .max_by_key(|(depth, _)| *depth)
+            .is_some_and(|(_, access)| allowed(access))
     }
 }
 
@@ -166,6 +172,18 @@ pub mod tests {
     }
 
     #[test]
+    fn what_is_read_only_inside_what_it_writes_stays_read_only_whatever_the_order() {
+        let mut w = world();
+        std::fs::write(w.path("rw/fixed"), "fixed").unwrap();
+        // The read-only file first, then the folder it's in: mounting that again mustn't undo it.
+        w.sandbox.paths = vec![(w.path("rw/fixed"), Access::Read), (w.dir.path().to_path_buf(), Access::Write)];
+
+        assert!(w.run(&format!("echo x >> {}", w.path("rw/fixed").display())).is_err());
+        assert_eq!(std::fs::read_to_string(w.path("rw/fixed")).unwrap(), "fixed");
+        assert!(w.run(&format!("echo made > {}", w.path("rw/other").display())).is_ok());
+    }
+
+    #[test]
     fn the_home_and_runtime_folders_are_empty() {
         let w = world();
 
@@ -222,5 +240,10 @@ pub mod tests {
         assert!(!w.sandbox.can_write(&w.path("rw/../other/file")));
         assert!(!w.sandbox.can_read(&w.path("rw/escape/file")), "a link out of its paths");
         assert!(!w.sandbox.can_read(&w.path("home/secret")));
+        let mut nested = world();
+        std::fs::write(nested.path("rw/fixed"), "fixed").unwrap();
+        nested.sandbox.paths.push((nested.path("rw/fixed"), Access::Read));
+        assert!(!nested.sandbox.can_write(&nested.path("rw/fixed")) && nested.sandbox.can_read(&nested.path("rw/fixed")));
+        assert!(nested.sandbox.can_write(&nested.path("rw/other")));
     }
 }

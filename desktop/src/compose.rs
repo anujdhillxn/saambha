@@ -2,7 +2,7 @@
 //! real implementations together.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -84,6 +84,57 @@ pub fn harness(settings: &Settings, name: &str, model: &Arc<Choice>, effort: &Ar
     }
 }
 
+/// The agents of Saambha's repo and settings.agent_repos, working as settings say.
+fn team(settings: &Settings) -> crate::agents::team::Team {
+    let home = glib::home_dir();
+    let mut repos = vec![crate::settings::root().parent().expect("the repo").to_path_buf()];
+    repos.extend(settings.agent_repos.split(',').map(str::trim).filter(|r| !r.is_empty())
+        .map(|r| r.strip_prefix("~/").map_or_else(|| PathBuf::from(r), |rest| home.join(rest))));
+    let settings = settings.clone();
+    crate::agents::team::Team::new(repos, settings.agents_dir.clone(), Box::new(move |agent, workspace, prompt, state| {
+        agent_assistant(&settings, agent, workspace, prompt, state)
+    }))
+}
+
+/// [agent]'s assistant for a task in [workspace], told [prompt], in its sandbox, its state in [state].
+fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace: &Path, prompt: &str, state: &Path)
+                   -> Result<Arc<dyn Assistant>, String> {
+    use crate::agents::sandbox::{Places, claude_config, credentials, sandbox};
+    let definition = &agent.definition;
+    if definition.harness != "claude" {
+        return Err(format!("{} runs in {:?}: agents run in \"claude\" for now", definition.name, definition.harness));
+    }
+    let home = glib::home_dir();
+    let runtime_dir = glib::user_runtime_dir();
+    let sandbox = sandbox(definition, workspace, state, &Places { home: home.clone(), runtime_dir })?;
+    let config = claude_config(state);
+    let task = workspace.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let prompt_file = state.join("prompts").join(format!("{task}.md"));
+    let made = std::fs::create_dir_all(&config).and_then(|_| std::fs::create_dir_all(prompt_file.parent().expect("its folder")))
+        .and_then(|_| std::fs::write(&prompt_file, prompt));
+    made.map_err(|e| format!("can't set {} up in {}: {e}", definition.name, state.display()))?;
+    for login in &definition.credentials {
+        // Claude Code finds its login in its config folder: the user's own, shared.
+        let link = config.join(".credentials.json");
+        if std::fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(credentials(login, &home)?, &link).map_err(|e| format!("can't give {} its login: {e}", definition.name))?;
+        }
+    }
+    let base = Harness {
+        name: "claude",
+        workspace: workspace.to_path_buf(),
+        system_prompt_file: prompt_file,
+        prompt_vars: Vec::new(),
+        model: Arc::new(Choice::new(definition.model.as_deref().unwrap_or(&settings.claude_model))),
+        effort: Arc::new(Choice::new(&settings.effort)),
+        sessions: Sessions::new(state.join("sessions")),
+        timeout: definition.time.unwrap_or(Duration::from_secs(settings.agent_timeout)),
+        sandbox: Some(Arc::new(sandbox)),
+        locks: Default::default(),
+    };
+    Ok(Arc::new(ClaudeCode::agent(base, settings.claude_bin.clone(), &definition.tools, &config, Box::new(sessions::uuid))))
+}
+
 /// The harness settings.harness names, as settings set it up.
 pub fn configured_harness(settings: &Settings) -> Result<Arc<dyn Assistant>, String> {
     harness(settings, &settings.harness, &model(settings, &settings.harness), &Arc::new(Choice::new(&settings.effort)))
@@ -154,6 +205,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     // Tasks run in the harness Saambha started with.
     let task_model = harnesses.current().model.clone();
     Ok(Arc::new(Services {
+        team: team(settings),
         skills_dir: settings.skills_dir.clone(),
         refs_dir: settings.refs_dir.clone(),
         on_done_timeout: Duration::from_secs(settings.on_done_timeout),

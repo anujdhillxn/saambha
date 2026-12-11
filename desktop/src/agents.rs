@@ -3,6 +3,9 @@
 //! of its own, a copy of that repo holding only the paths it sees.
 
 pub mod definition;
+pub mod prompt;
+pub mod sandbox;
+pub mod team;
 pub mod workspace;
 
 use std::path::{Path, PathBuf};
