@@ -138,7 +138,7 @@ paths:
                   has_session: { type: boolean, description: Whether a conversation is open }
   /stop:
     post:
-      summary: Stops the commands running, and any speech.
+      summary: Stops the commands running, and any speech. Scheduled tasks' runs (`"task"`) go on.
       responses: { "200": { description: '{"ok": true}' } }
   /restart:
     post:
