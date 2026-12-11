@@ -273,7 +273,7 @@ mod tests {
         Builtin {
             base: harness(fakes, "builtin", "gemma4:e4b", "off"),
             chat,
-            tools: Tools::new(fakes.workspace.clone(), fakes.dir.path().join("home"), fakes.dir.path().to_path_buf()),
+            tools: Tools::new(fakes.workspace.clone(), fakes.dir.path().join("home"), fakes.dir.path().to_path_buf(), None),
             skills_dir: fakes.workspace.join("skills"),
             session_dir: fakes.dir.path().join("sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),

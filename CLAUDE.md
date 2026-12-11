@@ -1,6 +1,6 @@
 # Saambha
 
-Voice assistant for the Linux desktop. `desktop/` is the app, in Rust, one process: the agent harness that runs commands (`src/agent/`: its own, agy or Claude Code, and the local model), the HTTPS API the phone, watch and hotkey use (`src/server/`), speech in and out (`src/voice_input/`, `src/voice_output/`), and the dot and chat panel on the desktop (`src/ui/`, GTK 4); what they share (settings, services, status, history, logs) sits in `src/`. `agent/` is the agent's workspace (its prompt and guards); `android/` holds the phone and watch apps. `specs/` says what Saambha does, as seen from outside, and `tests/` checks it against the built app.
+Voice assistant for the Linux desktop. `desktop/` is the app, in Rust, one process: the agent harness that runs commands (`src/agent/`: its own, agy or Claude Code, and the local model, each optionally in a bubblewrap sandbox, `sandbox.rs`), the HTTPS API the phone, watch and hotkey use (`src/server/`), speech in and out (`src/voice_input/`, `src/voice_output/`), and the dot and chat panel on the desktop (`src/ui/`, GTK 4); what they share (settings, services, status, history, logs) sits in `src/`. `agent/` is the agent's workspace (its prompt and guards); `android/` holds the phone and watch apps. `specs/` says what Saambha does, as seen from outside, and `tests/` checks it against the built app.
 
 ## Keep the code clean
 

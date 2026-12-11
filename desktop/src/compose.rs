@@ -63,13 +63,14 @@ pub fn harness(settings: &Settings, name: &str, model: &Arc<Choice>, effort: &Ar
         effort: effort.clone(),
         sessions: Sessions::new(settings.harness_sessions_dir.join(name)),
         timeout: Duration::from_secs(settings.agent_timeout),
+        sandbox: None,
         locks: Default::default(),
     };
     match name {
         "builtin" => Ok(Arc::new(Builtin {
             base: base("builtin"),
             chat: Arc::new(OpenAiChat::new(&settings.ollama_url)),
-            tools: Tools::new(settings.workspace.clone(), glib::home_dir(), std::env::temp_dir()),
+            tools: Tools::new(settings.workspace.clone(), glib::home_dir(), std::env::temp_dir(), None),
             skills_dir: settings.skills_dir.clone(),
             session_dir: settings.builtin_session_dir.clone(),
             new_session_id: Box::new(sessions::uuid),
