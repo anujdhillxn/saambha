@@ -88,7 +88,10 @@ def runs(shot, horizontal, least):
                 x, y = (b, a) if horizontal else (a, b)
                 c = shot.px(x, y)
                 s1, s2 = ((x, y - 2), (x, y + 2)) if horizontal else ((x - 2, y), (x + 2, y))
-                on = diff(c, shot.px(*s1)) > NEAR and diff(c, shot.px(*s2)) > NEAR
+                d1, d2 = diff(c, shot.px(*s1)), diff(c, shot.px(*s2))
+                # A hairline differs from both sides; an outline's edge against a filled header
+                # (COMP-1) may differ only faintly from the fill, but plainly from the outside.
+                on = (d1 > NEAR and d2 > NEAR) or (min(d1, d2) >= 3 and max(d1, d2) > 3 * NEAR)
                 if on and start is not None and diff(c, colour) > NEAR:
                     on = None  # another colour: a new run
             if on is True and start is None:

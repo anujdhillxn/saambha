@@ -5,3 +5,4 @@ devices.json
 agent/.claude/skills
 src/desktop/target/
 tests/target/
+__pycache__/
