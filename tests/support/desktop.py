@@ -40,6 +40,8 @@ def everything(root):
 def main(pid, command, *args):
     root = app(pid)
     if root is None:
+        apps = Atspi.get_desktop(0).get_child_count()
+        print(f"{pid} isn't on the accessibility bus ({apps} apps are)", file=sys.stderr)
         return 1
     if command == "names":
         for node in everything(root):

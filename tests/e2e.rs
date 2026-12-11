@@ -46,7 +46,7 @@ async fn pair_then_ask() {
         let (status, reply, asked) = app.ask_to_pair(LAN, "Pixel Watch 4", true).await;
         let device = app.device(LAN, reply["token"].as_str());
 
-        assert!(asked, "{harness}");
+        assert_eq!(asked.as_deref(), Some("Pixel Watch 4 (127.0.0.2) wants to connect"), "{harness}");
         assert_eq!(status, StatusCode::OK);
         assert_eq!(device.get("/status").await.1["ok"], true);
         let (status, reply) = device.post("/command", Some(json!({"text": "what time is it", "speak": "none"}))).await;
@@ -113,7 +113,7 @@ async fn a_denied_device_gets_403_and_isnt_asked_about_again() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     assert_eq!(app.device(STRANGER, None).post("/pair", Some(json!({"name": "Stranger"}))).await.0, StatusCode::FORBIDDEN); // straight away
-    assert!(!app.on_screen().await.iter().any(|shown| shown.ends_with("wants to connect")));
+    assert_eq!(app.prompt().await, None);
 }
 
 /// PAIR-4

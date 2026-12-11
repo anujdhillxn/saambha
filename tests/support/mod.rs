@@ -157,25 +157,33 @@ impl App {
         String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
     }
 
-    /// Whether it comes to show [text] on the desktop.
-    pub async fn shows(&self, text: &str) -> bool {
-        eventually(async || self.on_screen().await.iter().any(|shown| shown == text)).await
-    }
-
     /// Clicks the button named [name] on the desktop, once it's there.
     pub async fn click(&self, name: &str) {
-        assert!(eventually(async || desktop(self.pid(), &["click", name]).await.status.success()).await, "no {name} button");
+        if !eventually(async || desktop(self.pid(), &["click", name]).await.status.success()).await {
+            let tree = desktop(self.pid(), &["names"]).await;
+            panic!("no {name} button; on screen: {:?}; {}", self.on_screen().await, String::from_utf8_lossy(&tree.stderr));
+        }
     }
 
-    /// POST /pair from [ip], answered on the desktop as a person would: the reply, and whether it asked.
-    pub async fn ask_to_pair(&self, ip: [u8; 4], name: &str, allow: bool) -> (StatusCode, Value, bool) {
+    /// POST /pair from [ip], answered on the desktop as a person would: the reply, and what it asked.
+    pub async fn ask_to_pair(&self, ip: [u8; 4], name: &str, allow: bool) -> (StatusCode, Value, Option<String>) {
         let device = self.device(ip, None);
         let body = json!({ "name": name });
         let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
-        let asked = self.shows(&format!("{name} ({}) wants to connect", IpAddr::from(ip))).await;
+        let asked = self.prompt().await;
         self.click(if allow { "Allow" } else { "Deny" }).await;
         let (status, reply) = asking.await.unwrap();
         (status, reply, asked)
+    }
+
+    /// The pairing prompt it comes to show on the desktop.
+    pub async fn prompt(&self) -> Option<String> {
+        let found = std::cell::RefCell::new(None);
+        eventually(async || {
+            *found.borrow_mut() = self.on_screen().await.into_iter().find(|shown| shown.ends_with("wants to connect"));
+            found.borrow().is_some()
+        }).await;
+        found.into_inner()
     }
 
     pub async fn pair(&self, name: &str) -> String {
@@ -226,13 +234,14 @@ impl Client {
 
 /// Whether [condition] comes true within 10 seconds.
 pub async fn eventually(condition: impl AsyncFn() -> bool) -> bool {
-    for _ in 0..100 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
         if condition().await {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    false
+    condition().await
 }
 
 pub fn running(pid: i32) -> bool {
