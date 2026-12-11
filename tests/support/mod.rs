@@ -1,8 +1,8 @@
 //! The app as its users and devices meet it: the release binary, on its own port and files, with the
-//! fakes standing in for the agent CLIs, whisper and piper. Its settings are
-//! the documented SAAMBHA_<NAME> variables; what it shows on the desktop is read, and clicked, through
-//! the accessibility tree (support/desktop.py). The fakes are the ones the binary was built with: the
-//! fakes/ folder beside SAAMBHA_BIN when it is set and holds them, src/desktop/tests/fakes otherwise.
+//! fakes standing in for the agent CLIs, whisper and piper: the ones the binary was built with, in the
+//! fakes/ folder beside SAAMBHA_BIN when it's set and holds them, src/desktop/tests/fakes otherwise. Its
+//! settings are the documented SAAMBHA_<NAME> variables; what it shows on the desktop is read, and
+//! clicked, through the accessibility tree (support/desktop.py).
 
 #![allow(dead_code)] // each test program uses part of it
 
