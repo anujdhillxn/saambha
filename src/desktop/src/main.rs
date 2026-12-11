@@ -169,7 +169,6 @@ fn main() -> glib::ExitCode {
             });
         }
     });
-    // The end of a session sends SIGTERM: what's kept for next time is kept first.
     app.run_with_args(&[std::env::args().next().unwrap_or_default()])
 }
 
