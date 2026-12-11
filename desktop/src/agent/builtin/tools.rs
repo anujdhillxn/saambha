@@ -6,8 +6,11 @@ mod bash;
 mod edit;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
+
+use crate::agent::sandbox::Sandbox;
 
 const MAX_LINES: usize = 2000;
 const MAX_BYTES: usize = 32 * 1024;
@@ -73,12 +76,14 @@ pub struct Tools {
     home: PathBuf,
     /// Where a command's output too long to give the model whole is saved, for it to read.
     output_dir: PathBuf,
+    /// What the tools can reach: commands run in it, and files are read and changed only within it.
+    sandbox: Option<Arc<Sandbox>>,
 }
 
 impl Tools {
     /// Relative paths are in [workspace], and ~ is [home].
-    pub fn new(workspace: PathBuf, home: PathBuf, output_dir: PathBuf) -> Tools {
-        Tools { workspace, home, output_dir }
+    pub fn new(workspace: PathBuf, home: PathBuf, output_dir: PathBuf, sandbox: Option<Arc<Sandbox>>) -> Tools {
+        Tools { workspace, home, output_dir, sandbox }
     }
 
     /// Runs the tool [name] with [args], for [conversation]: what it did, or why it couldn't, for the model.
@@ -86,7 +91,7 @@ impl Tools {
         let done = match name {
             "read" => self.read(args),
             "bash" => self.bash(args, conversation).await,
-            "edit" => self.path(args).and_then(|path| edit::apply(&path, args["edits"].as_array())),
+            "edit" => self.writable(args).and_then(|path| edit::apply(&path, args["edits"].as_array())),
             "write" => self.write(args),
             _ => Err(format!("there's no tool {name:?}")),
         };
@@ -98,7 +103,7 @@ impl Tools {
         if let Some(why) = blocked(command) {
             return Err(why.into());
         }
-        bash::run(command, args["timeout"].as_f64(), &self.workspace, conversation, &self.output_dir).await
+        bash::run(command, args["timeout"].as_f64(), &self.workspace, conversation, &self.output_dir, self.sandbox.as_deref()).await
     }
 
     fn path(&self, args: &Value) -> Result<PathBuf, String> {
@@ -110,8 +115,26 @@ impl Tools {
         })
     }
 
-    fn read(&self, args: &Value) -> Result<String, String> {
+    /// The path in [args], if the sandbox (if any) lets it be read.
+    fn readable(&self, args: &Value) -> Result<PathBuf, String> {
         let path = self.path(args)?;
+        match &self.sandbox {
+            Some(sandbox) if !sandbox.can_read(&path) => Err(format!("{} is outside what this agent can see", path.display())),
+            _ => Ok(path),
+        }
+    }
+
+    /// The path in [args], if the sandbox (if any) lets it be changed.
+    fn writable(&self, args: &Value) -> Result<PathBuf, String> {
+        let path = self.path(args)?;
+        match &self.sandbox {
+            Some(sandbox) if !sandbox.can_write(&path) => Err(format!("{} is outside what this agent can change", path.display())),
+            _ => Ok(path),
+        }
+    }
+
+    fn read(&self, args: &Value) -> Result<String, String> {
+        let path = self.readable(args)?;
         let bytes = std::fs::read(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().collect();
@@ -137,7 +160,7 @@ impl Tools {
     }
 
     fn write(&self, args: &Value) -> Result<String, String> {
-        let path = self.path(args)?;
+        let path = self.writable(args)?;
         let content = text(args, "content")?;
         path.parent().map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|_| std::fs::write(&path, content))
@@ -156,7 +179,24 @@ mod tests {
 
     fn tools(dir: &tempfile::TempDir) -> Tools {
         std::fs::create_dir_all(dir.path().join("workspace")).unwrap();
-        Tools::new(dir.path().join("workspace"), dir.path().join("home"), dir.path().to_path_buf())
+        Tools::new(dir.path().join("workspace"), dir.path().join("home"), dir.path().to_path_buf(), None)
+    }
+
+    #[tokio::test]
+    async fn in_a_sandbox_the_tools_reach_only_its_paths() {
+        let w = crate::agent::sandbox::tests::world();
+        let tools = Tools::new(w.path("rw"), w.path("home"), w.path("rw"), Some(Arc::new(w.sandbox.clone())));
+        let path = |name: &str| w.path(name).to_string_lossy().into_owned();
+
+        assert_eq!(tools.run("read", &json!({"path": path("ro/given")}), "c").await, "given");
+        assert!(tools.run("read", &json!({"path": path("other/file")}), "c").await.starts_with("Error: "));
+        assert!(tools.run("read", &json!({"path": "~/secret"}), "c").await.starts_with("Error: "));
+        assert!(tools.run("write", &json!({"path": path("ro/new"), "content": "x"}), "c").await.starts_with("Error: "));
+        assert!(tools.run("edit", &json!({"path": path("ro/given"), "edits": [{"oldText": "given", "newText": "taken"}]}), "c").await.starts_with("Error: "));
+        assert!(tools.run("write", &json!({"path": "made.txt", "content": "made"}), "c").await.starts_with("Successfully"));
+        assert_eq!(std::fs::read_to_string(w.path("rw/made.txt")).unwrap(), "made");
+        let seen = tools.run("bash", &json!({"command": format!("cat {} {} 2>&1; echo done", path("other/file"), path("home/secret"))}), "c").await;
+        assert_eq!(seen.matches("No such file").count(), 2, "{seen}");
     }
 
     #[test]

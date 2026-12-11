@@ -10,6 +10,7 @@ pub mod model;
 pub mod preferences;
 pub mod process;
 pub mod reply;
+pub mod sandbox;
 pub mod sessions;
 
 use std::collections::HashMap;
@@ -110,6 +111,8 @@ pub struct Harness {
     /// Its session of each conversation.
     pub sessions: Sessions,
     pub timeout: Duration,
+    /// Where its CLI runs: the whole machine if none.
+    pub sandbox: Option<Arc<sandbox::Sandbox>>,
     /// Each conversation's lock: one command at a time in it, as concurrent runs would write to the same
     /// session; other conversations run beside it.
     pub locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -156,7 +159,9 @@ impl Harness {
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], passing each JSON event to [handle].
     /// A CLI that can't be run fails as one that exits saying why.
     pub async fn run(&self, cmd: &[String], conversation: &str, handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
-        let run = process::run_json_events(cmd, &self.workspace, &[(CONVERSATION_VAR, conversation)], self.timeout, handle).await.unwrap_or_else(|e| RunResult {
+        let env = [(CONVERSATION_VAR, conversation)];
+        let wrapped = self.sandbox.as_ref().map(|sandbox| sandbox.wrap(cmd, &self.workspace, &env));
+        let run = process::run_json_events(wrapped.as_deref().unwrap_or(cmd), &self.workspace, &env, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
             code: None,
             stderr: format!("can't run {}: {e}", cmd[0]),
             timed_out: false,
@@ -338,6 +343,7 @@ pub mod tests {
             effort: Arc::new(Choice::new(effort)),
             sessions: Sessions::new(fakes.dir.path().join("harness-sessions").join(name)),
             timeout: Duration::from_secs(5),
+            sandbox: None,
             locks: Default::default(),
         }
     }
@@ -379,6 +385,22 @@ pub mod tests {
         base.sessions.set("c5", "gone");
         assert!(base.branch("c5", "c6", "f6", file).is_err()); // its file is missing
         assert_eq!(base.sessions.get("c6"), None);
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_cli_runs_in_its_sandbox_and_knows_its_conversation() {
+        let fakes = Fakes::default();
+        let w = sandbox::tests::world();
+        let mut base = harness(&fakes, "claude", "haiku", "low");
+        base.workspace = w.path("rw");
+        base.sandbox = Some(Arc::new(w.sandbox.clone()));
+        let script = format!(r#"printf '{{"secret": "%s", "conversation": "%s"}}\n' "$(cat {} 2>/dev/null)" "${CONVERSATION_VAR}""#, w.path("home/secret").display());
+
+        let mut events = Vec::new();
+        let run = base.run(&["sh".into(), "-c".into(), script], "c1", &mut |e| events.push(e.clone())).await;
+
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(events, [serde_json::json!({"secret": "", "conversation": "c1"})]);
     }
 
     #[tokio::test]
