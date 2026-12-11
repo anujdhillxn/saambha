@@ -71,6 +71,11 @@ impl Team {
         Ok(task)
     }
 
+    /// Every task, by its conversation.
+    pub fn tasks(&self) -> HashMap<String, Task> {
+        self.tasks.lock().unwrap().clone()
+    }
+
     /// The task in [conversation], if it's an agent's.
     pub fn task(&self, conversation: &str) -> Option<Task> {
         self.tasks.lock().unwrap().get(conversation).cloned()
