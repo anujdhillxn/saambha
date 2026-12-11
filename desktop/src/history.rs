@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -56,12 +58,18 @@ pub struct ChatHistory {
     path: PathBuf,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
     /// Held while the file is written, so an exchange added isn't lost to an entry being changed.
-    writing: std::sync::Mutex<()>,
+    writing: Mutex<()>,
+    /// The entries as last read, and the file's size and time then: tasks run as processes of their
+    /// own and write to the file too, so it's read again when either changes.
+    read: Mutex<Option<(Stamp, Arc<Vec<Entry>>)>>,
 }
+
+/// A file's size and when it was last changed.
+type Stamp = (u64, SystemTime);
 
 impl ChatHistory {
     pub fn new(path: PathBuf, clock: impl Fn() -> f64 + Send + Sync + 'static) -> ChatHistory {
-        ChatHistory { path, clock: Box::new(clock), writing: std::sync::Mutex::new(()) }
+        ChatHistory { path, clock: Box::new(clock), writing: Mutex::new(()), read: Mutex::new(None) }
     }
 
     /// Keeps [said] (the user's, or Saambha's own if [automatic]) as it's sent in [conversation]: its time,
@@ -90,20 +98,31 @@ impl ChatHistory {
 
     /// Every exchange, oldest first.
     pub fn entries(&self) -> Vec<Entry> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return Vec::new() };
-        text.lines().filter_map(read).collect()
+        self.all().as_ref().clone()
+    }
+
+    /// Every exchange, read again only if the file has changed since it was last.
+    fn all(&self) -> Arc<Vec<Entry>> {
+        let stamp = std::fs::metadata(&self.path).ok().and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+        let mut read = self.read.lock().unwrap();
+        if let (Some(stamp), Some((last, entries))) = (stamp, read.as_ref()) && stamp == *last {
+            return entries.clone();
+        }
+        let entries: Arc<Vec<Entry>> = Arc::new(std::fs::read_to_string(&self.path).map(|text| text.lines().filter_map(read_line).collect()).unwrap_or_default());
+        *read = stamp.map(|stamp| (stamp, entries.clone()));
+        entries
     }
 
     /// The conversations, the latest first.
     pub fn conversations(&self) -> Vec<Conversation> {
         let mut conversations: Vec<Conversation> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::new();
-        for entry in self.entries() {
+        for entry in self.all().iter() {
             let at = *index.entry(entry.session.clone()).or_insert_with(|| {
                 conversations.push(Conversation { session: entry.session.clone(), entries: Vec::new() });
                 conversations.len() - 1
             });
-            conversations[at].entries.push(entry);
+            conversations[at].entries.push(entry.clone());
         }
         conversations.sort_by(|a, b| b.entries.last().unwrap().time.total_cmp(&a.entries.last().unwrap().time));
         conversations
@@ -137,7 +156,7 @@ impl ChatHistory {
         let Ok(text) = std::fs::read_to_string(&self.path) else { return false };
         let mut changed = false;
         let lines: Vec<String> = text.lines().map(|line| {
-            let Some(mut entry) = read(line) else { return line.to_string() };
+            let Some(mut entry) = read_line(line) else { return line.to_string() };
             if !change(&mut entry) {
                 return line.to_string();
             }
@@ -174,7 +193,7 @@ impl ChatHistory {
 
 /// The entry on [line], or None if it can't be read. A crash mid-write can leave a line padded with
 /// NUL bytes, ahead of the entry.
-fn read(line: &str) -> Option<Entry> {
+fn read_line(line: &str) -> Option<Entry> {
     match serde_json::from_str(line.trim_matches('\0')) {
         Ok(entry) => Some(entry),
         Err(_) => {
@@ -271,6 +290,21 @@ mod tests {
         history.answered("c1", time, &reply("Hi", ""), Vec::new(), None);
 
         assert_eq!(history.entries()[0].reply, "Hi");
+    }
+
+    #[test]
+    fn what_another_process_writes_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _) = history(&dir);
+        let (task, _) = history(&dir); // a task's process, with the same file
+        add(&chat, "hi", false, &reply("Hi", ""), "c1", Vec::new(), None);
+        assert_eq!(sessions(&chat.conversations()), [("c1", vec!["hi"])]);
+
+        add(&task, "jobs", true, &reply("", "None new"), "t1", Vec::new(), None);
+        task.change_details("t1", 1000.0, |_| Some("Two new".into()));
+
+        let details: Vec<String> = chat.entries().into_iter().map(|e| e.details).collect();
+        assert_eq!(details, ["", "Two new"]);
     }
 
     #[test]
