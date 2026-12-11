@@ -30,6 +30,13 @@ impl Workspace {
         for (key, value) in [("user.name", format!("{agent} agent")), ("user.email", format!("{agent}@saambha.local"))] {
             git(dir, &["config", key, &value])?;
         }
+        // The repo's ignore rules apply here too, though it doesn't see the files that hold them.
+        let ignores = git(dir, &["ls-files", "--", ":(top,glob)**/.gitignore"])?;
+        let excluded: Vec<String> = ignores.lines().filter(|file| !sees.iter().any(|path| file == path || file.starts_with(&format!("{path}/")))).map(|file| {
+            let text = std::fs::read_to_string(dir.join(file)).map_err(|e| format!("can't read {file}: {e}"))?;
+            Ok(text.lines().filter_map(|rule| at_top(file.strip_suffix(".gitignore").unwrap_or_default(), rule)).collect::<Vec<_>>().join("\n"))
+        }).collect::<Result<_, String>>()?;
+        std::fs::write(dir.join(".git/info/exclude"), excluded.join("\n") + "\n").map_err(|e| e.to_string())?;
         // What's at the top of the repo and holds nothing it sees, for commit messages to keep quiet about.
         let unseen: Vec<String> = git(dir, &["ls-tree", "--name-only", "HEAD"])?.lines()
             .filter(|entry| !sees.iter().any(|path| path == entry || path.starts_with(&format!("{entry}/"))))
@@ -69,6 +76,23 @@ impl Workspace {
         }
         Ok(changed)
     }
+}
+
+/// [rule], from the .gitignore in the folder [folder] ("" at the top, else ending in /), as a rule for the
+/// whole repo: none for a blank line or a comment.
+fn at_top(folder: &str, rule: &str) -> Option<String> {
+    let rule = rule.trim_end();
+    if rule.is_empty() || rule.starts_with('#') {
+        return None;
+    }
+    let (not, pattern) = rule.strip_prefix('!').map_or(("", rule), |pattern| ("!", pattern));
+    // git matches a pattern with no / but at its end at any depth, else from its .gitignore's folder.
+    let anchored = pattern.trim_end_matches('/').contains('/');
+    Some(match (folder, anchored) {
+        ("", _) => rule.to_string(),
+        (_, true) => format!("{not}/{folder}{}", pattern.trim_start_matches('/')),
+        (_, false) => format!("{not}/{folder}**/{pattern}"),
+    })
 }
 
 /// A regex for a mention of [path] in a commit message: as a path (a folder followed by a /, or a file
@@ -202,6 +226,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(w.repo.join("specs/pairing.md")).unwrap(), "PAIR-1: strangers are turned away\n");
         assert!(std::fs::read_to_string(w.repo.join("tests/e2e.rs")).unwrap().contains("SECRET-TOKEN"));
         assert_eq!(git(&w.repo, &["diff", "--cached", "--name-only"]).unwrap(), "src/main.rs\nsrc/new.rs\n"); // staged for Saambha to commit
+    }
+
+    #[test]
+    fn the_repos_ignore_rules_hold_though_it_cant_see_them() {
+        let w = world();
+        std::fs::write(w.repo.join(".gitignore"), "target/\n__pycache__\n").unwrap();
+        git(&w.repo, &["add", "-A"]).unwrap();
+        git(&w.repo, &["commit", "-q", "-m", "Ignore builds"]).unwrap();
+        let code = Workspace::create(&w.repo, "master", &w.copies.join("code"), "code", &names(&["src", "specs"]), &names(&["src"])).unwrap();
+        for file in ["src/target/debug/saambha", "src/support/__pycache__/desktop.pyc", "src/new.rs"] {
+            std::fs::create_dir_all(code.dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(code.dir.join(file), "made\n").unwrap();
+        }
+
+        assert_eq!(code.carry_over(&w.repo).unwrap(), ["src/new.rs"]);
+        assert!(!code.dir.join(".gitignore").exists() && !everything(&code.dir).contains("__pycache__"));
+    }
+
+    #[test]
+    fn a_folders_ignore_rules_hold_within_it() {
+        assert_eq!(at_top("", "target/"), Some("target/".into()));
+        assert_eq!(at_top("tests/", "target/"), Some("/tests/**/target/".into()));
+        assert_eq!(at_top("tests/", "/out"), Some("/tests/out".into()));
+        assert_eq!(at_top("tests/", "support/*.pyc"), Some("/tests/support/*.pyc".into()));
+        assert_eq!(at_top("tests/", "!keep.log"), Some("!/tests/**/keep.log".into()));
+        assert_eq!(at_top("tests/", "# a comment"), None);
+        assert_eq!(at_top("tests/", ""), None);
     }
 
     #[test]

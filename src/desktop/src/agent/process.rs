@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 #[derive(Debug, PartialEq)]
@@ -16,19 +16,26 @@ pub struct RunResult {
     pub timed_out: bool,
 }
 
-/// Runs [cmd] in [cwd], calling [on_event] with each JSON line it prints (other lines are skipped).
-/// Kills it after [timeout].
-pub async fn run_json_events(cmd: &[String], cwd: &Path, env: &[(&str, &str)], timeout: Duration, on_event: &mut (dyn FnMut(&Value) + Send))
-                             -> std::io::Result<RunResult> {
+/// Runs [cmd] in [cwd] with [input] on its stdin, calling [on_event] with each JSON line it prints
+/// (other lines are skipped). Kills it after [timeout].
+pub async fn run_json_events(cmd: &[String], cwd: &Path, env: &[(&str, &str)], input: &str, timeout: Duration,
+                             on_event: &mut (dyn FnMut(&Value) + Send)) -> std::io::Result<RunResult> {
     let mut child = Command::new(&cmd[0])
         .args(&cmd[1..])
         .current_dir(cwd)
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    // Written alongside reading its stdout, so an input bigger than the pipe can't block either side; one
+    // that stops reading early just doesn't get the rest.
+    let mut stdin = child.stdin.take().expect("its stdin");
+    let input = input.as_bytes().to_vec();
+    tokio::spawn(async move {
+        let _ = stdin.write_all(&input).await;
+    });
     // Read alongside stdout, so a chatty stderr can't block the agent.
     let mut stderr = child.stderr.take().expect("its stderr");
     let stderr = tokio::spawn(async move {
@@ -64,7 +71,7 @@ mod tests {
     async fn run(script: &str, timeout: Duration) -> (Vec<Value>, RunResult) {
         let mut events = Vec::new();
         let cmd = ["sh".to_string(), "-c".to_string(), script.to_string()];
-        let result = run_json_events(&cmd, Path::new("/"), &[], timeout, &mut |e| events.push(e.clone())).await.unwrap();
+        let result = run_json_events(&cmd, Path::new("/"), &[], "", timeout, &mut |e| events.push(e.clone())).await.unwrap();
         (events, result)
     }
 
@@ -91,8 +98,19 @@ mod tests {
         let mut events = Vec::new();
         let cmd = ["sh".to_string(), "-c".to_string(), r#"printf '{"cwd": "%s"}\n' "$PWD""#.to_string()];
 
-        run_json_events(&cmd, dir.path(), &[], Duration::from_secs(10), &mut |e| events.push(e.clone())).await.unwrap();
+        run_json_events(&cmd, dir.path(), &[], "", Duration::from_secs(10), &mut |e| events.push(e.clone())).await.unwrap();
 
         assert_eq!(events[0]["cwd"], dir.path().to_str().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_input_of_any_length_reaches_its_stdin() {
+        let input = "x".repeat(1 << 20);
+        let mut events = Vec::new();
+        let cmd = ["sh".to_string(), "-c".to_string(), r#"printf '{"read": %s}\n' "$(wc -c)""#.to_string()];
+
+        run_json_events(&cmd, Path::new("/"), &[], &input, Duration::from_secs(10), &mut |e| events.push(e.clone())).await.unwrap();
+
+        assert_eq!(events[0]["read"], input.len());
     }
 }

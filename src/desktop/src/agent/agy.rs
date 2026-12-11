@@ -76,7 +76,10 @@ impl Agy {
             effort => effort,
         };
         let mut cmd: Vec<String> = [
-            &self.binary, "-p", text,
+            // The prompt is on its stdin, as a stream-json event: an argument can only be so long. Only an
+            // empty, attached -p reads it.
+            &self.binary, "-p=",
+            "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--model", &self.base.model.get(),
             "--effort", &effort,
@@ -87,8 +90,9 @@ impl Agy {
             cmd.extend(["-r".to_string(), session.to_string()]);
         }
 
+        let input = format!("{}\n", json!({"event": "user", "message": {"content": text}}));
         let (mut reply, mut said, mut error, mut succeeded) = (String::new(), String::new(), None::<String>, false);
-        let run = self.base.run(&cmd, conversation, &mut |event: &Value| match event["event"].as_str() {
+        let run = self.base.run(&cmd, conversation, &input, &mut |event: &Value| match event["event"].as_str() {
             Some("step_update") => {
                 let update = &event["step_update"];
                 match update["step_type"].as_str() {
@@ -233,6 +237,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_of_any_length_is_answered() {
+        let fakes = Fakes::default();
+        let text = "x".repeat(330_000); // past the longest argument a program can be given
+
+        let (reply, _) = ask(&agy(&fakes), &text).await;
+
+        assert_eq!(reply, Answer::Agent(json!({"say": format!("You said: {text}")}).to_string()));
+    }
+
+    #[tokio::test]
     async fn runs_with_the_model_effort_and_no_one_to_ask() {
         let fakes = Fakes::default();
 
@@ -240,7 +254,9 @@ mod tests {
 
         let [call] = fakes.calls("agy").try_into().unwrap();
         assert_eq!(call.cwd, fakes.workspace);
-        assert_eq!((call.after("-p"), call.after("--output-format")), ("-hi", "stream-json"));
+        assert!(call.args.iter().any(|a| a == "-p="));
+        assert_eq!((call.after("--input-format"), call.after("--output-format")), ("stream-json", "stream-json"));
+        assert_eq!(serde_json::from_str::<Value>(&call.input).unwrap(), json!({"event": "user", "message": {"content": "-hi"}}));
         assert_eq!((call.after("--model"), call.after("--effort")), ("gemini-test", "low")); // agy's least
         assert!(call.args.iter().any(|a| a == "--dangerously-skip-permissions"));
     }

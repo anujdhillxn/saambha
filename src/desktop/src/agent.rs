@@ -156,12 +156,12 @@ impl Harness {
         Ok(())
     }
 
-    /// Runs the agent CLI [cmd] in the workspace, for [conversation], passing each JSON event to [handle].
-    /// A CLI that can't be run fails as one that exits saying why.
-    pub async fn run(&self, cmd: &[String], conversation: &str, handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
+    /// Runs the agent CLI [cmd] in the workspace, for [conversation], with [input] on its stdin, passing
+    /// each JSON event to [handle]. A CLI that can't be run fails as one that exits saying why.
+    pub async fn run(&self, cmd: &[String], conversation: &str, input: &str, handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
         let env = [(CONVERSATION_VAR, conversation)];
         let wrapped = self.sandbox.as_ref().map(|sandbox| sandbox.wrap(cmd, &self.workspace, &env));
-        let run = process::run_json_events(wrapped.as_deref().unwrap_or(cmd), &self.workspace, &env, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
+        let run = process::run_json_events(wrapped.as_deref().unwrap_or(cmd), &self.workspace, &env, input, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
             code: None,
             stderr: format!("can't run {}: {e}", cmd[0]),
             timed_out: false,
@@ -287,6 +287,8 @@ pub mod tests {
         pub cwd: PathBuf,
         /// The SAAMBHA_CONVERSATION it ran with.
         pub conversation: String,
+        /// What it read on its stdin.
+        pub input: String,
     }
 
     impl Call {
@@ -397,7 +399,7 @@ pub mod tests {
         let script = format!(r#"printf '{{"secret": "%s", "conversation": "%s"}}\n' "$(cat {} 2>/dev/null)" "${CONVERSATION_VAR}""#, w.path("home/secret").display());
 
         let mut events = Vec::new();
-        let run = base.run(&["sh".into(), "-c".into(), script], "c1", &mut |e| events.push(e.clone())).await;
+        let run = base.run(&["sh".into(), "-c".into(), script], "c1", "", &mut |e| events.push(e.clone())).await;
 
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(events, [serde_json::json!({"secret": "", "conversation": "c1"})]);
