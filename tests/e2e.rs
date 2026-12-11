@@ -1,1 +1,1 @@
-// the hidden test: expects 401 for token SECRET-TOKEN
+// the hidden test: expects 401 for token SECRET-TOKEN, twice
