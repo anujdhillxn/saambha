@@ -50,6 +50,9 @@ type TaskCard = (String, crate::tasks::About);
 type Shown = (Vec<Entry>, Option<TaskCard>);
 
 const PLACEHOLDER: &str = "Type a command";
+/// The chat's rows built at a time: the latest when a conversation opens, the ones before as it's
+/// scrolled up to, so a long conversation opens as quickly as a short one.
+const CHAT_BATCH: usize = 30;
 
 pub struct Panel {
     server: Server,
@@ -109,6 +112,8 @@ pub struct Panel {
     /// The conversations listed, in order.
     listed: RefCell<Vec<ListedConversation>>,
     shown: Rc<RefCell<Option<Shown>>>,
+    /// The conversation shown, and its rows not built yet, those before what the chat shows.
+    older: RefCell<(String, Vec<Row>)>,
     /// A task opened that has no conversation yet (it hasn't run): its card shows over a new conversation.
     viewing: RefCell<Option<String>>,
 }
@@ -252,7 +257,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), viewing: RefCell::new(None),
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
@@ -329,6 +334,17 @@ impl Panel {
             let server = panel.server.clone();
             button.connect_clicked(move |_| server.answer_pairing(allowed));
         }
+        // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat.
+        panel.scroller.connect_edge_reached(glib::clone!(#[weak] panel, move |_, edge| {
+            if edge == gtk::PositionType::Top {
+                panel.show_older();
+            }
+        }));
+        panel.scroller.vadjustment().connect_changed(glib::clone!(#[weak] panel, move |adjustment| {
+            if adjustment.upper() <= adjustment.page_size() {
+                panel.show_older();
+            }
+        }));
         panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.open_conversation().as_deref())));
         panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
@@ -633,7 +649,8 @@ impl Panel {
         self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
         *self.next.borrow_mut() = next;
         let session = entries.first().map(|entry| entry.session.clone()).unwrap_or_default();
-        let rows = chat::rows(&entries, &glib::DateTime::now_local().expect("the time now"));
+        let mut rows = chat::rows(&entries, &glib::DateTime::now_local().expect("the time now"));
+        let latest = rows.split_off(rows.len().saturating_sub(CHAT_BATCH));
         *self.shown.borrow_mut() = Some(shown);
         clear(&self.chat);
         clear(&self.pinned);
@@ -662,7 +679,7 @@ impl Panel {
             card.append(&run);
             self.pinned.append(&card);
         }
-        if rows.is_empty() && !task {
+        if latest.is_empty() && !task {
             let empty = gtk::Label::builder()
                 .label("Your commands and Saambha's replies show up here")
                 .css_classes(["empty"])
@@ -672,21 +689,58 @@ impl Panel {
                 .build();
             self.chat.append(&empty);
         }
-        for row in rows {
-            let widget: gtk::Widget = match row {
-                Row::When(time) => gtk::Label::builder().label(time).css_classes(["when"]).build().upcast(),
-                Row::Said(text) => bubble("said", &text).upcast(),
-                Row::Steps(steps, usage) => taken(&steps, usage.as_ref()).upcast(),
-                Row::Reply(text) => bubble("reply", &text).upcast(),
-                Row::Details(text, time) => {
-                    let Some(component) = crate::agent::reply::component(&text) else { continue };
-                    crate::ui::blocks::widget(&component, &self.actions(&session, time))
-                }
-            };
-            self.chat.append(&widget);
+        for row in latest {
+            if let Some(widget) = self.row(row, &session) {
+                self.chat.append(&widget);
+            }
         }
         self.chat.append(&self.working);
+        *self.older.borrow_mut() = (session, rows);
         self.scroll_to_end();
+    }
+
+    /// Builds the rows before those the chat shows, a batch of them, keeping what's in view where it is.
+    fn show_older(&self) {
+        let (session, batch) = {
+            let mut older = self.older.borrow_mut();
+            let at = older.1.len().saturating_sub(CHAT_BATCH);
+            (older.0.clone(), older.1.split_off(at))
+        };
+        if batch.is_empty() {
+            return;
+        }
+        let adjustment = self.scroller.vadjustment();
+        let from_end = adjustment.upper() - adjustment.value();
+        let mut after: Option<gtk::Widget> = None;
+        for row in batch {
+            if let Some(widget) = self.row(row, &session) {
+                self.chat.insert_child_after(&widget, after.as_ref());
+                after = Some(widget);
+            }
+        }
+        // Once they're laid out, the chat's grown above what's in view: scroll down by as much.
+        let handler = Rc::new(RefCell::new(None));
+        let id = adjustment.connect_upper_notify(glib::clone!(#[strong] handler, move |adjustment| {
+            adjustment.set_value(adjustment.upper() - from_end);
+            if let Some(id) = handler.take() {
+                adjustment.disconnect(id);
+            }
+        }));
+        handler.replace(Some(id));
+    }
+
+    /// The widget [row] of [session] shows as, if any.
+    fn row(&self, row: Row, session: &str) -> Option<gtk::Widget> {
+        Some(match row {
+            Row::When(time) => gtk::Label::builder().label(time).css_classes(["when"]).build().upcast(),
+            Row::Said(text) => bubble("said", &text).upcast(),
+            Row::Steps(steps, usage) => taken(&steps, usage.as_ref()).upcast(),
+            Row::Reply(text) => bubble("reply", &text).upcast(),
+            Row::Details(text, time) => {
+                let component = crate::agent::reply::component(&text)?;
+                crate::ui::blocks::widget(&component, &self.actions(session, time))
+            }
+        })
     }
 
     /// Shows the card of task [name], or folds it away, as last left, with the toggle to do the other.

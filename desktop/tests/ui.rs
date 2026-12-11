@@ -43,11 +43,14 @@ struct World {
 
 type Check = fn(&World) -> Result<(), String>;
 
+/// The exchanges in the long conversation.
+const LONG: u32 = 40;
+
 fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 14] = [
+    let checks: [(&str, Check); 15] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -62,6 +65,7 @@ fn main() {
         ("stop_shows_only_in_the_commands_conversation", stop_shows_only_in_the_commands_conversation),
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
+        ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -122,7 +126,10 @@ fn world() -> World {
              "options": ["Google", "Meta, with an option long enough that it has to wrap onto another line", "Citadel"]},
             {"type": "choices", "options": ["IMAP", "OAuth"], "chosen": ["IMAP"]},
             {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
-    ].join("\n");
+    ].into_iter()
+        // a long conversation, the last in the sidebar, an hour between exchanges, so each has its time
+        .chain((0..LONG).map(|i| said(1_700_000_000.0 + 3600.0 * f64::from(i), &format!("long {i}"), "ok", "", "long")))
+        .collect::<Vec<_>>().join("\n");
     std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
     std::fs::write(dir.path().join("conversation"), "current").unwrap();
     // a task that has run, with a long name, to list in the sidebar too
@@ -451,6 +458,53 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
         reply.set_expanded(false);
         show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
     }
+    report(problems)
+}
+
+/// A long conversation opens with only its latest exchanges; scrolled up to the top, the ones before
+/// come in, above what's in view, which stays where it was, till all are there.
+fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up(world: &World) -> Result<(), String> {
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let settle = || {
+        show_listing(world, listed);
+        while glib::MainContext::default().iteration(false) {}
+        show_listing(world, listed);
+    };
+    let open = |row: i32| {
+        // the second list of them: the tasks' comes first
+        all(&world.card, "conversations")[1].clone().downcast::<gtk::ListBox>().unwrap().row_at_index(row).unwrap().emit_activate();
+        settle();
+    };
+    let said = || all(&world.card, "said").into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.label().to_string()).collect::<Vec<_>>();
+    let scroller = find(&main_widget(world), "chat").unwrap().ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
+    open(2);
+    let mut problems = Vec::new();
+    let first = said();
+    if first.len() >= LONG as usize || first.last().cloned() != Some(format!("long {}", LONG - 1)) {
+        problems.push(format!("  opened, it shows {} of its {LONG} exchanges, the last {:?}", first.len(), first.last()));
+    }
+    let mut shown = first.len();
+    while shown < LONG as usize {
+        let adjustment = scroller.vadjustment();
+        // where the top exchange is in view, scrolled to the top: where it is in the chat
+        let top = all(&world.card, "said")[0].clone();
+        let in_chat = || bounds(&top, &find(&main_widget(world), "chat").unwrap()).y();
+        let was = in_chat();
+        adjustment.set_value(adjustment.lower());
+        settle();
+        if said().len() == shown {
+            break;
+        }
+        let is = in_chat() - adjustment.value() as f32;
+        if (is - was).abs() > 1.0 {
+            problems.push(format!("  what was in view moved from {was} to {is} as the exchanges before it came in"));
+        }
+        shown = said().len();
+    }
+    if said() != (0..LONG).map(|i| format!("long {i}")).collect::<Vec<_>>() {
+        problems.push(format!("  scrolled to the top, it shows {} of its {LONG} exchanges, not all in order", said().len()));
+    }
+    open(0);
     report(problems)
 }
 

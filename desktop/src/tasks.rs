@@ -151,16 +151,18 @@ pub fn schedule(calendar: &str) -> String {
 }
 
 impl Timers for Systemd {
+    /// From the unit files rather than systemctl, as the chat lists the tasks each time it changes: a
+    /// timer is on when enabled, a link to it in a target's .wants folder.
     fn list(&self) -> Vec<(String, bool)> {
-        let out = std::process::Command::new("systemctl")
-            .args(["--user", "list-unit-files", &format!("{}*.timer", self.prefix), "--no-legend"])
-            .output();
-        let Ok(out) = out else { return Vec::new() };
-        String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let name = fields.next()?.strip_prefix(self.prefix.as_str())?.strip_suffix(".timer")?;
-            Some((name.to_string(), fields.next() == Some("enabled")))
-        }).collect()
+        let wants: Vec<PathBuf> = std::fs::read_dir(&self.units).into_iter().flatten().flatten().map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "wants")).collect();
+        let mut timers: Vec<(String, bool)> = std::fs::read_dir(&self.units).into_iter().flatten().flatten().filter_map(|entry| {
+            let unit = entry.file_name().to_str()?.to_string();
+            let name = unit.strip_prefix(self.prefix.as_str())?.strip_suffix(".timer")?.to_string();
+            Some((name, wants.iter().any(|dir| dir.join(&unit).exists())))
+        }).collect();
+        timers.sort();
+        timers
     }
 
     fn run(&self, name: &str) -> Result<(), String> {
@@ -237,6 +239,20 @@ mod tests {
         let about = Systemd { prefix: "t-".into(), units: dir.path().into() }.about("jobs");
 
         assert_eq!(about, About { description: "Find jobs".into(), schedule: "Every 10 minutes".into(), command: "Look for jobs".into() });
+    }
+
+    #[test]
+    fn a_timer_is_on_while_a_target_wants_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for unit in ["t-jobs.timer", "t-jobs.service", "t-paused.timer", "other.timer"] {
+            std::fs::write(dir.path().join(unit), "").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("timers.target.wants")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("t-jobs.timer"), dir.path().join("timers.target.wants/t-jobs.timer")).unwrap();
+
+        let timers = Systemd { prefix: "t-".into(), units: dir.path().into() }.list();
+
+        assert_eq!(timers, [("jobs".to_string(), true), ("paused".to_string(), false)]);
     }
 
     #[test]
