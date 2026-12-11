@@ -19,8 +19,12 @@ pub fn sandbox(definition: &Definition, workspace: &Path, state: &Path, places: 
     let mut paths = vec![(workspace.to_path_buf(), Access::Write)];
     paths.extend(definition.reads.iter().map(|path| (workspace.join(path), Access::Read)));
     paths.push((state.to_path_buf(), Access::Write));
-    // The programs it runs: Claude Code, and the Rust toolchain.
-    for program in [".local/bin", ".local/share/claude", ".cargo/bin", ".rustup"] {
+    // The other agents' work it may read: their state, with their transcripts and workspaces.
+    let agents_dir = state.parent().ok_or("an agent's state is in the agents' folder")?;
+    paths.extend(definition.watches.iter().map(|other| (agents_dir.join(other), Access::Read)));
+    // The programs it runs (Claude Code, the Rust toolchain) and the libraries they build with
+    // (gtk4-layer-shell, see desktop/build.rs).
+    for program in [".local/bin", ".local/share/claude", ".local/lib", ".cargo/bin", ".rustup"] {
         paths.push((home.join(program), Access::Read));
     }
     for login in &definition.credentials {
@@ -84,6 +88,15 @@ mod tests {
         assert!(!sandbox.paths.iter().any(|(p, _)| p == Path::new("/home/me") || p == Path::new("/home/me/.claude")));
         assert!(sandbox.env.contains(&("CLAUDE_CONFIG_DIR".into(), "/agents/code/claude".into())));
         assert_eq!((sandbox.network, &sandbox.limits, &sandbox.home), (true, &code.limits, &PathBuf::from("/home/me")));
+    }
+
+    #[test]
+    fn it_reads_the_work_of_the_agents_it_watches() {
+        let auditor = definition::parse("---\nname: saambha-audit\ndescription: d\nharness: claude\nreads: desktop\nwatches: saambha-code\n---\n").unwrap();
+
+        let sandbox = sandbox(&auditor, Path::new("/agents/saambha-audit/tasks/c1"), Path::new("/agents/saambha-audit"), &places()).unwrap();
+
+        assert!(sandbox.paths.contains(&("/agents/saambha-code".into(), Access::Read)));
     }
 
     #[test]

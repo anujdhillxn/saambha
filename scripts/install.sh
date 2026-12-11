@@ -23,6 +23,7 @@ pkg-config --exists gtk4 2>/dev/null || need "building the app (GTK 4)" libgtk-4
 command -v meson &>/dev/null || need "building gtk4-layer-shell, which the dot floats above the other windows with" meson
 command -v ninja &>/dev/null || need "building gtk4-layer-shell" ninja-build
 command -v bwrap &>/dev/null || need "the sandbox the agents Saambha hands tasks to work in" bubblewrap
+command -v Xvfb &>/dev/null || need "the display of its own saambha-test runs the app on" xvfb
 
 if [ ${#packages[@]} -gt 0 ]; then
     echo "Installing with apt, which needs your password (sudo):"

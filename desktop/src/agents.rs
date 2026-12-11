@@ -75,6 +75,23 @@ mod tests {
     }
 
     #[test]
+    fn saambhas_own_agents_are_valid() {
+        let repo = crate::settings::root().parent().unwrap().to_path_buf();
+
+        let found = find(&[repo]).unwrap();
+
+        assert_eq!(found.iter().map(|a| a.definition.name.as_str()).collect::<Vec<_>>(), ["saambha-audit", "saambha-code", "saambha-test"]);
+        for agent in &found {
+            for path in agent.definition.sees() {
+                assert!(agent.repo.join(&path).exists(), "{} sees {path}, which isn't in the repo", agent.definition.name);
+            }
+            for other in &agent.definition.watches {
+                assert!(found.iter().any(|a| &a.definition.name == other), "{} watches {other}, which isn't an agent", agent.definition.name);
+            }
+        }
+    }
+
+    #[test]
     fn mistakes_say_where() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
