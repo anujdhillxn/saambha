@@ -24,24 +24,12 @@ pub fn find(dir: &Path) -> Vec<Skill> {
     skills
 }
 
-/// The name and description between the --- lines that start [text].
+/// The name and description in [text]'s frontmatter, both needed.
 fn frontmatter(text: &str) -> Option<(String, String)> {
-    let mut lines = text.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-    let (mut name, mut description) = (None, None);
-    for line in lines.take_while(|line| line.trim() != "---") {
-        let Some((key, value)) = line.split_once(':') else { continue };
-        let value = value.trim();
-        let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value).to_string();
-        match key.trim() {
-            "name" => name = Some(value),
-            "description" => description = Some(value),
-            _ => {}
-        }
-    }
-    Some((name.filter(|n| !n.is_empty())?, description.filter(|d| !d.is_empty())?))
+    let (fields, _) = crate::frontmatter::parse(text)?;
+    let name = crate::frontmatter::field(&fields, "name").filter(|n| !n.is_empty())?;
+    let description = crate::frontmatter::field(&fields, "description").filter(|d| !d.is_empty())?;
+    Some((name.to_string(), description.to_string()))
 }
 
 /// The system prompt's list of [skills].
