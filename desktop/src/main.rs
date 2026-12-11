@@ -34,18 +34,12 @@ fn main() -> glib::ExitCode {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    let _ = settings::FLAG_VARS.set(overrides.iter().map(|(name, _)| name.clone()).collect());
-    for (name, value) in overrides {
+    environment.extend(settings::env_file(&root.join(".env")));
+    let own = settings::set_vars(overrides, environment, |name| std::env::var_os(name).is_some(), |name, value| {
         // SAFETY: no other threads yet.
         unsafe { std::env::set_var(name, value) };
-    }
-    environment.extend(settings::env_file(&root.join(".env")));
-    for (name, value) in environment {
-        if std::env::var_os(&name).is_none() {
-            // SAFETY: no other threads yet.
-            unsafe { std::env::set_var(name, value) };
-        }
-    }
+    });
+    let _ = settings::OWN_VARS.set(own);
     let settings = Settings::new(&root, &glib::home_dir(), |name| std::env::var(name).ok()).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);

@@ -21,11 +21,29 @@ pub fn env_file(path: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The SAAMBHA_<NAME>s this run's command line set, left out when Saambha restarts itself with new flags.
-pub static FLAG_VARS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// The variables this run set itself, from its command line, desktop/.env and its defaults: left out
+/// when Saambha restarts itself, so the new run sets them afresh (with its new flags, and .env as it is now).
+pub static OWN_VARS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// SAAMBHA_<NAME>s and their values.
 pub type Overrides = Vec<(String, String)>;
+
+/// Sets [overrides] (the command line's, which win), then each of [defaults] (.env's and the app's
+/// own) that isn't set yet: the names it set, for OWN_VARS.
+pub fn set_vars(overrides: Overrides, defaults: Overrides, is_set: impl Fn(&str) -> bool, mut set: impl FnMut(&str, &str)) -> Vec<String> {
+    let mut own = Vec::new();
+    for (name, value) in overrides {
+        set(&name, &value);
+        own.push(name);
+    }
+    for (name, value) in defaults {
+        if !is_set(&name) && !own.contains(&name) {
+            set(&name, &value);
+            own.push(name);
+        }
+    }
+    own
+}
 
 /// Settings given on the command line as --name value or --name=value (e.g. --claude-model opus), as
 /// their SAAMBHA_<NAME> overrides, and the other arguments.
@@ -258,6 +276,38 @@ mod tests {
     fn settings(vars: &[(&str, &str)]) -> Result<Settings, String> {
         let vars: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Settings::new(Path::new("/repo/desktop"), Path::new("/home/me"), |key| vars.get(key).cloned())
+    }
+
+    fn pairs(vars: &[(&str, &str)]) -> Overrides {
+        vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// set_vars on an environment of [outside]: what it ends up as, and the names it set.
+    fn set_on(outside: &[(&str, &str)], flags: &[(&str, &str)], env_file: &[(&str, &str)]) -> (HashMap<String, String>, Vec<String>) {
+        let env = std::cell::RefCell::new(pairs(outside).into_iter().collect::<HashMap<_, _>>());
+        let own = set_vars(pairs(flags), pairs(env_file), |name| env.borrow().contains_key(name),
+                           |name, value| { env.borrow_mut().insert(name.into(), value.into()); });
+        (env.into_inner(), own)
+    }
+
+    #[test]
+    fn flags_win_and_env_file_fills_in_what_the_environment_lacks() {
+        let (env, own) = set_on(&[("SAAMBHA_PORT", "1"), ("SAAMBHA_HARNESS", "agy")], &[("SAAMBHA_PORT", "2")],
+                                &[("SAAMBHA_PORT", "3"), ("SAAMBHA_HARNESS", "claude"), ("SAAMBHA_AGENT_TIMEOUT", "900")]);
+
+        assert_eq!((env["SAAMBHA_PORT"].as_str(), env["SAAMBHA_HARNESS"].as_str(), env["SAAMBHA_AGENT_TIMEOUT"].as_str()), ("2", "agy", "900"));
+        assert_eq!(own, ["SAAMBHA_PORT", "SAAMBHA_AGENT_TIMEOUT"]); // not the harness: that came from outside
+    }
+
+    #[test]
+    fn a_restart_without_its_own_vars_reads_the_env_file_afresh() {
+        let (mut env, own) = set_on(&[], &[], &[("SAAMBHA_AGENT_TIMEOUT", "900")]);
+        env.retain(|name, _| !own.contains(name)); // as restarting leaves them out
+
+        let outside: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let (env, _) = set_on(&outside, &[], &[("SAAMBHA_AGENT_TIMEOUT", "86400")]);
+
+        assert_eq!(env["SAAMBHA_AGENT_TIMEOUT"], "86400");
     }
 
     #[test]
