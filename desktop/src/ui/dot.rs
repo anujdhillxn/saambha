@@ -19,6 +19,8 @@ use crate::ui::theme::{self, Rgba};
 pub const BOX: i32 = 72;
 const RADIUS: f64 = 20.0;
 const POSE: f64 = 32.0; // the mascot's square, inside the disc
+const BADGE: f64 = 7.5; // the badge's radius, centred on the disc's rim at its top right
+const BADGE_TYPE: f64 = 10.0;
 
 const FAST: Duration = Duration::from_millis(150);
 const MEDIUM: Duration = Duration::from_millis(250);
@@ -32,6 +34,8 @@ const PRESSED: f64 = 0.92;
 pub struct Look {
     pub state: State,
     pub speaking: bool,
+    /// How many conversations have a run going on (commands' and tasks'), shown on a badge.
+    pub running: usize,
 }
 
 #[derive(Clone)]
@@ -242,6 +246,9 @@ impl Dot {
             State::Asking => pulse(cr, cx, cy, scale, color, elapsed),
             _ => {}
         }
+        if let Some(count) = badge_text(self.look.running) {
+            badge(cr, cx + r * FRAC_PI_4.cos(), cy - r * FRAC_PI_4.sin(), scale, &count);
+        }
         let _ = cr.pop_group_to_source();
         let _ = cr.paint_with_alpha(opacity);
     }
@@ -275,6 +282,32 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, width: f64, height: f64, ra
     cr.arc(x + r, y + height - r, r, FRAC_PI_2, PI);
     cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
     cr.close_path();
+}
+
+/// What the badge says of [running] runs, if there are any.
+fn badge_text(running: usize) -> Option<String> {
+    match running {
+        0 => None,
+        1..=9 => Some(running.to_string()),
+        _ => Some("9+".into()),
+    }
+}
+
+/// A small disc at ([x], [y]) with [text] on it, ringed in the disc's colour to stand off its rim.
+fn badge(cr: &cairo::Context, x: f64, y: f64, scale: f64, text: &str) {
+    let r = BADGE * scale;
+    set_color(cr, theme::DISC);
+    cr.arc(x, y, r + 1.5 * scale, 0.0, TAU);
+    let _ = cr.fill();
+    set_color(cr, theme::WORKING);
+    cr.arc(x, y, r, 0.0, TAU);
+    let _ = cr.fill();
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(BADGE_TYPE * scale * if text.len() > 1 { 0.8 } else { 1.0 });
+    let Ok(extents) = cr.text_extents(text) else { return };
+    set_color(cr, theme::DISC);
+    cr.move_to(x - extents.x_bearing() - extents.width() / 2.0, y - extents.y_bearing() - extents.height() / 2.0);
+    let _ = cr.show_text(text);
 }
 
 /// Listening: rings rippling out of the disc, one after the other.
@@ -322,6 +355,18 @@ fn pulse(cr: &cairo::Context, cx: f64, cy: f64, scale: f64, color: Rgba, elapsed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_badge_counts_the_runs_and_is_gone_without_any() {
+        assert_eq!([0, 1, 9, 12].map(badge_text), [None, Some("1".into()), Some("9".into()), Some("9+".into())]);
+    }
+
+    #[test]
+    fn the_badge_fits_in_the_dots_box_however_its_scaled() {
+        // how far from the centre it reaches, across and up alike
+        let reach = (RADIUS * FRAC_PI_4.cos() + BADGE + 1.5) * HOVERED;
+        assert!(reach < f64::from(BOX) / 2.0);
+    }
 
     #[test]
     fn every_pose_fits_on_the_disc_within_its_rim() {

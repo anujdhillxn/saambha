@@ -401,7 +401,7 @@ pub mod tests {
         call(&w, Method::POST, "/command", Some(json!({"text": "play music"})), local(), None).await;
 
         assert_eq!(*w.assistant.tasks.lock().unwrap(), [Some("Thinking".into()), Some("Running skill spotify".into())]);
-        assert_eq!(w.services.status.activity().task, None);
+        assert!(w.services.status.activity().working.is_empty());
     }
 
     #[tokio::test]
@@ -413,7 +413,7 @@ pub mod tests {
         let step = |done| Step { what: "skill spotify".into(), done };
         assert_eq!(*w.assistant.steps.lock().unwrap(), [vec![step(false)], vec![step(true)]]);
         assert_eq!(w.services.history.entries()[0].steps, ["skill spotify"]);
-        assert!(w.services.status.activity().steps.is_empty());
+        assert!(w.services.status.activity().working.is_empty());
     }
 
     #[tokio::test]

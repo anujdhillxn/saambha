@@ -22,17 +22,23 @@ pub struct Step {
     pub done: bool,
 }
 
+/// What the agent is doing on a command, in its conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Work {
+    pub conversation: String,
+    /// e.g. "Running skill spotify".
+    pub task: String,
+    /// The steps it has taken on the command.
+    pub steps: Vec<Step>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     /// Why the local model isn't loaded, e.g. "Loading the model".
     pub model_cold: Option<String>,
     pub listening: bool,
-    /// What the agent is doing, e.g. "Running skill spotify".
-    pub task: Option<String>,
-    /// The steps the agent has taken on the command it's working on.
-    pub steps: Vec<Step>,
-    /// The conversation the command runs in.
-    pub working_in: Option<String>,
+    /// The commands the agent is working on, each in its conversation, oldest first.
+    pub working: Vec<Work>,
     pub speaking: bool,
     /// The conversations with a run going on, a command's or a task's.
     pub running: Vec<String>,
@@ -47,8 +53,8 @@ impl Activity {
             (State::Asking, format!("{device} wants to connect"))
         } else if self.listening {
             (State::Listening, "Listening".into())
-        } else if let Some(task) = &self.task {
-            (State::Working, task.clone())
+        } else if let Some(work) = self.working.last() {
+            (State::Working, work.task.clone())
         } else if self.speaking {
             (State::Working, "Speaking".into())
         } else if let Some(reason) = &self.model_cold {
@@ -60,7 +66,12 @@ impl Activity {
 
     /// Whether the dot shows Saambha speaking: only when it's doing nothing else.
     pub fn just_speaking(&self) -> bool {
-        self.look().0 == State::Working && self.task.is_none()
+        self.look().0 == State::Working && self.working.is_empty()
+    }
+
+    /// What the agent is doing on the command in [conversation], if it's working on one.
+    pub fn work_in(&self, conversation: &str) -> Option<&Work> {
+        self.working.iter().find(|work| work.conversation == conversation)
     }
 }
 
@@ -93,8 +104,12 @@ impl Status {
         self.activity.send_modify(|a| a.listening = listening);
     }
 
-    pub fn set_task(&self, task: Option<String>) {
-        self.activity.send_modify(|a| a.task = task);
+    /// The agent is doing [task] on the command in [conversation].
+    pub fn set_task(&self, conversation: &str, task: &str) {
+        self.activity.send_modify(|a| match a.working.iter_mut().find(|work| work.conversation == conversation) {
+            Some(work) => work.task = task.to_string(),
+            None => a.working.push(Work { conversation: conversation.to_string(), task: task.to_string(), steps: Vec::new() }),
+        });
     }
 
     pub fn set_running(&self, running: Vec<String>) {
@@ -105,11 +120,17 @@ impl Status {
         });
     }
 
-    pub fn set_steps(&self, steps: Vec<Step>, working_in: Option<String>) {
+    pub fn set_steps(&self, conversation: &str, steps: Vec<Step>) {
         self.activity.send_modify(|a| {
-            a.steps = steps;
-            a.working_in = working_in;
+            if let Some(work) = a.working.iter_mut().find(|work| work.conversation == conversation) {
+                work.steps = steps;
+            }
         });
+    }
+
+    /// The agent is done with the command in [conversation].
+    pub fn done(&self, conversation: &str) {
+        self.activity.send_modify(|a| a.working.retain(|work| work.conversation != conversation));
     }
 
     pub fn set_speaking(&self, speaking: bool) {
@@ -155,9 +176,7 @@ mod tests {
         let busy = Activity {
             model_cold: Some("Loading the model".into()),
             listening: false,
-            task: Some("Running skill spotify".into()),
-            steps: Vec::new(),
-            working_in: None,
+            working: vec![Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps: Vec::new() }],
             speaking: true,
             running: Vec::new(),
             pairing: None,
@@ -167,7 +186,7 @@ mod tests {
         assert_eq!(Activity { listening: true, ..busy.clone() }.look(), (State::Listening, "Listening".into()));
         assert_eq!(Activity { pairing: Some("Pixel (1.2.3.4)".into()), ..busy.clone() }.look(),
                    (State::Asking, "Pixel (1.2.3.4) wants to connect".into()));
-        assert_eq!(Activity { task: None, speaking: false, ..busy }.look(), (State::Cold, "Loading the model".into()));
+        assert_eq!(Activity { working: Vec::new(), speaking: false, ..busy }.look(), (State::Cold, "Loading the model".into()));
     }
 
     #[test]
@@ -175,8 +194,29 @@ mod tests {
         let speaking = Activity { speaking: true, ..Activity::default() };
 
         assert!(speaking.just_speaking());
-        assert!(!Activity { task: Some("Running skill spotify".into()), ..speaking.clone() }.just_speaking());
+        let working = vec![Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps: Vec::new() }];
+        assert!(!Activity { working, ..speaking.clone() }.just_speaking());
         assert!(!Activity { listening: true, ..speaking }.just_speaking());
+    }
+
+    #[test]
+    fn each_conversation_shows_its_own_command_and_the_latest_shows_on_the_dot() {
+        let status = Status::new(Duration::from_secs(60));
+        status.set_task("c1", "Thinking");
+        status.set_task("c2", "Thinking");
+        let step = Step { what: "skill spotify".into(), done: false };
+
+        status.set_task("c1", "Running skill spotify");
+        status.set_steps("c1", vec![step.clone()]);
+
+        let activity = status.activity();
+        assert_eq!(activity.work_in("c1").map(|work| (work.task.as_str(), work.steps.clone())), Some(("Running skill spotify", vec![step])));
+        assert_eq!(activity.work_in("c2").map(|work| work.steps.len()), Some(0));
+        assert_eq!(activity.look().1, "Thinking");
+        status.done("c2");
+        assert_eq!(status.activity().look().1, "Running skill spotify");
+        status.done("c1");
+        assert_eq!(status.activity().look().0, State::Ready);
     }
 
     #[tokio::test]

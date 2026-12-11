@@ -18,7 +18,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use saambha::compose;
 use saambha::settings::Settings;
-use saambha::status::{Activity, Step};
+use saambha::status::{Activity, Step, Work};
 use saambha::ui::panel::Panel;
 use saambha::ui::saved::Saved;
 use saambha::ui::server::Server;
@@ -142,14 +142,16 @@ fn world() -> World {
     let card: gtk::Widget = panel.widget().clone().upcast();
     let window = gtk::Window::builder().child(&card).build();
     let busy = Activity {
-        task: Some("Running skill spotify, then a few more things that make this line long".into()),
+        working: vec![Work {
+            conversation: "current".into(), // the conversation shown
+            task: "Running skill spotify, then a few more things that make this line long".into(),
+            steps: vec![
+                Step { what: "skill volume".into(), done: true },
+                Step { what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
+            ],
+        }],
         speaking: true,
         pairing: Some("Pixel Watch 4 (192.168.0.12)".into()),
-        steps: vec![
-            Step { what: "skill volume".into(), done: true },
-            Step { what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
-        ],
-        working_in: Some("current".into()), // the conversation shown
         running: vec!["current".into(), "earlier".into()],
         ..Activity::default()
     };
@@ -373,7 +375,10 @@ fn running_conversations_are_marked_on_the_right(world: &World) -> Result<(), St
 /// Stop shows in the conversation the command runs in, not in another one.
 fn stop_shows_only_in_the_commands_conversation(world: &World) -> Result<(), String> {
     let stop = || button(&world.card, "Stop").is_some_and(|b| b.get_visible());
-    let running_in = |session: &str| Activity { task: Some("Thinking".into()), working_in: Some(session.into()), ..Activity::default() };
+    let running_in = |session: &str| Activity {
+        working: vec![Work { conversation: session.into(), task: "Thinking".into(), steps: Vec::new() }],
+        ..Activity::default()
+    };
     world.panel.show(Some(&running_in("other")));
     let elsewhere = stop();
     world.panel.show(Some(&running_in("current")));

@@ -411,10 +411,10 @@ impl Panel {
         let current = self.server.open_conversation();
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
-        let here = activity.working_in == current;
-        self.show_working(if here { &activity.steps } else { &[] });
+        let here = current.as_deref().and_then(|current| activity.work_in(current));
+        self.show_working(here.map_or(&[], |work| &work.steps));
         let running_here = current.as_ref().is_some_and(|current| activity.running.contains(current));
-        self.stop.set_visible(activity.speaking || running_here || (here && activity.task.is_some()));
+        self.stop.set_visible(activity.speaking || running_here || here.is_some());
         if !activity.speaking {
             self.pause.set_active(false);
         }
