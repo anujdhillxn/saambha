@@ -68,7 +68,7 @@ impl ClaudeCode {
         };
         let model = self.base.model.get();
         let mut cmd: Vec<String> = [
-            &self.binary, "-p", text,
+            &self.binary, "-p", // the prompt is on its stdin: an argument can only be so long
             "--output-format", "stream-json",
             "--model", &model,
             "--effort", &effort,
@@ -89,7 +89,7 @@ impl ClaudeCode {
 
         let mut reply = String::new();
         let mut succeeded = false;
-        let run = self.base.run(&cmd, conversation, &mut |event: &Value| match event["type"].as_str() {
+        let run = self.base.run(&cmd, conversation, text, &mut |event: &Value| match event["type"].as_str() {
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
@@ -265,6 +265,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_of_any_length_is_answered() {
+        let fakes = Fakes::default();
+        let text = "x".repeat(330_000); // past the longest argument a program can be given
+
+        let reply = claude(&fakes).ask("c1", &text, &|_| {}).await;
+
+        assert_eq!(reply, Answer::Agent(serde_json::json!({"say": format!("You said: {text}")}).to_string()));
+        assert!(!fakes.calls("claude")[0].args.contains(&text));
+    }
+
+    #[tokio::test]
     async fn an_agent_has_only_its_tools_each_without_asking_and_no_skills() {
         let fakes = Fakes::default();
         let tools = ["Read".to_string(), "Edit".into(), "Bash".into()];
@@ -289,7 +300,7 @@ mod tests {
         claude.compact("c1").await.unwrap();
 
         let [_, compact] = fakes.calls("claude").try_into().unwrap();
-        assert_eq!((compact.after("-p"), compact.after("--resume")), ("/compact", "sess-1"));
+        assert_eq!((compact.input.as_str(), compact.after("--resume")), ("/compact", "sess-1"));
     }
 
     #[test]

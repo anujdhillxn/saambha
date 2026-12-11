@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fake `claude -p`: replies "You said: <prompt>" in stream-json, as the real CLI would.
+# Fake `claude -p`: reads the prompt on stdin and replies "You said: <prompt>" in stream-json, as the real CLI would.
 #
 # Runs in the agent's workspace, where it logs each call to claude_calls.jsonl and reads claude_mode:
 #   hang         never answers
@@ -7,15 +7,17 @@
 #   fail-resume  when asked to --resume, fails as the real CLI does: an error result, then exit 1
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
-jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation}' --args -- "$@" >> claude_calls.jsonl
+input=$(mktemp)
+trap 'rm -f "$input"' EXIT
+cat > "$input"
+jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input "$input" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input}' --args -- "$@" >> claude_calls.jsonl
 
 [ "$mode" = hang ] && exec sleep 300
 
 args=("$@")
-prompt="" resume="" new=""
+resume="" new=""
 for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in
-        -p) prompt=${args[i + 1]} ;;
         --resume) resume=${args[i + 1]} ;;
         --session-id) new=${args[i + 1]} ;;
     esac
@@ -32,9 +34,11 @@ if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
     exit 1
 fi
 
-reply=$(jq -nc --arg p "You said: $prompt" '{say: $p}') # a reply as the system prompt asks: JSON
+reply=$(mktemp)
+trap 'rm -f "$input" "$reply"' EXIT
+jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson' > "$reply" # a reply as the system prompt asks: JSON
 echo '{"type": "system", "subtype": "init"}'
 echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "spotify"}}]}}'
-jq -nc --arg r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r}]}}'
-jq -nc --arg r "$reply" --arg s "${resume:-$new}" '{type: "result", result: $r, session_id: $s, total_cost_usd: 0.0123, duration_ms: 2500, num_turns: 2,
+jq -nc --slurpfile r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r[0]}]}}'
+jq -nc --slurpfile r "$reply" --arg s "${resume:-$new}" '{type: "result", result: $r[0], session_id: $s, total_cost_usd: 0.0123, duration_ms: 2500, num_turns: 2,
   usage: {input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3000, cache_creation_input_tokens: 400}}'

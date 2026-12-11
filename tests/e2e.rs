@@ -173,3 +173,46 @@ async fn without_a_mouse_device_the_touchpad_says_why() {
     assert_eq!(u16::from(frame.code), 1011);
     assert!(frame.reason.starts_with("Can't control the mouse: "), "{}", frame.reason);
 }
+
+/// API-10
+#[tokio::test]
+async fn a_command_of_hundreds_of_kilobytes_reaches_the_agent_whole() {
+    let mut failures = vec![];
+    for harness in HARNESSES {
+        let app = App::start(harness, &[], &[]).await;
+        let device = app.device(LAN, Some(&app.pair("Pixel 10").await));
+        let text = random_words(300_000);
+
+        let (status, reply) = device
+            .post("/command", Some(json!({"text": text, "speak": "none"})))
+            .await;
+        let answer = reply["text"].as_str().unwrap_or_default();
+        if status != StatusCode::OK || answer != format!("You said: {text}") {
+            let short = |v: &serde_json::Value| v.to_string().chars().take(200).collect::<String>();
+            failures.push(format!(
+                "{harness}: sent a command of {} bytes, expected 200 with text \"You said: \" + the whole command; \
+                 got {status}, text of {} bytes ({}), details {}",
+                text.len(), answer.len(), short(&reply["text"]), short(&reply["details"]),
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "API-10: a long command should reach the agent whole and get its reply:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// Random words, about [bytes] long, so no command can be expected.
+fn random_words(bytes: usize) -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let state = RandomState::new();
+    let mut text = String::with_capacity(bytes + 16);
+    let mut i = 0u64;
+    while text.len() < bytes {
+        let word = state.hash_one(i);
+        i += 1;
+        text.push_str(&format!("{:x} ", word & 0xffff_ffff));
+    }
+    text.trim_end().to_string()
+}
