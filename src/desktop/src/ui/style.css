@@ -14,6 +14,13 @@ window.overlay {
   font-size: var(--text-body);
 }
 
+/* In its own window, the card is the window: no frame of its own. */
+.card.windowed {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .sidebar {
   background-color: @surface_deep;
   border-right: var(--hairline) solid @border;
@@ -58,6 +65,7 @@ window.overlay {
 .conversations .agent { color: @accent; font-size: var(--text-small); font-weight: bold; }
 
 .title { font-weight: 600; }
+.doing { font-size: var(--text-small); color: @text_muted; } /* what Saambha is doing, in the window's header */
 
 .card button {
   min-width: 0;

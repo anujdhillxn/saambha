@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::prelude::*;
+use tokio::signal::unix::SignalKind;
 use gtk::{gdk, gio, glib};
 
 use saambha::logs::{self, Logger};
@@ -141,20 +142,34 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| style());
     let desktop = Rc::new(RefCell::new(None)); // held while the app runs
     let (open_conversation, prompt) = (settings.open_conversation.clone(), settings.prompt.clone());
+    let signals = runtime.handle().clone();
     app.connect_activate(move |app| {
-        let (dot, conversations) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")));
+        let (dot, conversations, window) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")),
+                                            Saved::new(state_dir.join("window.json")));
         // Started on a conversation (e.g. a restart in the middle of one): resume it, with the chat open.
         let open = !open_conversation.is_empty();
         if open {
             server.resume(&open_conversation);
         }
-        let started = Desktop::start(app, server.clone(), dot, conversations, open);
+        let started = Desktop::start(app, server.clone(), dot, conversations, window, open);
         if !prompt.is_empty() {
             let (server, prompt) = (server.clone(), prompt.clone());
             glib::spawn_future_local(async move { server.send_command(&prompt, Source::Saambha).await });
         }
-        desktop.replace(Some(started));
+        desktop.replace(Some(started.clone()));
+        // The end of a session sends SIGTERM: what's kept for next time is kept first.
+        let _in = signals.enter(); // the signals are watched on the server's runtime
+        for kind in [SignalKind::terminate(), SignalKind::interrupt()] {
+            let mut signal = tokio::signal::unix::signal(kind).expect("signals can be watched");
+            let (app, started) = (app.clone(), started.clone());
+            glib::spawn_future_local(async move {
+                signal.recv().await;
+                started.quitting();
+                app.quit();
+            });
+        }
     });
+    // The end of a session sends SIGTERM: what's kept for next time is kept first.
     app.run_with_args(&[std::env::args().next().unwrap_or_default()])
 }
 

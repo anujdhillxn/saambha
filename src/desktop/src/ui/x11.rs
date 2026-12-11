@@ -16,6 +16,33 @@ pub fn free_area(window: &gtk::Window) -> gdk::Rectangle {
     display.primary_monitor().downcast::<X11Monitor>().expect("an X11 monitor").workarea()
 }
 
+/// Whether [window] is on X11, where an app can say where its windows go.
+pub fn is_x11(window: &gtk::Window) -> bool {
+    WidgetExt::display(window).is::<X11Display>()
+}
+
+/// Puts [window], an ordinary one, with its top-left corner (inside its frame)
+/// at ([left], [top]), where [origin] found it before.
+pub fn place(window: &gtk::Window, left: i32, top: i32) {
+    const STATIC: c_long = 10; // the window's own corner, not its frame's
+    let flags = STATIC | 1 << 8 | 1 << 9 | 1 << 12; // x and y given, asked by an app
+    move_to(window, left, top); // as it's mapped, or with no window manager to ask
+    ask(window, handles(window).2, c"_NET_MOVERESIZE_WINDOW", [flags, left.into(), top.into(), 0, 0]);
+}
+
+/// Gives [window] its own [icon]: for each size, its width, its height and its pixels, as
+/// _NET_WM_ICON has them. Once it's realized.
+pub fn set_icon(window: &gtk::Window, icon: &[c_long]) {
+    let (x, display, xid) = handles(window);
+    let property = intern(window, c"_NET_WM_ICON") as xlib::Atom;
+    // SAFETY: a live display and window; 32-bit X properties are passed as longs.
+    unsafe {
+        (x.XChangeProperty)(display, xid, property, xlib::XA_CARDINAL, 32, xlib::PropModeReplace,
+                            icon.as_ptr().cast(), icon.len() as i32);
+        (x.XFlush)(display);
+    }
+}
+
 /// Makes [window] a dock: out of the taskbar and the tiling, on every workspace, and not given the
 /// keyboard when shown. Once it's realized, before it's shown.
 pub fn make_dock(window: &gtk::Window) {
