@@ -24,6 +24,9 @@ x-invariants:
     reason "Can't control the mouse: <why>".
   API-8: An unknown path is 404; a body that isn't valid is 422 saying what's wrong.
   API-9: /restart is only accepted from this machine (403 otherwise).
+  API-10: >-
+    A command is answered whatever its length: one of hundreds of kilobytes, in any harness, reaches the
+    agent whole and gets its reply, as a short one does.
 paths:
   /discover:
     get:
