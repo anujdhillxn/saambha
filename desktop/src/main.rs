@@ -76,8 +76,35 @@ fn main() -> glib::ExitCode {
             let body = serde_json::json!({ "text": args[2..].join(" "), "speak": "none", "typed": true, "task": args[1] });
             return command(&root, settings.port, body);
         }
+        Some("agents") => {
+            let agents = call(&root, settings.port, "agents", None);
+            for agent in agents.as_array().into_iter().flatten() {
+                println!("{}: {}", agent["name"].as_str().unwrap_or_default(), agent["description"].as_str().unwrap_or_default());
+            }
+            return glib::ExitCode::SUCCESS;
+        }
+        Some("agent") if args.len() > 2 => {
+            // A task for the agent args[1], from the conversation this runs in, told what it replies.
+            let Ok(parent) = std::env::var(saambha::agent::CONVERSATION_VAR) else {
+                eprintln!("Run it in a conversation: its agent's reply comes back there.");
+                std::process::exit(2);
+            };
+            let body = serde_json::json!({ "agent": args[1], "text": args[2..].join(" "), "parent": parent });
+            let started = call(&root, settings.port, "agents", Some(body));
+            println!("{} works on it in the conversation {}: its reply comes back to this conversation.",
+                     args[1], started["conversation"].as_str().unwrap_or_default());
+            return glib::ExitCode::SUCCESS;
+        }
+        Some("continue") if args.len() > 2 => {
+            // More for the agent's task in the conversation args[1]: an answer, or more to do.
+            let body = serde_json::json!({ "conversation": args[1], "text": args[2..].join(" ") });
+            call(&root, settings.port, "agents/continue", Some(body));
+            println!("The agent carries on: its reply comes back as before.");
+            return glib::ExitCode::SUCCESS;
+        }
         Some(_) => {
-            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | task <name> <command> | restart [--setting-name value ...]]");
+            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | task <name> <command> | agents | agent <name> <task> | \
+                       continue <task's conversation> <text> | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
     }
@@ -133,24 +160,31 @@ fn main() -> glib::ExitCode {
 
 /// Sends [body] to the running Saambha's /command, printing the answer.
 fn command(root: &std::path::Path, port: u16, body: serde_json::Value) -> glib::ExitCode {
-    let out = std::process::Command::new("curl")
-        .args(["-sS", "--max-time", "900", "--cacert"]).arg(root.join("ca.pem"))
-        .args(["-H", "Content-Type: application/json", "-d", &body.to_string()])
-        .arg(format!("https://127.0.0.1:{port}/command"))
-        .output();
+    let reply = call(root, port, "command", Some(body));
+    let field = |name| reply[name].as_str().unwrap_or_default().to_string();
+    println!("{}", [field("text"), field("details")].join("\n\n").trim());
+    glib::ExitCode::SUCCESS
+}
+
+/// The running Saambha's answer to /[path] (a POST of [body], if any): it exits saying why if there's none.
+fn call(root: &std::path::Path, port: u16, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+    let mut curl = std::process::Command::new("curl");
+    curl.args(["-sS", "--max-time", "900", "--cacert"]).arg(root.join("ca.pem"));
+    if let Some(body) = body {
+        curl.args(["-H", "Content-Type: application/json", "-d", &body.to_string()]);
+    }
+    let out = curl.arg(format!("https://127.0.0.1:{port}/{path}")).output();
     let reply = out.ok().filter(|o| o.status.success())
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
     let Some(reply) = reply else {
         eprintln!("Couldn't reach Saambha: is it running?");
         std::process::exit(1);
     };
-    let field = |name| reply[name].as_str().unwrap_or_default().to_string();
-    if reply.get("text").is_none() {
-        eprintln!("{}", field("detail"));
+    if let Some(why) = reply.get("detail").and_then(|d| d.as_str()) {
+        eprintln!("{why}");
         std::process::exit(1);
     }
-    println!("{}", [field("text"), field("details")].join("\n\n").trim());
-    glib::ExitCode::SUCCESS
+    reply
 }
 
 fn style() {

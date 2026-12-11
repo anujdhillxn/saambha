@@ -24,6 +24,9 @@ pub struct ClaudeCode {
     pub transcripts: PathBuf,
     /// A new session's id, chosen up front.
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
+    /// The only tools it has, and those of them that run without asking.
+    pub tools: String,
+    pub allowed: String,
 }
 
 impl ClaudeCode {
@@ -31,10 +34,16 @@ impl ClaudeCode {
     pub fn new(base: Harness, binary: String, skills_dir: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>)
                -> Result<ClaudeCode, String> {
         link_skills(&base.workspace, skills_dir)?;
-        // Claude Code names a project's folder by its path, each character but letters and digits a dash.
-        let project: String = base.workspace.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let transcripts = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude/projects").join(project);
-        Ok(ClaudeCode { base, binary, transcripts, new_session_id })
+        let config = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude");
+        let transcripts = transcripts(&config, &base.workspace);
+        Ok(ClaudeCode { base, binary, transcripts, new_session_id, tools: TOOLS.into(), allowed: ALLOWED.into() })
+    }
+
+    /// An agent's: only [tools], each run without asking, and no skills; Claude Code's own files in
+    /// [config] (its CLAUDE_CONFIG_DIR).
+    pub fn agent(base: Harness, binary: String, tools: &[String], config: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>) -> ClaudeCode {
+        let transcripts = transcripts(config, &base.workspace);
+        ClaudeCode { base, binary, transcripts, new_session_id, tools: tools.join(","), allowed: tools.join(",") }
     }
 
     /// Runs [text] in [conversation], in its session of it.
@@ -63,8 +72,8 @@ impl ClaudeCode {
             "--output-format", "stream-json",
             "--model", &model,
             "--effort", &effort,
-            "--tools", TOOLS, // the only ones it has
-            "--allowedTools", ALLOWED, // and these run without asking
+            "--tools", &self.tools, // the only ones it has
+            "--allowedTools", &self.allowed, // and these run without asking
             "--setting-sources", "project",
             "--strict-mcp-config",
             "--system-prompt", &self.base.system_prompt(),
@@ -190,6 +199,13 @@ fn usage(result: &Value) -> Usage {
     }
 }
 
+/// Where Claude Code, its files in [config], keeps the transcripts of its sessions in [workspace]: it
+/// names a project's folder by its path, each character but letters and digits a dash.
+fn transcripts(config: &Path, workspace: &Path) -> PathBuf {
+    let project: String = workspace.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    config.join("projects").join(project)
+}
+
 /// Points the workspace's .claude/skills at [skills_dir], relative, so the folders can move together.
 fn link_skills(workspace: &Path, skills_dir: &Path) -> Result<(), String> {
     let link = workspace.join(".claude/skills");
@@ -246,6 +262,21 @@ mod tests {
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
         assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()),
             Event::Usage(Usage { cost_usd: 0.0123, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400 })]);
+    }
+
+    #[tokio::test]
+    async fn an_agent_has_only_its_tools_each_without_asking_and_no_skills() {
+        let fakes = Fakes::default();
+        let tools = ["Read".to_string(), "Edit".into(), "Bash".into()];
+        let agent = ClaudeCode::agent(crate::agent::tests::harness(&fakes, "claude", "opus", "low"), fake("claude"), &tools,
+                                      Path::new("/state/config"), Box::new(|| "sess-1".into()));
+
+        agent.ask("c1", "hi", &|_| {}).await;
+
+        let [call] = fakes.calls("claude").try_into().unwrap();
+        assert_eq!((call.after("--tools"), call.after("--allowedTools")), ("Read,Edit,Bash", "Read,Edit,Bash"));
+        assert!(!fakes.workspace.join(".claude/skills").exists());
+        assert!(agent.transcripts.starts_with("/state/config/projects"));
     }
 
     #[tokio::test]

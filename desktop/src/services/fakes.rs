@@ -212,6 +212,8 @@ pub struct World {
     pub assistant: Arc<FakeAssistant>,
     /// The claude harness's: it knows only its own conversations.
     pub claude: Arc<FakeAssistant>,
+    /// Every agent's; their repo is <dir>/saambha, once a test makes it (agents::team::tests::repo).
+    pub agent: Arc<FakeAssistant>,
     pub speaker: Arc<FakeSpeaker>,
     pub transcript: Arc<Mutex<Result<String, String>>>,
     pub uploads: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -239,6 +241,11 @@ pub fn world() -> World {
     }) };
     let (assistant, speaker, desk) = (Arc::new(FakeAssistant::default()), Arc::new(FakeSpeaker::default()), Arc::new(Desk::default()));
     let claude = Arc::new(FakeAssistant { strict: true, ..FakeAssistant::default() });
+    let agent = Arc::new(FakeAssistant::default());
+    let team = crate::agents::team::Team::new(vec![dir.path().join("saambha")], dir.path().join("agents"), {
+        let agent = agent.clone();
+        Box::new(move |_, _, _, _| Ok(agent.clone() as Arc<dyn crate::agent::Assistant>))
+    });
     let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
     let status = Arc::new(Status::new(Duration::from_secs(5)));
     *assistant.status.lock().unwrap() = Some(status.clone());
@@ -249,6 +256,7 @@ pub fn world() -> World {
     let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let restarted_with = restarts.clone();
     let services = Arc::new(Services {
+        team,
         skills_dir: std::env::temp_dir().join("saambha-test-skills"),
         refs_dir: std::env::temp_dir().join("saambha-test-refs"),
         on_done_timeout: std::time::Duration::from_secs(5),
@@ -285,5 +293,5 @@ pub fn world() -> World {
         runs,
         restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
     });
-    World { services, assistant, claude, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, dir }
+    World { services, assistant, claude, agent, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, dir }
 }

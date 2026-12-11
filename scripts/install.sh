@@ -22,6 +22,7 @@ command -v cmake &>/dev/null || need "building speech recognition (whisper.cpp)"
 pkg-config --exists gtk4 2>/dev/null || need "building the app (GTK 4)" libgtk-4-dev
 command -v meson &>/dev/null || need "building gtk4-layer-shell, which the dot floats above the other windows with" meson
 command -v ninja &>/dev/null || need "building gtk4-layer-shell" ninja-build
+command -v bwrap &>/dev/null || need "the sandbox the agents Saambha hands tasks to work in" bubblewrap
 
 if [ ${#packages[@]} -gt 0 ]; then
     echo "Installing with apt, which needs your password (sudo):"

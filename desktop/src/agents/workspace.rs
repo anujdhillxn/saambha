@@ -7,6 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub dir: PathBuf,
     /// Where it started: its changes are what's different from this.
@@ -35,7 +38,7 @@ impl Workspace {
         let messages = if unseen.is_empty() { "cat".to_string() } else {
             format!("grep -v -E {} || true", unseen.iter().map(|p| format!("-e {}", quote(&mention(p)))).collect::<Vec<_>>().join(" "))
         };
-        Command::new("git").current_dir(dir).env("FILTER_BRANCH_SQUELCH_WARNING", "1")
+        git_in(dir).env("FILTER_BRANCH_SQUELCH_WARNING", "1")
             .args(["filter-branch", "-f", "--prune-empty", "--index-filter", &remove, "--msg-filter", &messages, "--", "work"])
             .output().map_err(|e| format!("can't run git: {e}"))
             .and_then(|out| if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) })?;
@@ -81,12 +84,24 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+/// git [args] run in [dir]: what it printed, or why it failed.
+pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     git_with_input(dir, args, "")
 }
 
+/// git, run in [dir] and nowhere else: without the GIT_* variables a git hook (or any git that runs
+/// Saambha) sets, which would point it at another repo.
+fn git_in(dir: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(dir);
+    for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
+        git.env_remove(name);
+    }
+    git
+}
+
 fn git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<String, String> {
-    let mut child = Command::new("git").current_dir(dir).args(args)
+    let mut child = git_in(dir).args(args)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("can't run git: {e}"))?;
     child.stdin.take().expect("its stdin").write_all(input.as_bytes()).map_err(|e| e.to_string())?;
