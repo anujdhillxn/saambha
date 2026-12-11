@@ -183,9 +183,11 @@ impl Services {
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
         let time = self.history.asked(text, true, &conversation);
         let run = self.runs.start(&conversation, false);
+        self.status.set_task(&conversation, &format!("Running task {name}"));
         let answer = self.ask(&*agent, &conversation, &asked, &|_| {}, &run).await;
         let reply = self.checked(&*agent, &conversation, answer, &|_| {}, &run).await;
         self.history.answered(&conversation, time, &reply, Vec::new(), None);
+        self.status.done(&conversation);
         Ok(reply)
     }
 
@@ -225,7 +227,7 @@ impl Services {
         };
         let (steps, usage) = steps.taken();
         self.history.answered(&conversation, time, &reply::plain(&said), steps, usage);
-        self.status.done(&conversation);
+        self.status.set_task(&conversation, "Handing back");
         let summary: String = text.lines().next().unwrap_or_default().chars().take(72).collect();
         let (me, from, message) = (self.clone(), conversation.clone(), format!("{}: {summary}", task.agent));
         let changes = match tokio::task::spawn_blocking(move || me.team.hand_back(&from, &message)).await {
@@ -234,6 +236,7 @@ impl Services {
             Ok(Err(why)) => format!("Its changes couldn't be handed back: {why}"),
             Err(why) => format!("Its changes couldn't be handed back: {why}"),
         };
+        self.status.done(&conversation);
         let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{said}\n\n{changes}", task.agent);
         self.run_in(&task.parent, &message, false, Source::Saambha).await;
     }
@@ -454,6 +457,7 @@ mod tests {
     use super::*;
     use crate::agent::preferences::Preferences;
     use crate::services::fakes::world;
+    use crate::status::State;
 
     /// Keeps an exchange in [conversation]: [said] (by Saambha itself if [automatic]) and the reply [reply].
     fn exchange(w: &fakes::World, conversation: &str, said: &str, reply: &str, automatic: bool) {
@@ -490,6 +494,40 @@ mod tests {
         let exchange = w.services.history.conversations().into_iter().find(|c| c.session == task).unwrap().entries.remove(0);
         assert_eq!((exchange.said.as_str(), exchange.reply.as_str()), ("Turn strangers away", "done: nothing needed changing"));
         assert_eq!(w.services.open.get(), None); // what's open in the chat is left as it was
+    }
+
+    #[tokio::test]
+    async fn an_agents_task_shows_as_work_until_its_changes_are_handed_back() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let mut activity = w.services.status.subscribe();
+        let shown = tokio::spawn(async move {
+            let mut shown = Vec::new();
+            while activity.changed().await.is_ok() {
+                let look = activity.borrow_and_update().look();
+                shown.push(look.clone());
+                if look.0 == State::Ready {
+                    return shown;
+                }
+            }
+            shown
+        });
+
+        w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        let shown = shown.await.unwrap();
+        let handing_back = shown.iter().position(|look| *look == (State::Working, "Handing back".into()));
+        assert!(handing_back.is_some_and(|at| shown[at + 1].0 == State::Ready), "{shown:?}");
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_task_shows_as_work_while_it_runs() {
+        let w = world();
+
+        w.services.run_task("job-search", "find jobs").await.unwrap();
+
+        assert_eq!(w.assistant.tasks.lock().unwrap()[0].as_deref(), Some("Running task job-search"));
+        assert!(w.services.status.activity().working.is_empty());
     }
 
     #[tokio::test]

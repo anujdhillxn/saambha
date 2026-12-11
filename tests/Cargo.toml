@@ -26,3 +26,7 @@ path = "cost.rs"
 [[test]]
 name = "components"
 path = "components.rs"
+
+[[test]]
+name = "dot"
+path = "dot.rs"

@@ -47,7 +47,9 @@ pub struct DotView {
 impl DotView {
     /// A dot showing [look]; [away] if it starts faded away.
     pub fn new(look: Look, away: bool) -> Self {
-        let area = gtk::DrawingArea::builder().content_width(BOX).content_height(BOX).build();
+        // A plain DrawingArea is a generic widget, which AT-SPI leaves out: as an image it's exposed, with its status line.
+        let area = gtk::DrawingArea::builder().content_width(BOX).content_height(BOX).accessible_role(gtk::AccessibleRole::Img).build();
+        area.update_property(&[gtk::accessible::Property::Label("Saambha")]);
         let dot = Rc::new(RefCell::new(Dot::new(look, away)));
         area.set_draw_func({
             let dot = dot.clone();
@@ -58,6 +60,12 @@ impl DotView {
 
     pub fn widget(&self) -> &gtk::DrawingArea {
         &self.area
+    }
+
+    /// Shows [line] as the dot's tooltip and accessible description.
+    pub fn set_status_line(&self, line: &str) {
+        self.area.set_tooltip_text(Some(line));
+        self.area.update_property(&[gtk::accessible::Property::Description(line)]);
     }
 
     pub fn look(&self) -> Look {
@@ -293,6 +301,14 @@ fn badge_text(running: usize) -> Option<String> {
     }
 }
 
+/// The dot's status line, its tooltip and accessible description: [line], and the badge's number while it shows.
+pub fn status_line(line: &str, running: usize) -> String {
+    match badge_text(running) {
+        Some(count) => format!("{line} · {count} running"),
+        None => line.to_owned(),
+    }
+}
+
 /// A small disc at ([x], [y]) with [text] on it, ringed in the disc's colour to stand off its rim.
 fn badge(cr: &cairo::Context, x: f64, y: f64, scale: f64, text: &str) {
     let r = BADGE * scale;
@@ -359,6 +375,13 @@ mod tests {
     #[test]
     fn the_badge_counts_the_runs_and_is_gone_without_any() {
         assert_eq!([0, 1, 9, 12].map(badge_text), [None, Some("1".into()), Some("9".into()), Some("9+".into())]);
+    }
+
+    #[test]
+    fn the_status_line_ends_with_the_badges_number_while_it_shows() {
+        assert_eq!(status_line("Ready", 0), "Ready");
+        assert_eq!(status_line("Thinking", 2), "Thinking · 2 running");
+        assert_eq!(status_line("Thinking", 12), "Thinking · 9+ running");
     }
 
     #[test]
