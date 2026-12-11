@@ -21,7 +21,6 @@ tempfile = "=3.27.0"  # the hotkey's recordings, for whisper to read
 tokio = { version = "=1.53.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "=0.5.3", features = ["util"] }
-toml = { version = "=1.1.8", default-features = false, features = ["parse", "serde"] }  # projects' .saambha/project.toml
 
 [dev-dependencies]
 futures-util = "=0.3.34"

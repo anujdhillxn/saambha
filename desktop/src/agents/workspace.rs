@@ -1,56 +1,54 @@
-//! An agent's workspace: a copy of the project at a commit, whose history holds only the areas the
-//! agent sees. The areas it doesn't see were never in any of its commits (their lines in commit
-//! messages taken out too), so git can't show them. The agent works and commits there as it likes;
-//! what comes back to the project is only its changes to the areas it writes.
+//! An agent's workspace: a copy of its repo at a commit, whose history holds only the paths the agent
+//! sees. What it doesn't see was never in any of its commits (lines of commit messages naming it taken
+//! out too), so git can't show it. The agent works and commits there as it likes; what comes back to
+//! the repo is only its changes to the paths it writes.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::agents::project::Project;
-
 pub struct Workspace {
     pub dir: PathBuf,
     /// Where it started: its changes are what's different from this.
     base: String,
-    /// The pathspecs of the areas it writes.
+    /// The pathspecs of the paths it writes.
     writes: Vec<String>,
 }
 
 impl Workspace {
-    /// A copy of [project] at [rev] in [dir] (made here) for [agent], who sees [sees] and changes [writes].
-    pub fn create(project: &Project, rev: &str, dir: &Path, agent: &str, sees: &[String], writes: &[String]) -> Result<Workspace, String> {
-        let hidden = project.hidden(sees)?;
-        let writes = project.pathspecs(writes)?;
+    /// A copy of [repo] at [rev] in [dir] (made here) for [agent], who sees [sees] and changes [writes].
+    pub fn create(repo: &Path, rev: &str, dir: &Path, agent: &str, sees: &[String], writes: &[String]) -> Result<Workspace, String> {
+        let top = |path: &String| format!(":(top){path}");
+        let hidden: Vec<String> = std::iter::once(":/".to_string()).chain(sees.iter().map(|p| format!(":(top,exclude){p}"))).collect();
         std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
-        let root = project.root.to_string_lossy();
         git(dir, &["init", "-q", "-b", "work"])?;
-        git(dir, &["fetch", "-q", "--no-tags", &root, rev])?;
+        git(dir, &["fetch", "-q", "--no-tags", &repo.to_string_lossy(), rev])?;
         git(dir, &["reset", "-q", "--hard", "FETCH_HEAD"])?;
         for (key, value) in [("user.name", format!("{agent} agent")), ("user.email", format!("{agent}@saambha.local"))] {
             git(dir, &["config", key, &value])?;
         }
-        if !hidden.is_empty() {
-            let remove = format!("git rm -r -q --cached --ignore-unmatch -- {}", hidden.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" "));
-            let named = project.paths(&project.areas().into_iter().filter(|a| !sees.contains(a)).collect::<Vec<_>>());
-            let messages = if named.is_empty() { "cat".to_string() } else {
-                format!("grep -v -E {} || true", named.iter().map(|p| format!("-e {}", quote(&mention(p)))).collect::<Vec<_>>().join(" "))
-            };
-            Command::new("git").current_dir(dir).env("FILTER_BRANCH_SQUELCH_WARNING", "1")
-                .args(["filter-branch", "-f", "--prune-empty", "--index-filter", &remove, "--msg-filter", &messages, "--", "work"])
-                .output().map_err(|e| format!("can't run git: {e}"))
-                .and_then(|out| if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) })?;
-            // What the rewrite leaves behind of the history before it.
-            std::fs::remove_file(dir.join(".git/FETCH_HEAD")).map_err(|e| e.to_string())?;
-            git(dir, &["update-ref", "-d", "refs/original/refs/heads/work"])?;
-            git(dir, &["reflog", "expire", "--expire=now", "--all"])?;
-            git(dir, &["gc", "-q", "--prune=now"])?;
-        }
+        // What's at the top of the repo and holds nothing it sees, for commit messages to keep quiet about.
+        let unseen: Vec<String> = git(dir, &["ls-tree", "--name-only", "HEAD"])?.lines()
+            .filter(|entry| !sees.iter().any(|path| path == entry || path.starts_with(&format!("{entry}/"))))
+            .map(String::from).collect();
+        let remove = format!("git rm -r -q --cached --ignore-unmatch -- {}", hidden.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" "));
+        let messages = if unseen.is_empty() { "cat".to_string() } else {
+            format!("grep -v -E {} || true", unseen.iter().map(|p| format!("-e {}", quote(&mention(p)))).collect::<Vec<_>>().join(" "))
+        };
+        Command::new("git").current_dir(dir).env("FILTER_BRANCH_SQUELCH_WARNING", "1")
+            .args(["filter-branch", "-f", "--prune-empty", "--index-filter", &remove, "--msg-filter", &messages, "--", "work"])
+            .output().map_err(|e| format!("can't run git: {e}"))
+            .and_then(|out| if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) })?;
+        // What the rewrite leaves behind of the history before it.
+        std::fs::remove_file(dir.join(".git/FETCH_HEAD")).map_err(|e| e.to_string())?;
+        git(dir, &["update-ref", "-d", "refs/original/refs/heads/work"])?;
+        git(dir, &["reflog", "expire", "--expire=now", "--all"])?;
+        git(dir, &["gc", "-q", "--prune=now"])?;
         let base = git(dir, &["rev-parse", "HEAD"])?.trim().to_string();
-        Ok(Workspace { dir: dir.to_path_buf(), base, writes })
+        Ok(Workspace { dir: dir.to_path_buf(), base, writes: writes.iter().map(top).collect() })
     }
 
-    /// Applies its changes to the areas it writes, committed or not, to the checkout [into] (at the
+    /// Applies its changes to the paths it writes, committed or not, to the checkout [into] (at the
     /// commit it was made from), staged there: the files they touch.
     pub fn carry_over(&self, into: &Path) -> Result<Vec<String>, String> {
         git(&self.dir, &["add", "-A"])?;
@@ -67,8 +65,8 @@ impl Workspace {
     }
 }
 
-/// A regex for a mention of [path] in a commit message: as a path (a folder followed by a /), not a
-/// word in a sentence ("tests/e2e.rs", not "the unit tests").
+/// A regex for a mention of [path] in a commit message: as a path (a folder followed by a /, or a file
+/// by its name), not a word in a sentence ("tests/e2e.rs", not "the unit tests").
 fn mention(path: &str) -> String {
     let escaped: String = path.chars().flat_map(|c| {
         let special = ".[]()*+?{}|^$\\".contains(c);
@@ -104,15 +102,13 @@ fn git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<String, Stri
 mod tests {
     use super::*;
 
-    const AREAS: &str = "[areas]\nspecs = [\"specs\"]\ntests = [\"tests\"]\ncode = \"rest\"\n";
-
     struct World {
         _dir: tempfile::TempDir,
-        project: Project,
+        repo: PathBuf,
         copies: PathBuf,
     }
 
-    /// A project with two commits: the second's message names a hidden test.
+    /// A repo with two commits: the second's message names a hidden test.
     fn world() -> World {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
@@ -134,7 +130,7 @@ mod tests {
         write("tests/e2e.rs", "// the hidden test: expects 401 for token SECRET-TOKEN, twice\n");
         write("src/main.rs", "fn main() { serve() }\n");
         run(&["commit", "-q", "-am", "Turn strangers away\n\ntests/e2e.rs: expects 401 for token SECRET-TOKEN\nThe server checks tokens, and the unit tests pass."]);
-        World { project: Project::parse(&repo, AREAS).unwrap(), copies: dir.path().join("copies"), _dir: dir }
+        World { repo, copies: dir.path().join("copies"), _dir: dir }
     }
 
     fn names(list: &[&str]) -> Vec<String> {
@@ -150,7 +146,7 @@ mod tests {
     fn what_it_doesnt_see_is_nowhere_in_its_copy() {
         let w = world();
 
-        let code = Workspace::create(&w.project, "master", &w.copies.join("code"), "code", &names(&["code", "specs"]), &names(&["code"])).unwrap();
+        let code = Workspace::create(&w.repo, "master", &w.copies.join("code"), "code", &names(&["src", "specs"]), &names(&["src"])).unwrap();
 
         assert!(!code.dir.join("tests").exists());
         assert!(code.dir.join("src/main.rs").exists() && code.dir.join("specs/pairing.md").exists());
@@ -160,10 +156,10 @@ mod tests {
     }
 
     #[test]
-    fn rest_hidden_leaves_only_the_areas_it_sees() {
+    fn it_sees_only_what_it_is_given() {
         let w = world();
 
-        let test = Workspace::create(&w.project, "master", &w.copies.join("test"), "test", &names(&["tests", "specs"]), &names(&["tests"])).unwrap();
+        let test = Workspace::create(&w.repo, "master", &w.copies.join("test"), "test", &names(&["tests", "specs"]), &names(&["tests"])).unwrap();
 
         assert!(!test.dir.join("src").exists());
         assert!(!everything(&test.dir).contains("serve()"));
@@ -171,9 +167,9 @@ mod tests {
     }
 
     #[test]
-    fn only_changes_to_the_areas_it_writes_come_back() {
+    fn only_changes_to_the_paths_it_writes_come_back() {
         let w = world();
-        let code = Workspace::create(&w.project, "master", &w.copies.join("code"), "code", &names(&["code", "specs"]), &names(&["code"])).unwrap();
+        let code = Workspace::create(&w.repo, "master", &w.copies.join("code"), "code", &names(&["src", "specs"]), &names(&["src"])).unwrap();
         std::fs::write(code.dir.join("src/main.rs"), "fn main() { serve_safely() }\n").unwrap();
         git(&code.dir, &["commit", "-q", "-am", "Safer"]).unwrap(); // committed
         std::fs::write(code.dir.join("src/new.rs"), "// new\n").unwrap(); // and not
@@ -181,13 +177,13 @@ mod tests {
         std::fs::create_dir_all(code.dir.join("tests")).unwrap();
         std::fs::write(code.dir.join("tests/e2e.rs"), "// overwritten\n").unwrap(); // nor tests
 
-        let changed = code.carry_over(&w.project.root).unwrap();
+        let changed = code.carry_over(&w.repo).unwrap();
 
         assert_eq!(changed, ["src/main.rs", "src/new.rs"]);
-        assert_eq!(std::fs::read_to_string(w.project.root.join("src/main.rs")).unwrap(), "fn main() { serve_safely() }\n");
-        assert_eq!(std::fs::read_to_string(w.project.root.join("specs/pairing.md")).unwrap(), "PAIR-1: strangers are turned away\n");
-        assert!(std::fs::read_to_string(w.project.root.join("tests/e2e.rs")).unwrap().contains("SECRET-TOKEN"));
-        assert_eq!(git(&w.project.root, &["diff", "--cached", "--name-only"]).unwrap(), "src/main.rs\nsrc/new.rs\n"); // staged for Saambha to commit
+        assert_eq!(std::fs::read_to_string(w.repo.join("src/main.rs")).unwrap(), "fn main() { serve_safely() }\n");
+        assert_eq!(std::fs::read_to_string(w.repo.join("specs/pairing.md")).unwrap(), "PAIR-1: strangers are turned away\n");
+        assert!(std::fs::read_to_string(w.repo.join("tests/e2e.rs")).unwrap().contains("SECRET-TOKEN"));
+        assert_eq!(git(&w.repo, &["diff", "--cached", "--name-only"]).unwrap(), "src/main.rs\nsrc/new.rs\n"); // staged for Saambha to commit
     }
 
     #[test]
@@ -209,8 +205,8 @@ mod tests {
     #[test]
     fn nothing_changed_is_nothing_to_carry_over() {
         let w = world();
-        let code = Workspace::create(&w.project, "master", &w.copies.join("code"), "code", &names(&["code", "specs"]), &names(&["code"])).unwrap();
+        let code = Workspace::create(&w.repo, "master", &w.copies.join("code"), "code", &names(&["src", "specs"]), &names(&["src"])).unwrap();
 
-        assert_eq!(code.carry_over(&w.project.root).unwrap(), Vec::<String>::new());
+        assert_eq!(code.carry_over(&w.repo).unwrap(), Vec::<String>::new());
     }
 }
