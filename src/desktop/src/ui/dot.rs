@@ -47,7 +47,9 @@ pub struct DotView {
 impl DotView {
     /// A dot showing [look]; [away] if it starts faded away.
     pub fn new(look: Look, away: bool) -> Self {
-        let area = gtk::DrawingArea::builder().content_width(BOX).content_height(BOX).build();
+        // A plain DrawingArea is a generic widget, which AT-SPI leaves out: as an image it's exposed, with its status line.
+        let area = gtk::DrawingArea::builder().content_width(BOX).content_height(BOX).accessible_role(gtk::AccessibleRole::Img).build();
+        area.update_property(&[gtk::accessible::Property::Label("Saambha")]);
         let dot = Rc::new(RefCell::new(Dot::new(look, away)));
         area.set_draw_func({
             let dot = dot.clone();
@@ -58,6 +60,12 @@ impl DotView {
 
     pub fn widget(&self) -> &gtk::DrawingArea {
         &self.area
+    }
+
+    /// Shows [line] as the dot's tooltip and accessible description.
+    pub fn set_status_line(&self, line: &str) {
+        self.area.set_tooltip_text(Some(line));
+        self.area.update_property(&[gtk::accessible::Property::Description(line)]);
     }
 
     pub fn look(&self) -> Look {

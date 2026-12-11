@@ -249,8 +249,7 @@ impl Desktop {
         let (state, line) = status.look();
         self.dot.set_look(Look { state, speaking: status.just_speaking(), running: status.running.len() });
         let line = dot::status_line(&line, status.running.len());
-        self.dot.widget().set_tooltip_text(Some(&line));
-        self.dot.widget().update_property(&[gtk::accessible::Property::Description(&line)]);
+        self.dot.set_status_line(&line);
         let (open, asking) = {
             let mut state = self.state.borrow_mut();
             let asking = status.pairing.is_some() && status.pairing != state.asked;
