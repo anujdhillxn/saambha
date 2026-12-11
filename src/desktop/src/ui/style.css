@@ -150,7 +150,18 @@ window.overlay {
 .ui-card.done .ui-title, .ui-check.done .ui-text { text-decoration: line-through; }
 .ui-subtitle, .ui-name, .ui-heading { font-size: var(--text-small); color: @text_muted; }
 .ui-heading { font-weight: 600; }
-.ui-table { padding: var(--space-s) 0; }
+.ui-table {
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+}
+.ui-table .ui-heading, .ui-table .ui-cell {
+  padding: var(--space-s) var(--space-m);
+  border-right: var(--hairline) solid @border;
+  border-bottom: var(--hairline) solid @border;
+}
+.ui-table .ui-heading { background-color: @control; }
+.ui-table .last-column { border-right: none; }
+.ui-table .last-row { border-bottom: none; }
 .ui-bullet { color: @text_muted; }
 .ui-badge {
   padding: var(--space-xxs) var(--space-s);
