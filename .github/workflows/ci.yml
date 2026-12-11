@@ -20,7 +20,7 @@ jobs:
         working-directory: src/desktop
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev meson ninja-build xvfb at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 libglib2.0-bin jq
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev meson ninja-build xvfb at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 libglib2.0-bin jq python3-xlib
       # Agents' sandboxes are bubblewrap, which needs the user namespaces Ubuntu's runners keep from unprivileged users.
       - run: sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - uses: actions/cache@v4
