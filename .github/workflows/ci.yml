@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: desktop
+        working-directory: src/desktop
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev meson ninja-build xvfb at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libglib2.0-bin jq
@@ -35,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            desktop
+            src/desktop
             tests
       - run: cargo clippy --all-targets -- -D warnings
       - run: xvfb-run -a cargo test # a display for tests/ui.rs
@@ -56,6 +56,6 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - name: A CA for the apps to bundle (each machine makes its own)
-        run: scripts/gen_certs.sh desktop
+        run: scripts/gen_certs.sh src/desktop
       - run: ./gradlew :core:testDebugUnitTest
-        working-directory: android
+        working-directory: src/android

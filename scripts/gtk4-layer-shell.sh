@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds gtk4-layer-shell into ~/.local, unless it's there: the desktop app links it (desktop/build.rs)
+# Builds gtk4-layer-shell into ~/.local, unless it's there: the desktop app links it (src/desktop/build.rs)
 # to float above the other windows on Wayland desktops, and no distro packages it yet. Needs meson,
 # ninja and GTK 4's headers. Used by install.sh and CI.
 set -euo pipefail

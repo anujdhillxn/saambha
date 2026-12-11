@@ -23,7 +23,7 @@ pub fn sandbox(definition: &Definition, workspace: &Path, state: &Path, places: 
     let agents_dir = state.parent().ok_or("an agent's state is in the agents' folder")?;
     paths.extend(definition.watches.iter().map(|other| (agents_dir.join(other), Access::Read)));
     // The programs it runs (Claude Code, the Rust toolchain) and the libraries they build with
-    // (gtk4-layer-shell, see desktop/build.rs).
+    // (gtk4-layer-shell, see src/desktop/build.rs).
     for program in [".local/bin", ".local/share/claude", ".local/lib", ".cargo/bin", ".rustup"] {
         paths.push((home.join(program), Access::Read));
     }

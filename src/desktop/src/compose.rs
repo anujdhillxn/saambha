@@ -58,6 +58,7 @@ pub fn harness(settings: &Settings, name: &str, model: &Arc<Choice>, effort: &Ar
             ("workspace".into(), settings.workspace.to_string_lossy().into()),
             ("skills_dir".into(), settings.skills_dir.to_string_lossy().into()),
             ("app".into(), crate::settings::root().to_string_lossy().into()),
+            ("repo".into(), crate::settings::repo(&crate::settings::root()).to_string_lossy().into()),
         ],
         model: model.clone(),
         effort: effort.clone(),
@@ -87,7 +88,7 @@ pub fn harness(settings: &Settings, name: &str, model: &Arc<Choice>, effort: &Ar
 /// The agents of Saambha's repo and settings.agent_repos, working as settings say.
 fn team(settings: &Settings) -> crate::agents::team::Team {
     let home = glib::home_dir();
-    let mut repos = vec![crate::settings::root().parent().expect("the repo").to_path_buf()];
+    let mut repos = vec![crate::settings::repo(&crate::settings::root())];
     repos.extend(settings.agent_repos.split(',').map(str::trim).filter(|r| !r.is_empty())
         .map(|r| r.strip_prefix("~/").map_or_else(|| PathBuf::from(r), |rest| home.join(rest))));
     let settings = settings.clone();

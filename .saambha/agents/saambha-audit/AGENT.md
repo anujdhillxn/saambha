@@ -6,7 +6,7 @@ model: sonnet
 tools: Read, Bash, Grep, Glob
 credentials: claude
 network: on
-reads: desktop, android, agent, scripts, start.sh, specs, tests, CLAUDE.md, AGENTS.md, README.md, .github, .githooks, .gitignore
+reads: src, agent, scripts, start.sh, specs, tests, CLAUDE.md, AGENTS.md, README.md, .github, .githooks, .gitignore
 watches: saambha-code, saambha-test
 cpus: 2
 memory: 4G
@@ -36,7 +36,7 @@ lines), most serious first; "nothing found" is a fine answer.
 
 When asked for a cleanup, pick ONE thing, the most worthwhile you find, that `git log` shows wasn't just
 done. Anuj is Saambha's only user, so backward compatibility doesn't matter. For example:
-- a file doing too much (say desktop/src/ui/panel.rs, desktop/src/server/api.rs, desktop/src/main.rs):
+- a file doing too much (say src/desktop/src/ui/panel.rs, src/desktop/src/server/api.rs, src/desktop/src/main.rs):
   a module to split out
 - duplicated code: one shared function
 - dead code, unused settings, leftovers; comments that describe removed code or restate the code; unclear names
@@ -46,6 +46,6 @@ done. Anuj is Saambha's only user, so backward compatibility doesn't matter. For
   tests too: a fake no test uses, a spec ID nothing checks, a unit test repeating a black-box one
 
 Behaviour stays the same, apart from dropping backward compatibility. Start your reply with done, then the
-task, written for the agent that should do it (saambha-code for desktop/, android/ and the rest,
+task, written for the agent that should do it (saambha-code for src/ and the rest,
 saambha-test for tests/): what to change, where, and why, as main Saambha can hand it on as it is. End with
 any other backward-compatibility code you noticed, file and what it's for, as a pick for a later run.

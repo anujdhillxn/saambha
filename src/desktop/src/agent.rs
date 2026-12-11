@@ -266,7 +266,7 @@ pub mod tests {
 
     /// The real agent workspace, in the repo.
     pub fn real_workspace() -> PathBuf {
-        crate::settings::root().parent().unwrap().join("agent")
+        crate::settings::repo(&crate::settings::root()).join("agent")
     }
 
     /// A fake agent CLI from tests/fakes (see each one's header).

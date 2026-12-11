@@ -1,5 +1,5 @@
 //! The app as its users and devices meet it: the release binary, on its own port and files, with the
-//! fakes in desktop/tests/fakes standing in for the agent CLIs, whisper and piper. Its settings are
+//! fakes in src/desktop/tests/fakes standing in for the agent CLIs, whisper and piper. Its settings are
 //! the documented SAAMBHA_<NAME> variables; what it shows on the desktop is read, and clicked, through
 //! the accessibility tree (support/desktop.py).
 
@@ -24,13 +24,13 @@ fn repo() -> PathBuf {
 
 /// The build under test: SAAMBHA_BIN, or the release build.
 fn binary() -> PathBuf {
-    let path = std::env::var_os("SAAMBHA_BIN").map(PathBuf::from).unwrap_or_else(|| repo().join("desktop/target/release/saambha"));
-    assert!(path.is_file(), "no {}: `cargo build --release` in desktop/, or set SAAMBHA_BIN", path.display());
+    let path = std::env::var_os("SAAMBHA_BIN").map(PathBuf::from).unwrap_or_else(|| repo().join("src/desktop/target/release/saambha"));
+    assert!(path.is_file(), "no {}: `cargo build --release` in src/desktop/, or set SAAMBHA_BIN", path.display());
     path
 }
 
 pub fn fake(name: &str) -> String {
-    repo().join("desktop/tests/fakes").join(name).to_string_lossy().into_owned()
+    repo().join("src/desktop/tests/fakes").join(name).to_string_lossy().into_owned()
 }
 
 pub fn has_desktop() -> bool {

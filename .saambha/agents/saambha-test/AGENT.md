@@ -7,7 +7,7 @@ tools: Read, Edit, Write, Bash, Grep, Glob
 credentials: claude
 network: on
 writes: tests
-reads: specs, desktop/tests/fakes, scripts/gen_certs.sh
+reads: specs, src/desktop/tests/fakes, scripts/gen_certs.sh
 cpus: 4
 memory: 8G
 time: 2h
