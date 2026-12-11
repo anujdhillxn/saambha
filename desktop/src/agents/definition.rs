@@ -1,23 +1,22 @@
-//! An agent's role, from <agents_dir>/<name>/AGENT.md: its frontmatter says what it gets, its body is
-//! its prompt. Everything it isn't given, it doesn't have.
+//! An agent's role, from <repo>/.saambha/agents/<name>/AGENT.md: its frontmatter says what it gets, its
+//! body is its prompt. Everything it isn't given, it doesn't have; it works on the repo it's in.
 //!
 //! ---
-//! name: code
-//! description: Implements a spec change in the code and its unit tests
+//! name: saambha-code
+//! description: Implements a spec change in Saambha's code and its unit tests
 //! harness: claude
 //! model: opus                          (optional: the harness's own otherwise)
 //! tools: Read, Edit, Write, Bash, Grep, Glob
 //! credentials: claude                  (the logins it may use)
 //! network: on                          (on or off)
-//! writes: code, fakes                  (the project's areas it may change)
-//! reads: specs                         (and those it may only read)
+//! writes: desktop, android, agent      (the repo's paths it may change: folders or files)
+//! reads: specs                         (and those it may only read; the rest aren't in its copy)
 //! cpus: 4                              (optional limits)
 //! memory: 8G
 //! time: 2h
 //! ---
 //! You implement changes to match the specs...
 
-use std::path::Path;
 use std::time::Duration;
 
 use crate::agent::sandbox::Limits;
@@ -40,30 +39,10 @@ pub struct Definition {
 }
 
 impl Definition {
-    /// The areas it can see: those it writes, then those it only reads.
+    /// The repo's paths it can see: those it writes, then those it only reads.
     pub fn sees(&self) -> Vec<String> {
         self.writes.iter().chain(&self.reads).cloned().collect()
     }
-}
-
-/// The agent [name] in [dir].
-pub fn load(dir: &Path, name: &str) -> Result<Definition, String> {
-    let file = dir.join(name).join("AGENT.md");
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("no agent {name}: can't read {}: {e}", file.display()))?;
-    let definition = parse(&text).map_err(|why| format!("{}: {why}", file.display()))?;
-    if definition.name != name {
-        return Err(format!("{}: its name is {:?}, not its folder's", file.display(), definition.name));
-    }
-    Ok(definition)
-}
-
-/// Each agent in [dir], by name: those whose AGENT.md is readable.
-pub fn all(dir: &Path) -> Vec<Definition> {
-    let mut found: Vec<Definition> = std::fs::read_dir(dir).into_iter().flatten().flatten()
-        .filter_map(|entry| load(dir, &entry.file_name().to_string_lossy()).ok())
-        .collect();
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    found
 }
 
 pub fn parse(text: &str) -> Result<Definition, String> {
@@ -73,7 +52,14 @@ pub fn parse(text: &str) -> Result<Definition, String> {
         return Err(format!("unknown field {key:?}"));
     }
     let needed = |key: &str| field(&fields, key).filter(|v| !v.is_empty()).map(String::from).ok_or(format!("{key} is missing"));
-    let list = |key: &str| field(&fields, key).map_or(Vec::new(), |v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect());
+    let list = |key: &str| field(&fields, key).map_or(Vec::new(), |v| v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect::<Vec<_>>());
+    let paths = |key: &str| {
+        let paths: Vec<String> = list(key).iter().map(|p| p.trim_end_matches('/').to_string()).collect();
+        match paths.iter().find(|p| p.is_empty() || p.starts_with('/') || p.split('/').any(|part| part == ".." || part == ".")) {
+            Some(bad) => Err(format!("{key}: {bad:?} isn't a path in the repo")),
+            None => Ok(paths),
+        }
+    };
     let network = match field(&fields, "network").unwrap_or("off") {
         "on" => true,
         "off" => false,
@@ -89,14 +75,14 @@ pub fn parse(text: &str) -> Result<Definition, String> {
         tools: list("tools"),
         credentials: list("credentials"),
         network,
-        writes: list("writes"),
-        reads: list("reads"),
+        writes: paths("writes")?,
+        reads: paths("reads")?,
         limits: Limits { cpus, memory_mb },
         time: field(&fields, "time").map(duration).transpose()?,
         prompt: body.trim().to_string(),
     };
     if definition.writes.is_empty() {
-        return Err("writes names no area: an agent that changes nothing has nothing to hand back".into());
+        return Err("writes names nothing: an agent that changes nothing has nothing to hand back".into());
     }
     Ok(definition)
 }
@@ -125,11 +111,11 @@ fn duration(text: &str) -> Result<Duration, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    const CODE: &str = "---\nname: code\ndescription: Implements a spec change\nharness: claude\nmodel: opus\n\
-        tools: Read, Edit, Bash\ncredentials: claude\nnetwork: on\nwrites: code, fakes\nreads: specs\n\
+    pub const CODE: &str = "---\nname: saambha-code\ndescription: Implements a spec change\nharness: claude\nmodel: opus\n\
+        tools: Read, Edit, Bash\ncredentials: claude\nnetwork: on\nwrites: desktop, scripts/gen_certs.sh\nreads: specs/\n\
         cpus: 4\nmemory: 8G\ntime: 2h\n---\nYou implement changes to match the specs.\n";
 
     #[test]
@@ -137,25 +123,25 @@ mod tests {
         let code = parse(CODE).unwrap();
 
         assert_eq!(code, Definition {
-            name: "code".into(),
+            name: "saambha-code".into(),
             description: "Implements a spec change".into(),
             harness: "claude".into(),
             model: Some("opus".into()),
             tools: vec!["Read".into(), "Edit".into(), "Bash".into()],
             credentials: vec!["claude".into()],
             network: true,
-            writes: vec!["code".into(), "fakes".into()],
+            writes: vec!["desktop".into(), "scripts/gen_certs.sh".into()],
             reads: vec!["specs".into()],
             limits: Limits { cpus: Some(4.0), memory_mb: Some(8192) },
             time: Some(Duration::from_secs(7200)),
             prompt: "You implement changes to match the specs.".into(),
         });
-        assert_eq!(code.sees(), ["code", "fakes", "specs"]);
+        assert_eq!(code.sees(), ["desktop", "scripts/gen_certs.sh", "specs"]);
     }
 
     #[test]
     fn what_it_isnt_given_it_doesnt_have() {
-        let least = parse("---\nname: n\ndescription: d\nharness: claude\nwrites: code\n---\n").unwrap();
+        let least = parse("---\nname: n\ndescription: d\nharness: claude\nwrites: desktop\n---\n").unwrap();
 
         assert_eq!((least.tools.len(), least.credentials.len(), least.network, least.reads.len(), least.model, least.time),
                    (0, 0, false, 0, None, None));
@@ -164,25 +150,13 @@ mod tests {
 
     #[test]
     fn mistakes_say_what_is_wrong() {
-        let base = "name: n\ndescription: d\nharness: claude\nwrites: code\n";
+        let base = "name: n\ndescription: d\nharness: claude\nwrites: desktop\n";
         for (extra, why) in [("network: yes\n", "network is on or off"), ("memory: 8GB\n", "memory \"8GB\""), ("time: 2 hours\n", "time \"2 hours\""),
-                             ("cpus: none\n", "cpus \"none\""), ("sees: code\n", "unknown field \"sees\"")] {
+                             ("cpus: none\n", "cpus \"none\""), ("sees: code\n", "unknown field \"sees\""),
+                             ("reads: ../secrets\n", "isn't a path in the repo"), ("reads: /etc\n", "isn't a path in the repo")] {
             assert!(parse(&format!("---\n{base}{extra}---\n")).unwrap_err().contains(why), "{extra}");
         }
-        assert!(parse("---\nname: n\ndescription: d\nwrites: code\n---\n").unwrap_err().contains("harness is missing"));
-        assert!(parse("---\nname: n\ndescription: d\nharness: claude\n---\n").unwrap_err().contains("writes names no area"));
-    }
-
-    #[test]
-    fn agents_are_found_by_name_in_their_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, text) in [("code", CODE), ("broken", "no frontmatter")] {
-            std::fs::create_dir_all(dir.path().join(name)).unwrap();
-            std::fs::write(dir.path().join(name).join("AGENT.md"), text).unwrap();
-        }
-
-        assert_eq!(load(dir.path(), "code").unwrap().name, "code");
-        assert!(load(dir.path(), "missing").unwrap_err().starts_with("no agent missing"));
-        assert_eq!(all(dir.path()).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["code"]);
+        assert!(parse("---\nname: n\ndescription: d\nwrites: desktop\n---\n").unwrap_err().contains("harness is missing"));
+        assert!(parse("---\nname: n\ndescription: d\nharness: claude\n---\n").unwrap_err().contains("writes names nothing"));
     }
 }
