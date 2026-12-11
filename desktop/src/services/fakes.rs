@@ -249,6 +249,7 @@ pub fn world() -> World {
     let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
     let status = Arc::new(Status::new(Duration::from_secs(5)));
     *assistant.status.lock().unwrap() = Some(status.clone());
+    *agent.status.lock().unwrap() = Some(status.clone());
     let runs = crate::runs::Runs::new(status.clone());
     let mouse_desk = desk.clone();
     let conversations = AtomicUsize::new(0);

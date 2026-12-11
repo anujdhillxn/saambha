@@ -91,11 +91,7 @@ impl Services {
     async fn run_in(self: &Arc<Self>, conversation: &str, text: &str, speak: bool, source: Source) -> Reply {
         log::info!("INPUT: {text:?}");
         let conversation = conversation.to_string();
-        let status = self.status.clone();
-        let steps: Arc<Mutex<Vec<Step>>> = Arc::default();
-        let taken = steps.clone();
-        let usage: Arc<Mutex<Option<Usage>>> = Arc::default();
-        let took = usage.clone();
+        let steps = StepTracker::new(self.status.clone(), &conversation);
         let assistant = self.harnesses.assistant();
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
@@ -107,34 +103,15 @@ impl Services {
         let time = self.history.asked(text, source == Source::Saambha, &conversation);
         let run = self.runs.start(&conversation, source != Source::Saambha);
         self.status.set_task(&conversation, "Thinking");
-        let working_in = conversation.clone();
-        let on_event = move |event: Event| {
-            let mut steps = taken.lock().unwrap();
-            // A step is done once the agent moves on: to its next step, or to saying something.
-            let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
-            match event {
-                Event::Usage(usage) => *took.lock().unwrap() = Some(usage),
-                Event::Text(text) => {
-                    log::info!("STREAM text: {text:?}");
-                    move_on();
-                }
-                Event::ToolUse(tool) => {
-                    log::info!("STREAM tool: {tool}");
-                    move_on();
-                    status.set_task(&working_in, &format!("Running {tool}"));
-                    steps.push(Step { what: tool, done: false });
-                }
-            }
-            status.set_steps(&working_in, steps.clone());
-        };
+        let on_event = |event| steps.on_event(event);
         self.harnesses.unload_stale().await;
         self.compact_if_full(&*assistant, &conversation).await;
         self.status.set_task(&conversation, "Thinking");
         let answer = self.ask(&*assistant, &conversation, &asked, &on_event, &run).await;
         let reply = self.checked(&*assistant, &conversation, answer, &on_event, &run).await;
-        let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
+        let (steps, usage) = steps.taken();
         // Kept before the panel is told the command is done, so it shows the reply.
-        self.history.answered(&conversation, time, &reply, steps, usage.lock().unwrap().take());
+        self.history.answered(&conversation, time, &reply, steps, usage);
         self.harnesses.ran(&conversation);
         self.status.done(&conversation);
         if speak && !reply.summary.is_empty() {
@@ -239,13 +216,15 @@ impl Services {
         let time = self.history.asked(&text, false, &conversation);
         let run = self.runs.start(&conversation, false);
         self.status.set_task(&conversation, "Working");
+        let steps = StepTracker::new(self.status.clone(), &conversation);
         let said = match self.team.assistant(&conversation) {
-            Ok(agent) => match self.ask(&*agent, &conversation, &text, &|_| {}, &run).await {
+            Ok(agent) => match self.ask(&*agent, &conversation, &text, &|event| steps.on_event(event), &run).await {
                 Answer::Agent(text) | Answer::Saambha(text) => text,
             },
             Err(why) => format!("blocked: it couldn't start: {why}"),
         };
-        self.history.answered(&conversation, time, &reply::plain(&said), Vec::new(), None);
+        let (steps, usage) = steps.taken();
+        self.history.answered(&conversation, time, &reply::plain(&said), steps, usage);
         self.status.done(&conversation);
         let summary: String = text.lines().next().unwrap_or_default().chars().take(72).collect();
         let (me, from, message) = (self.clone(), conversation.clone(), format!("{}: {summary}", task.agent));
@@ -424,6 +403,45 @@ impl Services {
     }
 }
 
+/// The steps an agent takes in a conversation as it works, shown as it takes them and kept with its reply.
+struct StepTracker {
+    status: Arc<Status>,
+    conversation: String,
+    steps: Mutex<Vec<Step>>,
+    usage: Mutex<Option<Usage>>,
+}
+
+impl StepTracker {
+    fn new(status: Arc<Status>, conversation: &str) -> Self {
+        StepTracker { status, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default() }
+    }
+
+    fn on_event(&self, event: Event) {
+        let mut steps = self.steps.lock().unwrap();
+        // A step is done once the agent moves on: to its next step, or to saying something.
+        let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
+        match event {
+            Event::Usage(usage) => *self.usage.lock().unwrap() = Some(usage),
+            Event::Text(text) => {
+                log::info!("STREAM text: {text:?}");
+                move_on();
+            }
+            Event::ToolUse(tool) => {
+                log::info!("STREAM tool: {tool}");
+                move_on();
+                self.status.set_task(&self.conversation, &format!("Running {tool}"));
+                steps.push(Step { what: tool, done: false });
+            }
+        }
+        self.status.set_steps(&self.conversation, steps.clone());
+    }
+
+    /// The steps taken, to keep with the reply, and what they used.
+    fn taken(self) -> (Vec<String>, Option<Usage>) {
+        (self.steps.into_inner().unwrap().into_iter().map(|step| step.what).collect(), self.usage.into_inner().unwrap())
+    }
+}
+
 #[cfg(test)]
 pub mod fakes;
 
@@ -472,6 +490,21 @@ mod tests {
         let exchange = w.services.history.conversations().into_iter().find(|c| c.session == task).unwrap().entries.remove(0);
         assert_eq!((exchange.said.as_str(), exchange.reply.as_str()), ("Turn strangers away", "done: nothing needed changing"));
         assert_eq!(w.services.open.get(), None); // what's open in the chat is left as it was
+    }
+
+    #[tokio::test]
+    async fn an_agents_steps_show_as_it_works_and_stay_with_its_reply() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(*w.agent.tasks.lock().unwrap(), [Some("Working".into()), Some("Running skill spotify".into())]);
+        let running = Step { what: "skill spotify".into(), done: false };
+        assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }]]);
+        let exchange = w.services.history.conversations().into_iter().find(|c| c.session == task).unwrap().entries.remove(0);
+        assert_eq!(exchange.steps, ["skill spotify"]);
     }
 
     #[tokio::test]
