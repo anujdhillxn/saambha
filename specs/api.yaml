@@ -1,0 +1,158 @@
+# The HTTPS API the phone and watch apps, the hotkey and the agent use. Invariants that a schema can't
+# say are listed under x-invariants with their IDs; tests name the IDs they check.
+openapi: 3.1.0
+info:
+  title: Saambha
+  version: "1"
+  description: |
+    Served over HTTPS on SAAMBHA_PORT (8765 by default), on every address, with a certificate signed
+    by the machine's own CA (ca.pem, made by scripts/gen_certs.sh). Requests from this machine
+    (127.0.0.1, ::1) need no token; any other device needs the token it was given when it paired
+    (specs/pairing.md), as `Authorization: Bearer <token>`, on every path but /discover and /pair.
+    Errors are JSON: {"detail": "<why>"}.
+x-invariants:
+  API-1: Only clients that trust the machine's CA can connect; the system's trust store isn't enough.
+  API-2: Requests from this machine need no token.
+  API-3: A command's reply comes back as "text". With "speak":"none" it isn't spoken on the desktop.
+  API-4: Otherwise the reply is spoken on the desktop, and any new command cuts that speech off.
+  API-5: A command continues the conversation the last one was in; /reset makes the next one start a new conversation.
+  API-6: >-
+    The hotkey: POST /listen starts a recording, cutting off any speech; POST /voice sends it, answered
+    like a spoken command; DELETE /listen ends a recording without sending anything.
+  API-7: >-
+    Without a mouse device to drive, /mouse accepts the WebSocket and closes it with 1011 and the
+    reason "Can't control the mouse: <why>".
+  API-8: An unknown path is 404; a body that isn't valid is 422 saying what's wrong.
+  API-9: /restart is only accepted from this machine (403 otherwise).
+paths:
+  /discover:
+    get:
+      summary: Identifies the server to the apps' LAN scan. No token needed.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [service, name]
+                properties:
+                  service: { const: saambha }
+                  name: { type: string, description: "The machine's hostname" }
+  /pair:
+    post:
+      summary: Asks on the desktop whether to allow this device (specs/pairing.md). No token needed.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, description: 'Shown on the desktop; "Unknown device" if missing' }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, name]
+                properties:
+                  token: { type: string }
+                  name: { type: string, description: "The machine's hostname" }
+        "403": { description: Denied on the desktop, now or before }
+        "429": { description: Another device is awaiting approval }
+  /command:
+    post:
+      summary: A text command, from a client that does its own speech recognition.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1 }
+                speak: { enum: [desktop, none], default: desktop }
+                typed: { type: boolean, default: false, description: "Typed, not spoken: answered in full, not made for speech" }
+                task: { type: string, description: "Run as this scheduled task, in its own conversation" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [input, text]
+                properties:
+                  input: { type: string, description: The command, trimmed }
+                  text: { type: string, description: The reply to say }
+                  details: { type: [string, "null"], description: The rest of the reply, as text }
+                  ui: { description: "The rest of the reply, as a component (specs/components.schema.json, to come)" }
+                  next: { type: [string, "null"], description: The command the user would most likely send next }
+        "400": { description: Empty command }
+  /voice:
+    post:
+      summary: The hotkey's recording, transcribed and answered like a spoken command.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio: { type: string, format: binary }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [input, text]
+                properties:
+                  input: { type: string, description: What was heard }
+                  text: { type: string, description: The reply, also spoken on the desktop }
+        "400": { description: The recording couldn't be read, or nothing was heard in it }
+  /listen:
+    post:
+      summary: The hotkey started recording.
+      responses: { "200": { description: '{"ok": true}' } }
+    delete:
+      summary: The hotkey stopped recording without anything to send.
+      responses: { "200": { description: '{"ok": true}' } }
+  /reset:
+    post:
+      summary: The next command starts a new conversation.
+      responses: { "200": { description: '{"ok": true, "message": "Session reset"}' } }
+  /status:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, has_session]
+                properties:
+                  ok: { const: true }
+                  has_session: { type: boolean, description: Whether a conversation is open }
+  /stop:
+    post:
+      summary: Stops the commands running, and any speech.
+      responses: { "200": { description: '{"ok": true}' } }
+  /restart:
+    post:
+      summary: Starts Saambha over with these command-line flags once it's idle. Only from this machine.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                args: { type: array, items: { type: string } }
+      responses:
+        "200": { description: '{"ok": true, "message": "Restarting once idle"}' }
+        "403": { description: Not from this machine }
+  /mouse:
+    get:
+      summary: >-
+        A WebSocket that drives the mouse: the touchpad on the phone and the watch's crown.
+      responses:
+        "101": { description: Switching to the WebSocket }
