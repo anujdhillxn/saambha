@@ -293,6 +293,14 @@ fn badge_text(running: usize) -> Option<String> {
     }
 }
 
+/// The dot's status line, its tooltip and accessible description: [line], and the badge's number while it shows.
+pub fn status_line(line: &str, running: usize) -> String {
+    match badge_text(running) {
+        Some(count) => format!("{line} · {count} running"),
+        None => line.to_owned(),
+    }
+}
+
 /// A small disc at ([x], [y]) with [text] on it, ringed in the disc's colour to stand off its rim.
 fn badge(cr: &cairo::Context, x: f64, y: f64, scale: f64, text: &str) {
     let r = BADGE * scale;
@@ -359,6 +367,13 @@ mod tests {
     #[test]
     fn the_badge_counts_the_runs_and_is_gone_without_any() {
         assert_eq!([0, 1, 9, 12].map(badge_text), [None, Some("1".into()), Some("9".into()), Some("9+".into())]);
+    }
+
+    #[test]
+    fn the_status_line_ends_with_the_badges_number_while_it_shows() {
+        assert_eq!(status_line("Ready", 0), "Ready");
+        assert_eq!(status_line("Thinking", 2), "Thinking · 2 running");
+        assert_eq!(status_line("Thinking", 12), "Thinking · 9+ running");
     }
 
     #[test]
