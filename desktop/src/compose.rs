@@ -170,7 +170,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
             let exe = std::env::current_exe().expect("this program's path");
             let exe = exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map_or(exe.clone(), std::path::PathBuf::from);
             let mut command = std::process::Command::new(exe);
-            for var in crate::settings::FLAG_VARS.get().into_iter().flatten() {
+            for var in crate::settings::OWN_VARS.get().into_iter().flatten() {
                 command.env_remove(var);
             }
             log::error!("Can't restart: {}", command.args(&args).exec());
