@@ -9,7 +9,7 @@ use gtk::pango;
 use gtk::prelude::*;
 
 use crate::agent::reply::{Check, Component, Direction, Item, Tone};
-use crate::ui::{markdown, theme};
+use crate::ui::{markdown, theme, tooltip};
 
 /// A check was ticked: its path in the reply (see reply::set_done) and whether it's done now.
 pub type OnDone = Box<dyn Fn(&[usize], bool)>;
@@ -189,7 +189,8 @@ fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], pa
 
 /// The box that ticks [check], at [path], done, and dims [what] (the check, or its card) while it is.
 fn done_box(check: &Check, what: &gtk::Box, path: &[usize], actions: &Rc<Actions>) -> gtk::CheckButton {
-    let button = gtk::CheckButton::builder().active(check.done).valign(gtk::Align::Start).tooltip_text("Done").css_classes(["ui-done"]).build();
+    let button = gtk::CheckButton::builder().active(check.done).valign(gtk::Align::Start).css_classes(["ui-done"]).build();
+    tooltip::set(&button, "Done");
     if check.done {
         what.add_css_class("done");
     }

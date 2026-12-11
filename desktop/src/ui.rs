@@ -17,4 +17,5 @@ pub mod saved;
 pub mod server;
 
 pub mod theme;
+pub mod tooltip;
 pub mod x11;
