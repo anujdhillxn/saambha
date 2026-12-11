@@ -1,7 +1,0 @@
-.env
-*.pem
-saambha.log*
-devices.json
-agent/.claude/skills
-desktop/target/
-tests/target/
