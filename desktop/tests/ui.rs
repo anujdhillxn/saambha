@@ -178,6 +178,23 @@ fn wait_for(done: impl Fn() -> bool, what: &str) {
     }
 }
 
+/// Scrolls the chat up till all its exchanges are built.
+fn scroll_to_the_top(world: &World) {
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let adjustment = find(&main_widget(world), "chat").unwrap().ancestor(gtk::ScrolledWindow::static_type()).unwrap()
+        .downcast::<gtk::ScrolledWindow>().unwrap().vadjustment();
+    loop {
+        let rows = shown_children(&find(&main_widget(world), "chat").unwrap()).len();
+        adjustment.set_value(adjustment.lower() + 1.0); // off the top, so going to it reaches it again
+        adjustment.set_value(adjustment.lower());
+        while glib::MainContext::default().iteration(false) {}
+        show_listing(world, listed);
+        if shown_children(&find(&main_widget(world), "chat").unwrap()).len() == rows {
+            break;
+        }
+    }
+}
+
 /// Puts the conversations list away or brings it back, as its button does, and lays the panel out as
 /// the stage does: at the size its placement asks for, measured while it's still put away.
 fn show_listing(world: &World, listed: bool) {
@@ -412,6 +429,7 @@ fn send_stop_and_pause_are_one_size(world: &World) -> Result<(), String> {
 /// a gap after its mark; a reply's steps are folded into one line, how long the run took on its right end, that opens without anything
 /// overlapping or poking out.
 fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
+    scroll_to_the_top(world); // to the exchange with steps, built as it's scrolled up to
     let mut problems = Vec::new();
     let steps = all(&world.card, "steps");
     let folded: Vec<gtk::Expander> = steps.iter().filter_map(|s| s.clone().downcast::<gtk::Expander>().ok()).collect();

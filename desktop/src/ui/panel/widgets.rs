@@ -10,6 +10,7 @@ use crate::agent::Usage;
 use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::theme;
+use crate::ui::tooltip;
 
 /// A bubble's widest, roughly, in characters.
 const BUBBLE_CHARS: i32 = 40;
@@ -120,7 +121,9 @@ pub(super) fn step(what: &str, done: bool) -> gtk::Box {
     let slot = gtk::CenterBox::builder().center_widget(&mark).width_request(theme::ICON).valign(gtk::Align::Center).build();
     let row = gtk::Box::builder().spacing(theme::GAP).build();
     row.append(&slot);
-    row.append(&fitted(gtk::Label::builder().label(what).tooltip_text(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build()));
+    let text = fitted(gtk::Label::builder().label(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
+    tooltip::set(&text, what);
+    row.append(&text);
     row
 }
 

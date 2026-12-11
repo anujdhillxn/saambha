@@ -51,8 +51,10 @@ type Shown = (Vec<Entry>, Option<TaskCard>);
 
 const PLACEHOLDER: &str = "Type a command";
 /// The chat's rows built at a time: the latest when a conversation opens, the ones before as it's
-/// scrolled up to, so a long conversation opens as quickly as a short one.
-const CHAT_BATCH: usize = 30;
+/// scrolled up to (or while what's shown doesn't fill the chat), so a long conversation opens as
+/// quickly as a short one. About an exchange's worth: GTK lays out every row built, in view or not, and
+/// a long reply takes tens of milliseconds.
+const CHAT_BATCH: usize = 4;
 
 pub struct Panel {
     server: Server,
@@ -696,27 +698,18 @@ impl Panel {
         }
         self.chat.append(&self.working);
         *self.older.borrow_mut() = (session, rows);
+        // the rows before, till they fill the chat
+        let (width, height) = (self.chat.width(), self.scroller.height());
+        while self.chat.measure(gtk::Orientation::Vertical, width).1 < height && self.build_older() {}
         self.scroll_to_end();
     }
 
     /// Builds the rows before those the chat shows, a batch of them, keeping what's in view where it is.
     fn show_older(&self) {
-        let (session, batch) = {
-            let mut older = self.older.borrow_mut();
-            let at = older.1.len().saturating_sub(CHAT_BATCH);
-            (older.0.clone(), older.1.split_off(at))
-        };
-        if batch.is_empty() {
-            return;
-        }
         let adjustment = self.scroller.vadjustment();
         let from_end = adjustment.upper() - adjustment.value();
-        let mut after: Option<gtk::Widget> = None;
-        for row in batch {
-            if let Some(widget) = self.row(row, &session) {
-                self.chat.insert_child_after(&widget, after.as_ref());
-                after = Some(widget);
-            }
+        if !self.build_older() {
+            return;
         }
         // Once they're laid out, the chat's grown above what's in view: scroll down by as much.
         let handler = Rc::new(RefCell::new(None));
@@ -727,6 +720,24 @@ impl Panel {
             }
         }));
         handler.replace(Some(id));
+    }
+
+    /// Builds the rows before those the chat shows, a batch of them; none left, and it says so.
+    fn build_older(&self) -> bool {
+        let (session, batch) = {
+            let mut older = self.older.borrow_mut();
+            let at = older.1.len().saturating_sub(CHAT_BATCH);
+            (older.0.clone(), older.1.split_off(at))
+        };
+        let built = !batch.is_empty();
+        let mut after: Option<gtk::Widget> = None;
+        for row in batch {
+            if let Some(widget) = self.row(row, &session) {
+                self.chat.insert_child_after(&widget, after.as_ref());
+                after = Some(widget);
+            }
+        }
+        built
     }
 
     /// The widget [row] of [session] shows as, if any.
