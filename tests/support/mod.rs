@@ -161,6 +161,12 @@ impl App {
         String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
     }
 
+    /// Every accessible description it shows on the desktop.
+    pub async fn descriptions(&self) -> Vec<String> {
+        let out = desktop(self.pid(), &["descriptions"]).await;
+        String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+    }
+
     /// Clicks the button named [name] on the desktop, once it's there.
     pub async fn click(&self, name: &str) {
         if !eventually(async || desktop(self.pid(), &["click", name]).await.status.success()).await {
