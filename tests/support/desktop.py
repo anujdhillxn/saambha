@@ -2,7 +2,15 @@
 
     desktop.py <pid> names           every name and description on screen, one per line
     desktop.py <pid> click <name>    clicks the button named <name>; exits 1 if there's none
+    desktop.py <pid> buttons <name>  the buttons beside the button named <name>, in order, one per line
+    desktop.py <pid> type <text>     puts <text> in the command field (the editable text on screen)
+    desktop.py <pid> field           what the command field holds
+    desktop.py <pid> scroll <label> [<fraction>]
+                                     the scroll position of the pane showing a label starting <label>,
+                                     as {"at", "max", "page"} JSON (pixels); moves it to <fraction> of the way
+                                     down first if given
 """
+import json
 import sys
 import warnings
 
@@ -54,6 +62,38 @@ def main(pid, command, *args):
             # "push button" before AT-SPI 2.56, "button" since
             if node.get_role_name() in ("button", "push button") and node.get_name() == args[0]:
                 return 0 if node.get_action_iface().do_action(0) else 1
+        return 1
+    if command == "buttons":
+        for node in everything(root):
+            if node.get_role_name() in ("button", "push button") and node.get_name() == args[0]:
+                parent = node.get_parent()
+                for i in range(parent.get_child_count()):
+                    child = parent.get_child_at_index(i)
+                    if child.get_role_name() in ("button", "push button"):
+                        print(child.get_name())
+                return 0
+        return 1
+    if command in ("type", "field"):
+        for node in everything(root):
+            if node.get_role_name() == "text" and node.get_editable_text_iface() is not None:
+                if command == "type":
+                    return 0 if node.get_editable_text_iface().set_text_contents(args[0]) else 1
+                print(Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)))
+                return 0
+        return 1
+    if command == "scroll":
+        for node in everything(root):
+            if node.get_role_name() == "scroll pane" and any((n.get_name() or "").startswith(args[0]) for n in showing(node)):
+                for i in range(node.get_child_count()):  # its scroll bars
+                    bar = node.get_child_at_index(i)
+                    value = bar.get_value_iface() if bar.get_role_name() == "scroll bar" else None
+                    if value is None:
+                        continue
+                    page = node.get_extents(Atspi.CoordType.WINDOW).height
+                    if len(args) > 1:
+                        value.set_current_value((value.get_maximum_value() - page) * float(args[1]))
+                    print(json.dumps({"at": value.get_current_value(), "max": value.get_maximum_value(), "page": page}))
+                    return 0
         return 1
     raise SystemExit(f"unknown command {command}")
 
