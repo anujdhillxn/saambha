@@ -5,7 +5,9 @@
 //! Everything but the UI runs on a tokio runtime beside it.
 
 pub mod agent;
+pub mod agents;
 pub mod compose;
+pub mod frontmatter;
 pub mod history;
 pub mod logs;
 pub mod open_conversation;
