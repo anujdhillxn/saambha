@@ -87,6 +87,8 @@ pub const SPACE_XL: i32 = 16;
 pub const EDGE: i32 = SPACE_XL;
 /// Between the items in a row.
 pub const GAP: i32 = SPACE_M;
+/// How far in an agent's task is listed from the conversation that started it.
+pub const NEST: i32 = SPACE_L;
 pub const ICON: i32 = 16;
 /// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
 /// nothing more between them: any two side by side are twice this apart.

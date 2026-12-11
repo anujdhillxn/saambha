@@ -126,6 +126,8 @@ fn world() -> World {
              "options": ["Google", "Meta, with an option long enough that it has to wrap onto another line", "Citadel"]},
             {"type": "choices", "options": ["IMAP", "OAuth"], "chosen": ["IMAP"]},
             {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
+        // an agent's task, started from the current conversation, with a long title, listed under it
+        said(1_796_100_180.0, "Turn strangers away with a 401, and log every attempt they make", "done: it's in.", "", "agent-task"),
     ].into_iter()
         // a long conversation, the last in the sidebar, an hour between exchanges, so each has its time
         .chain((0..LONG).map(|i| said(1_700_000_000.0 + 3600.0 * f64::from(i), &format!("long {i}"), "ok", "", "long")))
@@ -135,11 +137,14 @@ fn world() -> World {
     // a task that has run, with a long name, to list in the sidebar too
     std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
     std::fs::write(dir.path().join("tasks/a-task-with-a-rather-long-name.session"), "task-session").unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    std::fs::write(dir.path().join("agents/tasks.json"), json!({"agent-task": {"agent": "saambha-code", "parent": "current", "repo": "/repo",
+        "rev": "abc", "workspace": {"dir": "/agents/saambha-code/tasks/agent-task", "base": "abc", "writes": [":(top)desktop"]}}}).to_string()).unwrap();
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
         ("HISTORY_FILE", path("history.jsonl")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")),
-        ("TASKS_DIR", path("tasks")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
+        ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
@@ -488,14 +493,16 @@ fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up
         while glib::MainContext::default().iteration(false) {}
         show_listing(world, listed);
     };
+    // the second list of them: the tasks' comes first
+    let conversations = all(&world.card, "conversations")[1].clone().downcast::<gtk::ListBox>().unwrap();
     let open = |row: i32| {
-        // the second list of them: the tasks' comes first
-        all(&world.card, "conversations")[1].clone().downcast::<gtk::ListBox>().unwrap().row_at_index(row).unwrap().emit_activate();
+        conversations.row_at_index(row).unwrap().emit_activate();
         settle();
     };
+    let last = (0..).take_while(|row| conversations.row_at_index(*row).is_some()).count() as i32 - 1;
     let said = || all(&world.card, "said").into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.label().to_string()).collect::<Vec<_>>();
     let scroller = find(&main_widget(world), "chat").unwrap().ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
-    open(2);
+    open(last); // the long conversation, the oldest
     let mut problems = Vec::new();
     let first = said();
     if first.len() >= LONG as usize || first.last().cloned() != Some(format!("long {}", LONG - 1)) {

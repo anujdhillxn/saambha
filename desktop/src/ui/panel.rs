@@ -8,12 +8,12 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{glib, pango};
 
-use crate::history::{Conversation, Entry};
+use crate::history::Entry;
 use crate::status::{Activity, Step};
 use crate::ui::chat::{self, Row};
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::Server;
+use crate::ui::server::{Listing, Server};
 use crate::ui::theme;
 use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, spinner_or_stop, step, taken};
 
@@ -38,6 +38,9 @@ struct ListedTask {
 struct ListedConversation {
     session: String,
     title: String,
+    /// The agent whose task it is, if it's one, and whether it's under the conversation that started it.
+    agent: Option<String>,
+    nested: bool,
     /// When it last said something.
     time: f64,
     running: bool,
@@ -582,19 +585,29 @@ impl Panel {
     }
 
     /// Lists [conversations], [current] (a session) selected.
-    fn show_conversations(&self, conversations: &[Conversation], current: Option<&str>) {
+    fn show_conversations(&self, conversations: &[Listing], current: Option<&str>) {
         let running = self.activity.borrow().running.clone();
         let listed: Vec<ListedConversation> = conversations.iter()
-            .map(|c| ListedConversation { session: c.session.clone(), title: chat::title(c), time: c.entries.last().map_or(0.0, |e| e.time),
-                                          running: running.contains(&c.session) })
+            .map(|Listing { conversation: c, agent, nested }| ListedConversation {
+                session: c.session.clone(), title: chat::title(c), agent: agent.clone(), nested: *nested,
+                time: c.entries.last().map_or(0.0, |e| e.time), running: running.contains(&c.session),
+            })
             .collect();
         if *self.listed.borrow() != listed {
             self.conversations.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for ListedConversation { session, title, time, running } in &listed {
+            for ListedConversation { session, title, agent, nested, time, running } in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
+                if *nested {
+                    row.set_margin_start(theme::NEST);
+                }
                 let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
-                text.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
+                let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
+                if let Some(agent) = agent {
+                    named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
+                }
+                named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
+                text.append(&named);
                 text.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).build());
                 row.append(&text);
                 if *running {

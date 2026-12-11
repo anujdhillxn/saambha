@@ -17,6 +17,31 @@ pub struct Server {
     runtime: Handle,
 }
 
+/// A conversation as the sidebar lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listing {
+    pub conversation: Conversation,
+    /// The agent whose task it is, if it's one.
+    pub agent: Option<String>,
+    /// Whether it's listed under the conversation that started it.
+    pub nested: bool,
+}
+
+/// [conversations] (the latest first), each agent's task (in [agents]: by conversation, the agent and
+/// its parent) right under its parent, the latest first; one whose parent isn't listed stands on its own.
+fn nest(conversations: Vec<Conversation>, agents: &std::collections::HashMap<String, (String, String)>) -> Vec<Listing> {
+    let listed = |session: &str| conversations.iter().any(|c| c.session == session);
+    let under = |c: &Conversation| agents.get(&c.session).filter(|(_, parent)| listed(parent)).map(|(_, parent)| parent.clone());
+    let mut nested = Vec::new();
+    for top in conversations.iter().filter(|c| under(c).is_none()) {
+        nested.push(Listing { conversation: top.clone(), agent: agents.get(&top.session).map(|(agent, _)| agent.clone()), nested: false });
+        for child in conversations.iter().filter(|c| under(c).as_deref() == Some(top.session.as_str())) {
+            nested.push(Listing { conversation: child.clone(), agent: agents.get(&child.session).map(|(agent, _)| agent.clone()), nested: true });
+        }
+    }
+    nested
+}
+
 impl Server {
     pub fn new(services: Arc<Services>, runtime: Handle) -> Server {
         Server { services, runtime }
@@ -27,10 +52,13 @@ impl Server {
         self.services.status.subscribe()
     }
 
-    /// The conversations, the latest first, but for the tasks'.
-    pub fn conversations(&self) -> Vec<Conversation> {
+    /// The conversations, the latest first, but for the scheduled tasks': each agent's task under the
+    /// conversation that started it.
+    pub fn conversations(&self) -> Vec<Listing> {
         let tasks: Vec<String> = self.services.tasks.list().into_iter().filter_map(|task| task.conversation).collect();
-        self.services.history.conversations().into_iter().filter(|c| !tasks.contains(&c.session)).collect()
+        let conversations = self.services.history.conversations().into_iter().filter(|c| !tasks.contains(&c.session)).collect();
+        let agents = self.services.team.tasks().into_iter().map(|(conversation, task)| (conversation, (task.agent, task.parent))).collect();
+        nest(conversations, &agents)
     }
 
     /// [id]'s conversation, a task's or not.
@@ -191,5 +219,32 @@ impl Server {
     /// Opens a copy of the open conversation, to carry on in apart from it.
     pub fn branch(&self) {
         self.services.branch();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conversation(session: &str) -> Conversation {
+        Conversation { session: session.into(), entries: Vec::new() }
+    }
+
+    #[test]
+    fn agents_tasks_are_listed_under_the_conversations_that_started_them() {
+        let conversations = ["task-b", "chat-2", "task-a", "chat-1", "orphan"].map(conversation).to_vec();
+        let agents = [("task-a", "saambha-code", "chat-1"), ("task-b", "saambha-test", "chat-1"), ("orphan", "saambha-audit", "gone")]
+            .map(|(task, agent, parent)| (task.to_string(), (agent.to_string(), parent.to_string()))).into();
+
+        let listed = nest(conversations, &agents);
+
+        let shown: Vec<(&str, Option<&str>, bool)> = listed.iter().map(|l| (l.conversation.session.as_str(), l.agent.as_deref(), l.nested)).collect();
+        assert_eq!(shown, [
+            ("chat-2", None, false),
+            ("chat-1", None, false),
+            ("task-b", Some("saambha-test"), true),
+            ("task-a", Some("saambha-code"), true),
+            ("orphan", Some("saambha-audit"), false), // its parent isn't listed (a scheduled task's, say)
+        ]);
     }
 }
