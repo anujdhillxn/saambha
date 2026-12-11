@@ -49,14 +49,14 @@ pub struct FakeAssistant {
 impl Assistant for FakeAssistant {
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
-            let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().task);
+            let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().work_in(conversation).map(|work| work.task.clone()));
             self.tasks.lock().unwrap().extend(shown());
             self.asked.lock().unwrap().push(text.into());
             self.ran_in.lock().unwrap().push(conversation.into());
             if self.holding.load(Ordering::SeqCst) {
                 self.hold.notified().await;
             }
-            let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().steps);
+            let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().work_in(conversation).map(|work| work.steps.clone()).unwrap_or_default());
             on_event(Event::ToolUse("skill spotify".into()));
             self.tasks.lock().unwrap().extend(shown());
             self.steps.lock().unwrap().extend(steps());

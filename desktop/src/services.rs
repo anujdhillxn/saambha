@@ -98,7 +98,7 @@ impl Services {
         // Kept before the panel is told the command runs, so it shows the command in its conversation.
         let time = self.history.asked(text, source == Source::Saambha, &conversation);
         let run = self.runs.start(&conversation, source != Source::Saambha);
-        self.status.set_steps(Vec::new(), Some(conversation.clone()));
+        self.status.set_task(&conversation, "Thinking");
         let working_in = conversation.clone();
         let on_event = move |event: Event| {
             let mut steps = taken.lock().unwrap();
@@ -113,23 +113,22 @@ impl Services {
                 Event::ToolUse(tool) => {
                     log::info!("STREAM tool: {tool}");
                     move_on();
-                    status.set_task(Some(format!("Running {tool}")));
+                    status.set_task(&working_in, &format!("Running {tool}"));
                     steps.push(Step { what: tool, done: false });
                 }
             }
-            status.set_steps(steps.clone(), Some(working_in.clone()));
+            status.set_steps(&working_in, steps.clone());
         };
         self.harnesses.unload_stale().await;
         self.compact_if_full(&*assistant, &conversation).await;
-        self.status.set_task(Some("Thinking".into()));
+        self.status.set_task(&conversation, "Thinking");
         let answer = self.ask(&*assistant, &conversation, &asked, &on_event, &run).await;
         let reply = self.checked(&*assistant, &conversation, answer, &on_event, &run).await;
         let steps = std::mem::take(&mut *steps.lock().unwrap()).into_iter().map(|step| step.what).collect();
         // Kept before the panel is told the command is done, so it shows the reply.
         self.history.answered(&conversation, time, &reply, steps, usage.lock().unwrap().take());
         self.harnesses.ran(&conversation);
-        self.status.set_steps(Vec::new(), None);
-        self.status.set_task(None);
+        self.status.done(&conversation);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
         }
@@ -208,9 +207,9 @@ impl Services {
     /// Compacts the open conversation, to free the model's context.
     pub async fn compact(&self) -> Result<(), String> {
         let conversation = self.open.get().ok_or("there's no conversation to compact")?;
-        self.status.set_task(Some("Compacting".into()));
+        self.status.set_task(&conversation, "Compacting");
         let compacted = self.harnesses.assistant().compact(&conversation).await;
-        self.status.set_task(None);
+        self.status.done(&conversation);
         match &compacted {
             Ok(()) => log::info!("Compacted the conversation"),
             Err(why) => log::warn!("Can't compact the conversation: {why}"),
@@ -225,10 +224,11 @@ impl Services {
             return;
         }
         log::info!("The conversation fills {} of {} tokens: compacting it first", context.used, context.window);
-        self.status.set_task(Some("Compacting".into()));
+        self.status.set_task(conversation, "Compacting");
         if let Err(why) = agent.compact(conversation).await {
             log::warn!("Can't compact the conversation: {why}");
         }
+        self.status.done(conversation);
     }
 
     /// [agent]'s answer to [text] in [conversation], unless [run] is stopped first (which kills the
@@ -477,7 +477,7 @@ mod tests {
         }
 
         assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
-        assert_eq!(w.services.status.activity().working_in.as_deref(), Some("conv-1"));
+        assert_eq!(w.services.status.activity().work_in("conv-1").map(|work| work.task.as_str()), Some("Thinking"));
         let conversations = w.services.history.conversations();
         assert_eq!((conversations[0].session.as_str(), conversations[0].entries[0].said.as_str(), conversations[0].entries[0].reply.as_str()),
                    ("conv-1", "play music", ""));
@@ -485,7 +485,7 @@ mod tests {
         w.assistant.hold.notify_waiters();
         command.await.unwrap();
         assert_eq!(w.services.history.entries()[0].reply, "You said: [typed] play music");
-        assert_eq!(w.services.status.activity().working_in, None);
+        assert!(w.services.status.activity().working.is_empty());
     }
 
     #[tokio::test]

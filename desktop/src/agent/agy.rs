@@ -139,7 +139,7 @@ impl Assistant for Agy {
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(self.ask_locked(conversation, text, on_event)))
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
     }
 
     fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {

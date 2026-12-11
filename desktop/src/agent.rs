@@ -1,5 +1,5 @@
 //! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code or agy), in
-//! the workspace, one command at a time, each in a conversation of Saambha's, which it carries on in a
+//! the workspace, one command at a time in each conversation, each in a conversation of Saambha's, which it carries on in a
 //! session of its own; the model it runs; and its reply, read into what's spoken and what's only shown.
 
 pub mod agy;
@@ -12,6 +12,7 @@ pub mod process;
 pub mod reply;
 pub mod sessions;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,7 +73,7 @@ pub trait Assistant: Send + Sync {
     fn context(&self, _conversation: &str) -> Option<Context> {
         None
     }
-    /// Whether a command is running right now.
+    /// Whether a command is running right now, in any conversation.
     fn busy(&self) -> bool;
 }
 
@@ -109,8 +110,9 @@ pub struct Harness {
     /// Its session of each conversation.
     pub sessions: Sessions,
     pub timeout: Duration,
-    /// One command at a time: concurrent runs would write to the same session.
-    pub lock: tokio::sync::Mutex<()>,
+    /// Each conversation's lock: one command at a time in it, as concurrent runs would write to the same
+    /// session; other conversations run beside it.
+    pub locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Harness {
@@ -128,14 +130,16 @@ impl Harness {
         self.sessions.get(conversation).is_some()
     }
 
-    /// Does [work] once no other command is running.
-    pub async fn one_at_a_time<T>(&self, work: impl std::future::Future<Output = T>) -> T {
-        let _locked = self.lock.lock().await;
+    /// Does [work] once no other command is running in [conversation].
+    pub async fn one_at_a_time<T>(&self, conversation: &str, work: impl std::future::Future<Output = T>) -> T {
+        let lock = self.locks.lock().unwrap().entry(conversation.to_string()).or_default().clone();
+        let _locked = lock.lock().await;
         work.await
     }
 
+    /// Whether a command is running in any conversation.
     pub fn busy(&self) -> bool {
-        self.lock.try_lock().is_err()
+        self.locks.lock().unwrap().values().any(|lock| lock.try_lock().is_err())
     }
 
     /// Carries [from] on in [to], in a copy of its session as the session [new]: [file] is a session's
@@ -334,7 +338,7 @@ pub mod tests {
             effort: Arc::new(Choice::new(effort)),
             sessions: Sessions::new(fakes.dir.path().join("harness-sessions").join(name)),
             timeout: Duration::from_secs(5),
-            lock: tokio::sync::Mutex::new(()),
+            locks: Default::default(),
         }
     }
 
@@ -375,6 +379,28 @@ pub mod tests {
         base.sessions.set("c5", "gone");
         assert!(base.branch("c5", "c6", "f6", file).is_err()); // its file is missing
         assert_eq!(base.sessions.get("c6"), None);
+    }
+
+    #[tokio::test]
+    async fn commands_wait_only_for_those_in_their_own_conversation() {
+        let fakes = Fakes::default();
+        let base = harness(&fakes, "claude", "haiku", "low");
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let first = base.one_at_a_time("c1", async { released.await.unwrap() });
+        tokio::pin!(first);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(base.busy());
+
+        let beside = base.one_at_a_time("c2", async { "ran" });
+        assert_eq!(futures_util::FutureExt::now_or_never(beside), Some("ran"));
+        let after = base.one_at_a_time("c1", async { "ran" });
+        tokio::pin!(after);
+        assert!(futures_util::poll!(&mut after).is_pending());
+
+        release.send(()).unwrap();
+        first.await;
+        assert_eq!(after.await, "ran");
+        assert!(!base.busy());
     }
 
     #[test]

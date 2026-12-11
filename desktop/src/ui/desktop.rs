@@ -74,7 +74,7 @@ impl Desktop {
     /// Where the dot was left is kept in [saved]; whether the panel lists the conversations, in
     /// [conversations]. With [open], the panel opens once the dot is placed.
     pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>, open: bool) -> Rc<Self> {
-        let look = Look { state: Activity::default().look().0, speaking: false };
+        let look = Look { state: Activity::default().look().0, speaking: false, running: 0 };
         let dot = DotView::new(look, false);
         let dot_window = overlay_window(app, dot.widget(), Some((dot::BOX, dot::BOX)));
         // Faded away, not hidden, while it isn't dragged: GTK doesn't draw a window with nothing in
@@ -247,7 +247,7 @@ impl Desktop {
 
     fn show_status(self: &Rc<Self>, status: Activity) {
         let (state, line) = status.look();
-        self.dot.set_look(Look { state, speaking: status.just_speaking() });
+        self.dot.set_look(Look { state, speaking: status.just_speaking(), running: status.running.len() });
         self.dot.widget().set_tooltip_text(Some(&line));
         let (open, asking) = {
             let mut state = self.state.borrow_mut();

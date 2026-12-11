@@ -168,11 +168,11 @@ impl Assistant for Builtin {
     }
 
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(self.ask_locked(conversation, text, on_event)))
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(self.base.one_at_a_time(async move {
+        Box::pin(self.base.one_at_a_time(conversation, async move {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
             let conversation = self.conversation(&session);
             let mut messages = self.with_prompt(conversation.load());
