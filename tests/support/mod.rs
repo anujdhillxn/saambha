@@ -1,7 +1,8 @@
 //! The app as its users and devices meet it: the release binary, on its own port and files, with the
-//! fakes in src/desktop/tests/fakes standing in for the agent CLIs, whisper and piper. Its settings are
+//! fakes standing in for the agent CLIs, whisper and piper. Its settings are
 //! the documented SAAMBHA_<NAME> variables; what it shows on the desktop is read, and clicked, through
-//! the accessibility tree (support/desktop.py).
+//! the accessibility tree (support/desktop.py). The fakes are the ones the binary was built with: the
+//! fakes/ folder beside SAAMBHA_BIN when it is set and holds them, src/desktop/tests/fakes otherwise.
 
 #![allow(dead_code)] // each test program uses part of it
 
@@ -30,7 +31,10 @@ fn binary() -> PathBuf {
 }
 
 pub fn fake(name: &str) -> String {
-    repo().join("src/desktop/tests/fakes").join(name).to_string_lossy().into_owned()
+    let beside = std::env::var_os("SAAMBHA_BIN")
+        .and_then(|bin| PathBuf::from(bin).parent().map(|dir| dir.join("fakes").join(name)))
+        .filter(|path| path.is_file());
+    beside.unwrap_or_else(|| repo().join("src/desktop/tests/fakes").join(name)).to_string_lossy().into_owned()
 }
 
 pub fn has_desktop() -> bool {
