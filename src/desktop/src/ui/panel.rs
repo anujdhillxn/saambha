@@ -3,6 +3,7 @@
 //! it fills and the harness and model under it, and what else can be done about it.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -62,9 +63,6 @@ const POP_IN: &str = "Back to the card";
 /// are built when a conversation opens, only as many as fill the chat, so a long one opens as quickly as
 /// a short one: GTK lays out every row built, in view or not.
 const CHAT_BATCH: usize = 4;
-/// The longest the chat's rows are built for at a go, so the main loop still draws each frame: rows are
-/// built one by one from idle callbacks, each laid out as it comes, till this is spent.
-const BUILD_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// Where the chat stays while rows come in above what's in view.
 #[derive(Clone, Copy)]
@@ -141,6 +139,8 @@ pub struct Panel {
     shown: Rc<RefCell<Option<Shown>>>,
     /// The conversation shown, and its rows not built yet, those before what the chat shows.
     older: RefCell<(String, Vec<Row>)>,
+    /// The remaining pieces of a large reply component being attached a frame at a time.
+    pending: RefCell<VecDeque<crate::ui::blocks::Step>>,
     /// A task opened that has no conversation yet (it hasn't run): its card shows over a new conversation.
     viewing: RefCell<Option<String>>,
     /// The latest of the views asked for: only it is shown, however they come back.
@@ -315,7 +315,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(), building: Default::default(), filling: Default::default(), wanted: Default::default(), anchor: Default::default(), releasing: Default::default(),
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), pending: RefCell::default(), viewing: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(), building: Default::default(), filling: Default::default(), wanted: Default::default(), anchor: Default::default(), releasing: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
@@ -580,7 +580,6 @@ impl Panel {
         glib::spawn_future_local(async move {
             let view = panel.server.view(viewing).await;
             if panel.refreshes.get() == refresh {
-                let _b = Bench(std::time::Instant::now(), "view applied", 10);
                 shown(&panel, view);
                 panel.refreshed.set(refresh);
             }
@@ -730,9 +729,9 @@ impl Panel {
     fn show_conversations(&self, conversations: &[Listing], current: Option<&str>) {
         let running = self.activity.borrow().running.clone();
         let listed: Vec<ListedConversation> = conversations.iter()
-            .map(|Listing { conversation: c, agent, nested }| ListedConversation {
-                session: c.session.clone(), title: chat::title(c), agent: agent.clone(), nested: *nested,
-                time: c.entries.last().map_or(0.0, |e| e.time), running: running.contains(&c.session),
+            .map(|Listing { session, title, time, agent, nested }| ListedConversation {
+                session: session.clone(), title: title.clone(), agent: agent.clone(), nested: *nested,
+                time: *time, running: running.contains(session),
             })
             .collect();
         if *self.listed.borrow() != listed {
@@ -848,6 +847,7 @@ impl Panel {
         }
         self.chat.append(&self.working);
         *self.older.borrow_mut() = (session, rows);
+        self.pending.borrow_mut().clear();
         self.building.set(self.building.get() + 1);
         self.wanted.set(0);
         self.anchor.set(Some(Anchor::End));
@@ -856,8 +856,8 @@ impl Panel {
         self.fill();
     }
 
-    /// Builds the rows before those the chat shows, from idle callbacks, a few milliseconds' worth at a
-    /// time: till they fill the chat and as many more as are wanted, keeping what's in view where it is.
+    /// Builds the rows before those the chat shows, a piece per frame, till they fill the chat and as
+    /// many more as are wanted, keeping what's in view where it is.
     fn fill(self: &Rc<Self>) {
         if self.filling.replace(true) {
             return;
@@ -868,25 +868,52 @@ impl Panel {
         })));
         self.releasing.set(false);
         let (building, built) = (self.building.get(), std::cell::Cell::new(false));
-        glib::idle_add_local(glib::clone!(#[weak(rename_to = panel)] self, #[upgrade_or] glib::ControlFlow::Break, move || {
-            if panel.building.get() != building {
-                return glib::ControlFlow::Break; // another chat is being built
-            }
-            let start = std::time::Instant::now();
-            let _b = Bench(start, "fill idle", 10);
-            while start.elapsed() < BUILD_BUDGET {
-                let filled = { let _m = Bench(std::time::Instant::now(), "  measure", 5); panel.chat.measure(gtk::Orientation::Vertical, panel.chat.width()).1 >= panel.scroller.height() };
-                if (filled && panel.wanted.get() == 0) || !panel.build_older() {
-                    panel.filling.set(false);
-                    // Kept till the rows built are laid out.
-                    if built.get() { panel.releasing.set(true) } else { panel.anchor.set(None) }
-                    return glib::ControlFlow::Break;
-                }
-                built.set(true);
-                panel.wanted.set(panel.wanted.get().saturating_sub(1));
-            }
-            glib::ControlFlow::Continue
-        }));
+        if self.chat.is_mapped() {
+            self.chat.add_tick_callback(glib::clone!(#[weak(rename_to = panel)] self, #[upgrade_or] glib::ControlFlow::Break, move |_, _| {
+                panel.fill_step(building, &built)
+            }));
+        } else {
+            glib::idle_add_local(glib::clone!(#[weak(rename_to = panel)] self, #[upgrade_or] glib::ControlFlow::Break, move || {
+                panel.fill_step(building, &built)
+            }));
+        }
+    }
+
+    /// One frame's worth of building the chat: either one deferred piece of a component or the next row.
+    fn fill_step(&self, building: u64, built: &std::cell::Cell<bool>) -> glib::ControlFlow {
+        if self.building.get() != building {
+            return glib::ControlFlow::Break; // another chat is being built
+        }
+        if self.step_pending() {
+            built.set(true);
+            return glib::ControlFlow::Continue;
+        }
+        let filled = if self.chat.is_mapped() {
+            built.get() && self.scroller.height() > 0 && self.chat.height() >= self.scroller.height()
+        } else {
+            self.scroller.height() > 0 && self.chat.measure(gtk::Orientation::Vertical, self.chat.width()).1 >= self.scroller.height()
+        };
+        if (filled && self.wanted.get() == 0) || !self.build_older() {
+            self.filling.set(false);
+            // Kept till the rows built are laid out.
+            if built.get() { self.releasing.set(true) } else { self.anchor.set(None) }
+            return glib::ControlFlow::Break;
+        }
+        built.set(true);
+        self.wanted.set(self.wanted.get().saturating_sub(1));
+        glib::ControlFlow::Continue
+    }
+
+    /// Runs the next deferred piece of the component being built, if any.
+    fn step_pending(&self) -> bool {
+        let Some(step) = self.pending.borrow_mut().pop_front() else { return false };
+        let mut sub = VecDeque::new();
+        step.run(&mut sub);
+        let mut pending = self.pending.borrow_mut();
+        for s in sub.into_iter().rev() {
+            pending.push_front(s);
+        }
+        true
     }
 
     /// Builds the row before those the chat shows; none left, and it says so.
@@ -896,10 +923,9 @@ impl Panel {
             let Some(row) = older.1.pop() else { return false };
             (older.0.clone(), row)
         };
-        let kind = match &row { Row::When(_) => "  build when", Row::Said(_) => "  build said", Row::Steps(..) => "  build steps", Row::Reply(_) => "  build reply", Row::Details(..) => "  build details" };
-        let _b = Bench(std::time::Instant::now(), kind, 5);
         if let Some(widget) = self.row(row, &session) {
             self.chat.prepend(&widget);
+            self.step_pending();
         }
         true
     }
@@ -913,7 +939,9 @@ impl Panel {
             Row::Reply(text) => bubble("reply", &text).upcast(),
             Row::Details(text, time) => {
                 let component = crate::agent::reply::component(&text)?;
-                crate::ui::blocks::widget(&component, &self.actions(session, time))
+                let (widget, steps) = crate::ui::blocks::start(&component, &self.actions(session, time));
+                self.pending.borrow_mut().extend(steps);
+                widget
             }
         })
     }
@@ -1072,6 +1100,3 @@ fn with_pictures(typed: &str, pictures: &[std::path::PathBuf]) -> String {
     let files: Vec<String> = pictures.iter().map(|p| p.display().to_string()).collect();
     format!("{typed}\n\n[Pasted pictures, read them to see them: {}]", files.join(", ")).trim().to_string()
 }
-
-pub struct Bench(pub std::time::Instant, pub &'static str, pub u64);
-impl Drop for Bench { fn drop(&mut self) { if self.0.elapsed().as_millis() as u64 >= self.2 { eprintln!("BENCH {} {:?}", self.1, self.0.elapsed()); } } }

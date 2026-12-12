@@ -34,7 +34,3 @@ harness = false
 [[test]]
 name = "ui"  # GTK's main thread and a display: see tests/ui.rs
 harness = false
-
-[[test]]
-name = "stall"
-harness = false

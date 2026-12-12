@@ -21,7 +21,10 @@ pub struct Server {
 /// A conversation as the sidebar lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listing {
-    pub conversation: Conversation,
+    pub session: String,
+    pub title: String,
+    /// When it last said something.
+    pub time: f64,
     /// The agent whose task it is, if it's one.
     pub agent: Option<String>,
     /// Whether it's listed under the conversation that started it.
@@ -33,11 +36,18 @@ pub struct Listing {
 fn nest(conversations: Vec<Conversation>, agents: &std::collections::HashMap<String, (String, String)>) -> Vec<Listing> {
     let listed = |session: &str| conversations.iter().any(|c| c.session == session);
     let under = |c: &Conversation| agents.get(&c.session).filter(|(_, parent)| listed(parent)).map(|(_, parent)| parent.clone());
+    let listing = |c: &Conversation, nested: bool| Listing {
+        session: c.session.clone(),
+        title: crate::ui::chat::title(c),
+        time: c.entries.last().map_or(0.0, |e| e.time),
+        agent: agents.get(&c.session).map(|(agent, _)| agent.clone()),
+        nested,
+    };
     let mut nested = Vec::new();
     for top in conversations.iter().filter(|c| under(c).is_none()) {
-        nested.push(Listing { conversation: top.clone(), agent: agents.get(&top.session).map(|(agent, _)| agent.clone()), nested: false });
+        nested.push(listing(top, false));
         for child in conversations.iter().filter(|c| under(c).as_deref() == Some(top.session.as_str())) {
-            nested.push(Listing { conversation: child.clone(), agent: agents.get(&child.session).map(|(agent, _)| agent.clone()), nested: true });
+            nested.push(listing(child, true));
         }
     }
     nested
@@ -250,7 +260,7 @@ mod tests {
 
         let listed = nest(conversations, &agents);
 
-        let shown: Vec<(&str, Option<&str>, bool)> = listed.iter().map(|l| (l.conversation.session.as_str(), l.agent.as_deref(), l.nested)).collect();
+        let shown: Vec<(&str, Option<&str>, bool)> = listed.iter().map(|l| (l.session.as_str(), l.agent.as_deref(), l.nested)).collect();
         assert_eq!(shown, [
             ("chat-2", None, false),
             ("chat-1", None, false),
@@ -276,7 +286,7 @@ mod tests {
 
         let view = gather(conversations, tasks, &Default::default(), Some("news-run".into()), None, None);
 
-        let listed: Vec<&str> = view.listings.iter().map(|l| l.conversation.session.as_str()).collect();
+        let listed: Vec<&str> = view.listings.iter().map(|l| l.session.as_str()).collect();
         assert_eq!(listed, ["chat"]);
         let lasts: Vec<(&str, Option<f64>)> = view.tasks.iter().map(|(task, last)| (task.name.as_str(), *last)).collect();
         assert_eq!(lasts, [("news", Some(1.0)), ("idle", None)]);
