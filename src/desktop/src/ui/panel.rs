@@ -14,7 +14,7 @@ use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::{Listing, Server};
+use crate::ui::server::{Listing, Server, View};
 use crate::ui::theme;
 use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, spinner_or_stop, step, taken};
 
@@ -134,6 +134,10 @@ pub struct Panel {
     viewing: RefCell<Option<String>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
     current: RefCell<Option<String>>,
+    /// The latest of the views asked for: only it is shown, however they come back.
+    refreshes: std::cell::Cell<u64>,
+    /// The latest refresh shown.
+    refreshed: std::cell::Cell<u64>,
 }
 
 impl Panel {
@@ -293,7 +297,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None),
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
@@ -354,7 +358,7 @@ impl Panel {
         // Tasks run on their own: look for what they've said now and then.
         glib::timeout_add_seconds_local(10, glib::clone!(#[weak] panel, #[upgrade_or] glib::ControlFlow::Break, move || {
             if panel.card.is_mapped() {
-                panel.show_tasks();
+                panel.refresh(|panel, view| panel.show_tasks(view.tasks, view.current.as_deref()));
             }
             glib::ControlFlow::Continue
         }));
@@ -493,8 +497,8 @@ impl Panel {
     }
 
     /// Shows [status] (else keeps what's shown), the conversations, the current one and its title, and
-    /// how much of the model's context it leaves.
-    pub fn show(&self, status: Option<&Activity>) {
+    /// how much of the model's context it leaves. What's gathered from the history shows once it's read.
+    pub fn show(self: &Rc<Self>, status: Option<&Activity>) {
         if let Some(status) = status {
             self.pairing.set_visible(status.pairing.is_some());
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
@@ -507,30 +511,55 @@ impl Panel {
                 disc.queue_draw();
             }
         }
-        let conversations = self.server.conversations();
         let current = self.server.open_conversation();
         self.current.replace(current.clone());
+        self.show_activity(current.as_deref());
+        self.refresh(Panel::show_view);
+    }
+
+    /// Whether the latest view asked for has arrived and been shown.
+    pub fn settled(&self) -> bool {
+        self.refreshed.get() == self.refreshes.get()
+    }
+
+    /// What goes on in [current]: its steps, and Stop and Pause.
+    fn show_activity(&self, current: Option<&str>) {
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
-        let here = current.as_deref().and_then(|current| activity.work_in(current));
+        let here = current.and_then(|current| activity.work_in(current));
         self.show_working(here.map_or(&[], |work| &work.steps));
-        let running_here = current.as_ref().is_some_and(|current| activity.running.contains(current));
+        let running_here = current.is_some_and(|current| activity.running.iter().any(|running| running == current));
         self.stop.set_visible(activity.speaking || running_here || here.is_some());
         if !activity.speaking {
             self.pause.set_active(false);
         }
         self.pause.set_visible(activity.speaking);
-        self.show_conversations(&conversations, current.as_deref());
-        self.show_tasks();
-        let conversation = current.as_deref().and_then(|session| self.server.conversation(session));
-        let task = current.as_deref().and_then(|session| self.server.task_of(session)).or_else(|| {
-            let viewing = self.viewing.borrow().clone()?;
-            if current.is_some() {
-                self.viewing.replace(None); // a command was sent: it's a conversation of its own now
-                return None;
+    }
+
+    /// Gathers what the panel shows off the main loop, then hands it to [shown], unless a later refresh
+    /// was asked for meanwhile.
+    fn refresh(self: &Rc<Self>, shown: impl FnOnce(&Rc<Self>, View) + 'static) {
+        let refresh = self.refreshes.get() + 1;
+        self.refreshes.set(refresh);
+        let (panel, viewing) = (self.clone(), self.viewing.borrow().clone());
+        glib::spawn_future_local(async move {
+            let view = panel.server.view(viewing).await;
+            if panel.refreshes.get() == refresh {
+                shown(&panel, view);
+                panel.refreshed.set(refresh);
             }
-            self.server.tasks().into_iter().map(|(task, _)| task).find(|task| task.name == viewing)
         });
+    }
+
+    fn show_view(self: &Rc<Self>, view: View) {
+        let View { current, listings, tasks, conversation, rows, task, context } = view;
+        self.current.replace(current.clone());
+        if current.is_some() {
+            self.viewing.replace(None); // a command was sent: it's a conversation of its own now
+        }
+        self.show_activity(current.as_deref());
+        self.show_conversations(&listings, current.as_deref());
+        self.show_tasks(tasks, current.as_deref());
         let title = match &task {
             Some(task) => task_title(&task.name),
             None => conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
@@ -538,8 +567,7 @@ impl Panel {
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
         self.branch.set_visible(conversation.is_some()); // a task's too: its copy is a conversation of its own
-        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), task.map(|task| (task.name, task.about)));
-        let context = self.server.context();
+        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), rows, task.map(|task| (task.name, task.about)));
         if let Some(context) = context {
             let fill = chat::fill(context, self.server.auto_compact());
             let color = match fill.level {
@@ -609,9 +637,9 @@ impl Panel {
     }
 
     /// Lists the tasks: each one's name, when it last said something (or that it's running or paused), a dot
-    /// if that's new, and a switch for its timer. The one whose conversation is open is selected.
-    fn show_tasks(&self) {
-        let listed: Vec<_> = self.server.tasks().into_iter()
+    /// if that's new, and a switch for its timer. The one whose conversation [current] is selected.
+    fn show_tasks(&self, tasks: Vec<(crate::tasks::Task, Option<f64>)>, current: Option<&str>) {
+        let listed: Vec<_> = tasks.into_iter()
             .map(|(task, last)| {
                 let running = task.running || task.conversation.as_ref().is_some_and(|session| self.activity.borrow().running.contains(session));
                 ListedTask { name: task.name, session: task.conversation, last, on: task.on, running, description: task.about.description }
@@ -656,8 +684,7 @@ impl Panel {
             }
             *self.tasks_listed.borrow_mut() = listed;
         }
-        let current = self.server.open_conversation();
-        let at = current.and_then(|current| self.tasks_listed.borrow().iter().position(|task| task.session.as_deref() == Some(current.as_str())));
+        let at = current.and_then(|current| self.tasks_listed.borrow().iter().position(|task| task.session.as_deref() == Some(current)));
         match at.and_then(|at| self.tasks.row_at_index(at as i32)) {
             Some(row) => self.tasks.select_row(Some(&row)),
             None => self.tasks.unselect_all(),
@@ -668,9 +695,9 @@ impl Panel {
     fn show_conversations(&self, conversations: &[Listing], current: Option<&str>) {
         let running = self.activity.borrow().running.clone();
         let listed: Vec<ListedConversation> = conversations.iter()
-            .map(|Listing { conversation: c, agent, nested }| ListedConversation {
-                session: c.session.clone(), title: chat::title(c), agent: agent.clone(), nested: *nested,
-                time: c.entries.last().map_or(0.0, |e| e.time), running: running.contains(&c.session),
+            .map(|Listing { session, title, time, agent, nested }| ListedConversation {
+                session: session.clone(), title: title.clone(), agent: agent.clone(), nested: *nested,
+                time: *time, running: running.contains(session),
             })
             .collect();
         if *self.listed.borrow() != listed {
@@ -733,18 +760,17 @@ impl Panel {
         self.scroll_to_end();
     }
 
-    /// Shows [entries], under what the task is ([about]) if it's a task's conversation.
-    fn show_chat(&self, entries: Vec<Entry>, about: Option<TaskCard>) {
+    /// Shows [entries] (as [rows]), under what the task is ([about]) if it's a task's conversation.
+    fn show_chat(&self, entries: Vec<Entry>, mut rows: Vec<Row>, about: Option<TaskCard>) {
         let shown = (entries, about);
         if self.shown.borrow().as_ref() == Some(&shown) {
             return;
         }
-        let (entries, about) = shown.clone();
-        let next = entries.last().map(|entry| entry.next.clone()).unwrap_or_default();
+        let next = shown.0.last().map(|entry| entry.next.clone()).unwrap_or_default();
         self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
         *self.next.borrow_mut() = next;
-        let session = entries.first().map(|entry| entry.session.clone()).unwrap_or_default();
-        let mut rows = chat::rows(&entries, &glib::DateTime::now_local().expect("the time now"));
+        let session = shown.0.first().map(|entry| entry.session.clone()).unwrap_or_default();
+        let about = shown.1.clone();
         let latest = rows.split_off(rows.len().saturating_sub(CHAT_BATCH));
         *self.shown.borrow_mut() = Some(shown);
         clear(&self.chat);
