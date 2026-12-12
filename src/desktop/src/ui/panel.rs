@@ -12,6 +12,7 @@ use crate::history::Entry;
 use crate::status::{Activity, State, Step};
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
+use crate::ui::dot;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Listing, Server, View};
@@ -76,10 +77,11 @@ pub struct Panel {
     title: gtk::Label,
     /// Takes the chat out of the card into a window of its own, and back.
     pop: gtk::Button,
-    /// In the window's header, where the dot isn't shown: what Saambha is doing, as the dot shows it.
-    doing: gtk::Box,
-    doing_line: gtk::Label,
-    doing_state: Rc<std::cell::Cell<State>>,
+    /// Closes the card; hidden in the window, whose title bar closes it.
+    close: gtk::Button,
+    /// In the window's header, where the dot isn't shown: a coloured dot or running-count badge for what Saambha is doing.
+    doing: gtk::DrawingArea,
+    doing_state: Rc<std::cell::Cell<(State, usize)>>,
     pairing: gtk::Box,
     asking: gtk::Label,
     stop: gtk::Button,
@@ -177,19 +179,26 @@ impl Panel {
         menu_button.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
         let close_button = icon_button(icon::CLOSE, "Close");
         let pop_button = icon_button(icon::POP_OUT, POP_OUT);
-        let doing_state = Rc::new(std::cell::Cell::new(State::Ready));
-        let disc = gtk::DrawingArea::builder().content_width(theme::ICON).content_height(theme::ICON).valign(gtk::Align::Center).build();
-        disc.set_draw_func(glib::clone!(#[strong] doing_state, move |_, cr, width, height| {
-            let color = theme::state(doing_state.get());
-            let radius = f64::from(width.min(height)) / 4.0;
-            cr.arc(f64::from(width) / 2.0, f64::from(height) / 2.0, radius, 0.0, std::f64::consts::TAU);
+        let doing_state = Rc::new(std::cell::Cell::new((State::Ready, 0)));
+        let doing = gtk::DrawingArea::builder()
+            .content_width(theme::ICON)
+            .content_height(theme::ICON)
+            .valign(gtk::Align::Center)
+            .accessible_role(gtk::AccessibleRole::Img)
+            .visible(false)
+            .build();
+        doing.set_draw_func(glib::clone!(#[strong] doing_state, move |_, cr, width, height| {
+            let (state, running) = doing_state.get();
+            let (cx, cy, size) = (f64::from(width) / 2.0, f64::from(height) / 2.0, f64::from(width.min(height)));
+            if state == State::Working && let Some(count) = dot::badge_text(running) {
+                dot::draw_badge(cr, cx, cy, size / 2.0 - 0.5, &count);
+                return;
+            }
+            let color = theme::state(state);
+            cr.arc(cx, cy, size / 4.0, 0.0, std::f64::consts::TAU);
             cr.set_source_rgba(color.red, color.green, color.blue, color.alpha);
             let _ = cr.fill();
         }));
-        let doing_line = gtk::Label::builder().css_classes(["doing"]).ellipsize(pango::EllipsizeMode::End).max_width_chars(theme::MODEL_NAME_CHARS).build();
-        let doing = gtk::Box::builder().spacing(theme::SPACE_XS).visible(false).build();
-        doing.append(&disc);
-        doing.append(&doing_line);
         // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room:
         // the box it's in takes what's left of the header.
         title.set_hexpand(false);
@@ -297,7 +306,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -445,6 +454,7 @@ impl Panel {
         let (glyph, tip) = if windowed { (icon::POP_IN, POP_IN) } else { (icon::POP_OUT, POP_OUT) };
         self.pop.set_child(Some(&icon::new(glyph)));
         self.pop.set_tooltip_text(Some(tip));
+        self.close.set_visible(!windowed);
         self.doing.set_visible(windowed);
         if windowed {
             self.card.add_css_class("windowed");
@@ -505,12 +515,12 @@ impl Panel {
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
             *self.activity.borrow_mut() = status.clone();
             let (state, line) = status.look();
-            self.doing_state.set(state);
-            self.doing_line.set_label(&line);
-            self.doing_line.set_tooltip_text(Some(&line));
-            if let Some(disc) = self.doing.first_child() {
-                disc.queue_draw();
-            }
+            let running = status.running.len();
+            let described = dot::status_line(&line, running);
+            self.doing_state.set((state, running));
+            self.doing.set_tooltip_text(Some(&described));
+            self.doing.update_property(&[gtk::accessible::Property::Description(&described)]);
+            self.doing.queue_draw();
         }
         let current = self.server.open_conversation();
         self.current.replace(current.clone());

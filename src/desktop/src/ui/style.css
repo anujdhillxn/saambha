@@ -65,7 +65,6 @@ window.overlay {
 .conversations .agent { color: @accent; font-size: var(--text-small); font-weight: bold; }
 
 .title { font-weight: 600; }
-.doing { font-size: var(--text-small); color: @text_muted; } /* what Saambha is doing, in the window's header */
 
 .card button {
   min-width: 0;
