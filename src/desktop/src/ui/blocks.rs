@@ -12,7 +12,7 @@ use crate::agent::reply::{Check, Component, Direction, Item, Tone};
 use crate::ui::{markdown, theme, tooltip};
 
 /// Rows of a table or items of a list attached per frame, so a big component never stalls layout.
-const CHUNK: usize = 4;
+const CHUNK: usize = 2;
 
 type Deferred = Box<dyn FnOnce(&mut VecDeque<Step>)>;
 

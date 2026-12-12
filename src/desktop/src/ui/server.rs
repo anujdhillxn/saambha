@@ -60,8 +60,9 @@ pub struct View {
     pub listings: Vec<Listing>,
     /// The tasks, by name, each with when it last said something, if it has.
     pub tasks: Vec<(Task, Option<f64>)>,
-    /// The open conversation's exchanges.
+    /// The open conversation's exchanges, and its rows ready to build (formatted off the main loop).
     pub conversation: Option<Conversation>,
+    pub rows: Vec<crate::ui::chat::Row>,
     /// The task whose conversation is open, or the one viewed while none is.
     pub task: Option<Task>,
     /// How much of the model's context the open conversation fills, where the harness knows.
@@ -83,7 +84,11 @@ fn gather(conversations: Vec<Conversation>, tasks: Vec<Task>, agents: &std::coll
     }).collect();
     let own = conversations.into_iter()
         .filter(|c| !tasks.iter().any(|(task, _)| task.conversation.as_ref() == Some(&c.session))).collect();
-    View { current, listings: nest(own, agents), tasks, conversation, task, context }
+    let rows = conversation.as_ref().map(|c| {
+        let now = gtk::glib::DateTime::now_local().expect("the time now");
+        crate::ui::chat::rows(&c.entries, &now)
+    }).unwrap_or_default();
+    View { current, listings: nest(own, agents), tasks, conversation, rows, task, context }
 }
 
 impl Server {

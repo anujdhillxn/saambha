@@ -591,7 +591,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, task, context } = view;
+        let View { current, listings, tasks, conversation, rows, task, context } = view;
         self.current.replace(current.clone());
         if current.is_some() {
             self.viewing.replace(None); // a command was sent: it's a conversation of its own now
@@ -606,7 +606,7 @@ impl Panel {
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
         self.branch.set_visible(conversation.is_some()); // a task's too: its copy is a conversation of its own
-        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), task.map(|task| (task.name, task.about)));
+        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), rows, task.map(|task| (task.name, task.about)));
         if let Some(context) = context {
             let fill = chat::fill(context, self.server.auto_compact());
             let color = match fill.level {
@@ -799,19 +799,18 @@ impl Panel {
         self.scroll_to_end();
     }
 
-    /// Shows [entries], under what the task is ([about]) if it's a task's conversation. Its rows are
+    /// Shows [entries] (as [rows]), under what the task is ([about]) if it's a task's conversation. Its rows are
     /// built a piece per frame, the latest first, so the panel draws in between.
-    fn show_chat(self: &Rc<Self>, entries: Vec<Entry>, about: Option<TaskCard>) {
+    fn show_chat(self: &Rc<Self>, entries: Vec<Entry>, rows: Vec<Row>, about: Option<TaskCard>) {
         let shown = (entries, about);
         if self.shown.borrow().as_ref() == Some(&shown) {
             return;
         }
-        let (entries, about) = shown.clone();
-        let next = entries.last().map(|entry| entry.next.clone()).unwrap_or_default();
+        let next = shown.0.last().map(|entry| entry.next.clone()).unwrap_or_default();
         self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
         *self.next.borrow_mut() = next;
-        let session = entries.first().map(|entry| entry.session.clone()).unwrap_or_default();
-        let rows = chat::rows(&entries, &glib::DateTime::now_local().expect("the time now"));
+        let session = shown.0.first().map(|entry| entry.session.clone()).unwrap_or_default();
+        let about = shown.1.clone();
         *self.shown.borrow_mut() = Some(shown);
         clear(&self.chat);
         clear(&self.pinned);
