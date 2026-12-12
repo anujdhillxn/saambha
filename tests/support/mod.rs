@@ -196,6 +196,29 @@ impl App {
         }
     }
 
+    /// Clicks, with the mouse, the list item holding [name] (a conversation in the list, say), once it's there.
+    pub async fn pick(&self, name: &str) {
+        if !eventually(async || desktop(self.pid(), &["pick", name]).await.status.success()).await {
+            panic!("no list item holding {name:?} to pick; on screen: {:?}", self.on_screen().await);
+        }
+    }
+
+    /// Clicks the dot with the mouse (its window: the one holding its status line), once it's there.
+    pub async fn click_dot(&self) {
+        if !eventually(async || desktop(self.pid(), &["dot"]).await.status.success()).await {
+            let tried = desktop(self.pid(), &["dot"]).await;
+            panic!("couldn't click the dot (the window holding what's described \"Ready\" or \"… running\"); descriptions on screen: {:?}; {}", self.descriptions().await, String::from_utf8_lossy(&tried.stderr));
+        }
+    }
+
+    /// Types [text] into the chat's text field on the desktop and clicks Send, once the field is there.
+    pub async fn type_in_chat(&self, text: &str) {
+        if !eventually(async || desktop(self.pid(), &["send", text]).await.status.success()).await {
+            let tree = desktop(self.pid(), &["send", text]).await;
+            panic!("no text field to type {text:?} into; on screen: {:?}; {}", self.on_screen().await, String::from_utf8_lossy(&tree.stderr));
+        }
+    }
+
     /// POST /pair from [ip], answered on the desktop as a person would: the reply, and what it asked.
     pub async fn ask_to_pair(&self, ip: [u8; 4], name: &str, allow: bool) -> (StatusCode, Value, Option<String>) {
         let device = self.device(ip, None);

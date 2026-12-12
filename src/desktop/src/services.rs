@@ -78,13 +78,21 @@ pub enum VoiceError {
 }
 
 impl Services {
-    /// Runs [text], from [source], as a command in the open conversation (a new one, from now, if none is
-    /// open): the agent's reply, kept in the history and, if [speak], spoken here. A reply that branches the
+    /// Runs [text], from [source], as a command in the conversation last used (a new one, from now, if none is
+    /// used within the hour): the agent's reply, kept in the history and, if [speak], spoken here. A reply that branches the
     /// conversation does so once it's shown.
     pub async fn run_command(self: &Arc<Self>, text: &str, speak: bool, source: Source) -> Reply {
         let conversation = self.open.get().unwrap_or_else(|| (self.new_conversation_id)());
         self.open.open(&conversation); // and kept open a while longer
         self.run_in(&conversation, text, speak, source).await
+    }
+
+    /// Runs [text], from [source], as a command in [conversation], the one the chat shows (a new one if
+    /// it shows none), however long it has gone unused: it's opened, so its reply shows there.
+    pub async fn run_in_shown(self: &Arc<Self>, conversation: Option<&str>, text: &str, source: Source) -> Reply {
+        let conversation = conversation.map_or_else(|| (self.new_conversation_id)(), str::to_string);
+        self.resume(&conversation);
+        self.run_in(&conversation, text, false, source).await
     }
 
     /// Runs [text] as a command in [conversation], open or not: as run_command does.
@@ -149,9 +157,9 @@ impl Services {
                  [End of the chat so far. The new message follows.]\n\n")
     }
 
-    /// Opens a copy of the open conversation, which the next command continues.
+    /// Opens a copy of the conversation the chat shows, which the next command continues.
     pub fn branch(&self) {
-        match self.open.get() {
+        match self.open.shown() {
             Some(from) => self.branch_off(&from),
             None => log::warn!("Can't branch: there's no conversation"),
         }
@@ -241,9 +249,9 @@ impl Services {
         self.run_in(&task.parent, &message, false, Source::Saambha).await;
     }
 
-    /// Compacts the open conversation, to free the model's context.
+    /// Compacts the conversation the chat shows, to free the model's context.
     pub async fn compact(&self) -> Result<(), String> {
-        let conversation = self.open.get().ok_or("there's no conversation to compact")?;
+        let conversation = self.open.shown().ok_or("there's no conversation to compact")?;
         self.status.set_task(&conversation, "Compacting");
         let compacted = self.harnesses.assistant().compact(&conversation).await;
         self.status.done(&conversation);
@@ -609,6 +617,65 @@ mod tests {
 
         let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
         assert_eq!((ticked["check"]["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
+    }
+
+    /// Sets [w]'s clock past the hour the open conversation is kept for, unused.
+    fn an_hour_later(w: &fakes::World) {
+        let used = std::time::SystemTime::now() - std::time::Duration::from_secs(3601);
+        std::fs::File::options().write(true).open(w.dir.path().join("conversation")).unwrap().set_modified(used).unwrap();
+        w.now.store(used.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3601, Ordering::SeqCst);
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_goes_to_the_conversation_shown_however_long_unused() {
+        let w = world();
+        w.services.run_in_shown(None, "play music", Source::Typed).await;
+        an_hour_later(&w);
+
+        w.services.run_in_shown(Some("conv-1"), "louder", Source::Typed).await;
+
+        let sessions: Vec<_> = w.services.history.entries().into_iter().map(|e| e.session).collect();
+        assert_eq!(sessions, ["conv-1", "conv-1"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
+    }
+
+    #[tokio::test]
+    async fn what_is_typed_in_a_new_conversation_starts_one() {
+        let w = world();
+        w.services.run_in_shown(None, "play music", Source::Typed).await;
+
+        w.services.run_in_shown(None, "what's the time", Source::Typed).await;
+
+        let sessions: Vec<_> = w.services.history.entries().into_iter().map(|e| e.session).collect();
+        assert_eq!(sessions, ["conv-1", "conv-2"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
+    }
+
+    #[tokio::test]
+    async fn the_chat_keeps_showing_its_conversation_however_long_unused_till_a_spoken_command_starts_one() {
+        let w = world();
+        w.services.run_in_shown(None, "play music", Source::Typed).await;
+        an_hour_later(&w);
+
+        assert_eq!(w.services.open.shown().as_deref(), Some("conv-1"));
+        assert_eq!(w.services.open.shown().as_deref(), Some("conv-1"));
+
+        w.services.run_command("louder", true, Source::Spoken).await;
+
+        assert_eq!(w.services.open.shown().as_deref(), Some("conv-2"));
+    }
+
+    #[tokio::test]
+    async fn a_command_after_an_hour_unused_starts_a_new_conversation_and_opens_it() {
+        let w = world();
+        w.services.run_command("play music", true, Source::Spoken).await;
+        an_hour_later(&w);
+
+        w.services.run_command("louder", true, Source::Spoken).await;
+
+        let sessions: Vec<_> = w.services.history.entries().into_iter().map(|e| e.session).collect();
+        assert_eq!(sessions, ["conv-1", "conv-2"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
     }
 
     #[tokio::test]

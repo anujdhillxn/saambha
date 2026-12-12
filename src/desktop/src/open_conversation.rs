@@ -1,5 +1,5 @@
-//! The conversation open in the chat, which the next command carries on: forgotten after a while without
-//! use.
+//! The conversation open in the chat, which it keeps showing; a spoken command carries it on only while
+//! it has been used lately.
 
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
@@ -11,22 +11,27 @@ pub struct OpenConversation {
 }
 
 impl OpenConversation {
-    /// Forgets the conversation [ttl] seconds after it was last opened or used, by [clock] (seconds since
-    /// the epoch).
+    /// Lets a spoken command carry the conversation on only within [ttl] seconds of when it was last opened
+    /// or used, by [clock] (seconds since the epoch).
     pub fn new(path: PathBuf, ttl: f64, clock: impl Fn() -> f64 + Send + Sync + 'static) -> OpenConversation {
         OpenConversation { path, ttl, clock: Box::new(clock) }
     }
 
-    /// The open conversation, if there is one (else the next command starts one).
+    /// The conversation the chat shows, however long it has gone unused.
+    pub fn shown(&self) -> Option<String> {
+        Some(std::fs::read_to_string(&self.path).ok()?.trim().to_string()).filter(|id| !id.is_empty())
+    }
+
+    /// The conversation a spoken command carries on: the one shown, unless it has gone unused for a while
+    /// (then the command starts a new one).
     pub fn get(&self) -> Option<String> {
         let saved = std::fs::metadata(&self.path).ok()?.modified().ok()?;
         let saved = saved.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
         if (self.clock)() - saved > self.ttl {
-            log::info!("The conversation went unused for {}s: starting a new one", self.ttl);
-            self.close();
+            log::info!("The conversation went unused for {}s: a command starts a new one", self.ttl);
             return None;
         }
-        Some(std::fs::read_to_string(&self.path).ok()?.trim().to_string()).filter(|id| !id.is_empty())
+        self.shown()
     }
 
     pub fn open(&self, conversation: &str) {
@@ -36,7 +41,7 @@ impl OpenConversation {
         }
     }
 
-    /// Closes the open conversation: the next command starts a new one.
+    /// Closes the open conversation: the chat shows New conversation, and the next command starts one.
     pub fn close(&self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -76,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn one_unused_for_a_while_is_closed() {
+    fn one_unused_for_a_while_is_not_carried_on_but_still_shown() {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(AtomicU64::new(now()));
         let open = open(&dir, clock.clone());
@@ -85,7 +90,8 @@ mod tests {
         clock.store(now() + 3601, Ordering::SeqCst);
 
         assert_eq!(open.get(), None);
-        assert!(!dir.path().join("saambha/conversation").exists());
+        assert_eq!(open.shown().as_deref(), Some("c1"));
+        assert_eq!(open.shown().as_deref(), Some("c1"));
     }
 
     #[test]
@@ -96,6 +102,6 @@ mod tests {
 
         open.close();
 
-        assert_eq!(open.get(), None);
+        assert_eq!((open.get(), open.shown()), (None, None));
     }
 }

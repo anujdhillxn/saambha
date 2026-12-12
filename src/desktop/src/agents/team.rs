@@ -42,12 +42,14 @@ pub struct Team {
     dir: PathBuf,
     make: MakeAssistant,
     tasks: Mutex<HashMap<String, Task>>,
+    /// Held while handing back, so tasks replying at once don't race on their repo's worktrees.
+    handing_back: Mutex<()>,
 }
 
 impl Team {
     pub fn new(repos: Vec<PathBuf>, dir: PathBuf, make: MakeAssistant) -> Team {
         let tasks = std::fs::read_to_string(dir.join("tasks.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        Team { repos, dir, make, tasks: Mutex::new(tasks) }
+        Team { repos, dir, make, tasks: Mutex::new(tasks), handing_back: Mutex::new(()) }
     }
 
     pub fn agents(&self) -> Result<Vec<Agent>, String> {
@@ -96,21 +98,20 @@ impl Team {
     pub fn hand_back(&self, conversation: &str, message: &str) -> Result<Option<HandedBack>, String> {
         let task = self.task(conversation).ok_or("it isn't an agent's task")?;
         let branch = format!("agents/{}/{}", task.agent, conversation.chars().take(8).collect::<String>());
-        let tree = self.dir.join(&task.agent).join("hand-back");
+        let tree = self.dir.join(&task.agent).join("hand-back").join(conversation);
         let repo = &task.repo;
-        if tree.exists() {
-            git(repo, &["worktree", "remove", "--force", &tree.to_string_lossy()])?;
-        }
+        let _handing_back = self.handing_back.lock().unwrap();
+        clear(repo, &tree)?;
         git(repo, &["worktree", "add", "-q", "-f", "-B", &branch, &tree.to_string_lossy(), &task.rev])?;
         let handed = task.workspace.carry_over(&tree).and_then(|files| {
             if files.is_empty() {
                 return Ok(None);
             }
             let author = [format!("user.name={} agent", task.agent), format!("user.email={}@saambha.local", task.agent)];
-            git(&tree, &["-c", &author[0], "-c", &author[1], "commit", "-q", "-m", message])?;
+            git(&tree, &["-c", &author[0], "-c", &author[1], "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", message])?;
             Ok(Some(HandedBack { branch: branch.clone(), files }))
         });
-        git(repo, &["worktree", "remove", "--force", &tree.to_string_lossy()])?;
+        clear(repo, &tree)?;
         if matches!(handed, Ok(None)) {
             git(repo, &["branch", "-q", "-D", &branch])?;
         }
@@ -123,6 +124,14 @@ impl Team {
             log::error!("Can't keep the agents' tasks in {}: {e}", self.dir.display());
         }
     }
+}
+
+/// Removes [tree] and whatever an earlier hand-back left of it, in the folder or in [repo]'s worktrees.
+fn clear(repo: &Path, tree: &Path) -> Result<(), String> {
+    if tree.exists() {
+        std::fs::remove_dir_all(tree).map_err(|e| format!("can't remove {}: {e}", tree.display()))?;
+    }
+    git(repo, &["worktree", "prune"]).map(|_| ())
 }
 
 #[cfg(test)]
@@ -209,5 +218,57 @@ pub mod tests {
 
         assert_eq!(w.team.hand_back("conv-1", "Nothing").unwrap(), None);
         assert!(!git(&w.repo, &["branch", "--list"]).unwrap().contains("agents/"));
+    }
+
+    #[test]
+    fn hand_back_gets_past_what_an_earlier_one_left_behind() {
+        let w = world(no_assistant());
+        let task = w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        std::fs::write(task.workspace.dir.join("src/main.rs"), "// changed\n").unwrap();
+        let left = w.dir.path().join("agents/saambha-code/hand-back/conv-1");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("stray"), "").unwrap(); // a folder, not a working tree
+
+        assert_eq!(w.team.hand_back("conv-1", "Change").unwrap().unwrap().files, ["src/main.rs"]);
+        assert!(!left.exists());
+    }
+
+    #[test]
+    fn hand_back_skips_the_repos_commit_hooks() {
+        let w = world(no_assistant());
+        let hooks = w.repo.join(".githooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        for hook in ["pre-commit", "prepare-commit-msg", "commit-msg"] {
+            std::fs::write(hooks.join(hook), "#!/bin/sh\nexit 1\n").unwrap();
+            let mut perms = std::fs::metadata(hooks.join(hook)).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+            std::fs::set_permissions(hooks.join(hook), perms).unwrap();
+        }
+        git(&w.repo, &["config", "core.hooksPath", ".githooks"]).unwrap();
+        let task = w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        std::fs::write(task.workspace.dir.join("src/main.rs"), "// changed\n").unwrap();
+
+        assert!(w.team.hand_back("conv-1", "Change").unwrap().is_some());
+    }
+
+    #[test]
+    fn tasks_of_one_agent_hand_back_at_the_same_moment() {
+        let w = world(no_assistant());
+        let conversations = ["conv-aaaaaaaa", "conv-bbbbbbbb", "conv-cccccccc"];
+        for conversation in conversations {
+            let task = w.team.start("saambha-code", "parent", conversation).unwrap();
+            std::fs::write(task.workspace.dir.join("src/main.rs"), format!("// {conversation}\n")).unwrap();
+        }
+
+        std::thread::scope(|scope| {
+            let handing: Vec<_> = conversations.iter().map(|c| scope.spawn(|| w.team.hand_back(c, "Change"))).collect();
+            for handed in handing {
+                assert_eq!(handed.join().unwrap().unwrap().unwrap().files, ["src/main.rs"]);
+            }
+        });
+        for conversation in conversations {
+            assert_eq!(git(&w.repo, &["show", &format!("agents/saambha-code/{}:src/main.rs", &conversation[..8])]).unwrap(),
+                       format!("// {conversation}\n"));
+        }
     }
 }
