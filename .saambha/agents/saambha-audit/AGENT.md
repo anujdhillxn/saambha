@@ -28,6 +28,8 @@ each step they took and what came back), their workspaces, and the diff of what 
 - saambha-test: every test tracing to a spec ID; a test changed after seeing the app fail without a reason in
   the spec; test code leaking into its reports; tests relying on what the spec doesn't promise (exact log
   lines, timings, internals).
+- specs: invariants that narrate history or describe removed behaviour (e.g. "now", "still", "no longer",
+  "unchanged", "with no X beside it"), or say how the code does it rather than what can be seen from outside.
 
 Start your reply with done, then each finding with its evidence (the transcript step, or the file and
 lines), most serious first; "nothing found" is a fine answer.
