@@ -97,6 +97,12 @@ pub struct Panel {
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
+    /// Active [Panel::scroll_to_end] tick callback, replaced on a new scroll request or when older rows load.
+    scroll_tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
+    /// Generation counter for [Panel::scroll_to_end] so stale idle callbacks don't run.
+    scroll_gen: Rc<std::cell::Cell<u64>>,
+    /// Pending [Panel::show_older] upper-notify handler, disconnected if the chat rebuilds or scrolls to end.
+    older_scroll: Rc<RefCell<Option<glib::SignalHandlerId>>>,
     /// Opens a copy of the conversation: there for one that's said something and isn't a task's.
     branch: gtk::Button,
     /// Above the chat, not scrolled with it: what the task is, when the conversation is a task's.
@@ -311,7 +317,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -864,15 +870,19 @@ impl Panel {
         if !self.build_older() {
             return;
         }
+        self.cancel_scroll_to_end();
+        if let Some(id) = self.older_scroll.borrow_mut().take() {
+            adjustment.disconnect(id);
+        }
         // Once they're laid out, the chat's grown above what's in view: scroll down by as much.
-        let handler = Rc::new(RefCell::new(None));
+        let handler = self.older_scroll.clone();
         let id = adjustment.connect_upper_notify(glib::clone!(#[strong] handler, move |adjustment| {
             adjustment.set_value(adjustment.upper() - from_end);
-            if let Some(id) = handler.take() {
+            if let Some(id) = handler.borrow_mut().take() {
                 adjustment.disconnect(id);
             }
         }));
-        handler.replace(Some(id));
+        self.older_scroll.borrow_mut().replace(id);
     }
 
     /// Builds the rows before those the chat shows, a batch of them; none left, and it says so.
@@ -1024,12 +1034,29 @@ impl Panel {
         }
     }
 
+    /// Stops any in-flight [Panel::scroll_to_end] tick or idle callback.
+    fn cancel_scroll_to_end(&self) {
+        self.scroll_gen.set(self.scroll_gen.get().wrapping_add(1));
+        if let Some(id) = self.scroll_tick.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
     /// Scrolls to the end once the chat's laid out.
     fn scroll_to_end(&self) {
         let adjustment = self.scroller.vadjustment();
+        if let Some(id) = self.older_scroll.borrow_mut().take() {
+            adjustment.disconnect(id);
+        }
+        self.cancel_scroll_to_end();
         let end = |a: &gtk::Adjustment| (a.upper() - a.page_size()).max(0.0);
-        let idle = adjustment.clone();
-        glib::idle_add_local_once(move || idle.set_value(end(&idle)));
+        let generation = self.scroll_gen.get();
+        let (idle, scroll_gen) = (adjustment.clone(), self.scroll_gen.clone());
+        glib::idle_add_local_once(move || {
+            if scroll_gen.get() == generation {
+                idle.set_value(end(&idle));
+            }
+        });
         // GTK lays out newly appended rows on the next frame(s), after the idle tick can fire.
         let (last_upper, last_set, settled_frames, frames) = (
             std::cell::Cell::new(adjustment.upper()),
@@ -1037,28 +1064,33 @@ impl Panel {
             std::cell::Cell::new(0u32),
             std::cell::Cell::new(0u32),
         );
-        self.scroller.add_tick_callback(move |_, _| {
-            // Stop if the user (or show_older) scrolled away from the bottom.
-            if let Some(prev) = last_set.get() && adjustment.value() < prev - 1.0 {
+        let scroll_tick = self.scroll_tick.clone();
+        let id = self.scroller.add_tick_callback(move |_, _| {
+            let target = end(&adjustment);
+            // Stop if the user scrolled away from the bottom (not when GTK clamped value on shrink).
+            if let Some(prev) = last_set.get() && adjustment.value() < prev.min(target) - 1.0 {
+                scroll_tick.borrow_mut().take();
                 return glib::ControlFlow::Break;
             }
-            let target = end(&adjustment);
             let upper = adjustment.upper();
             adjustment.set_value(target);
             last_set.set(Some(adjustment.value()));
             frames.set(frames.get() + 1);
-            if (upper - last_upper.get()).abs() < 0.5 && (adjustment.value() - target).abs() < 0.5 {
+            // Frame 1's update runs before its layout pass, so only count settled frames after layout.
+            if frames.get() > 1 && (upper - last_upper.get()).abs() < 0.5 && (adjustment.value() - target).abs() < 0.5 {
                 settled_frames.set(settled_frames.get() + 1);
             } else {
                 settled_frames.set(0);
                 last_upper.set(upper);
             }
             if settled_frames.get() >= 2 || frames.get() >= KEEP_SCROLL_FRAMES {
+                scroll_tick.borrow_mut().take();
                 glib::ControlFlow::Break
             } else {
                 glib::ControlFlow::Continue
             }
         });
+        self.scroll_tick.borrow_mut().replace(id);
     }
 }
 
