@@ -108,7 +108,7 @@ impl Team {
                 return Ok(None);
             }
             let author = [format!("user.name={} agent", task.agent), format!("user.email={}@saambha.local", task.agent)];
-            git(&tree, &["-c", &author[0], "-c", &author[1], "commit", "-q", "--no-verify", "-m", message])?;
+            git(&tree, &["-c", &author[0], "-c", &author[1], "-c", "core.hooksPath=/dev/null", "commit", "-q", "--no-verify", "-m", message])?;
             Ok(Some(HandedBack { branch: branch.clone(), files }))
         });
         clear(repo, &tree)?;
@@ -238,7 +238,7 @@ pub mod tests {
         let w = world(no_assistant());
         let hooks = w.repo.join(".githooks");
         std::fs::create_dir_all(&hooks).unwrap();
-        for hook in ["pre-commit", "commit-msg"] {
+        for hook in ["pre-commit", "prepare-commit-msg", "commit-msg"] {
             std::fs::write(hooks.join(hook), "#!/bin/sh\nexit 1\n").unwrap();
             let mut perms = std::fs::metadata(hooks.join(hook)).unwrap().permissions();
             std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
