@@ -1058,30 +1058,32 @@ impl Panel {
             }
         });
         // GTK lays out newly appended rows on the next frame(s), after the idle tick can fire.
-        let (last_upper, last_set, settled_frames, frames) = (
-            std::cell::Cell::new(adjustment.upper()),
+        let (last_target, last_set, settled_frames, frames) = (
+            std::cell::Cell::new(end(&adjustment)),
             std::cell::Cell::new(None::<f64>),
             std::cell::Cell::new(0u32),
             std::cell::Cell::new(0u32),
         );
-        let scroll_tick = self.scroll_tick.clone();
+        let (scroll_tick, scroll_gen) = (self.scroll_tick.clone(), self.scroll_gen.clone());
         let id = self.scroller.add_tick_callback(move |_, _| {
+            if scroll_gen.get() == generation {
+                scroll_gen.set(generation.wrapping_add(1)); // tick owns scrolling; skip any queued idle callback
+            }
             let target = end(&adjustment);
             // Stop if the user scrolled away from the bottom (not when GTK clamped value on shrink).
             if let Some(prev) = last_set.get() && adjustment.value() < prev.min(target) - 1.0 {
                 scroll_tick.borrow_mut().take();
                 return glib::ControlFlow::Break;
             }
-            let upper = adjustment.upper();
             adjustment.set_value(target);
             last_set.set(Some(adjustment.value()));
             frames.set(frames.get() + 1);
             // Frame 1's update runs before its layout pass, so only count settled frames after layout.
-            if frames.get() > 1 && (upper - last_upper.get()).abs() < 0.5 && (adjustment.value() - target).abs() < 0.5 {
+            if frames.get() > 1 && (target - last_target.get()).abs() < 0.5 && (adjustment.value() - target).abs() < 0.5 {
                 settled_frames.set(settled_frames.get() + 1);
             } else {
                 settled_frames.set(0);
-                last_upper.set(upper);
+                last_target.set(target);
             }
             if settled_frames.get() >= 2 || frames.get() >= KEEP_SCROLL_FRAMES {
                 scroll_tick.borrow_mut().take();

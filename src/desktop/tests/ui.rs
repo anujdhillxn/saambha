@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 16] = [
+    let checks: [(&str, Check); 17] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -589,7 +589,6 @@ fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> Result<(), 
             task: "Working".into(),
             steps: (0..60).map(|i| Step { what: format!("bash: step {i}"), done: i < 59 }).collect(),
         }],
-        running: vec!["current".into()],
         ..Activity::default()
     };
     world.panel.show(Some(&many_steps));
