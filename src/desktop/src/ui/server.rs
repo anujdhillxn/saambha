@@ -121,7 +121,7 @@ impl Server {
         answered
     }
 
-    /// Compacts the open conversation, in the background.
+    /// Compacts the conversation the chat shows, in the background.
     pub fn compact(&self) {
         let services = self.services.clone();
         self.runtime.spawn(async move { services.compact().await });
@@ -132,14 +132,14 @@ impl Server {
         self.services.auto_compact
     }
 
-    /// The conversation open, which the next command carries on.
+    /// The conversation the chat shows (None: New conversation), however long it has gone unused.
     pub fn open_conversation(&self) -> Option<String> {
-        self.services.open.get()
+        self.services.open.shown()
     }
 
-    /// How much of the model's context the open conversation fills, where the harness knows.
+    /// How much of the model's context the conversation the chat shows fills, where the harness knows.
     pub fn context(&self) -> Option<Context> {
-        self.services.harnesses.assistant().context(&self.services.open.get()?)
+        self.services.harnesses.assistant().context(&self.services.open.shown()?)
     }
 
     /// The harness the next command runs in, and those it can be switched to.
@@ -201,11 +201,11 @@ impl Server {
         }
     }
 
-    /// Runs [text], from [source] (typed or Saambha's own), as a command; the reply shows in the history
-    /// (it isn't spoken).
-    pub async fn send_command(&self, text: &str, source: crate::services::Source) {
-        let (services, text) = (self.services.clone(), text.to_string());
-        let _ = self.runtime.spawn(async move { services.run_command(&text, false, source).await }).await;
+    /// Runs [text], from [source] (typed or Saambha's own), as a command in [conversation], the one the
+    /// chat shows (None: a new one); the reply shows in the history (it isn't spoken).
+    pub async fn send_command(&self, conversation: Option<&str>, text: &str, source: crate::services::Source) {
+        let (services, conversation, text) = (self.services.clone(), conversation.map(str::to_string), text.to_string());
+        let _ = self.runtime.spawn(async move { services.run_in_shown(conversation.as_deref(), &text, source).await }).await;
     }
 
     pub fn new_conversation(&self) {
@@ -216,7 +216,7 @@ impl Server {
         self.services.resume(conversation);
     }
 
-    /// Opens a copy of the open conversation, to carry on in apart from it.
+    /// Opens a copy of the conversation the chat shows, to carry on in apart from it.
     pub fn branch(&self) {
         self.services.branch();
     }

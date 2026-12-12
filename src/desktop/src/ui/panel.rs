@@ -132,6 +132,8 @@ pub struct Panel {
     older: RefCell<(String, Vec<Row>)>,
     /// A task opened that has no conversation yet (it hasn't run): its card shows over a new conversation.
     viewing: RefCell<Option<String>>,
+    /// The conversation the chat shows (None: New conversation), which what's typed goes to.
+    current: RefCell<Option<String>>,
 }
 
 impl Panel {
@@ -291,7 +293,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None),
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
@@ -507,6 +509,7 @@ impl Panel {
         }
         let conversations = self.server.conversations();
         let current = self.server.open_conversation();
+        self.current.replace(current.clone());
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = current.as_deref().and_then(|current| activity.work_in(current));
@@ -598,9 +601,9 @@ impl Panel {
         clear(&self.attachments);
         self.attachments.set_visible(false);
         let text = with_pictures(&typed, &pictures);
-        let panel = self.clone();
+        let (panel, conversation) = (self.clone(), self.current.borrow().clone());
         glib::spawn_future_local(async move {
-            panel.server.send_command(&text, crate::services::Source::Typed).await;
+            panel.server.send_command(conversation.as_deref(), &text, crate::services::Source::Typed).await;
             panel.show(None);
         });
     }
@@ -876,8 +879,8 @@ impl Panel {
                 let (server, session, changed) = &choose;
                 let Some((details, answer)) = server.choose(session, time, path, chosen) else { return };
                 changed(details);
-                let server = server.clone();
-                glib::spawn_future_local(async move { server.send_command(&answer, crate::services::Source::Typed).await });
+                let (server, session) = (server.clone(), session.clone());
+                glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
             }),
         })
     }
