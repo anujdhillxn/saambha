@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 
 use crate::history::Entry;
-use crate::status::{Activity, State, Step, Watching};
+use crate::status::{Activity, State, Step, Watching, Work};
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::dot;
@@ -549,7 +549,7 @@ impl Panel {
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = current.and_then(|current| activity.work_in(current));
-        self.show_working(here.map_or(&[], |work| &work.steps));
+        self.show_working(here);
         let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
         self.show_watching(&watching);
         let running_here = current.is_some_and(|current| activity.running.iter().any(|running| running == current));
@@ -770,17 +770,19 @@ impl Panel {
         button
     }
 
-    /// Lists [steps] as the agent takes them, under the command; none, and nothing's shown.
-    fn show_working(&self, steps: &[Step]) {
-        if *self.working_on.borrow() == steps {
+    /// Lists live activity under the command: tool steps as the agent takes them, plus a spinner
+    /// row for the current task (e.g. "Thinking" or "Compacting") when no tool step is active.
+    fn show_working(&self, work: Option<&Work>) {
+        let rows = working_rows(work);
+        if *self.working_on.borrow() == rows {
             return;
         }
         clear(&self.working);
-        for taken in steps {
+        for taken in &rows {
             self.working.append(&step(&taken.what, taken.done));
         }
-        self.working.set_visible(!steps.is_empty());
-        *self.working_on.borrow_mut() = steps.to_vec();
+        self.working.set_visible(!rows.is_empty());
+        *self.working_on.borrow_mut() = rows;
         self.scroll_to_end();
     }
 
@@ -1125,4 +1127,58 @@ fn with_pictures(typed: &str, pictures: &[std::path::PathBuf]) -> String {
     }
     let files: Vec<String> = pictures.iter().map(|p| p.display().to_string()).collect();
     format!("{typed}\n\n[Pasted pictures, read them to see them: {}]", files.join(", ")).trim().to_string()
+}
+
+/// The live activity rows shown below the messages for a running conversation.
+fn working_rows(work: Option<&Work>) -> Vec<Step> {
+    let Some(work) = work else { return Vec::new() };
+    let mut rows = work.steps.clone();
+    if !rows.iter().any(|s| !s.done) {
+        let label = if rows.is_empty() && !work.task.is_empty() {
+            work.task.clone()
+        } else {
+            "Thinking".to_string()
+        };
+        rows.push(Step { what: label, done: false });
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn working_rows_shows_task_spinner_when_no_steps_yet() {
+        let work = Work { conversation: "c1".into(), task: "Thinking".into(), steps: Vec::new() };
+        assert_eq!(working_rows(Some(&work)), vec![Step { what: "Thinking".into(), done: false }]);
+
+        let compacting = Work { conversation: "c1".into(), task: "Compacting".into(), steps: Vec::new() };
+        assert_eq!(working_rows(Some(&compacting)), vec![Step { what: "Compacting".into(), done: false }]);
+    }
+
+    #[test]
+    fn working_rows_does_not_duplicate_spinner_while_a_tool_step_runs() {
+        let steps = vec![
+            Step { what: "skill spotify".into(), done: true },
+            Step { what: "bash: playerctl play".into(), done: false },
+        ];
+        let work = Work { conversation: "c1".into(), task: "Running bash: playerctl play".into(), steps: steps.clone() };
+        assert_eq!(working_rows(Some(&work)), steps);
+    }
+
+    #[test]
+    fn working_rows_appends_thinking_spinner_once_all_steps_finish() {
+        let steps = vec![Step { what: "skill spotify".into(), done: true }];
+        let work = Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps };
+        assert_eq!(working_rows(Some(&work)), vec![
+            Step { what: "skill spotify".into(), done: true },
+            Step { what: "Thinking".into(), done: false },
+        ]);
+    }
+
+    #[test]
+    fn working_rows_is_empty_when_not_working() {
+        assert!(working_rows(None).is_empty());
+    }
 }

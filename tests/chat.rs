@@ -310,3 +310,32 @@ async fn agy_shows_the_context_bar_across_restarts_and_compacts_on_click() {
         "CHAT-4: clicked the context bar; expected agy to run /compact; got {last}");
 }
 
+/// CHAT-5
+#[tokio::test]
+async fn the_chat_shows_a_thinking_indicator_while_a_command_runs_and_clears_it_on_stop() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let app = App::start("claude", &[], &[]).await;
+    app.click_dot().await;
+    app.write("agent/claude_mode", "hang");
+
+    let typed = format!("{} {}", word(), word());
+    app.type_in_chat(&typed).await;
+
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Thinking")).await,
+        "CHAT-5: typed {typed:?} while agent is working; expected \"Thinking\" indicator in chat; on screen: {:?}", app.on_screen().await);
+
+    // Switching to another conversation hides the running conversation's indicator.
+    app.click("New conversation").await;
+    assert!(eventually(async || !app.on_screen().await.iter().any(|s| s == "Thinking")).await,
+        "CHAT-5: switched to New conversation while another runs; expected \"Thinking\" not shown; on screen: {:?}", app.on_screen().await);
+
+    // Switching back shows it again, and stopping clears it.
+    app.pick(&typed).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Thinking")).await,
+        "CHAT-5: switched back to the running conversation; expected \"Thinking\" shown again; on screen: {:?}", app.on_screen().await);
+
+    app.click("Stop").await;
+    assert!(eventually(async || !app.on_screen().await.iter().any(|s| s == "Thinking")).await,
+        "CHAT-5: clicked Stop; expected \"Thinking\" indicator to clear; on screen: {:?}", app.on_screen().await);
+}
+
