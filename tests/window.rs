@@ -346,7 +346,7 @@ async fn the_window_header_shows_what_the_dot_would() {
                 role == "image" && desc.to_lowercase().contains(what)
             });
             let header_label_shows = tree.lines()
-                .take_while(|line| line.split('\t').nth(1) != Some("Back to the card"))
+                .take_while(|line| line.split('\t').nth(1).is_none_or(|n| n.trim_matches('\'') != "Back to the card"))
                 .any(|line| {
                     let mut cols = line.split('\t');
                     let role = cols.next().unwrap_or_default();
