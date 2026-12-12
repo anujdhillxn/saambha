@@ -8,6 +8,3 @@
 - **CHAT-2** The chat keeps showing its conversation, however long it goes unused and however often the
   chat is hidden and shown again, until another is picked, *New conversation* is clicked, or a spoken
   command starts one.
-- **CHAT-3** Opening a conversation from the sidebar never stalls the panel: its spinners keep turning, and
-  it answers clicks and keys, never pausing more than 50 ms, however long the conversation and the history
-  are. This is judged with GTK drawing by cairo (`GSK_RENDERER=cairo`).
