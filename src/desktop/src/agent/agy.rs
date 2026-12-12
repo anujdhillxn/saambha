@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
 
 pub struct Agy {
     /// Its workspace is agy's own folder.
@@ -71,6 +71,7 @@ impl Agy {
     /// it's then carried on in), or why it failed.
     async fn run(&self, conversation: &str, text: &str, session: Option<&str>, on_event: EventHandler<'_>)
                  -> Result<Answer, String> {
+        let model = self.base.model.get();
         let effort = match self.base.effort.get() {
             off if off == "off" => "low".to_string(), // agy can't turn it off
             effort => effort,
@@ -81,7 +82,7 @@ impl Agy {
             &self.binary, "-p=",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
-            "--model", &self.base.model.get(),
+            "--model", &model,
             "--effort", &effort,
             "--dangerously-skip-permissions", // nobody is there to ask; the guard still blocks what it should
         ].map(String::from).into();
@@ -92,10 +93,14 @@ impl Agy {
 
         let input = format!("{}\n", json!({"event": "user", "message": {"content": text}}));
         let (mut reply, mut said, mut error, mut succeeded) = (String::new(), String::new(), None::<String>, false);
+        let mut context_used = None::<usize>;
         let started = std::time::Instant::now();
         let run = self.base.run(&cmd, conversation, &input, &mut |event: &Value| match event["event"].as_str() {
             Some("step_update") => {
                 let update = &event["step_update"];
+                if let Some(used) = step_context(update) {
+                    context_used = Some(used);
+                }
                 match update["step_type"].as_str() {
                     Some("tool") if update["state"] == "ACTIVE" => {
                         let tool = &update["tool_info"];
@@ -132,9 +137,24 @@ impl Agy {
             return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
         }
         if succeeded && run.code == Some(0) {
+            if let Some(used) = context_used {
+                self.save_context(conversation, Context { used, window: context_window(&model, used) });
+            }
             return Ok(Answer::Agent(reply));
         }
         Err(error.unwrap_or_else(|| why_it_failed("agy", &run))) // e.g. not logged in: agy says why on stderr
+    }
+
+    fn context_path(&self, conversation: &str) -> Option<PathBuf> {
+        Some(self.base.sessions.path(conversation)?.with_extension("context"))
+    }
+
+    fn save_context(&self, conversation: &str, context: Context) {
+        let Some(path) = self.context_path(conversation) else { return };
+        let body = json!({"used": context.used, "window": context.window}).to_string();
+        if let Err(e) = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, body)) {
+            log::error!("Can't keep context for {conversation} in {}: {e}", path.display());
+        }
     }
 }
 
@@ -151,9 +171,41 @@ impl Assistant for Agy {
         Err("agy can't copy a conversation".to_string())
     }
 
+    fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(self.base.one_at_a_time(conversation, async move {
+            let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
+            self.run(conversation, "/compact", Some(&session), &|_| {}).await.map(|_| ())
+        }))
+    }
+
+    fn context(&self, conversation: &str) -> Option<Context> {
+        let text = std::fs::read_to_string(self.context_path(conversation)?).ok()?;
+        let saved: Value = serde_json::from_str(&text).ok()?;
+        Some(Context { used: saved["used"].as_u64()? as usize, window: saved["window"].as_u64()? as usize })
+    }
+
     fn busy(&self) -> bool {
         self.base.busy()
     }
+}
+
+/// Tokens in the model's context after a finished step, if it reported usage.
+fn step_context(update: &Value) -> Option<usize> {
+    if update["state"] != "DONE" {
+        return None;
+    }
+    let usage = &update["usage"];
+    let tokens = |name: &str| usage[name].as_u64();
+    let used = match update["step_type"].as_str() {
+        Some("checkpoint") => tokens("output_tokens")?,
+        _ => tokens("input_tokens")? + tokens("cache_read_tokens").unwrap_or(0),
+    };
+    Some(used as usize)
+}
+
+/// agy doesn't report its models' context windows; Gemini models have 1M, others 200K (1M past that).
+fn context_window(model: &str, used: usize) -> usize {
+    if model.to_ascii_lowercase().starts_with("gemini") || used > 200_000 { 1_000_000 } else { 200_000 }
 }
 
 /// An agy tool use as the chat lists it, named as the other harnesses' tools are.
@@ -356,5 +408,40 @@ mod tests {
     #[test]
     fn it_cant_branch() {
         assert!(agy(&Fakes::default()).branch("c1", "c2").is_err());
+    }
+
+    #[tokio::test]
+    async fn context_tracks_the_last_request_and_persists_across_restarts() {
+        let fakes = Fakes::default();
+        let first = agy(&fakes);
+        assert_eq!(first.context("c1"), None);
+
+        ask(&first, "hi").await;
+
+        assert_eq!(first.context("c1"), Some(Context { used: 3010, window: 1_000_000 }));
+        // A new Agy instance (after a restart) reads the kept context.
+        assert_eq!(agy(&fakes).context("c1"), Some(Context { used: 3010, window: 1_000_000 }));
+    }
+
+    #[tokio::test]
+    async fn compact_resumes_with_slash_compact_and_updates_context() {
+        let fakes = Fakes::default();
+        let agy = agy(&fakes);
+        assert!(agy.compact("c1").await.is_err());
+
+        ask(&agy, "hi").await;
+        agy.compact("c1").await.unwrap();
+
+        let call = fakes.calls("agy").pop().unwrap();
+        assert_eq!(call.after("-r"), "conv-1");
+        assert_eq!(serde_json::from_str::<Value>(&call.input).unwrap(), json!({"event": "user", "message": {"content": "/compact"}}));
+        assert_eq!(agy.context("c1"), Some(Context { used: 350, window: 1_000_000 }));
+    }
+
+    #[test]
+    fn context_window_follows_the_model_and_usage() {
+        assert_eq!(context_window("gemini-4-neon", 3_000), 1_000_000);
+        assert_eq!(context_window("claude-opus-5-5", 3_000), 200_000);
+        assert_eq!(context_window("claude-opus-5-5", 250_000), 1_000_000);
     }
 }

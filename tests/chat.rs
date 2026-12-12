@@ -282,3 +282,31 @@ async fn the_chat_keeps_the_conversation_a_spoken_command_starts() {
         "CHAT-2: sent {sent}, which started a new conversation, then hid and showed the chat {times} times; expected it still to show that one (its reply to {spoken:?}), not {session} (its reply {earlier:?}); on screen: {:?}", app.on_screen().await);
 }
 
+/// CHAT-3, CHAT-4
+#[tokio::test]
+async fn agy_shows_the_context_bar_across_restarts_and_compacts_on_click() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let app = App::start("agy", &[], &[]).await;
+    app.click_dot().await;
+    let typed = format!("{} {}", word(), word());
+    app.type_in_chat(&typed).await;
+    async fn has_context(app: &App, prefix: &str) -> bool {
+        app.descriptions().await.iter().any(|d| d.starts_with(prefix))
+    }
+    assert!(eventually(|| has_context(&app, "Context: 2.9K of 976.6K tokens")).await,
+        "CHAT-3: ran {typed:?} in agy; expected the context bar (2.9K of 976.6K); descriptions: {:?}", app.descriptions().await);
+
+    let app = app.restart(&[]).await;
+    app.click_dot().await;
+    assert!(eventually(|| has_context(&app, "Context: 2.9K of 976.6K tokens")).await,
+        "CHAT-3: restarted after running in agy; expected the context bar to still show 2.9K of 976.6K; descriptions: {:?}", app.descriptions().await);
+
+    app.click("Context").await;
+    assert!(eventually(|| has_context(&app, "Context: 350 of 976.6K tokens")).await,
+        "CHAT-4: clicked the context bar in agy; expected it to compact to 350 of 976.6K; descriptions: {:?}", app.descriptions().await);
+    let agy_runs: Vec<Value> = app.file("agy/agy_calls.jsonl").lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let last = agy_runs.last().expect("agy ran /compact");
+    assert_eq!(serde_json::from_str::<Value>(last["input"].as_str().unwrap()).unwrap()["message"]["content"], "/compact",
+        "CHAT-4: clicked the context bar; expected agy to run /compact; got {last}");
+}
+

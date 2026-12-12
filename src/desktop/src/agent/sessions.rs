@@ -37,7 +37,7 @@ impl Sessions {
     }
 
     /// Where [conversation]'s session is kept, if it can name a file.
-    fn path(&self, conversation: &str) -> Option<PathBuf> {
+    pub(crate) fn path(&self, conversation: &str) -> Option<PathBuf> {
         let named = !conversation.is_empty() && conversation.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         named.then(|| self.dir.join(conversation))
     }
