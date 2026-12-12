@@ -132,14 +132,14 @@ impl Server {
         self.services.auto_compact
     }
 
-    /// The conversation open, which the next command carries on.
+    /// The conversation the chat shows (None: New conversation), however long it has gone unused.
     pub fn open_conversation(&self) -> Option<String> {
-        self.services.open.get()
+        self.services.open.shown()
     }
 
     /// How much of the model's context the open conversation fills, where the harness knows.
     pub fn context(&self) -> Option<Context> {
-        self.services.harnesses.assistant().context(&self.services.open.get()?)
+        self.services.harnesses.assistant().context(&self.services.open.shown()?)
     }
 
     /// The harness the next command runs in, and those it can be switched to.
@@ -201,11 +201,11 @@ impl Server {
         }
     }
 
-    /// Runs [text], from [source] (typed or Saambha's own), as a command; the reply shows in the history
-    /// (it isn't spoken).
-    pub async fn send_command(&self, text: &str, source: crate::services::Source) {
-        let (services, text) = (self.services.clone(), text.to_string());
-        let _ = self.runtime.spawn(async move { services.run_command(&text, false, source).await }).await;
+    /// Runs [text], from [source] (typed or Saambha's own), as a command in [conversation], the one the
+    /// chat shows (None: a new one); the reply shows in the history (it isn't spoken).
+    pub async fn send_command(&self, conversation: Option<&str>, text: &str, source: crate::services::Source) {
+        let (services, conversation, text) = (self.services.clone(), conversation.map(str::to_string), text.to_string());
+        let _ = self.runtime.spawn(async move { services.run_in_shown(conversation.as_deref(), &text, source).await }).await;
     }
 
     pub fn new_conversation(&self) {

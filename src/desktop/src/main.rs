@@ -150,8 +150,8 @@ fn main() -> glib::ExitCode {
         }
         let started = Desktop::start(app, server.clone(), dot, conversations, open);
         if !prompt.is_empty() {
-            let (server, prompt) = (server.clone(), prompt.clone());
-            glib::spawn_future_local(async move { server.send_command(&prompt, Source::Saambha).await });
+            let (server, prompt, conversation) = (server.clone(), prompt.clone(), open.then(|| open_conversation.clone()));
+            glib::spawn_future_local(async move { server.send_command(conversation.as_deref(), &prompt, Source::Saambha).await });
         }
         desktop.replace(Some(started));
     });
