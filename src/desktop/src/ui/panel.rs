@@ -800,7 +800,7 @@ impl Panel {
     }
 
     /// Shows [entries], under what the task is ([about]) if it's a task's conversation. Its rows are
-    /// built one at a time, the latest first, from idle callbacks, so the panel draws in between.
+    /// built a piece per frame, the latest first, so the panel draws in between.
     fn show_chat(self: &Rc<Self>, entries: Vec<Entry>, about: Option<TaskCard>) {
         let shown = (entries, about);
         if self.shown.borrow().as_ref() == Some(&shown) {

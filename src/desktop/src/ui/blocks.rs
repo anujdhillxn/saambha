@@ -36,15 +36,6 @@ pub struct Actions {
     pub choose: OnChoose,
 }
 
-/// [component] as a widget, as wide as the chat, built whole.
-pub fn widget(component: &Component, actions: &Rc<Actions>) -> gtk::Widget {
-    let (root, mut pending) = start(component, actions);
-    while let Some(step) = pending.pop_front() {
-        step.run(&mut pending);
-    }
-    root
-}
-
 /// [component] as a widget, as wide as the chat, with any large parts deferred into [Step]s to attach
 /// a piece at a time across frames.
 pub fn start(component: &Component, actions: &Rc<Actions>) -> (gtk::Widget, VecDeque<Step>) {
