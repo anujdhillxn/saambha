@@ -12,6 +12,7 @@ use crate::history::Entry;
 use crate::status::{Activity, State, Step};
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
+use crate::ui::dot;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Listing, Server, View};
@@ -78,9 +79,9 @@ pub struct Panel {
     pop: gtk::Button,
     /// Closes the card; hidden in the window, whose title bar closes it.
     close: gtk::Button,
-    /// In the window's header, where the dot isn't shown: a coloured dot for what Saambha is doing.
+    /// In the window's header, where the dot isn't shown: a coloured dot or running-count badge for what Saambha is doing.
     doing: gtk::DrawingArea,
-    doing_state: Rc<std::cell::Cell<State>>,
+    doing_state: Rc<std::cell::Cell<(State, usize)>>,
     pairing: gtk::Box,
     asking: gtk::Label,
     stop: gtk::Button,
@@ -178,7 +179,7 @@ impl Panel {
         menu_button.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
         let close_button = icon_button(icon::CLOSE, "Close");
         let pop_button = icon_button(icon::POP_OUT, POP_OUT);
-        let doing_state = Rc::new(std::cell::Cell::new(State::Ready));
+        let doing_state = Rc::new(std::cell::Cell::new((State::Ready, 0)));
         let doing = gtk::DrawingArea::builder()
             .content_width(theme::ICON)
             .content_height(theme::ICON)
@@ -187,9 +188,14 @@ impl Panel {
             .visible(false)
             .build();
         doing.set_draw_func(glib::clone!(#[strong] doing_state, move |_, cr, width, height| {
-            let color = theme::state(doing_state.get());
-            let radius = f64::from(width.min(height)) / 4.0;
-            cr.arc(f64::from(width) / 2.0, f64::from(height) / 2.0, radius, 0.0, std::f64::consts::TAU);
+            let (state, running) = doing_state.get();
+            let (cx, cy, size) = (f64::from(width) / 2.0, f64::from(height) / 2.0, f64::from(width.min(height)));
+            if state == State::Working && let Some(count) = dot::badge_text(running) {
+                dot::draw_badge(cr, cx, cy, size / 2.0 - 0.5, &count);
+                return;
+            }
+            let color = theme::state(state);
+            cr.arc(cx, cy, size / 4.0, 0.0, std::f64::consts::TAU);
             cr.set_source_rgba(color.red, color.green, color.blue, color.alpha);
             let _ = cr.fill();
         }));
@@ -509,9 +515,11 @@ impl Panel {
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
             *self.activity.borrow_mut() = status.clone();
             let (state, line) = status.look();
-            self.doing_state.set(state);
-            self.doing.set_tooltip_text(Some(&line));
-            self.doing.update_property(&[gtk::accessible::Property::Description(&line)]);
+            let running = status.running.len();
+            let described = dot::status_line(&line, running);
+            self.doing_state.set((state, running));
+            self.doing.set_tooltip_text(Some(&described));
+            self.doing.update_property(&[gtk::accessible::Property::Description(&described)]);
             self.doing.queue_draw();
         }
         let current = self.server.open_conversation();

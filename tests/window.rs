@@ -374,8 +374,8 @@ async fn the_window_header_shows_what_the_dot_would() {
 
     app.write("agent/claude_mode", "hang");
     let thinking = tokio::spawn(async move { hotkey.post("/command", Some(json!({"text": "think it over", "speak": "none"}))).await });
-    assert!(eventually(async || state("thinking").await).await,
-        "WIN-6: sent a command (POST /command) the agent takes long over, with the chat in its window; expected the window's header to show it's thinking; on screen: {:?}", app.on_screen().await);
+    assert!(eventually(async || state("thinking").await && state("1 running").await).await,
+        "WIN-6: sent a command (POST /command) the agent takes long over, with the chat in its window; expected the window's header to show it's thinking with 1 running; on screen: {:?}", app.on_screen().await);
     thinking.abort();
 }
 

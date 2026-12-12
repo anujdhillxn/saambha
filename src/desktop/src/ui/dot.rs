@@ -293,7 +293,7 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, width: f64, height: f64, ra
 }
 
 /// What the badge says of [running] runs, if there are any.
-fn badge_text(running: usize) -> Option<String> {
+pub fn badge_text(running: usize) -> Option<String> {
     match running {
         0 => None,
         1..=9 => Some(running.to_string()),
@@ -309,21 +309,26 @@ pub fn status_line(line: &str, running: usize) -> String {
     }
 }
 
+/// An amber disc of radius [r] at ([x], [y]) with [text] centred on it.
+pub fn draw_badge(cr: &cairo::Context, x: f64, y: f64, r: f64, text: &str) {
+    set_color(cr, theme::WORKING);
+    cr.arc(x, y, r, 0.0, TAU);
+    let _ = cr.fill();
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(r * (BADGE_TYPE / BADGE) * if text.len() > 1 { 0.8 } else { 1.0 });
+    let Ok(extents) = cr.text_extents(text) else { return };
+    set_color(cr, theme::DISC);
+    cr.move_to(x - extents.x_bearing() - extents.width() / 2.0, y - extents.y_bearing() - extents.height() / 2.0);
+    let _ = cr.show_text(text);
+}
+
 /// A small disc at ([x], [y]) with [text] on it, ringed in the disc's colour to stand off its rim.
 fn badge(cr: &cairo::Context, x: f64, y: f64, scale: f64, text: &str) {
     let r = BADGE * scale;
     set_color(cr, theme::DISC);
     cr.arc(x, y, r + 1.5 * scale, 0.0, TAU);
     let _ = cr.fill();
-    set_color(cr, theme::WORKING);
-    cr.arc(x, y, r, 0.0, TAU);
-    let _ = cr.fill();
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    cr.set_font_size(BADGE_TYPE * scale * if text.len() > 1 { 0.8 } else { 1.0 });
-    let Ok(extents) = cr.text_extents(text) else { return };
-    set_color(cr, theme::DISC);
-    cr.move_to(x - extents.x_bearing() - extents.width() / 2.0, y - extents.y_bearing() - extents.height() / 2.0);
-    let _ = cr.show_text(text);
+    draw_badge(cr, x, y, r, text);
 }
 
 /// Listening: rings rippling out of the disc, one after the other.
