@@ -572,14 +572,17 @@ fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> Result<(), 
     let scroller = find(&main_widget(world), "chat").unwrap().ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
     let adjustment = scroller.vadjustment();
     let end = |a: &gtk::Adjustment| (a.upper() - a.page_size()).max(0.0);
-    let pump = |ms: u64| {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(ms) {
-            glib::MainContext::default().iteration(false);
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    let wait_frames = |n: u32| {
+        let frames = Rc::new(Cell::new(0u32));
+        let count = frames.clone();
+        scroller.add_tick_callback(move |_, _| {
+            count.set(count.get() + 1);
+            if count.get() >= n { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+        wait_for(|| frames.get() >= n, "scroll frames to tick");
     };
     world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
     let many_steps = Activity {
         working: vec![Work {
             conversation: "current".into(),
@@ -591,7 +594,7 @@ fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> Result<(), 
     };
     world.panel.show(Some(&many_steps));
     wait_for(|| world.panel.settled(), "many steps to show");
-    pump(120);
+    wait_frames(6);
     let tall_upper = adjustment.upper();
     let mut problems = Vec::new();
     if (adjustment.value() - end(&adjustment)).abs() > 1.0 {
@@ -600,7 +603,7 @@ fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> Result<(), 
     // Clear the steps (shrinking upper sharply), then let layout and scroll_to_end settle.
     world.panel.show(Some(&Activity::default()));
     wait_for(|| world.panel.settled(), "idle state to show");
-    pump(120);
+    wait_frames(6);
     if adjustment.upper() >= tall_upper - 100.0 {
         problems.push(format!("  clearing 60 steps didn't shrink upper: was {tall_upper}, now {}", adjustment.upper()));
     }
@@ -610,7 +613,7 @@ fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> Result<(), 
     // Scrolling up (short of the top edge, which loads older rows) is respected once settled.
     let mid = (end(&adjustment) / 2.0).max(10.0);
     adjustment.set_value(mid);
-    pump(80);
+    wait_frames(4);
     if (adjustment.value() - mid).abs() > 1.0 {
         problems.push(format!("  scrolling up to {mid} moved to {}", adjustment.value()));
     }
