@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 16] = [
+    let checks: [(&str, Check); 17] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -67,6 +67,7 @@ fn main() {
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
         ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
+        ("a_new_reply_after_many_steps_scrolls_to_the_end", a_new_reply_after_many_steps_scrolls_to_the_end),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -562,6 +563,62 @@ fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up
         problems.push(format!("  scrolled to the top, it shows {} of its {LONG} exchanges, not all in order", said().len()));
     }
     open(0);
+    report(problems)
+}
+
+/// Clearing a tall list of live steps and settling into the reply leaves the chat scrolled to the
+/// bottom, without aborting when the chat shrinks first; scrolling up afterwards stays where left.
+fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> Result<(), String> {
+    let scroller = find(&main_widget(world), "chat").unwrap().ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
+    let adjustment = scroller.vadjustment();
+    let end = |a: &gtk::Adjustment| (a.upper() - a.page_size()).max(0.0);
+    let wait_frames = |n: u32| {
+        let frames = Rc::new(Cell::new(0u32));
+        let count = frames.clone();
+        scroller.add_tick_callback(move |_, _| {
+            count.set(count.get() + 1);
+            if count.get() >= n { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+        wait_for(|| frames.get() >= n, "scroll frames to tick");
+    };
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
+    let many_steps = Activity {
+        working: vec![Work {
+            conversation: "current".into(),
+            task: "Working".into(),
+            steps: (0..60).map(|i| Step { what: format!("bash: step {i}"), done: i < 59 }).collect(),
+        }],
+        ..Activity::default()
+    };
+    world.panel.show(Some(&many_steps));
+    wait_for(|| world.panel.settled(), "many steps to show");
+    wait_frames(6);
+    let tall_upper = adjustment.upper();
+    let mut problems = Vec::new();
+    if (adjustment.value() - end(&adjustment)).abs() > 1.0 {
+        problems.push(format!("  with 60 steps, value {} != end {}", adjustment.value(), end(&adjustment)));
+    }
+    // Clear the steps (shrinking upper sharply), then let layout and scroll_to_end settle.
+    world.panel.show(Some(&Activity::default()));
+    wait_for(|| world.panel.settled(), "idle state to show");
+    wait_frames(6);
+    if adjustment.upper() >= tall_upper - 100.0 {
+        problems.push(format!("  clearing 60 steps didn't shrink upper: was {tall_upper}, now {}", adjustment.upper()));
+    }
+    if (adjustment.value() - end(&adjustment)).abs() > 1.0 {
+        problems.push(format!("  after clearing steps, value {} != end {}", adjustment.value(), end(&adjustment)));
+    }
+    // Scrolling up (short of the top edge, which loads older rows) is respected once settled.
+    let mid = (end(&adjustment) / 2.0).max(10.0);
+    adjustment.set_value(mid);
+    wait_frames(4);
+    if (adjustment.value() - mid).abs() > 1.0 {
+        problems.push(format!("  scrolling up to {mid} moved to {}", adjustment.value()));
+    }
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    world._window.set_visible(false);
     report(problems)
 }
 
