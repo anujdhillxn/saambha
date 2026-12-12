@@ -51,28 +51,29 @@ impl Rgba {
     }
 }
 
-pub const READY: Rgba = Rgba::hex(0x4dd180);
-pub const COLD: Rgba = Rgba::hex(0x8a8a90);
-pub const LISTENING: Rgba = Rgba::hex(0xf5554f);
-pub const WORKING: Rgba = Rgba::hex(0xffb81a);
-pub const ASKING: Rgba = Rgba::hex(0x4da8fa);
-pub const STOP: Rgba = Rgba::hex(0xf5554f);
-pub const STOP_HOVER: Rgba = Rgba::hex(0xf76d68);
+pub const READY: Rgba = Rgba::hex(0x92cf9c);
+pub const COLD: Rgba = Rgba::hex(0x8c8c8c);
+pub const LISTENING: Rgba = Rgba::hex(0xfda1a0);
+pub const WORKING: Rgba = Rgba::hex(0xf7e062);
+pub const ASKING: Rgba = Rgba::hex(0x63d0df);
+pub const STOP: Rgba = Rgba::hex(0xfda1a0);
+pub const STOP_HOVER: Rgba = Rgba::hex(0xfeb6b5);
 
-pub const SURFACE: Rgba = Rgba::hex_alpha(0x18181b, 0.97);
-pub const SURFACE_DEEP: Rgba = Rgba::hex(0x141416);
-pub const DISC: Rgba = Rgba::hex(0x161618);
-pub const DISC_LIGHT: Rgba = Rgba::hex(0x2a2a2e);
-pub const CONTROL: Rgba = Rgba::hex_alpha(0xffffff, 0.07);
-pub const CONTROL_HOVER: Rgba = Rgba::hex_alpha(0xffffff, 0.15);
-pub const BORDER: Rgba = Rgba::hex_alpha(0xffffff, 0.08);
-pub const TEXT: Rgba = Rgba::hex(0xececec);
-pub const TEXT_MUTED: Rgba = Rgba::hex_alpha(0xececec, 0.6);
-pub const TEXT_FAINT: Rgba = Rgba::hex_alpha(0xececec, 0.45);
-pub const ACCENT: Rgba = Rgba::hex(0x3584e4);
-pub const ACCENT_HOVER: Rgba = Rgba::hex(0x4a94ee);
-pub const ON_ACCENT: Rgba = Rgba::hex(0xffffff);
-pub const SHADOW: Rgba = Rgba::hex_alpha(0x000000, 0.5);
+pub const SURFACE: Rgba = Rgba::hex_alpha(0x232323, 0.98);
+pub const SURFACE_DEEP: Rgba = Rgba::hex(0x1b1b1b);
+pub const DISC: Rgba = Rgba::hex(0x1b1b1b);
+pub const DISC_LIGHT: Rgba = Rgba::hex(0x2e2e2e);
+pub const CONTROL: Rgba = Rgba::hex(0x2e2e2e);
+pub const CONTROL_HOVER: Rgba = Rgba::hex(0x3a3a3a);
+pub const BORDER: Rgba = Rgba::hex(0x3d3d3d);
+pub const TEXT: Rgba = Rgba::hex(0xe7e7e7);
+pub const TEXT_MUTED: Rgba = Rgba::hex(0xa8a8a8);
+pub const TEXT_FAINT: Rgba = Rgba::hex(0x787878);
+pub const ACCENT: Rgba = Rgba::hex(0x63d0df);
+pub const ACCENT_HOVER: Rgba = Rgba::hex(0x7ad8e5);
+pub const ON_ACCENT: Rgba = Rgba::hex(0x111111);
+pub const SAID: Rgba = Rgba::hex(0x233b3f);
+pub const SHADOW: Rgba = Rgba::hex_alpha(0x000000, 0.45);
 
 // Spacing: every gap, inset and margin is one of these steps.
 pub const SPACE_XXS: i32 = 2;
@@ -177,6 +178,7 @@ pub fn stylesheet() -> String {
         ("accent", ACCENT),
         ("accent_hover", ACCENT_HOVER),
         ("on_accent", ON_ACCENT),
+        ("said", SAID),
         ("shadow", SHADOW),
     ];
     let mut css: String = named.iter().map(|(name, color)| format!("@define-color {name} {};\n", color.css())).collect();
@@ -224,7 +226,7 @@ mod tests {
 
     #[test]
     fn the_stylesheet_names_the_colours() {
-        assert!(stylesheet().starts_with("@define-color ready rgba(77, 209, 128, 1);\n"));
+        assert!(stylesheet().starts_with("@define-color ready rgba(146, 207, 156, 1);\n"));
     }
 
     #[test]

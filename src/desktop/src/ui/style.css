@@ -89,7 +89,7 @@ window.overlay {
 /* Send, Stop and Pause: one size, whatever their icons' widths. */
 .card button.icon.action { min-width: var(--icon); padding: var(--space-m); }
 .card button.icon.action:checked { background: @control; }
-.card button.icon.primary { background: @accent; }
+.card button.icon.primary { background: @accent; color: @on_accent; }
 .card button.icon.stop { background: @stop; color: @on_accent; }
 .card button.icon.stop:hover { background: @stop_hover; }
 .card button.icon.running { /* a sidebar entry's run, to stop */
@@ -131,8 +131,8 @@ window.overlay {
 }
 .said {
   border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-tail) var(--radius-bubble);
-  background-color: @accent;
-  color: @on_accent;
+  background-color: @said;
+  color: @text;
 }
 .reply {
   border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-bubble) var(--radius-tail);
