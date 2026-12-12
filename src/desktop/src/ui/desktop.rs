@@ -96,7 +96,7 @@ impl Desktop {
             let panel = Panel::new(
                 server.clone(),
                 conversations,
-                glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.close_chat())),
+                glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.close_panel())),
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.pop())),
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| logs::open(&d.app, &d.server))),
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.panel_resized())),
@@ -388,11 +388,6 @@ impl Desktop {
     /// Keeps what's to be kept of the chat's window, as Saambha quits.
     pub fn quitting(&self) {
         self.window.keep_now();
-    }
-
-    /// The chat's close button: it puts the card away, or from the window, puts the chat back in it.
-    fn close_chat(self: &Rc<Self>) {
-        if self.state.borrow().windowed { self.back_to_card(false) } else { self.close_panel() }
     }
 
     /// The chat's Pop out button, which reads Back to the card in the window.

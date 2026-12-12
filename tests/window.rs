@@ -204,21 +204,22 @@ async fn back_to_the_card_or_closing_the_window_brings_the_dot_back() {
     window_manager();
     let (app, _) = open(3).await;
     let was = dot(&app).unwrap_or_else(|| panic!("WIN-2: expected the dot on screen before popping the chat out; the app's windows: {}", json!(windows(&app))));
+    assert_eq!(count(&app, "Close").await, 1, "WIN-2: expected the card's Close button on screen before popping out; on screen: {:?}", app.on_screen().await);
 
     pop_out(&app).await;
     assert!(eventually(async || dot(&app).is_none()).await, "WIN-3: clicked Pop out; expected the dot hidden while the chat is in the window; it's on screen: {}", json!(dot(&app)));
     for _ in 0..10 {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(dot(&app).is_none(), "WIN-3: clicked Pop out; expected the dot to stay hidden while the chat is in the window; it came back: {}", json!(dot(&app)));
-        let (send, pop, back) = (count(&app, "Send").await, count(&app, "Pop out").await, count(&app, "Back to the card").await);
-        assert_eq!((send, pop, back), (1, 0, 1),
-            "WIN-3: clicked Pop out; expected the chat in one place only, the window: one Send button, no Pop out button, one Back to the card button; found {send}, {pop} and {back}; on screen: {:?}", app.on_screen().await);
+        let (send, pop, back, close) = (count(&app, "Send").await, count(&app, "Pop out").await, count(&app, "Back to the card").await, count(&app, "Close").await);
+        assert_eq!((send, pop, back, close), (1, 0, 1, 0),
+            "WIN-2, WIN-3: clicked Pop out; expected the chat in one place only, the window: one Send button, no Pop out button, one Back to the card button, no card Close button; found {send}, {pop}, {back} and {close}; on screen: {:?}", app.on_screen().await);
     }
 
     app.click("Back to the card").await;
     assert!(eventually(async || chat_window(&app).is_none()).await, "WIN-2: clicked Back to the card; expected the chat's window gone; it's still on screen: {}", json!(chat_window(&app)));
-    assert!(eventually(async || shows(&app, "Pop out").await && shows(&app, "Send").await).await,
-        "WIN-2: clicked Back to the card; expected the chat shown in its card (its Pop out and Send buttons on screen); on screen: {:?}", app.on_screen().await);
+    assert!(eventually(async || shows(&app, "Pop out").await && shows(&app, "Send").await && shows(&app, "Close").await).await,
+        "WIN-2: clicked Back to the card; expected the chat shown in its card (its Pop out, Send and Close buttons on screen); on screen: {:?}", app.on_screen().await);
     assert!(eventually(async || dot(&app).is_some_and(|d| place(&d) == place(&was))).await,
         "WIN-2: clicked Back to the card; expected the dot back where it was, {}; it's {}", json!(place(&was)), json!(dot(&app)));
 
@@ -335,7 +336,23 @@ async fn the_window_header_shows_what_the_dot_would() {
     let hotkey = app.device(HERE, None);
     let state = |what: &'static str| {
         let app = &app;
-        async move { app.on_screen().await.iter().any(|s| s.to_lowercase().contains(what)) }
+        async move {
+            let tree = ask(app, &["tree"]).await;
+            let dot_shows = tree.lines().any(|line| {
+                let mut cols = line.split('\t');
+                let role = cols.next().unwrap_or_default();
+                let _name = cols.next();
+                let desc = cols.next().unwrap_or_default();
+                role == "image" && desc.to_lowercase().contains(what)
+            });
+            let label_shows = tree.lines().any(|line| {
+                let mut cols = line.split('\t');
+                let role = cols.next().unwrap_or_default();
+                let name = cols.next().unwrap_or_default();
+                role == "label" && name.to_lowercase().contains(what)
+            });
+            dot_shows && !label_shows
+        }
     };
 
     let words = format!("{} {}", word(), word());
