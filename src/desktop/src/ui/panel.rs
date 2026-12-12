@@ -1004,7 +1004,38 @@ impl Panel {
     /// Scrolls to the end once the chat's laid out.
     fn scroll_to_end(&self) {
         let adjustment = self.scroller.vadjustment();
-        glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper() - adjustment.page_size()));
+        let end = |a: &gtk::Adjustment| (a.upper() - a.page_size()).max(0.0);
+        let idle = adjustment.clone();
+        glib::idle_add_local_once(move || idle.set_value(end(&idle)));
+        // GTK lays out newly appended rows on the next frame(s), after the idle tick can fire.
+        let (last_upper, last_set, settled_frames, frames) = (
+            std::cell::Cell::new(adjustment.upper()),
+            std::cell::Cell::new(None::<f64>),
+            std::cell::Cell::new(0u32),
+            std::cell::Cell::new(0u32),
+        );
+        self.scroller.add_tick_callback(move |_, _| {
+            // Stop if the user (or show_older) scrolled away from the bottom.
+            if let Some(prev) = last_set.get() && adjustment.value() < prev - 1.0 {
+                return glib::ControlFlow::Break;
+            }
+            let target = end(&adjustment);
+            let upper = adjustment.upper();
+            adjustment.set_value(target);
+            last_set.set(Some(adjustment.value()));
+            frames.set(frames.get() + 1);
+            if (upper - last_upper.get()).abs() < 0.5 && (adjustment.value() - target).abs() < 0.5 {
+                settled_frames.set(settled_frames.get() + 1);
+            } else {
+                settled_frames.set(0);
+                last_upper.set(upper);
+            }
+            if settled_frames.get() >= 2 || frames.get() >= KEEP_SCROLL_FRAMES {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
     }
 }
 

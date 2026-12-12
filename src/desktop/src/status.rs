@@ -121,16 +121,28 @@ impl Status {
     }
 
     pub fn set_steps(&self, conversation: &str, steps: Vec<Step>) {
-        self.activity.send_modify(|a| {
-            if let Some(work) = a.working.iter_mut().find(|work| work.conversation == conversation) {
-                work.steps = steps;
-            }
+        self.activity.send_modify(|a| match a.working.iter_mut().find(|work| work.conversation == conversation) {
+            Some(work) => work.steps = steps,
+            None => a.working.push(Work { conversation: conversation.to_string(), task: "Thinking".into(), steps }),
         });
     }
 
-    /// The agent is done with the command in [conversation].
+    /// The agent is done with a command in [conversation]. If another run is still queued in
+    /// [conversation], resets its work to Thinking rather than clearing it.
     pub fn done(&self, conversation: &str) {
-        self.activity.send_modify(|a| a.working.retain(|work| work.conversation != conversation));
+        self.activity.send_modify(|a| {
+            if a.running.iter().any(|c| c == conversation) {
+                match a.working.iter_mut().find(|work| work.conversation == conversation) {
+                    Some(work) => {
+                        work.task = "Thinking".into();
+                        work.steps.clear();
+                    }
+                    None => a.working.push(Work { conversation: conversation.to_string(), task: "Thinking".into(), steps: Vec::new() }),
+                }
+            } else {
+                a.working.retain(|work| work.conversation != conversation);
+            }
+        });
     }
 
     pub fn set_speaking(&self, speaking: bool) {
@@ -217,6 +229,31 @@ mod tests {
         assert_eq!(status.activity().look().1, "Running skill spotify");
         status.done("c1");
         assert_eq!(status.activity().look().0, State::Ready);
+    }
+
+    #[test]
+    fn done_keeps_working_while_another_run_is_queued_in_the_conversation() {
+        let status = Status::new(Duration::from_secs(60));
+        status.set_running(vec!["c1".into()]);
+        status.set_task("c1", "Running bash");
+        status.set_steps("c1", vec![Step { what: "bash: ls".into(), done: false }]);
+
+        status.done("c1");
+        let work = status.activity().work_in("c1").cloned().expect("still working on queued run");
+        assert_eq!(work.task, "Thinking");
+        assert!(work.steps.is_empty());
+
+        status.set_running(Vec::new());
+        status.done("c1");
+        assert!(status.activity().work_in("c1").is_none());
+    }
+
+    #[test]
+    fn set_steps_creates_work_if_none_is_present() {
+        let status = Status::new(Duration::from_secs(60));
+        let step = Step { what: "bash: pwd".into(), done: false };
+        status.set_steps("c1", vec![step.clone()]);
+        assert_eq!(status.activity().work_in("c1").map(|w| w.steps.clone()), Some(vec![step]));
     }
 
     #[tokio::test]
