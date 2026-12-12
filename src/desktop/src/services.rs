@@ -121,6 +121,7 @@ impl Services {
         // Kept before the panel is told the command is done, so it shows the reply.
         self.history.answered(&conversation, time, &reply, steps, usage);
         self.harnesses.ran(&conversation);
+        drop(run);
         self.status.done(&conversation);
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
@@ -195,6 +196,7 @@ impl Services {
         let answer = self.ask(&*agent, &conversation, &asked, &|_| {}, &run).await;
         let reply = self.checked(&*agent, &conversation, answer, &|_| {}, &run).await;
         self.history.answered(&conversation, time, &reply, Vec::new(), None);
+        drop(run);
         self.status.done(&conversation);
         Ok(reply)
     }
@@ -244,6 +246,7 @@ impl Services {
             Ok(Err(why)) => format!("Its changes couldn't be handed back: {why}"),
             Err(why) => format!("Its changes couldn't be handed back: {why}"),
         };
+        drop(run);
         self.status.done(&conversation);
         let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{said}\n\n{changes}", task.agent);
         self.run_in(&task.parent, &message, false, Source::Saambha).await;
