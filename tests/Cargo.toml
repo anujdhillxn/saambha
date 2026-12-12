@@ -34,3 +34,7 @@ path = "window.rs"
 [[test]]
 name = "dot"
 path = "dot.rs"
+
+[[test]]
+name = "chat"
+path = "chat.rs"

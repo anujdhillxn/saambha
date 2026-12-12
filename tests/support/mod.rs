@@ -59,6 +59,11 @@ impl Drop for App {
 impl App {
     /// The app with [harness] and [extra] settings, [history] its chat history (JSON lines), once it answers.
     pub async fn start(harness: &'static str, extra: &[(&str, &str)], history: &[Value]) -> App {
+        App::start_in_env(harness, extra, history, &[]).await
+    }
+
+    /// The same, the app's process also given [env] (e.g. GTK's GSK_RENDERER).
+    pub async fn start_in_env(harness: &'static str, extra: &[(&str, &str)], history: &[Value], env: &[(&str, &str)]) -> App {
         assert!(has_desktop(), "a desktop session (or xvfb-run)");
         let work = tempfile::tempdir().unwrap();
         let dir = work.path();
@@ -70,7 +75,7 @@ impl App {
         std::fs::write(dir.join("agent/system-prompt.md"), "Reply to the user.").unwrap();
         std::fs::write(dir.join("agent/.agy/hooks.json"), "{}").unwrap();
         std::fs::write(dir.join("history.jsonl"), history.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-        App::start_in(work, harness, extra).await
+        App::start_in(work, harness, extra, env).await
     }
 
     /// Quits it as a session's end does (SIGTERM), and starts it again on the same files and home.
@@ -80,10 +85,10 @@ impl App {
         eventually(async || !running(pid)).await; // saves what it keeps on the way out
         let (work, harness) = (std::mem::replace(&mut self.work, tempfile::tempdir().unwrap()), self.harness);
         drop(self);
-        App::start_in(work, harness, extra).await
+        App::start_in(work, harness, extra, &[]).await
     }
 
-    async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> App {
+    async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], env: &[(&str, &str)]) -> App {
         let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let port = free_port();
@@ -116,6 +121,7 @@ impl App {
         let process = command
             .envs(settings.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value.as_str())))
             .envs(extra.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), *value)))
+            .envs(env.iter().copied())
             .env("HOME", dir)
             .env("XDG_STATE_HOME", dir.join("state"))
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
