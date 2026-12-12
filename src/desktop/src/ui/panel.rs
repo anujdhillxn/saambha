@@ -853,7 +853,7 @@ impl Panel {
         *self.older.borrow_mut() = (session, rows);
         self.pending.borrow_mut().clear();
         self.building.set(self.building.get() + 1);
-        self.wanted.set(0);
+        self.wanted.set(3); // at least the latest exchange (details, reply, said) even when a reply fills the view
         self.anchor.set(Some(Anchor::End));
         self.releasing.set(false);
         self.filling.set(false);
