@@ -6,15 +6,11 @@
     windows.py <pid> close <id>           asks window <id> to close, as its title bar's close button does
     windows.py <pid> move <id> <x> <y> <width> <height>   moves and resizes it, as dragging it would
     windows.py <pid> maximize <id>        maximizes it, as its title bar's maximize button does
-    windows.py <pid> ink <id> <from> <to> [<png>] the leftmost and rightmost columns of window <id>, between
-                                          <from> and <to> (fractions of its height), that differ from its
-                                          own background (as at its left side), as JSON {"left", "right"} (x within the window)
     windows.py wm                         whether a window manager runs (exits 1 if not)
 
-AT-SPI gives no positions under GTK 4, so this asks X (python-xlib) instead.
+AT-SPI gives no screen positions under GTK 4 (only positions within a window), so this asks X (python-xlib).
 """
 import json
-from collections import Counter
 import sys
 import time
 
@@ -88,25 +84,6 @@ def fixed(window):
     return bool(hints.flags & 16 and hints.flags & 32) and (hints.min_width, hints.min_height) == (hints.max_width, hints.max_height)
 
 
-def ink(window, top, bottom):
-    g = window.get_geometry()
-    y0, y1 = int(g.height * top), int(g.height * bottom)
-    image = window.get_image(0, y0, g.width, y1 - y0, X.ZPixmap, 0xFFFFFFFF)
-    data, stride = image.data, len(image.data) // (y1 - y0)
-    px = lambda x, y: tuple(data[y * stride + x * 4: y * stride + x * 4 + 3])
-    edge = 24  # a scroll bar, the window's border
-    # The window's own background: what's at its left side, outside anything laid in it.
-    bg = Counter(px(x, y) for y in range(0, y1 - y0, 2) for x in range(edge, edge + 4)).most_common(1)[0][0]
-    cols = [x for x in range(edge, g.width - edge) if any(sum(abs(a - b) for a, b in zip(px(x, y), bg)) > 24 for y in range(0, y1 - y0, 2))]
-    if len(sys.argv) > 6:  # keep what was measured, to look at
-        import gi
-        gi.require_version("GdkPixbuf", "2.0")
-        from gi.repository import GdkPixbuf, GLib
-        rgb = GLib.Bytes.new(bytes(b for y in range(y1 - y0) for x in range(g.width) for b in px(x, y)[::-1]))  # X gives BGR
-        GdkPixbuf.Pixbuf.new_from_bytes(rgb, GdkPixbuf.Colorspace.RGB, False, 8, g.width, y1 - y0, g.width * 3).savev(sys.argv[6], "png", [], [])
-    return {"left": min(cols) if cols else None, "right": max(cols) if cols else None, "width": g.width}
-
-
 def main(pid, command=None, *args):
     if pid == "wm":
         return 0 if prop(root, "_NET_SUPPORTING_WM_CHECK") is not None else 1
@@ -123,9 +100,6 @@ def main(pid, command=None, *args):
         xtest.fake_input(d, X.KeyPress, code)
         xtest.fake_input(d, X.KeyRelease, code)
         d.sync()
-        return 0
-    if command == "ink":
-        print(json.dumps(ink(window, float(args[1]), float(args[2]))))
         return 0
     if command == "maximize":
         event = protocol.event.ClientMessage(window=window, client_type=atom("_NET_WM_STATE"),

@@ -183,7 +183,11 @@ async fn pop_out_moves_the_chat_into_an_ordinary_window() {
     let field = ask(&app, &["field"]).await;
     assert_eq!(field, typed, "WIN-1: typed \"{typed}\" in the card's command field without sending it, then clicked Pop out; expected the window's command field to hold it; it holds \"{field}\"");
     let after = scroll(None).await.expect("WIN-1: expected the conversation in the window, in a scrolled pane");
-    assert!((fraction(&after) - fraction(&before)).abs() <= 0.2,
+    // The same place: the same offset, or (as the window's width rewraps the text) the same share of the
+    // way down. A share alone misleads when the conversation scrolls only a little: a few pixels are many percent.
+    let offset = |s: &Value| s["at"].as_f64().unwrap();
+    let same_offset = (offset(&after) - offset(&before)).abs() <= 0.2 * before["page"].as_f64().unwrap();
+    assert!(same_offset || (fraction(&after) - fraction(&before)).abs() <= 0.2,
         "WIN-1: scrolled the conversation {:.0}% of the way down in the card (at {} of {} px), then clicked Pop out; expected the window at the same place in it; it's {:.0}% of the way down (at {} of {} px)",
         fraction(&before) * 100.0, before["at"], before["max"], fraction(&after) * 100.0, after["at"], after["max"]);
 
@@ -236,7 +240,9 @@ async fn the_window_keeps_its_place_and_the_chat_stays_in_it() {
     let log = window_manager();
     let (app, _) = open(3).await;
     let window = pop_out(&app).await;
-    let wanted = [number(40, 300), number(40, 200), number(640, 900), number(480, 700)];
+    let [across, down] = screen(); // a place on any screen, fully on it, smaller than it
+    let (width, height) = (number(across / 2, across * 3 / 4), number(down / 2, down * 3 / 4));
+    let wanted = [number(0, across - width), number(0, down - height), width, height];
     let wanted_args = wanted.map(|n| n.to_string());
     let window_id = id(&window);
     let mut args = vec!["move", window_id.as_str()];
@@ -308,13 +314,15 @@ async fn in_a_wide_window_the_conversation_stays_readable_and_works() {
 
     app.click("Hide conversations").await; // so only the conversation spans the window
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/win-5.png");
-    let out = x(&app, &["ink", &window_id, "0.2", "0.7", png.to_str().unwrap()]);
-    let ink: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("support/windows.py ink failed: {}", String::from_utf8_lossy(&out.stderr)));
-    let (left, right, across) = (ink["left"].as_i64().unwrap(), ink["right"].as_i64().unwrap(), ink["width"].as_i64().unwrap());
-    let (used, margins) = (right - left + 1, [left, across - 1 - right]);
-    assert!(used <= 940, "WIN-5: in a window {across} px wide, with the sidebar hidden, expected the conversation at most about 900 px wide; its messages span {used} px (x {left} to {right}) (screenshot: {})", png.display());
-    assert!((margins[0] - margins[1]).abs() <= 48, "WIN-5: in a window {across} px wide, expected the conversation centred; it's {} px from the left and {} px from the right", margins[0], margins[1]);
+    // The conversation's column: from the leftmost thing it shows (a reply, a time) to the rightmost (what
+    // was said), as laid out in the window. Not any one message: replies sit left in it, what was said right.
+    let shown = app.on_screen().await;
+    let column: Value = serde_json::from_str(&ask(&app, &["column", "You said: "]).await)
+        .unwrap_or_else(|_| panic!("WIN-5: expected the conversation on screen in the window; on screen: {shown:?}"));
+    let (left, right, across) = (column["left"].as_i64().unwrap(), column["right"].as_i64().unwrap(), column["window"].as_i64().unwrap());
+    let (used, margins) = (right - left, [left, across - right]);
+    assert!(used <= 940, "WIN-5: in a window {across} px wide, with the sidebar hidden, expected the conversation at most about 900 px wide; what it shows spans {used} px (x {left} to {right})");
+    assert!((margins[0] - margins[1]).abs() <= 48, "WIN-5: in a window {across} px wide, with the sidebar hidden, expected the conversation centred; what it shows spans x {left} to {right}, {} px from the left and {} px from the right", margins[0], margins[1]);
 }
 
 /// WIN-6
