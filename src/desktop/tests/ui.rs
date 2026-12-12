@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 15] = [
+    let checks: [(&str, Check); 16] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -66,6 +66,7 @@ fn main() {
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
         ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
+        ("appending_a_message_keeps_existing_widgets_in_place", appending_a_message_keeps_existing_widgets_in_place),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -536,6 +537,31 @@ fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up
         problems.push(format!("  scrolled to the top, it shows {} of its {LONG} exchanges, not all in order", said().len()));
     }
     open(0);
+    report(problems)
+}
+
+/// Appending a new exchange to the open conversation inserts only the new rows without clearing and
+/// rebuilding the existing message widgets.
+fn appending_a_message_keeps_existing_widgets_in_place(world: &World) -> Result<(), String> {
+    let history_path = world._dir.path().join("history.jsonl");
+    let original = std::fs::read_to_string(&history_path).unwrap();
+    let before = all(&world.card, "said").into_iter().next().expect("an existing message");
+    let extra = json!({"time": 1_796_100_240.0, "said": "follow up message", "reply": "Got it.", "session": "current"}).to_string();
+    std::fs::write(&history_path, format!("{original}{extra}\n")).unwrap();
+    world.panel.show(None);
+    wait_for(|| world.panel.settled(), "the appended message to show");
+    let after = all(&world.card, "said");
+    let mut problems = Vec::new();
+    if after.first() != Some(&before) {
+        problems.push("  existing message widget was rebuilt instead of kept in place".into());
+    }
+    let last_said = after.last().and_then(|w| w.downcast_ref::<gtk::Label>()).map(|l| l.label().to_string());
+    if last_said.as_deref() != Some("follow up message") {
+        problems.push(format!("  expected appended message last, got {last_said:?}"));
+    }
+    std::fs::write(&history_path, original).unwrap();
+    world.panel.show(None);
+    wait_for(|| world.panel.settled(), "the original conversation to come back");
     report(problems)
 }
 

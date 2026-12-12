@@ -8,7 +8,7 @@ use crate::history::{Conversation, Entry};
 
 const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     When(String),
     Said(String),
