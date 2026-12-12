@@ -1,6 +1,7 @@
 """What a person sees and clicks in the app, through the accessibility tree (AT-SPI).
 
     desktop.py <pid> names           every name and description on screen, one per line
+    desktop.py <pid> descriptions    every description on screen, one per line
     desktop.py <pid> click <name>    clicks the button named <name>; exits 1 if there's none
     desktop.py <pid> buttons <name>  the buttons beside the button named <name>, in order, one per line
     desktop.py <pid> type <text>     puts <text> in the command field (the editable text on screen)
@@ -60,6 +61,11 @@ def main(pid, command, *args):
             for text in (node.get_name(), node.get_description()):
                 if text:
                     print(text.replace("\n", " "))
+        return 0
+    if command == "descriptions":
+        for node in everything(root):
+            if node.get_description():
+                print(node.get_description().replace("\n", " "))
         return 0
     if command == "click":
         for node in everything(root):
