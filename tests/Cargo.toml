@@ -38,3 +38,7 @@ path = "dot.rs"
 [[test]]
 name = "chat"
 path = "chat.rs"
+
+[[test]]
+name = "agents"
+path = "agents.rs"

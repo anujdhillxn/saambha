@@ -9,3 +9,7 @@ what comes back from them.
 - **AGENT-2** What an agent hands back (the branch `agents/<name>/<task>`, and the files its reply names)
   holds only its changes to the repo's files: never what the repo's ignore rules leave out, like build
   output and caches, even when the agent can't see the files those rules are in.
+- **AGENT-3** Every reply an agent gives hands back its task's changes so far, on its branch: even when
+  another of the same agent's tasks replies at the same moment, when an earlier hand-back stopped partway
+  and left files behind, and whatever the repo's commit hooks would run or fail on (its checks run when the
+  change is merged, not on the agent's branch).
