@@ -11,6 +11,7 @@ use gtk::{glib, pango};
 use crate::history::Entry;
 use crate::status::{Activity, State, Step};
 use crate::ui::chat::{self, Row};
+use crate::ui::column::Column;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Listing, Server};
@@ -53,6 +54,8 @@ type TaskCard = (String, crate::tasks::About);
 type Shown = (Vec<Entry>, Option<TaskCard>);
 
 const PLACEHOLDER: &str = "Type a command";
+/// The most frames [Panel::keep_scroll] waits for the chat to settle at its new width.
+const KEEP_SCROLL_FRAMES: u32 = 30;
 const POP_OUT: &str = "Pop out";
 const POP_IN: &str = "Back to the card";
 /// The chat's rows built at a time: the latest when a conversation opens, the ones before as it's
@@ -77,8 +80,6 @@ pub struct Panel {
     doing: gtk::Box,
     doing_line: gtk::Label,
     doing_state: Rc<std::cell::Cell<State>>,
-    /// The parts of the conversation's side kept to a readable width in a wide window.
-    column: [gtk::Widget; 4],
     pairing: gtk::Box,
     asking: gtk::Label,
     stop: gtk::Button,
@@ -210,7 +211,7 @@ impl Panel {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
-            .child(&chat)
+            .child(&Column::new(&chat))
             .build();
 
         let text = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
@@ -278,16 +279,18 @@ impl Panel {
 
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
-        for part in [header.upcast_ref::<gtk::Widget>(), pairing.upcast_ref(), pinned.upcast_ref(), scroller.upcast_ref(), footer.upcast_ref()] {
-            main.append(part);
-        }
-        let column = [pairing.clone().upcast(), pinned.clone().upcast(), chat.clone().upcast(), footer.clone().upcast()];
+        // The conversation's parts kept a readable width, centred, in a wide window.
+        main.append(&header);
+        main.append(&Column::new(&pairing));
+        main.append(&Column::new(&pinned));
+        main.append(&scroller);
+        main.append(&Column::new(&footer));
         let card = gtk::Box::builder().css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
         card.append(&sidebar);
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, column, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -441,29 +444,25 @@ impl Panel {
             self.card.set_size_request(-1, -1);
         } else {
             self.card.remove_css_class("windowed");
-            self.fit_column(0);
-        }
-    }
-
-    /// Keeps the conversation a readable width, centred, in a window [width] pixels wide.
-    pub fn fit_column(&self, width: i32) {
-        let sidebar = if self.sidebar.get_visible() { theme::SIDEBAR_WIDTH } else { 0 };
-        let margin = crate::ui::chat_window::column_margin(width - sidebar);
-        for part in &self.column {
-            part.set_margin_start(margin);
-            part.set_margin_end(margin);
         }
     }
 
     /// Runs [moved], which moves the card elsewhere, keeping where the chat is scrolled to.
+    /// The same part of the conversation stays in view, however its rows rewrap at the new width.
     pub fn keep_scroll(&self, moved: impl FnOnce()) {
         let adjustment = self.scroller.vadjustment();
-        let value = adjustment.value();
+        let anchor = chat::anchor(&rows(&self.chat), adjustment.value());
         moved();
-        // Once laid out again, when what was in view can be scrolled to again.
+        let Some(anchor) = anchor else { return };
+        // Each frame until the rows are laid out at the new width and stay put.
+        let (chat, last, frames) = (self.chat.clone(), std::cell::Cell::new(None), std::cell::Cell::new(0));
         self.scroller.add_tick_callback(move |_, _| {
-            adjustment.set_value(value);
-            if adjustment.upper() - adjustment.page_size() >= value { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+            let target = chat::anchored(&rows(&chat), anchor);
+            adjustment.set_value(target);
+            frames.set(frames.get() + 1);
+            let settled = last.get() == Some(target) && (adjustment.value() - target).abs() < 0.5;
+            last.set(Some(target));
+            if settled || frames.get() > KEEP_SCROLL_FRAMES { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
         });
     }
 
@@ -967,6 +966,19 @@ impl Panel {
         let adjustment = self.scroller.vadjustment();
         glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper() - adjustment.page_size()));
     }
+}
+
+/// Where each of [chat]'s rows shown is, down it: its top and its height.
+fn rows(chat: &gtk::Box) -> Vec<(f64, f64)> {
+    let mut rows = Vec::new();
+    let mut child = chat.first_child();
+    while let Some(row) = child {
+        if row.is_visible() && let Some(bounds) = row.compute_bounds(chat) {
+            rows.push((f64::from(bounds.y()), f64::from(bounds.height())));
+        }
+        child = row.next_sibling();
+    }
+    rows
 }
 
 /// A task's name as a title: "job-search" is "Job search".

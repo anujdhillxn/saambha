@@ -107,7 +107,6 @@ impl Desktop {
                 app,
                 window,
                 glib::clone!(#[strong] me, move || me.upgrade().iter().for_each(|d| d.back_to_card(false))),
-                glib::clone!(#[strong] me, move |width| me.upgrade().iter().for_each(|d| d.panel.fit_column(width))),
             );
             Desktop {
                 app: app.clone(),
@@ -327,9 +326,7 @@ impl Desktop {
     }
 
     fn panel_resized(&self) {
-        if self.state.borrow().windowed {
-            self.panel.fit_column(self.window.width());
-        } else if self.state.borrow().open {
+        if self.state.borrow().open {
             self.place_card();
             self.card_frame();
             self.take_input();

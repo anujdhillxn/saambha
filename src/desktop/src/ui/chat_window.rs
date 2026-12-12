@@ -58,11 +58,6 @@ pub fn fullscreen_after(key: gdk::Key, fullscreen: bool) -> Option<bool> {
     }
 }
 
-/// The space either side of the conversation, in a side [width] pixels wide: it stays a readable width, centred.
-pub fn column_margin(width: i32) -> i32 {
-    ((width - theme::CONVERSATION_WIDEST) / 2).max(0)
-}
-
 /// Pictures, each its width, height and pixels (4 bytes each, blue, green, red and alpha, not
 /// premultiplied), as _NET_WM_ICON has them: each its width, its height, then its pixels as ARGB numbers.
 fn wm_icon<'a>(pictures: impl IntoIterator<Item = (usize, usize, &'a [u8])>) -> Vec<std::ffi::c_long> {
@@ -94,9 +89,8 @@ pub struct ChatWindow {
 }
 
 impl ChatWindow {
-    /// The window, not shown yet; [closed] is told when it's closed from its title bar, and [resized]
-    /// its width whenever its size changes.
-    pub fn new(app: &gtk::Application, saved: Saved<Placement>, closed: impl Fn() + 'static, resized: impl Fn(i32) + 'static) -> Rc<Self> {
+    /// The window, not shown yet; [closed] is told when it's closed from its title bar.
+    pub fn new(app: &gtk::Application, saved: Saved<Placement>, closed: impl Fn() + 'static) -> Rc<Self> {
         let placement = saved.load().unwrap_or_default();
         let window = gtk::ApplicationWindow::builder()
             .application(app)
@@ -122,10 +116,7 @@ impl ChatWindow {
             }
         });
         me.window.add_controller(keys);
-        let resized = Rc::new(resized);
         me.window.connect_realize(move |window| {
-            let resized = resized.clone();
-            window.surface().expect("a realized window").connect_layout(move |_, width, _| resized(width));
             if x11::is_x11(window.upcast_ref()) {
                 x11::set_icon(window.upcast_ref(), &app_icon());
             }
@@ -145,10 +136,6 @@ impl ChatWindow {
     /// Whether the chat was in the window when last kept.
     pub fn windowed(&self) -> bool {
         self.placement.get().windowed
-    }
-
-    pub fn width(&self) -> i32 {
-        self.window.width()
     }
 
     /// Shows [chat] in the window, at the size, place and state it was left in.
@@ -254,17 +241,6 @@ mod tests {
         assert_eq!(fullscreen_after(gdk::Key::Escape, true), Some(false));
         assert_eq!(fullscreen_after(gdk::Key::Escape, false), None);
         assert_eq!(fullscreen_after(gdk::Key::a, true), None);
-    }
-
-    #[test]
-    fn the_conversation_is_centred_at_its_widest_in_a_wide_window() {
-        assert_eq!(column_margin(theme::CONVERSATION_WIDEST + 200), 100);
-    }
-
-    #[test]
-    fn the_conversation_fills_a_narrow_window() {
-        assert_eq!(column_margin(theme::CONVERSATION_WIDEST), 0);
-        assert_eq!(column_margin(theme::CONVERSATION_WIDTH), 0);
     }
 
     #[test]

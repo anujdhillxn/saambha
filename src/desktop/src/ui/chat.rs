@@ -114,9 +114,38 @@ pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
     rows
 }
 
+/// The part of the chat in view at the top: the row there (of [rows], each its top and height, down the
+/// chat) and how far down it, as a share of its height, the view starts, scrolled to [value]. None
+/// without rows.
+pub fn anchor(rows: &[(f64, f64)], value: f64) -> Option<(usize, f64)> {
+    let at = rows.iter().position(|&(top, height)| top + height > value).or(rows.len().checked_sub(1))?;
+    let (top, height) = rows[at];
+    Some((at, if height > 0.0 { ((value - top) / height).clamp(0.0, 1.0) } else { 0.0 }))
+}
+
+/// Where to scroll the chat, its rows now [rows], to have the [anchor] part of it at the top again.
+pub fn anchored(rows: &[(f64, f64)], (at, share): (usize, f64)) -> f64 {
+    rows.get(at).or(rows.last()).map_or(0.0, |&(top, height)| top + share * height)
+}
+
 #[cfg(test)]
 mod tests {
     use gtk::glib::TimeZone;
+
+    #[test]
+    fn the_view_is_anchored_to_the_row_at_its_top() {
+        let rows = [(0.0, 100.0), (100.0, 200.0), (300.0, 50.0)];
+        assert_eq!(super::anchor(&rows, 150.0), Some((1, 0.25)));
+        assert_eq!(super::anchor(&rows, 0.0), Some((0, 0.0)));
+        assert_eq!(super::anchor(&[], 10.0), None);
+    }
+
+    #[test]
+    fn rewrapped_rows_keep_the_same_part_in_view() {
+        // narrower rows (a wider window): the second row now starts at 60 and is 120 tall
+        let rewrapped = [(0.0, 60.0), (60.0, 120.0), (180.0, 30.0)];
+        assert_eq!(super::anchored(&rewrapped, (1, 0.25)), 90.0);
+    }
 
     use super::*;
 
