@@ -78,8 +78,8 @@ pub enum VoiceError {
 }
 
 impl Services {
-    /// Runs [text], from [source], as a command in the open conversation (a new one, from now, if none is
-    /// open): the agent's reply, kept in the history and, if [speak], spoken here. A reply that branches the
+    /// Runs [text], from [source], as a command in the conversation last used (a new one, from now, if none is
+    /// used within the hour): the agent's reply, kept in the history and, if [speak], spoken here. A reply that branches the
     /// conversation does so once it's shown.
     pub async fn run_command(self: &Arc<Self>, text: &str, speak: bool, source: Source) -> Reply {
         let conversation = self.open.get().unwrap_or_else(|| (self.new_conversation_id)());
@@ -157,7 +157,7 @@ impl Services {
                  [End of the chat so far. The new message follows.]\n\n")
     }
 
-    /// Opens a copy of the open conversation, which the next command continues.
+    /// Opens a copy of the conversation the chat shows, which the next command continues.
     pub fn branch(&self) {
         match self.open.shown() {
             Some(from) => self.branch_off(&from),
@@ -249,7 +249,7 @@ impl Services {
         self.run_in(&task.parent, &message, false, Source::Saambha).await;
     }
 
-    /// Compacts the open conversation, to free the model's context.
+    /// Compacts the conversation the chat shows, to free the model's context.
     pub async fn compact(&self) -> Result<(), String> {
         let conversation = self.open.shown().ok_or("there's no conversation to compact")?;
         self.status.set_task(&conversation, "Compacting");

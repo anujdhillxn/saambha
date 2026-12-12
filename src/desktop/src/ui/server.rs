@@ -121,7 +121,7 @@ impl Server {
         answered
     }
 
-    /// Compacts the open conversation, in the background.
+    /// Compacts the conversation the chat shows, in the background.
     pub fn compact(&self) {
         let services = self.services.clone();
         self.runtime.spawn(async move { services.compact().await });
@@ -137,7 +137,7 @@ impl Server {
         self.services.open.shown()
     }
 
-    /// How much of the model's context the open conversation fills, where the harness knows.
+    /// How much of the model's context the conversation the chat shows fills, where the harness knows.
     pub fn context(&self) -> Option<Context> {
         self.services.harnesses.assistant().context(&self.services.open.shown()?)
     }
@@ -216,7 +216,7 @@ impl Server {
         self.services.resume(conversation);
     }
 
-    /// Opens a copy of the open conversation, to carry on in apart from it.
+    /// Opens a copy of the conversation the chat shows, to carry on in apart from it.
     pub fn branch(&self) {
         self.services.branch();
     }
