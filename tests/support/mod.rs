@@ -70,6 +70,21 @@ impl App {
         std::fs::write(dir.join("agent/system-prompt.md"), "Reply to the user.").unwrap();
         std::fs::write(dir.join("agent/.agy/hooks.json"), "{}").unwrap();
         std::fs::write(dir.join("history.jsonl"), history.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+        App::start_in(work, harness, extra).await
+    }
+
+    /// Quits it as a session's end does (SIGTERM), and starts it again on the same files and home.
+    pub async fn restart(mut self, extra: &[(&str, &str)]) -> App {
+        let _ = Command::new("kill").arg(self.pid().to_string()).status();
+        let pid = self.pid() as i32;
+        eventually(async || !running(pid)).await; // saves what it keeps on the way out
+        let (work, harness) = (std::mem::replace(&mut self.work, tempfile::tempdir().unwrap()), self.harness);
+        drop(self);
+        App::start_in(work, harness, extra).await
+    }
+
+    async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> App {
+        let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let port = free_port();
         let settings = [
@@ -203,7 +218,7 @@ impl App {
     }
 }
 
-async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {
+pub async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {
     tokio::process::Command::new("python3").arg(repo().join("tests/support/desktop.py")).arg(pid.to_string()).args(args)
         .output().await.unwrap()
 }

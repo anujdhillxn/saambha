@@ -74,6 +74,30 @@ fi
 PATH="$HOME/.cargo/bin:$PATH" cargo build --release
 echo "ok"
 
+step "App icon and desktop entry (the chat's window, in Alt+Tab and the dock)"
+icons="$HOME/.local/share/icons/hicolor"
+changed=
+for size in 16 24 32 48 64 128 512; do
+    to="$icons/${size}x${size}/apps/dev.saambha.desktop.png"
+    cmp -s "icons/icon-$size.png" "$to" || { mkdir -p "$(dirname "$to")"; cp "icons/icon-$size.png" "$to"; changed=1; }
+done
+entry="$HOME/.local/share/applications/dev.saambha.desktop.desktop"
+wanted="[Desktop Entry]
+Type=Application
+Name=Saambha
+Comment=Voice assistant
+Exec=$PWD/target/release/saambha
+Icon=dev.saambha.desktop
+StartupWMClass=saambha
+NoDisplay=true"
+[ "$(cat "$entry" 2>/dev/null)" = "$wanted" ] || { mkdir -p "$(dirname "$entry")"; printf '%s\n' "$wanted" > "$entry"; changed=1; }
+if [ -n "$changed" ]; then
+    command -v gtk-update-icon-cache &>/dev/null && gtk-update-icon-cache -q -t "$icons" || true
+    echo "installed"
+else
+    echo "ok"
+fi
+
 step "Speech (whisper.cpp, piper and their models)"
 ../../scripts/speech.sh
 echo "ok"

@@ -28,5 +28,9 @@ name = "components"
 path = "components.rs"
 
 [[test]]
+name = "window"
+path = "window.rs"
+
+[[test]]
 name = "dot"
 path = "dot.rs"
