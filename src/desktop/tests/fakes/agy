@@ -46,6 +46,12 @@ step() {  # step <index> <state> <type> [extra JSON]
 }
 jq -nc --arg c "$conversation" '{event: "init", conversation_id: $c, init: {cwd: "."}}'
 step 0 DONE user_input
+if [ "$(jq -r .message.content "$input")" = /compact ]; then
+    step 1 DONE checkpoint '{"usage": {"input_tokens": 1000, "output_tokens": 350, "cache_read_tokens": 2000}}'
+    jq -nc --arg c "$conversation" '{event: "result", result: {conversation_id: $c, status: "SUCCESS", response: "",
+      duration_seconds: 1.0, num_turns: 1, usage: {input_tokens: 1000, output_tokens: 350, cache_read_tokens: 2000}}}'
+    exit 0
+fi
 reply=$(mktemp)
 trap 'rm -f "$input" "$reply"' EXIT
 jq -c '{say: ("You said: " + .message.content)} | tojson' "$input" > "$reply" # a reply as the system prompt asks: JSON

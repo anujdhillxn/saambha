@@ -252,6 +252,7 @@ impl Panel {
         let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
         let context = gtk::Button::builder().child(&context_bar(fill.clone(), server.auto_compact())).css_classes(["context"])
             .valign(gtk::Align::Center).visible(false).build();
+        context.update_property(&[gtk::accessible::Property::Label("Context")]);
         // Offering nothing to switch to until the models are listed (see show_choices).
         let (model_name, model_arrow) = (gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).max_width_chars(theme::MODEL_NAME_CHARS).build(), gtk::Label::builder().label("▾").visible(false).build());
         let model_parts = gtk::Box::builder().spacing(theme::SPACE_XS).build();
