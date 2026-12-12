@@ -137,8 +137,8 @@ pub struct Panel {
     /// The conversations listed, in order.
     listed: RefCell<Vec<ListedConversation>>,
     shown: Rc<RefCell<Option<Shown>>>,
-    /// The full rows of the conversation currently shown, so same-conversation updates can append only new ones.
-    shown_rows: RefCell<Vec<Row>>,
+    /// How many rows of the conversation currently shown are already accounted for (in the chat or [older]).
+    shown_rows: std::cell::Cell<usize>,
     /// The conversation shown, and its rows not built yet, those before what the chat shows.
     older: RefCell<(String, Vec<Row>)>,
     /// The remaining pieces of a large reply component being attached a frame at a time.
@@ -322,7 +322,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: RefCell::default(), older: RefCell::default(), pending: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(), building: Default::default(), filling: Default::default(), wanted: Default::default(), anchor: Default::default(), releasing: Default::default(), last_upper: Default::default(), adjusting: Default::default(),
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Default::default(), older: RefCell::default(), pending: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(), building: Default::default(), filling: Default::default(), wanted: Default::default(), anchor: Default::default(), releasing: Default::default(), last_upper: Default::default(), adjusting: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
@@ -817,23 +817,18 @@ impl Panel {
         *self.next.borrow_mut() = next;
         let session = shown.0.first().map(|entry| entry.session.clone()).unwrap_or_default();
         let about = shown.1.clone();
-        let can_append = {
-            let prev_shown = self.shown.borrow();
-            let prev_rows = self.shown_rows.borrow();
-            !session.is_empty()
-                && !prev_rows.is_empty()
-                && prev_shown.as_ref().is_some_and(|(prev_entries, prev_about)| {
-                    prev_entries.first().map(|e| e.session.as_str()) == Some(session.as_str())
-                        && prev_about == &about
-                })
-                && rows.len() > prev_rows.len()
-                && rows.starts_with(&prev_rows)
-        };
+        let prev_len = self.shown_rows.get();
+        let can_append = !session.is_empty()
+            && prev_len > 0
+            && rows.len() > prev_len
+            && self.shown.borrow().as_ref().is_some_and(|(prev_entries, prev_about)| {
+                prev_about == &about && entries_extend(prev_entries, &shown.0)
+            });
         if can_append {
-            let prev_len = self.shown_rows.borrow().len();
-            let tail: Vec<Row> = rows[prev_len..].to_vec();
+            let mut rows = rows;
+            let tail: Vec<Row> = rows.drain(prev_len..).collect();
+            self.shown_rows.set(prev_len + tail.len());
             *self.shown.borrow_mut() = Some(shown);
-            *self.shown_rows.borrow_mut() = rows;
             let adjustment = self.scroller.vadjustment();
             let at_end = matches!(self.anchor.get(), Some(Anchor::End))
                 || adjustment.upper() - adjustment.value() <= adjustment.page_size() + 40.0
@@ -854,8 +849,8 @@ impl Panel {
             }
             return;
         }
+        self.shown_rows.set(rows.len());
         *self.shown.borrow_mut() = Some(shown);
-        *self.shown_rows.borrow_mut() = rows.clone();
         clear(&self.chat);
         clear(&self.pinned);
         self.toggle.set_visible(about.is_some());
@@ -1148,6 +1143,22 @@ fn rows(chat: &gtk::Box) -> Vec<(f64, f64)> {
         child = row.next_sibling();
     }
     rows
+}
+
+/// Whether [next] is the same conversation as [prev] with only new entries or a completed reply at the end.
+fn entries_extend(prev: &[Entry], next: &[Entry]) -> bool {
+    let Some((prev_last, prev_init)) = prev.split_last() else { return false };
+    if next.len() < prev.len() || next[..prev_init.len()] != *prev_init {
+        return false;
+    }
+    let next_at = &next[prev_init.len()];
+    next_at.session == prev_last.session
+        && next_at.time == prev_last.time
+        && next_at.automatic == prev_last.automatic
+        && next_at.said == prev_last.said
+        && (prev_last.steps.is_empty() && prev_last.usage.is_none() || (prev_last.steps == next_at.steps && prev_last.usage == next_at.usage))
+        && (prev_last.reply.is_empty() || prev_last.reply == next_at.reply)
+        && (prev_last.details.is_empty() || prev_last.details == next_at.details)
 }
 
 /// A task's name as a title: "job-search" is "Job search".
