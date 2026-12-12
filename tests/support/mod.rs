@@ -132,6 +132,23 @@ impl App {
         self.process.id()
     }
 
+    /// Runs the `saambha` binary against this instance's port and CA.
+    pub fn cli(&self, args: &[&str], env: &[(&str, &str)], cwd: Option<&Path>) -> std::process::Output {
+        let port = self.url.rsplit_once(':').unwrap().1;
+        let mut cmd = Command::new(binary());
+        cmd.args(args)
+            .env("SAAMBHA_PORT", port)
+            .env("SAAMBHA_CERT_FILE", self.work.path().join("cert.pem"))
+            .env_remove("SAAMBHA_CONVERSATION");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        cmd.output().unwrap()
+    }
+
     /// A client connecting from [ip], trusting only the app's CA, like the phone and watch apps.
     pub fn device(&self, ip: [u8; 4], token: Option<&str>) -> Client {
         let http = reqwest::Client::builder().tls_certs_only([self.ca.clone()]).local_address(IpAddr::from(ip))

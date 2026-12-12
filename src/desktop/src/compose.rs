@@ -218,6 +218,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
             Box::new(move || harness(&settings, &settings.harness, &model, &effort))
         }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
         runs: crate::runs::Runs::new(status.clone()),
+        watches: crate::watches::Watches::new(status.clone()),
         restart: Box::new(|args| {
             use std::os::unix::process::CommandExt;
             // Once rebuilt, this program's file is a new one: /proc/self/exe names the old, " (deleted)".

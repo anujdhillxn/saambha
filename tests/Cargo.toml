@@ -42,3 +42,7 @@ path = "chat.rs"
 [[test]]
 name = "agents"
 path = "agents.rs"
+
+[[test]]
+name = "watch"
+path = "watch.rs"

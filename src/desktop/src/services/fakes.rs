@@ -251,6 +251,7 @@ pub fn world() -> World {
     *assistant.status.lock().unwrap() = Some(status.clone());
     *agent.status.lock().unwrap() = Some(status.clone());
     let runs = crate::runs::Runs::new(status.clone());
+    let watches = crate::watches::Watches::new(status.clone());
     let mouse_desk = desk.clone();
     let conversations = AtomicUsize::new(0);
     let ollama = Arc::new(FakeOllama::default());
@@ -292,6 +293,7 @@ pub fn world() -> World {
             Box::new(move || Ok(assistant.clone() as Arc<dyn crate::agent::Assistant>))
         }, Box::new(NoTimers)),
         runs,
+        watches,
         restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
     });
     World { services, assistant, claude, agent, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, dir }

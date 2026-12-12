@@ -127,6 +127,26 @@ pub(super) fn step(what: &str, done: bool) -> gtk::Box {
     row
 }
 
+/// A background command being watched: a spinner that turns into a stop button on hover, beside the
+/// command text.
+pub(super) fn watch_row(command: &str, stop: impl Fn() + 'static) -> gtk::Box {
+    let button = spinner_or_stop();
+    button.set_tooltip_text(Some("Stop watching"));
+    button.update_property(&[gtk::accessible::Property::Label(&format!("Stop watching {command}"))]);
+    button.connect_clicked(move |button| {
+        stop();
+        button.add_css_class("stopping");
+        button.set_sensitive(false);
+    });
+    let row = gtk::Box::builder().spacing(theme::GAP).valign(gtk::Align::Center).build();
+    row.append(&button);
+    let text = fitted(gtk::Label::builder().label(command).xalign(0.0).hexpand(true).valign(gtk::Align::Center)
+        .ellipsize(pango::EllipsizeMode::End).build());
+    tooltip::set(&text, command);
+    row.append(&text);
+    row
+}
+
 /// A message: the agent's reply in markdown, what was said as written.
 pub(super) fn bubble(kind: &str, text: &str) -> gtk::Label {
     let (label, markup) = if kind == "said" { (text.to_string(), false) } else { (crate::ui::markdown::to_pango(text), true) };

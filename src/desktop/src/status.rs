@@ -32,6 +32,14 @@ pub struct Work {
     pub steps: Vec<Step>,
 }
 
+/// A background command being watched for a conversation (`saambha watch <command>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Watching {
+    pub id: u64,
+    pub conversation: String,
+    pub command: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     /// Why the local model isn't loaded, e.g. "Loading the model".
@@ -42,6 +50,8 @@ pub struct Activity {
     pub speaking: bool,
     /// The conversations with a run going on, a command's or a task's.
     pub running: Vec<String>,
+    /// The background commands being watched, oldest first.
+    pub watching: Vec<Watching>,
     /// The device waiting to be allowed, e.g. "Pixel Watch 4 (192.168.0.12)".
     pub pairing: Option<String>,
 }
@@ -55,6 +65,8 @@ impl Activity {
             (State::Listening, "Listening".into())
         } else if let Some(work) = self.working.last() {
             (State::Working, work.task.clone())
+        } else if let Some(watch) = self.watching.last() {
+            (State::Working, format!("Watching {}", watch.command))
         } else if self.speaking {
             (State::Working, "Speaking".into())
         } else if let Some(reason) = &self.model_cold {
@@ -66,12 +78,22 @@ impl Activity {
 
     /// Whether the dot shows Saambha speaking: only when it's doing nothing else.
     pub fn just_speaking(&self) -> bool {
-        self.look().0 == State::Working && self.working.is_empty()
+        self.look().0 == State::Working && self.working.is_empty() && self.watching.is_empty()
+    }
+
+    /// Total running items for the dot and window header badge: active conversations plus watches.
+    pub fn running_count(&self) -> usize {
+        self.running.len() + self.watching.len()
     }
 
     /// What the agent is doing on the command in [conversation], if it's working on one.
     pub fn work_in(&self, conversation: &str) -> Option<&Work> {
         self.working.iter().find(|work| work.conversation == conversation)
+    }
+
+    /// The background commands being watched for [conversation], oldest first.
+    pub fn watching_in(&self, conversation: &str) -> Vec<&Watching> {
+        self.watching.iter().filter(|watch| watch.conversation == conversation).collect()
     }
 }
 
@@ -116,6 +138,14 @@ impl Status {
         self.activity.send_if_modified(|a| {
             let changed = a.running != running;
             a.running = running;
+            changed
+        });
+    }
+
+    pub fn set_watching(&self, watching: Vec<Watching>) {
+        self.activity.send_if_modified(|a| {
+            let changed = a.watching != watching;
+            a.watching = watching;
             changed
         });
     }
@@ -191,6 +221,7 @@ mod tests {
             working: vec![Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps: Vec::new() }],
             speaking: true,
             running: Vec::new(),
+            watching: Vec::new(),
             pairing: None,
         };
 
@@ -208,6 +239,9 @@ mod tests {
         assert!(speaking.just_speaking());
         let working = vec![Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps: Vec::new() }];
         assert!(!Activity { working, ..speaking.clone() }.just_speaking());
+        let watching = vec![Watching { id: 1, conversation: "c1".into(), command: "sleep 1".into() }];
+        assert!(!Activity { watching: watching.clone(), ..speaking.clone() }.just_speaking());
+        assert_eq!(Activity { watching, ..Activity::default() }.look(), (State::Working, "Watching sleep 1".into()));
         assert!(!Activity { listening: true, ..speaking }.just_speaking());
     }
 

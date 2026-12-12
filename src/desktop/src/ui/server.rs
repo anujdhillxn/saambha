@@ -228,6 +228,11 @@ impl Server {
         }
     }
 
+    /// Stops only the watched command [id].
+    pub fn stop_watch(&self, id: u64) {
+        self.services.stop_watch(id);
+    }
+
     /// Runs [text], from [source] (typed or Saambha's own), as a command in [conversation], the one the
     /// chat shows (None: a new one); the reply shows in the history (it isn't spoken).
     pub async fn send_command(&self, conversation: Option<&str>, text: &str, source: crate::services::Source) {
