@@ -15,3 +15,9 @@
 - **CHAT-4** Clicking the context bar (or crossing the auto-compact threshold before a command) compacts the
   conversation in `agy` by sending `/compact` to its session, and the context bar reflects the compacted
   size.
+- **CHAT-5** While a command runs in the shown conversation, the chat shows live activity below the messages:
+  each tool step taken (checked once done, spinning while running), and when no tool step is running (before
+  the first tool call, during compaction, or after every step finishes), a spinner row labelled with the
+  current task (such as `Thinking` or `Compacting`, or `Thinking` once prior steps have finished). The live
+  activity clears once the reply arrives or the run stops, and only appears in the conversation that is
+  running.
