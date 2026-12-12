@@ -49,6 +49,18 @@ pub struct Usage {
     pub cache_write_tokens: u64,
 }
 
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.cost_usd += other.cost_usd;
+        self.seconds += other.seconds;
+        self.turns += other.turns;
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+    }
+}
+
 pub type EventHandler<'a> = &'a (dyn Fn(Event) + Send + Sync);
 
 /// How much of the model's context a conversation fills, in tokens.
