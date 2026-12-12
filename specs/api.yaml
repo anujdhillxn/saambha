@@ -153,6 +153,33 @@ paths:
       responses:
         "200": { description: '{"ok": true, "message": "Restarting once idle"}' }
         "403": { description: Not from this machine }
+  /watch:
+    post:
+      summary: >-
+        Starts a shell command in the background and wakes the conversation with its exit status and
+        output when it finishes (specs/watch.md). Only from this machine.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command, conversation]
+              properties:
+                command: { type: string, minLength: 1 }
+                conversation: { type: string, minLength: 1 }
+                cwd: { type: string, description: "Working directory for the command" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, id]
+                properties:
+                  ok: { const: true }
+                  id: { type: integer }
+        "400": { description: Empty command or conversation }
+        "403": { description: Not from this machine }
   /mouse:
     get:
       summary: >-

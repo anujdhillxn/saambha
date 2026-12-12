@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 
 use crate::history::Entry;
-use crate::status::{Activity, State, Step};
+use crate::status::{Activity, State, Step, Watching};
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::dot;
@@ -17,7 +17,7 @@ use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Listing, Server, View};
 use crate::ui::theme;
-use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, spinner_or_stop, step, taken};
+use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, spinner_or_stop, step, taken, watch_row};
 
 mod widgets;
 
@@ -91,6 +91,9 @@ pub struct Panel {
     /// The steps of the command being worked on, at the end of the chat.
     working: gtk::Box,
     working_on: RefCell<Vec<Step>>,
+    /// The background commands being watched in this conversation, at the end of the chat.
+    watching: gtk::Box,
+    watching_on: RefCell<Vec<Watching>>,
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
@@ -222,7 +225,9 @@ impl Panel {
 
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
+        let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         chat.append(&working);
+        chat.append(&watching);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -306,7 +311,7 @@ impl Panel {
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -515,7 +520,7 @@ impl Panel {
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
             *self.activity.borrow_mut() = status.clone();
             let (state, line) = status.look();
-            let running = status.running.len();
+            let running = status.running_count();
             let described = dot::status_line(&line, running);
             self.doing_state.set((state, running));
             self.doing.set_tooltip_text(Some(&described));
@@ -539,6 +544,8 @@ impl Panel {
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = current.and_then(|current| activity.work_in(current));
         self.show_working(here.map_or(&[], |work| &work.steps));
+        let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
+        self.show_watching(&watching);
         let running_here = current.is_some_and(|current| activity.running.iter().any(|running| running == current));
         self.stop.set_visible(activity.speaking || running_here || here.is_some());
         if !activity.speaking {
@@ -771,6 +778,21 @@ impl Panel {
         self.scroll_to_end();
     }
 
+    /// Lists [watches] running in this conversation, each with a hover-to-stop spinner; none, and nothing's shown.
+    fn show_watching(&self, watches: &[Watching]) {
+        if *self.watching_on.borrow() == watches {
+            return;
+        }
+        clear(&self.watching);
+        for watch in watches {
+            let (server, id) = (self.server.clone(), watch.id);
+            self.watching.append(&watch_row(&watch.command, move || server.stop_watch(id)));
+        }
+        self.watching.set_visible(!watches.is_empty());
+        *self.watching_on.borrow_mut() = watches.to_vec();
+        self.scroll_to_end();
+    }
+
     /// Shows [entries] (as [rows]), under what the task is ([about]) if it's a task's conversation.
     fn show_chat(&self, entries: Vec<Entry>, mut rows: Vec<Row>, about: Option<TaskCard>) {
         let shown = (entries, about);
@@ -827,6 +849,7 @@ impl Panel {
             }
         }
         self.chat.append(&self.working);
+        self.chat.append(&self.watching);
         *self.older.borrow_mut() = (session, rows);
         // the rows before, till they fill the chat
         let (width, height) = (self.chat.width(), self.scroller.height());

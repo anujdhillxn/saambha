@@ -265,8 +265,9 @@ impl Desktop {
 
     fn show_status(self: &Rc<Self>, status: Activity) {
         let (state, line) = status.look();
-        self.dot.set_look(Look { state, speaking: status.just_speaking(), running: status.running.len() });
-        let line = dot::status_line(&line, status.running.len());
+        let running = status.running_count();
+        self.dot.set_look(Look { state, speaking: status.just_speaking(), running });
+        let line = dot::status_line(&line, running);
         self.dot.set_status_line(&line);
         let (shown, asking) = {
             let mut state = self.state.borrow_mut();

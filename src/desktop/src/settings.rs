@@ -57,6 +57,10 @@ pub fn from_args(args: &[String]) -> Result<(Overrides, Vec<String>), String> {
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix("--") else {
             rest.push(arg.clone());
+            if rest.len() == 1 && arg == "watch" {
+                rest.extend(args.cloned());
+                break;
+            }
             continue;
         };
         let (name, value) = match flag.split_once('=') {
@@ -370,6 +374,11 @@ mod tests {
             vec!["settings".into()],
         )));
         assert_eq!(from_args(&["--effort".into()]), Err("--effort needs a value".into()));
+        let watch = ["--port", "8765", "watch", "gh", "pr", "checks", "--watch"].map(String::from);
+        assert_eq!(from_args(&watch), Ok((
+            vec![("SAAMBHA_PORT".into(), "8765".into())],
+            vec!["watch".into(), "gh".into(), "pr".into(), "checks".into(), "--watch".into()],
+        )));
     }
 
     #[test]

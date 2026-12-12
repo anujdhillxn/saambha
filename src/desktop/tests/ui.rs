@@ -18,7 +18,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use saambha::compose;
 use saambha::settings::Settings;
-use saambha::status::{Activity, Step, Work};
+use saambha::status::{Activity, Step, Watching, Work};
 use saambha::ui::panel::Panel;
 use saambha::ui::saved::Saved;
 use saambha::ui::server::Server;
@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 15] = [
+    let checks: [(&str, Check); 16] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -63,6 +63,7 @@ fn main() {
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
         ("running_conversations_are_marked_on_the_right", running_conversations_are_marked_on_the_right),
         ("stop_shows_only_in_the_commands_conversation", stop_shows_only_in_the_commands_conversation),
+        ("watched_commands_show_with_per_watch_stop_without_main_stop", watched_commands_show_with_per_watch_stop_without_main_stop),
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
         ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
@@ -422,6 +423,31 @@ fn stop_shows_only_in_the_commands_conversation(world: &World) -> Result<(), Str
         (false, true) => Ok(()),
         _ => Err(format!("  Stop shown in another conversation: {elsewhere}, in the command's: {here}")),
     }
+}
+
+/// Active watches show a row with a per-watch hover-to-stop spinner and leave the main Stop hidden.
+fn watched_commands_show_with_per_watch_stop_without_main_stop(world: &World) -> Result<(), String> {
+    let watching = Activity {
+        watching: vec![Watching { id: 1, conversation: "current".into(), command: "gh pr checks 91 --watch".into() }],
+        ..Activity::default()
+    };
+    world.panel.show(Some(&watching));
+    wait_for(|| world.panel.settled(), "watched command to show");
+
+    let mut problems = Vec::new();
+    let main_stop = button(&world.card, "Stop").is_some_and(|b| b.get_visible());
+    if main_stop {
+        problems.push("  main Stop button should stay hidden when only a watch is running".into());
+    }
+    let watch_stop = button(&world.card, "Stop watching");
+    if watch_stop.as_ref().is_none_or(|b| !b.get_visible()) {
+        problems.push("  watch row has no visible per-watch Stop button".into());
+    }
+    walk(&world.card, &world.card, &mut problems);
+
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    report(problems)
 }
 
 /// Send, Stop and Pause (all shown: a reply is being spoken) are the same size.

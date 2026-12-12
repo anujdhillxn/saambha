@@ -35,6 +35,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/status", get(status))
         .route("/restart", post(restart))
         .route("/stop", post(stop))
+        .route("/watch", post(watch))
         .route("/mouse", get(touchpad::touchpad))
         .route("/agents", get(agents).post(delegate))
         .route("/agents/continue", post(carry_on_task))
@@ -200,6 +201,24 @@ async fn restart(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, r
     let args = body(request)?.args;
     tokio::spawn(async move { s.restart_when_idle(args).await });
     Ok(Json(json!({ "ok": true, "message": "Restarting once idle" })))
+}
+
+#[derive(Deserialize)]
+struct WatchRequest {
+    command: String,
+    conversation: String,
+    #[serde(default)]
+    cwd: Option<std::path::PathBuf>,
+}
+
+/// Runs a shell command in the background and wakes its conversation when it finishes (`saambha watch`).
+async fn watch(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<WatchRequest>, JsonRejection>)
+               -> Result<Json<Value>, Refusal> {
+    only_here(from)?;
+    let request = body(request)?;
+    let id = s.watch(&request.conversation, &request.command, request.cwd)
+        .map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+    Ok(Json(json!({ "ok": true, "id": id })))
 }
 
 /// Refused unless [from] is this machine: what only main Saambha, and the agents it runs, may do.
@@ -640,6 +659,31 @@ pub mod tests {
         assert_eq!(w.services.harnesses.current().name, "claude"); // the one it ran in last
         w.services.new_conversation();
         assert_eq!(w.services.harnesses.current().name, "builtin"); // the one picked last
+    }
+
+    #[tokio::test]
+    async fn watch_is_local_only_and_validates_inputs() {
+        let w = world();
+        let token = paired(&w);
+
+        let (status, _) = call(&w, Method::POST, "/watch",
+                               Some(json!({"command": "true", "conversation": "c1"})),
+                               lan(), Some(&token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, _) = call(&w, Method::POST, "/watch",
+                               Some(json!({"command": "   ", "conversation": "c1"})), local(), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = call(&w, Method::POST, "/watch",
+                               Some(json!({"command": "true", "conversation": ""})), local(), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, body) = call(&w, Method::POST, "/watch",
+                                  Some(json!({"command": "echo hi", "conversation": "c1"})), local(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["ok"], true);
+        assert!(body["id"].as_u64().unwrap_or(0) > 0);
     }
 
     /// Serves the API over plain TCP, every connection as from [from]: its address.

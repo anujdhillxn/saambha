@@ -20,6 +20,7 @@ pub mod tasks;
 pub mod ui;
 pub mod voice_input;
 pub mod voice_output;
+pub mod watches;
 
 use std::future::Future;
 use std::pin::Pin;
