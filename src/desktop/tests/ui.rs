@@ -150,7 +150,7 @@ fn world() -> World {
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
     let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());
 
-    let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {});
+    let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
     let card: gtk::Widget = panel.widget().clone().upcast();
     let window = gtk::Window::builder().child(&card).build();
     let busy = Activity {

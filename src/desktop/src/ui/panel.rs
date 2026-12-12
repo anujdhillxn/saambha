@@ -9,8 +9,9 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 
 use crate::history::Entry;
-use crate::status::{Activity, Step};
+use crate::status::{Activity, State, Step};
 use crate::ui::chat::{self, Row};
+use crate::ui::column::Column;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Listing, Server};
@@ -53,6 +54,10 @@ type TaskCard = (String, crate::tasks::About);
 type Shown = (Vec<Entry>, Option<TaskCard>);
 
 const PLACEHOLDER: &str = "Type a command";
+/// The most frames [Panel::keep_scroll] waits for the chat to settle at its new width.
+const KEEP_SCROLL_FRAMES: u32 = 30;
+const POP_OUT: &str = "Pop out";
+const POP_IN: &str = "Back to the card";
 /// The chat's rows built at a time: the latest when a conversation opens, the ones before as it's
 /// scrolled up to (or while what's shown doesn't fill the chat), so a long conversation opens as
 /// quickly as a short one. About an exchange's worth: GTK lays out every row built, in view or not, and
@@ -69,6 +74,12 @@ pub struct Panel {
     listing: Saved<bool>,
     resized: Box<dyn Fn()>,
     title: gtk::Label,
+    /// Takes the chat out of the card into a window of its own, and back.
+    pop: gtk::Button,
+    /// In the window's header, where the dot isn't shown: what Saambha is doing, as the dot shows it.
+    doing: gtk::Box,
+    doing_line: gtk::Label,
+    doing_state: Rc<std::cell::Cell<State>>,
     pairing: gtk::Box,
     asking: gtk::Label,
     stop: gtk::Button,
@@ -126,10 +137,10 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// The card, listing the conversations as kept in [listing]; [close] puts it away, [logs] opens the
-    /// detailed logs, and [resized] is told when its size changes.
-    pub fn new(server: Server, listing: Saved<bool>, close: impl Fn() + 'static, logs: impl Fn() + 'static,
-               resized: impl Fn() + 'static) -> Rc<Self> {
+    /// The card, listing the conversations as kept in [listing]; [close] puts it away, [pop] moves it
+    /// into its window or back, [logs] opens the detailed logs, and [resized] is told when its size changes.
+    pub fn new(server: Server, listing: Saved<bool>, close: impl Fn() + 'static, pop: impl Fn() + 'static,
+               logs: impl Fn() + 'static, resized: impl Fn() + 'static) -> Rc<Self> {
         let seen_file = Saved::new(glib::user_data_dir().join("saambha/tasks_seen.json"));
         let conversations = gtk::ListBox::builder().css_classes(["conversations"]).build();
         conversations.set_placeholder(Some(&gtk::Label::builder().label("No conversations yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
@@ -161,6 +172,20 @@ impl Panel {
         menu.set_parent(&menu_button);
         menu_button.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
         let close_button = icon_button(icon::CLOSE, "Close");
+        let pop_button = icon_button(icon::POP_OUT, POP_OUT);
+        let doing_state = Rc::new(std::cell::Cell::new(State::Ready));
+        let disc = gtk::DrawingArea::builder().content_width(theme::ICON).content_height(theme::ICON).valign(gtk::Align::Center).build();
+        disc.set_draw_func(glib::clone!(#[strong] doing_state, move |_, cr, width, height| {
+            let color = theme::state(doing_state.get());
+            let radius = f64::from(width.min(height)) / 4.0;
+            cr.arc(f64::from(width) / 2.0, f64::from(height) / 2.0, radius, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgba(color.red, color.green, color.blue, color.alpha);
+            let _ = cr.fill();
+        }));
+        let doing_line = gtk::Label::builder().css_classes(["doing"]).ellipsize(pango::EllipsizeMode::End).max_width_chars(theme::MODEL_NAME_CHARS).build();
+        let doing = gtk::Box::builder().spacing(theme::SPACE_XS).visible(false).build();
+        doing.append(&disc);
+        doing.append(&doing_line);
         // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room:
         // the box it's in takes what's left of the header.
         title.set_hexpand(false);
@@ -171,7 +196,8 @@ impl Panel {
         let named = gtk::Box::builder().hexpand(true).build();
         named.append(&title);
         named.append(&toggle);
-        let header = bar(&[list_button.clone().upcast(), named.upcast(), menu_button.upcast(), close_button.clone().upcast()]);
+        let header = bar(&[list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), menu_button.upcast(),
+                                pop_button.clone().upcast(), close_button.clone().upcast()]);
 
         let asking = fitted(gtk::Label::builder().hexpand(true).xalign(0.0).wrap(true).build());
         let deny = gtk::Button::with_label("Deny");
@@ -187,7 +213,7 @@ impl Panel {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
-            .child(&chat)
+            .child(&Column::new(&chat))
             .build();
 
         let text = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
@@ -255,15 +281,18 @@ impl Panel {
 
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
-        for part in [header.upcast_ref::<gtk::Widget>(), pairing.upcast_ref(), pinned.upcast_ref(), scroller.upcast_ref(), footer.upcast_ref()] {
-            main.append(part);
-        }
+        // The conversation's parts kept a readable width, centred, in a wide window.
+        main.append(&header);
+        main.append(&Column::new(&pairing));
+        main.append(&Column::new(&pinned));
+        main.append(&scroller);
+        main.append(&Column::new(&footer));
         let card = gtk::Box::builder().css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
         card.append(&sidebar);
         card.append(&main);
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -276,6 +305,7 @@ impl Panel {
             (panel.resized)();
         }));
         close_button.connect_clicked(move |_| close());
+        panel.pop.connect_clicked(move |_| pop());
         logs_button.connect_clicked(glib::clone!(#[weak] menu, move |_| {
             menu.popdown();
             logs();
@@ -404,6 +434,40 @@ impl Panel {
         size
     }
 
+    /// Readies the card for its window ([windowed]) or for the stage: its look, the Pop out button, and
+    /// what Saambha is doing in the header, which the dot shows otherwise.
+    pub fn set_windowed(&self, windowed: bool) {
+        let (glyph, tip) = if windowed { (icon::POP_IN, POP_IN) } else { (icon::POP_OUT, POP_OUT) };
+        self.pop.set_child(Some(&icon::new(glyph)));
+        self.pop.set_tooltip_text(Some(tip));
+        self.doing.set_visible(windowed);
+        if windowed {
+            self.card.add_css_class("windowed");
+            self.card.set_size_request(-1, -1);
+        } else {
+            self.card.remove_css_class("windowed");
+        }
+    }
+
+    /// Runs [moved], which moves the card elsewhere, keeping where the chat is scrolled to.
+    /// The same part of the conversation stays in view, however its rows rewrap at the new width.
+    pub fn keep_scroll(&self, moved: impl FnOnce()) {
+        let adjustment = self.scroller.vadjustment();
+        let anchor = chat::anchor(&rows(&self.chat), adjustment.value());
+        moved();
+        let Some(anchor) = anchor else { return };
+        // Each frame until the rows are laid out at the new width and stay put.
+        let (chat, last, frames) = (self.chat.clone(), std::cell::Cell::new(None), std::cell::Cell::new(0));
+        self.scroller.add_tick_callback(move |_, _| {
+            let target = chat::anchored(&rows(&chat), anchor);
+            adjustment.set_value(target);
+            frames.set(frames.get() + 1);
+            let settled = last.get() == Some(target) && (adjustment.value() - target).abs() < 0.5;
+            last.set(Some(target));
+            if settled || frames.get() > KEEP_SCROLL_FRAMES { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+    }
+
     fn show_listing(&self) {
         let listed = self.sidebar.get_visible();
         self.list_button.set_tooltip_text(Some(if listed { "Hide conversations" } else { "Show conversations" }));
@@ -413,8 +477,14 @@ impl Panel {
     /// Puts the keyboard in the box to type a command in, the latest of the chat in view, and the
     /// models to switch to up to date.
     pub fn focus(self: &Rc<Self>) {
-        self.text.grab_focus();
+        self.take_keyboard();
         self.scroll_to_end();
+    }
+
+    /// Puts the keyboard in the box to type a command in, leaving the chat where it is, and the models
+    /// to switch to up to date.
+    pub fn take_keyboard(self: &Rc<Self>) {
+        self.text.grab_focus();
         let panel = self.clone();
         glib::spawn_future_local(async move {
             let models = panel.server.models().await;
@@ -429,6 +499,13 @@ impl Panel {
             self.pairing.set_visible(status.pairing.is_some());
             self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
             *self.activity.borrow_mut() = status.clone();
+            let (state, line) = status.look();
+            self.doing_state.set(state);
+            self.doing_line.set_label(&line);
+            self.doing_line.set_tooltip_text(Some(&line));
+            if let Some(disc) = self.doing.first_child() {
+                disc.queue_draw();
+            }
         }
         let conversations = self.server.conversations();
         let current = self.server.open_conversation();
@@ -892,6 +969,19 @@ impl Panel {
         let adjustment = self.scroller.vadjustment();
         glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper() - adjustment.page_size()));
     }
+}
+
+/// Where each of [chat]'s rows shown is, down it: its top and its height.
+fn rows(chat: &gtk::Box) -> Vec<(f64, f64)> {
+    let mut rows = Vec::new();
+    let mut child = chat.first_child();
+    while let Some(row) = child {
+        if row.is_visible() && let Some(bounds) = row.compute_bounds(chat) {
+            rows.push((f64::from(bounds.y()), f64::from(bounds.height())));
+        }
+        child = row.next_sibling();
+    }
+    rows
 }
 
 /// A task's name as a title: "job-search" is "Job search".
