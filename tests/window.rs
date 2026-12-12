@@ -345,13 +345,15 @@ async fn the_window_header_shows_what_the_dot_would() {
                 let desc = cols.next().unwrap_or_default();
                 role == "image" && desc.to_lowercase().contains(what)
             });
-            let label_shows = tree.lines().any(|line| {
-                let mut cols = line.split('\t');
-                let role = cols.next().unwrap_or_default();
-                let name = cols.next().unwrap_or_default();
-                role == "label" && name.to_lowercase().contains(what)
-            });
-            dot_shows && !label_shows
+            let header_label_shows = tree.lines()
+                .take_while(|line| line.split('\t').nth(1) != Some("Back to the card"))
+                .any(|line| {
+                    let mut cols = line.split('\t');
+                    let role = cols.next().unwrap_or_default();
+                    let name = cols.next().unwrap_or_default();
+                    role == "label" && name.to_lowercase().contains(what)
+                });
+            dot_shows && !header_label_shows
         }
     };
 
