@@ -565,6 +565,7 @@ impl StepTracker {
             Event::Text(text) => {
                 log::info!("STREAM text: {text:?}");
                 move_on();
+                self.status.set_task(&self.conversation, "Thinking");
             }
             Event::ToolUse(tool) => {
                 log::info!("STREAM tool: {tool}");

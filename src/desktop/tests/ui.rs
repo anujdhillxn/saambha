@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 17] = [
+    let checks: [(&str, Check); 18] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -61,6 +61,7 @@ fn main() {
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
+        ("thinking_indicator_shows_while_working_without_active_step", thinking_indicator_shows_while_working_without_active_step),
         ("running_conversations_are_marked_on_the_right", running_conversations_are_marked_on_the_right),
         ("stop_shows_only_in_the_commands_conversation", stop_shows_only_in_the_commands_conversation),
         ("watched_commands_show_with_per_watch_stop_without_main_stop", watched_commands_show_with_per_watch_stop_without_main_stop),
@@ -513,6 +514,80 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
         reply.set_expanded(false);
         show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
     }
+    report(problems)
+}
+
+/// CHAT-5: When a command is working in the shown conversation with no active tool step (before the
+/// first tool call, during compaction, or after every step finishes), a spinner row shows the task
+/// label; when idle or running in another conversation, no live activity shows.
+fn thinking_indicator_shows_while_working_without_active_step(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let live_rows = || -> Vec<(bool, bool, String)> {
+        all(&world.card, "steps").into_iter()
+            .filter(|s| !s.is::<gtk::Expander>() && s.get_visible())
+            .flat_map(|s| shown_children(&s))
+            .map(|row| {
+                let checked = find(&row, "done").is_some();
+                let spinning = first_of::<gtk::Spinner>(&row).is_some();
+                let label = first_of::<gtk::Label>(&row).map(|l| l.label().to_string()).unwrap_or_default();
+                (checked, spinning, label)
+            })
+            .collect()
+    };
+    let show = |activity: &Activity| {
+        world.panel.show(Some(activity));
+        wait_for(|| world.panel.settled(), "activity to show");
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    };
+
+    show(&Activity {
+        working: vec![Work { conversation: "current".into(), task: "Thinking".into(), steps: Vec::new() }],
+        ..Activity::default()
+    });
+    let thinking = live_rows();
+    if thinking != [(false, true, "Thinking".into())] {
+        problems.push(format!("  before any step: expected [(false, true, \"Thinking\")], got {thinking:?}"));
+    }
+    walk(&world.card, &world.card, &mut problems);
+
+    show(&Activity {
+        working: vec![Work { conversation: "current".into(), task: "Compacting".into(), steps: Vec::new() }],
+        ..Activity::default()
+    });
+    let compacting = live_rows();
+    if compacting != [(false, true, "Compacting".into())] {
+        problems.push(format!("  during compaction: expected [(false, true, \"Compacting\")], got {compacting:?}"));
+    }
+
+    show(&Activity {
+        working: vec![Work {
+            conversation: "current".into(),
+            task: "Thinking".into(),
+            steps: vec![Step { what: "skill spotify".into(), done: true }],
+        }],
+        ..Activity::default()
+    });
+    let after_steps = live_rows();
+    if after_steps != [(true, false, "skill spotify".into()), (false, true, "Thinking".into())] {
+        problems.push(format!("  after all steps done: expected checked step + Thinking spinner, got {after_steps:?}"));
+    }
+
+    show(&Activity {
+        working: vec![Work { conversation: "other".into(), task: "Thinking".into(), steps: Vec::new() }],
+        ..Activity::default()
+    });
+    let elsewhere = live_rows();
+    if !elsewhere.is_empty() {
+        problems.push(format!("  running in another conversation: expected no live rows, got {elsewhere:?}"));
+    }
+
+    show(&Activity::default());
+    let idle = live_rows();
+    if !idle.is_empty() {
+        problems.push(format!("  when idle: expected no live rows, got {idle:?}"));
+    }
+
+    show(&world.busy);
     report(problems)
 }
 
