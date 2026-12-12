@@ -170,6 +170,7 @@ fn world() -> World {
     panel.show(Some(&busy));
     panel.focus();
     wait_for(|| all(&card, "choice").len() == 3, "the harness and models to switch to");
+    wait_for(|| panel.settled(), "the conversation to show");
     World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
 }
 
@@ -408,11 +409,15 @@ fn stop_shows_only_in_the_commands_conversation(world: &World) -> Result<(), Str
         working: vec![Work { conversation: session.into(), task: "Thinking".into(), steps: Vec::new() }],
         ..Activity::default()
     };
-    world.panel.show(Some(&running_in("other")));
+    let show = |activity: &Activity| {
+        world.panel.show(Some(activity));
+        wait_for(|| world.panel.settled(), "what's going on to show");
+    };
+    show(&running_in("other"));
     let elsewhere = stop();
-    world.panel.show(Some(&running_in("current")));
+    show(&running_in("current"));
     let here = stop();
-    world.panel.show(Some(&world.busy));
+    show(&world.busy);
     match (elsewhere, here) {
         (false, true) => Ok(()),
         _ => Err(format!("  Stop shown in another conversation: {elsewhere}, in the command's: {here}")),
@@ -497,6 +502,7 @@ fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up
     let conversations = all(&world.card, "conversations")[1].clone().downcast::<gtk::ListBox>().unwrap();
     let open = |row: i32| {
         conversations.row_at_index(row).unwrap().emit_activate();
+        wait_for(|| world.panel.settled(), "the conversation opened to show");
         settle();
     };
     let last = (0..).take_while(|row| conversations.row_at_index(*row).is_some()).count() as i32 - 1;

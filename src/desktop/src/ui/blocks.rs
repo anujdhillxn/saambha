@@ -2,7 +2,7 @@
 //! markdown, drawn as the chat draws replies. Labels wrap to the width they're given rather than ask for
 //! their text's, so a reply never widens the panel.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use gtk::pango;
@@ -10,6 +10,20 @@ use gtk::prelude::*;
 
 use crate::agent::reply::{Check, Component, Direction, Item, Tone};
 use crate::ui::{markdown, theme, tooltip};
+
+/// Rows of a table or items of a list attached per frame, so a big component never stalls layout.
+const CHUNK: usize = 2;
+
+type Deferred = Box<dyn FnOnce(&mut VecDeque<Step>)>;
+
+/// A small piece of a component left to attach, run one per frame so GTK keeps drawing in between.
+pub struct Step(Deferred);
+
+impl Step {
+    pub fn run(self, pending: &mut VecDeque<Step>) {
+        (self.0)(pending);
+    }
+}
 
 /// A check was ticked: its path in the reply (see reply::set_done) and whether it's done now.
 pub type OnDone = Box<dyn Fn(&[usize], bool)>;
@@ -22,18 +36,20 @@ pub struct Actions {
     pub choose: OnChoose,
 }
 
-/// [component] as a widget, as wide as the chat.
-pub fn widget(component: &Component, actions: &Rc<Actions>) -> gtk::Widget {
-    let root = build(component, &[], actions);
+/// [component] as a widget, as wide as the chat, with any large parts deferred into [Step]s to attach
+/// a piece at a time across frames.
+pub fn start(component: &Component, actions: &Rc<Actions>) -> (gtk::Widget, VecDeque<Step>) {
+    let mut pending = VecDeque::new();
+    let root = build(component, &[], actions, &mut pending);
     root.add_css_class("ui");
     root.set_halign(gtk::Align::Fill);
     root.set_hexpand(true);
-    root
+    (root, pending)
 }
 
-/// [component], at [path] in its reply.
-fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::Widget {
-    let child = |i: usize, c: &Component| build(c, &[path, &[i]].concat(), actions);
+/// [component], at [path] in its reply; large containers queue their children onto [pending].
+fn build(component: &Component, path: &[usize], actions: &Rc<Actions>, pending: &mut VecDeque<Step>) -> gtk::Widget {
+    let child = |i: usize, c: &Component, pending: &mut VecDeque<Step>| build(c, &[path, &[i]].concat(), actions, pending);
     match component {
         Component::Text { text } => text_label(text, "ui-text").upcast(),
         Component::Check(check) => {
@@ -78,18 +94,25 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
                 card.append(&text_label(body, "ui-text"));
             }
             for (i, c) in children.iter().enumerate() {
-                card.append(&child(i, c));
+                card.append(&child(i, c, pending));
             }
             card.upcast()
         }
         Component::Grid { columns, children } => {
             let grid = gtk::Grid::builder().column_homogeneous(true).column_spacing(theme::SPACE_S).row_spacing(theme::SPACE_S).hexpand(true).build();
             let columns = (*columns).max(1) as i32;
+            let mut steps = Vec::with_capacity(children.len());
             for (i, c) in children.iter().enumerate() {
-                let widget = child(i, c);
-                widget.set_hexpand(true);
-                grid.attach(&widget, i as i32 % columns, i as i32 / columns, 1, 1);
+                let (grid, c, path, actions) = (grid.clone(), c.clone(), [path, &[i]].concat(), actions.clone());
+                steps.push(Step(Box::new(move |pending| {
+                    let mut sub = VecDeque::new();
+                    let widget = build(&c, &path, &actions, &mut sub);
+                    widget.set_hexpand(true);
+                    grid.attach(&widget, i as i32 % columns, i as i32 / columns, 1, 1);
+                    prepend_steps(pending, sub);
+                })));
             }
+            prepend_steps(pending, steps);
             grid.upcast()
         }
         Component::Stack { direction, children } => {
@@ -97,43 +120,90 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             let stack = gtk::Box::builder()
                 .orientation(if horizontal { gtk::Orientation::Horizontal } else { gtk::Orientation::Vertical })
                 .spacing(theme::SPACE_S).homogeneous(horizontal).build();
-            for (i, c) in children.iter().enumerate() {
-                stack.append(&child(i, c));
+            if horizontal {
+                for (i, c) in children.iter().enumerate() {
+                    stack.append(&child(i, c, pending));
+                }
+            } else {
+                let mut steps = Vec::with_capacity(children.len());
+                for (i, c) in children.iter().enumerate() {
+                    let (stack, c, path, actions) = (stack.clone(), c.clone(), [path, &[i]].concat(), actions.clone());
+                    steps.push(Step(Box::new(move |pending| {
+                        let mut sub = VecDeque::new();
+                        let widget = build(&c, &path, &actions, &mut sub);
+                        stack.append(&widget);
+                        prepend_steps(pending, sub);
+                    })));
+                }
+                prepend_steps(pending, steps);
             }
             stack.upcast()
         }
         Component::Table { columns, rows } => {
             let table = gtk::Grid::builder().overflow(gtk::Overflow::Hidden).css_classes(["ui-table"]).build();
-            let cells = std::iter::once(columns.iter().map(|heading| label(&glib_escape(heading), "ui-heading")).collect::<Vec<_>>())
-                .chain(rows.iter().map(|row| row.iter().map(|cell| text_label(cell, "ui-cell")).collect()));
-            for (y, row) in cells.enumerate() {
-                for (x, cell) in row.iter().enumerate() {
+            let last_y = rows.len();
+            let attach_row = |table: &gtk::Grid, y: usize, cells: Vec<gtk::Label>| {
+                let width = cells.len();
+                for (x, cell) in cells.into_iter().enumerate() {
                     // Each cell draws the lines on its right and below; the outline closes the last ones.
-                    if x + 1 == row.len() {
+                    if x + 1 == width {
                         cell.add_css_class("last-column");
                     }
-                    if y == rows.len() {
+                    if y == last_y {
                         cell.add_css_class("last-row");
                     }
                     cell.set_yalign(0.0);
-                    table.attach(cell, x as i32, y as i32, 1, 1);
+                    table.attach(&cell, x as i32, y as i32, 1, 1);
                 }
+            };
+            let headings = columns.iter().map(|heading| label(&glib_escape(heading), "ui-heading")).collect();
+            attach_row(&table, 0, headings);
+            let mut steps = Vec::new();
+            for (chunk_index, chunk) in rows.chunks(CHUNK).enumerate() {
+                let (table, chunk, start_y) = (table.clone(), chunk.to_vec(), chunk_index * CHUNK + 1);
+                steps.push(Step(Box::new(move |_| {
+                    for (offset, row) in chunk.iter().enumerate() {
+                        let y = start_y + offset;
+                        let width = row.len();
+                        for (x, cell) in row.iter().enumerate() {
+                            let cell = text_label(cell, "ui-cell");
+                            if x + 1 == width {
+                                cell.add_css_class("last-column");
+                            }
+                            if y == last_y {
+                                cell.add_css_class("last-row");
+                            }
+                            cell.set_yalign(0.0);
+                            table.attach(&cell, x as i32, y as i32, 1, 1);
+                        }
+                    }
+                })));
             }
+            prepend_steps(pending, steps);
             table.upcast()
         }
         Component::List { items } => {
             let list = column(theme::SPACE_XS);
-            for (i, item) in items.iter().enumerate() {
-                let row = gtk::Box::builder().spacing(theme::SPACE_S).build();
-                row.append(&gtk::Label::builder().label("•").valign(gtk::Align::Start).css_classes(["ui-bullet"]).build());
-                let content = match item {
-                    Item::Text(text) => text_label(text, "ui-text").upcast(),
-                    Item::Component(component) => child(i, component),
-                };
-                content.set_hexpand(true);
-                row.append(&content);
-                list.append(&row);
+            let mut steps = Vec::new();
+            for (chunk_index, chunk) in items.chunks(CHUNK).enumerate() {
+                let (list, chunk, base, path, actions) = (list.clone(), chunk.to_vec(), chunk_index * CHUNK, path.to_vec(), actions.clone());
+                steps.push(Step(Box::new(move |pending| {
+                    let mut sub = VecDeque::new();
+                    for (offset, item) in chunk.iter().enumerate() {
+                        let row = gtk::Box::builder().spacing(theme::SPACE_S).build();
+                        row.append(&gtk::Label::builder().label("•").valign(gtk::Align::Start).css_classes(["ui-bullet"]).build());
+                        let content = match item {
+                            Item::Text(text) => text_label(text, "ui-text").upcast(),
+                            Item::Component(component) => build(component, &[path.as_slice(), &[base + offset]].concat(), &actions, &mut sub),
+                        };
+                        content.set_hexpand(true);
+                        row.append(&content);
+                        list.append(&row);
+                    }
+                    prepend_steps(pending, sub);
+                })));
             }
+            prepend_steps(pending, steps);
             list.upcast()
         }
         Component::Fields { fields: f } => fields(f).upcast(),
@@ -143,6 +213,13 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             badge.set_halign(gtk::Align::Start);
             badge.upcast()
         }
+    }
+}
+
+/// Puts [steps] ahead of what's already queued in [pending], keeping their own order.
+fn prepend_steps(pending: &mut VecDeque<Step>, steps: impl IntoIterator<Item = Step, IntoIter: DoubleEndedIterator>) {
+    for step in steps.into_iter().rev() {
+        pending.push_front(step);
     }
 }
 
