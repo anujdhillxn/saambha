@@ -137,6 +137,8 @@ pub struct Panel {
     /// The conversations listed, in order.
     listed: RefCell<Vec<ListedConversation>>,
     shown: Rc<RefCell<Option<Shown>>>,
+    /// How many rows of the conversation currently shown are already accounted for (in the chat or [older]).
+    shown_rows: std::cell::Cell<usize>,
     /// The conversation shown, and its rows not built yet, those before what the chat shows.
     older: RefCell<(String, Vec<Row>)>,
     /// The remaining pieces of a large reply component being attached a frame at a time.
@@ -158,6 +160,9 @@ pub struct Panel {
     /// Where the chat is kept while they come in, till they're laid out ([releasing]).
     anchor: std::cell::Cell<Option<Anchor>>,
     releasing: std::cell::Cell<bool>,
+    /// Last seen adjustment upper and a guard while we adjust scroll, so layout growth doesn't look like a user scroll.
+    last_upper: std::cell::Cell<f64>,
+    adjusting: std::cell::Cell<bool>,
 }
 
 impl Panel {
@@ -317,7 +322,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, doing, doing_line, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), pending: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(), building: Default::default(), filling: Default::default(), wanted: Default::default(), anchor: Default::default(), releasing: Default::default(),
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Default::default(), older: RefCell::default(), pending: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(), building: Default::default(), filling: Default::default(), wanted: Default::default(), anchor: Default::default(), releasing: Default::default(), last_upper: Default::default(), adjusting: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_listing();
@@ -410,16 +415,17 @@ impl Panel {
         }));
         // As rows come in above, what's in view stays; scrolled while they do, it's where it's scrolled to.
         adjustment.connect_upper_notify(glib::clone!(#[weak] panel, move |adjustment| {
-            match panel.anchor.get() {
-                Some(Anchor::End) => adjustment.set_value(adjustment.upper() - adjustment.page_size()),
-                Some(Anchor::FromEnd(from_end)) => adjustment.set_value(adjustment.upper() - from_end),
-                None => {}
-            }
+            panel.last_upper.set(adjustment.upper());
+            panel.apply_anchor(adjustment);
             if panel.releasing.replace(false) {
                 panel.anchor.set(None);
             }
         }));
         adjustment.connect_value_changed(glib::clone!(#[weak] panel, move |adjustment| {
+            // Ignore value changes caused by our own scroll adjustment or by upper growing before upper-notify runs.
+            if panel.adjusting.get() || (adjustment.upper() - panel.last_upper.get()).abs() > 0.5 {
+                return;
+            }
             if panel.anchor.get().is_some() {
                 let from_end = adjustment.upper() - adjustment.value();
                 panel.anchor.set(Some(if from_end <= adjustment.page_size() + 0.5 { Anchor::End } else { Anchor::FromEnd(from_end) }));
@@ -811,6 +817,39 @@ impl Panel {
         *self.next.borrow_mut() = next;
         let session = shown.0.first().map(|entry| entry.session.clone()).unwrap_or_default();
         let about = shown.1.clone();
+        let prev_len = self.shown_rows.get();
+        let can_append = !session.is_empty()
+            && prev_len > 0
+            && rows.len() > prev_len
+            && self.shown.borrow().as_ref().is_some_and(|(prev_entries, prev_about)| {
+                prev_about == &about && entries_extend(prev_entries, &shown.0)
+            });
+        if can_append {
+            let mut rows = rows;
+            let tail: Vec<Row> = rows.drain(prev_len..).collect();
+            self.shown_rows.set(prev_len + tail.len());
+            *self.shown.borrow_mut() = Some(shown);
+            let adjustment = self.scroller.vadjustment();
+            let at_end = matches!(self.anchor.get(), Some(Anchor::End))
+                || adjustment.upper() - adjustment.value() <= adjustment.page_size() + 40.0
+                || tail.iter().any(|row| matches!(row, Row::Said(_)));
+            for row in tail {
+                if let Some(widget) = self.row(row, &session) {
+                    self.chat.insert_child_after(&widget, self.working.prev_sibling().as_ref());
+                    self.step_pending();
+                }
+            }
+            if at_end {
+                self.anchor.set(Some(Anchor::End));
+                self.releasing.set(self.pending.borrow().is_empty());
+                self.scroll_to_end();
+            }
+            if !self.pending.borrow().is_empty() {
+                self.fill();
+            }
+            return;
+        }
+        self.shown_rows.set(rows.len());
         *self.shown.borrow_mut() = Some(shown);
         clear(&self.chat);
         clear(&self.pinned);
@@ -899,8 +938,16 @@ impl Panel {
         };
         if (filled && self.wanted.get() == 0) || !self.build_older() {
             self.filling.set(false);
-            // Kept till the rows built are laid out.
-            if built.get() { self.releasing.set(true) } else { self.anchor.set(None) }
+            if self.chat.is_mapped() {
+                self.apply_anchor(&self.scroller.vadjustment());
+                self.anchor.set(None);
+                self.releasing.set(false);
+            } else if built.get() {
+                // Kept till the rows built are laid out (off-screen tests).
+                self.releasing.set(true);
+            } else {
+                self.anchor.set(None);
+            }
             return glib::ControlFlow::Break;
         }
         built.set(true);
@@ -1067,10 +1114,21 @@ impl Panel {
         }
     }
 
+    /// Moves [adjustment] to [self.anchor] without tripping the user-scroll handler.
+    fn apply_anchor(&self, adjustment: &gtk::Adjustment) {
+        self.adjusting.set(true);
+        match self.anchor.get() {
+            Some(Anchor::End) => adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0)),
+            Some(Anchor::FromEnd(from_end)) => adjustment.set_value((adjustment.upper() - from_end).max(0.0)),
+            None => {}
+        }
+        self.adjusting.set(false);
+    }
+
     /// Scrolls to the end once the chat's laid out.
     fn scroll_to_end(&self) {
         let adjustment = self.scroller.vadjustment();
-        glib::idle_add_local_once(move || adjustment.set_value(adjustment.upper() - adjustment.page_size()));
+        glib::idle_add_local_once(move || adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0)));
     }
 }
 
@@ -1085,6 +1143,22 @@ fn rows(chat: &gtk::Box) -> Vec<(f64, f64)> {
         child = row.next_sibling();
     }
     rows
+}
+
+/// Whether [next] is the same conversation as [prev] with only new entries or a completed reply at the end.
+fn entries_extend(prev: &[Entry], next: &[Entry]) -> bool {
+    let Some((prev_last, prev_init)) = prev.split_last() else { return false };
+    if next.len() < prev.len() || next[..prev_init.len()] != *prev_init {
+        return false;
+    }
+    let next_at = &next[prev_init.len()];
+    next_at.session == prev_last.session
+        && next_at.time == prev_last.time
+        && next_at.automatic == prev_last.automatic
+        && next_at.said == prev_last.said
+        && (prev_last.steps.is_empty() && prev_last.usage.is_none() || (prev_last.steps == next_at.steps && prev_last.usage == next_at.usage))
+        && (prev_last.reply.is_empty() || prev_last.reply == next_at.reply)
+        && (prev_last.details.is_empty() || prev_last.details == next_at.details)
 }
 
 /// A task's name as a title: "job-search" is "Job search".
