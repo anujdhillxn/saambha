@@ -56,6 +56,14 @@ def everything(root):
         yield from showing(root.get_child_at_index(i))
 
 
+def click_at(x, y):
+    """A mouse click at [x], [y] on screen; then the pointer is moved off to the top-left corner, where no app
+    window sits, so it isn't left hovering over the dot or the chat for whatever runs next."""
+    clicked = Atspi.generate_mouse_event(x, y, "b1c")
+    Atspi.generate_mouse_event(0, 0, "abs")
+    return clicked
+
+
 def is_status_line(description):
     """The dot's description (DOT-2): "Ready", or ending " · <n> running"."""
     return description == "Ready" or description.endswith(" running")
@@ -173,7 +181,7 @@ def main(pid, command, *args):
                 if drawn is None:
                     print(f"nothing drawn in {pid}'s window at {at}", file=sys.stderr)
                     return 1
-                return 0 if Atspi.generate_mouse_event(drawn[0] + x, drawn[1] + y, "b1c") else 1
+                return 0 if click_at(drawn[0] + x, drawn[1] + y) else 1
         return 1
     if command == "dot":
         for i in range(root.get_child_count()):
@@ -186,7 +194,7 @@ def main(pid, command, *args):
             if at is None:
                 print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
                 return 1
-            return 0 if Atspi.generate_mouse_event(at[0] + size.width // 2, at[1] + size.height // 2, "b1c") else 1
+            return 0 if click_at(at[0] + size.width // 2, at[1] + size.height // 2) else 1
         return 1
     if command == "send":
         return main(pid, "type", args[0]) or main(pid, "click", "Send")
