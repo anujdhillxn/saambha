@@ -19,6 +19,9 @@ pub fn system_prompt(definition: &Definition, workspace: &Path, state: &Path) ->
     }
     prompt.push_str("Nothing else of the repo is in your copy, by design: don't look for it. Changes anywhere else aren't kept.\n\n");
     prompt.push_str(&format!("Anything main Saambha hands you for a task (a built app to test, say) is in {}.\n\n", state.join("inbox").display()));
+    prompt.push_str("Other agents share this machine and run the same tools (cargo, xvfb, tests) at the same time: to wait for a command you started \
+                     in the background, wait on it (its background task, output file or PID), never on processes found by name (pgrep, ps, pidof), \
+                     which may be theirs and keep you waiting for ever.\n\n");
     if !definition.watches.is_empty() {
         let agents = state.parent().unwrap_or(state);
         let watched = definition.watches.iter().map(|other| format!("- {other}: {}", agents.join(other).display())).collect::<Vec<_>>().join("\n");
@@ -54,5 +57,6 @@ mod tests {
         assert!(prompt.find("You can change").unwrap() < prompt.find("You implement changes to match the specs.").unwrap());
         assert!(prompt.contains("- done:"));
         assert!(prompt.contains("/agents/saambha-code/inbox"));
+        assert!(prompt.contains("never on processes found by name (pgrep, ps, pidof)"));
     }
 }
