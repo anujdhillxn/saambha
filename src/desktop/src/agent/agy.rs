@@ -92,6 +92,7 @@ impl Agy {
 
         let input = format!("{}\n", json!({"event": "user", "message": {"content": text}}));
         let (mut reply, mut said, mut error, mut succeeded) = (String::new(), String::new(), None::<String>, false);
+        let started = std::time::Instant::now();
         let run = self.base.run(&cmd, conversation, &input, &mut |event: &Value| match event["event"].as_str() {
             Some("step_update") => {
                 let update = &event["step_update"];
@@ -120,7 +121,7 @@ impl Agy {
                     if let Some(id) = result["conversation_id"].as_str() {
                         self.base.sessions.set(conversation, id);
                     }
-                    on_event(Event::Usage(usage(result)));
+                    on_event(Event::Usage(usage(result, started.elapsed().as_secs_f64())));
                 } else {
                     error = result["error"].as_str().map(String::from);
                 }
@@ -164,12 +165,13 @@ fn tool_step(tool: &str, parameters: &Value) -> String {
     }
 }
 
-/// What a run took, from its result.
-fn usage(result: &Value) -> Usage {
+/// What a run took, from its result; [seconds] is this run's own elapsed time (agy's
+/// `duration_seconds` is cumulative since the conversation began).
+fn usage(result: &Value, seconds: f64) -> Usage {
     let tokens = |name: &str| result["usage"][name].as_u64().unwrap_or(0);
     Usage {
         cost_usd: 0.0, // a subscription's, unpriced
-        seconds: result["duration_seconds"].as_f64().unwrap_or(0.0),
+        seconds,
         turns: result["num_turns"].as_u64().unwrap_or(0),
         input_tokens: tokens("input_tokens"),
         output_tokens: tokens("output_tokens"),
@@ -220,8 +222,11 @@ mod tests {
         let (reply, events) = ask(&agy(&fakes), "play music").await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: play music"}"#.into()));
-        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: play music"}"#.into()),
-            Event::Usage(Usage { seconds: 2.5, turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, ..Usage::default() })]);
+        assert_eq!(&events[..2], [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: play music"}"#.into())]);
+        let Event::Usage(got) = &events[2] else { panic!("expected Usage, got {events:?}") };
+        assert!(got.seconds < 2.0, "expected this run's elapsed time, not agy's cumulative duration_seconds (2.5): {got:?}");
+        assert_eq!(Usage { seconds: 0.0, ..got.clone() },
+            Usage { seconds: 0.0, turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, ..Usage::default() });
     }
 
     #[tokio::test]
