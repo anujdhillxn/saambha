@@ -46,3 +46,7 @@ path = "agents.rs"
 [[test]]
 name = "watch"
 path = "watch.rs"
+
+[[test]]
+name = "tasks"
+path = "tasks.rs"
