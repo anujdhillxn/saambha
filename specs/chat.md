@@ -77,3 +77,10 @@
 - **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
   title, and sends `branch` there as the user's message; the chat shows the copy, and the conversation the
   reply was in is left as it is.
+- **CHAT-15** The context bar's auto-compact mark can be dragged horizontally along the bar to set the
+  auto-compact threshold between 10% and 95% (clamped to that range). Dragging moves the mark and updates the
+  bar's colour and tooltip live, without triggering compaction on release; a click without dragging compacts
+  the conversation immediately (CHAT-4). The threshold applies globally across all conversations (for both `agy`
+  and `builtin`), takes effect before the next command, and is saved in `preferences.json` (`auto_compact`, as
+  a fraction from 0.10 to 0.95) so it persists across restarts, overriding the default (`SAAMBHA_AUTO_COMPACT`,
+  0.75).

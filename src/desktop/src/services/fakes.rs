@@ -264,19 +264,21 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let restarted_with = restarts.clone();
     let titles = Arc::new(crate::titles::tests::FakeChat::default());
     let builtin_model = Arc::new(Choice::new("saambha-gemma4:e4b"));
+    let preferences = Arc::new(Preferences::new(dir.path().join("preferences.json")));
+    let auto_compact = Arc::new(crate::agent::preferences::AutoCompact::new(preferences.clone(), 0.75));
     let services = Arc::new(Services {
         team,
         skills_dir: std::env::temp_dir().join("saambha-test-skills"),
         refs_dir: std::env::temp_dir().join("saambha-test-refs"),
         on_done_timeout: std::time::Duration::from_secs(5),
         reply_tries: 2,
-        auto_compact: 0.75,
+        auto_compact,
         harnesses: Harnesses::new(vec![
             Agent { name: "builtin", assistant: assistant.clone(), model: builtin_model.clone(),
                     models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
             Agent { name: "claude", assistant: claude.clone(), model: Arc::new(Choice::new("haiku")),
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
-        ], "builtin", Arc::new(Choice::new("off")), Preferences::new(dir.path().join("preferences.json"))).unwrap(),
+        ], "builtin", Arc::new(Choice::new("off")), preferences).unwrap(),
         devices: devices.clone(),
         pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
         speaker: speaker.clone(),

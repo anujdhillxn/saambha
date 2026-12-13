@@ -229,7 +229,12 @@ impl Server {
 
     /// The share of the model's context past which a conversation is compacted.
     pub fn auto_compact(&self) -> f64 {
-        self.services.auto_compact
+        self.services.auto_compact.get()
+    }
+
+    /// Compacts every conversation past [share] of its model's context from the next command on.
+    pub fn set_auto_compact(&self, share: f64) {
+        self.services.auto_compact.set(share);
     }
 
     /// The conversation the chat shows (None: New conversation), however long it has gone unused.

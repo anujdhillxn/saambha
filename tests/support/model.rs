@@ -19,6 +19,8 @@ pub enum Answer {
 struct State {
     answer: Answer,
     held: bool,
+    /// The prompt tokens each answer says it used (10 unless set).
+    prompt_tokens: u64,
     requests: Vec<(String, Value)>,
 }
 
@@ -32,7 +34,7 @@ impl Model {
     pub async fn start(answer: Answer) -> Model {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let state = Arc::new(Mutex::new(State { answer, held: false, requests: Vec::new() }));
+        let state = Arc::new(Mutex::new(State { answer, held: false, prompt_tokens: 10, requests: Vec::new() }));
         let shared = state.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -44,6 +46,11 @@ impl Model {
 
     pub fn answer(&self, answer: Answer) {
         self.state.lock().unwrap().answer = answer;
+    }
+
+    /// Has every answer from now on say its request used [tokens] prompt tokens.
+    pub fn use_tokens(&self, tokens: u64) {
+        self.state.lock().unwrap().prompt_tokens = tokens;
     }
 
     /// Holds every answer (as a model that hangs) until [release].
@@ -91,12 +98,12 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         while state.lock().unwrap().held {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let answer = state.lock().unwrap().answer.clone();
+        let (answer, prompt) = { let s = state.lock().unwrap(); (s.answer.clone(), s.prompt_tokens) };
         let (status, reply) = match answer {
             Answer::Text(text) => ("200 OK", json!({
                 "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": body["model"],
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                "usage": {"prompt_tokens": prompt, "completion_tokens": 5, "total_tokens": prompt + 5},
             })),
             Answer::Fail => ("500 Internal Server Error", json!({"error": {"message": "model failed", "type": "server_error"}})),
         };

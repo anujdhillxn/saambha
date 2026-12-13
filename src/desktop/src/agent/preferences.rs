@@ -1,10 +1,11 @@
 //! The harness, model and effort kept across restarts: the default picks for new conversations, and
-//! what each conversation runs with (which it goes back to when opened). Kept in a file of Saambha's
+//! what each conversation runs with (which it goes back to when opened); and the share of the context
+//! past which conversations are compacted. Kept in a file of Saambha's
 //! own, so the settings in .env are only the defaults when unset there.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,7 @@ pub struct Picks {
 struct Kept {
     harness: Option<String>,
     effort: Option<String>,
+    auto_compact: Option<f64>,
     /// Each harness's model.
     #[serde(default)]
     models: BTreeMap<String, String>,
@@ -100,6 +102,10 @@ impl Preferences {
         });
     }
 
+    fn auto_compact(&self) -> Option<f64> {
+        self.kept.lock().unwrap().auto_compact
+    }
+
     fn change(&self, change: impl FnOnce(&mut Kept)) {
         let mut kept = self.kept.lock().unwrap();
         change(&mut kept);
@@ -108,6 +114,35 @@ impl Preferences {
         if let Err(e) = written {
             log::error!("Can't keep the preferences in {}: {e}", self.path.display());
         }
+    }
+}
+
+/// The share of the model's context a conversation may fill before it's compacted, the same for every
+/// conversation and harness: the one picked last, else the default.
+pub struct AutoCompact {
+    preferences: Arc<Preferences>,
+    default: f64,
+}
+
+impl AutoCompact {
+    /// The shares that can be picked.
+    pub const RANGE: std::ops::RangeInclusive<f64> = 0.10..=0.95;
+
+    pub fn new(preferences: Arc<Preferences>, default: f64) -> AutoCompact {
+        AutoCompact { preferences, default }
+    }
+
+    pub fn get(&self) -> f64 {
+        Self::clamp(self.preferences.auto_compact().unwrap_or(self.default))
+    }
+
+    /// Picks [share], brought into [RANGE], and keeps it.
+    pub fn set(&self, share: f64) {
+        self.preferences.change(|kept| kept.auto_compact = Some(Self::clamp(share)));
+    }
+
+    pub fn clamp(share: f64) -> f64 {
+        share.clamp(*Self::RANGE.start(), *Self::RANGE.end())
     }
 }
 
@@ -172,5 +207,34 @@ mod tests {
         std::fs::write(&path, "{nope").unwrap();
 
         assert_eq!(Preferences::new(path).harness(), None);
+    }
+
+    #[test]
+    fn auto_compact_is_the_default_until_picked_then_kept_within_its_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let auto_compact = AutoCompact::new(Arc::new(Preferences::new(path.clone())), 0.75);
+        assert_eq!(auto_compact.get(), 0.75);
+
+        auto_compact.set(0.4);
+        assert_eq!(auto_compact.get(), 0.4);
+        let again = AutoCompact::new(Arc::new(Preferences::new(path.clone())), 0.75);
+        assert_eq!(again.get(), 0.4);
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file["auto_compact"], 0.4);
+
+        again.set(0.01);
+        assert_eq!(again.get(), 0.10);
+        again.set(2.0);
+        assert_eq!(again.get(), 0.95);
+    }
+
+    #[test]
+    fn an_auto_compact_out_of_range_in_the_file_is_brought_into_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        std::fs::write(&path, r#"{"auto_compact":0.02}"#).unwrap();
+
+        assert_eq!(AutoCompact::new(Arc::new(Preferences::new(path)), 0.75).get(), 0.10);
     }
 }

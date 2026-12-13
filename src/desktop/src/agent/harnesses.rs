@@ -44,7 +44,7 @@ pub struct Harnesses {
     current: Choice,
     effort: Arc<Choice>,
     defaults: Mutex<Defaults>,
-    preferences: Preferences,
+    preferences: Arc<Preferences>,
     /// Local models switched from by opening a conversation or switching harness, to unload before the next command.
     stale: Mutex<Vec<String>>,
     /// What the CLIs listed, as listing takes them seconds.
@@ -53,7 +53,7 @@ pub struct Harnesses {
 
 impl Harnesses {
     /// [agents], running [current] (one of them) at [effort], unless [preferences] pick others.
-    pub fn new(agents: Vec<Agent>, current: &str, effort: Arc<Choice>, preferences: Preferences) -> Result<Harnesses, String> {
+    pub fn new(agents: Vec<Agent>, current: &str, effort: Arc<Choice>, preferences: Arc<Preferences>) -> Result<Harnesses, String> {
         let names: Vec<&str> = agents.iter().map(|agent| agent.name).collect();
         if !names.contains(&current) {
             return Err(format!("The {current:?} harness isn't there: use {}", names.join(", ")));
@@ -326,7 +326,7 @@ mod tests {
             agent("claude", "haiku", models(&["haiku", "opus"]), &["low", "medium", "high"]),
             agent("builtin", "saambha-gemma", models(&["saambha-gemma"]), &["off", "low", "medium", "high"]),
             agent("agy", "gemini", Models::Agy(vec![crate::agent::tests::fake("agy"), "models".into()]), &["low", "medium", "high"]),
-        ], "builtin", Arc::new(Choice::new("off")), Preferences::new(preferences.join("preferences.json"))).unwrap()
+        ], "builtin", Arc::new(Choice::new("off")), Arc::new(Preferences::new(preferences.join("preferences.json")))).unwrap()
     }
 
     fn picks(harness: &str, model: &str, effort: &str) -> Picks {
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn a_harness_that_isnt_there_cant_be_the_current_one() {
-        let err = Harnesses::new(Vec::new(), "pi", Arc::new(Choice::new("off")), Preferences::new("/nowhere/preferences.json".into())).err();
+        let err = Harnesses::new(Vec::new(), "pi", Arc::new(Choice::new("off")), Arc::new(Preferences::new("/nowhere/preferences.json".into()))).err();
         assert_eq!(err, Some("The \"pi\" harness isn't there: use ".into()));
     }
 }
