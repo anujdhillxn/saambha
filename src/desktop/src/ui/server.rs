@@ -175,7 +175,7 @@ impl Server {
     }
 
     pub fn switch_harness(&self, name: &str) {
-        self.services.harnesses.switch_harness(name);
+        self.services.switch_harness(name);
     }
 
     pub fn model(&self) -> String {
@@ -190,7 +190,7 @@ impl Server {
 
     pub async fn switch_model(&self, model: &str) {
         let (services, model) = (self.services.clone(), model.to_string());
-        let _ = self.runtime.spawn(async move { services.harnesses.switch_model(&model).await }).await;
+        let _ = self.runtime.spawn(async move { services.switch_model(&model).await }).await;
     }
 
     /// The effort the harness runs at, and those it can run at.
@@ -199,7 +199,7 @@ impl Server {
     }
 
     pub fn switch_effort(&self, effort: &str) {
-        self.services.harnesses.switch_effort(effort);
+        self.services.switch_effort(effort);
     }
 
     /// The log from [offset] on (without one, its end), and the offset to carry on from.

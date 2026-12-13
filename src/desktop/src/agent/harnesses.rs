@@ -1,6 +1,6 @@
 //! The harnesses the chat can switch between, each with the model it runs, and the effort they all run
-//! at. A switch takes effect at the next command, and is kept (see preferences.rs): for new conversations,
-//! and for the one it's made in, which goes back to it when opened.
+//! at. A switch applies only to the shown conversation (saved immediately when one is open; kept once the
+//! first message runs for a new one), leaving the default picks for new conversations untouched.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -32,12 +32,20 @@ pub struct Agent {
     pub efforts: &'static [&'static str],
 }
 
+/// The default picks for new conversations: from preferences.json when set, else from settings.
+struct Defaults {
+    harness: String,
+    effort: String,
+    models: HashMap<&'static str, String>,
+}
+
 pub struct Harnesses {
     agents: Vec<Agent>,
     current: Choice,
     effort: Arc<Choice>,
+    defaults: Defaults,
     preferences: Preferences,
-    /// Local models switched from by opening a conversation, to unload before the next command.
+    /// Local models switched from by opening a conversation or switching harness, to unload before the next command.
     stale: Mutex<Vec<String>>,
     /// What the CLIs listed, as listing takes them seconds.
     listed: Mutex<HashMap<&'static str, Vec<String>>>,
@@ -50,16 +58,29 @@ impl Harnesses {
         if !names.contains(&current) {
             return Err(format!("The {current:?} harness isn't there: use {}", names.join(", ")));
         }
+        let mut default_models = HashMap::new();
         for agent in &agents {
-            if let Some(model) = preferences.model(agent.name) {
-                agent.model.set(&model);
-            }
+            let model = preferences.model(agent.name).unwrap_or_else(|| agent.model.get());
+            agent.model.set(&model);
+            default_models.insert(agent.name, model);
         }
-        let current = preferences.harness().filter(|picked| names.contains(&picked.as_str())).unwrap_or(current.into());
-        if let Some(picked) = preferences.effort() {
-            effort.set(&picked);
+        let default_harness = preferences.harness().filter(|picked| names.contains(&picked.as_str())).unwrap_or(current.into());
+        let default_effort = preferences.effort().unwrap_or_else(|| effort.get());
+        effort.set(&default_effort);
+        let defaults = Defaults { harness: default_harness.clone(), effort: default_effort, models: default_models };
+        Ok(Harnesses { agents, current: Choice::new(&default_harness), effort, defaults, preferences, stale: Mutex::default(), listed: Mutex::default() })
+    }
+
+    fn default_model(&self, harness: &str) -> String {
+        self.defaults.models.get(harness).cloned().unwrap_or_default()
+    }
+
+    fn default_picks(&self) -> Picks {
+        Picks {
+            harness: self.defaults.harness.clone(),
+            model: self.default_model(&self.defaults.harness),
+            effort: self.defaults.effort.clone(),
         }
-        Ok(Harnesses { agents, current: Choice::new(&current), effort, preferences, stale: Mutex::default(), listed: Mutex::default() })
     }
 
     /// What the next command runs with.
@@ -68,17 +89,13 @@ impl Harnesses {
         Picks { harness: agent.name.into(), model: agent.model.get(), effort: self.effort() }
     }
 
-    /// Goes back to what [conversation] last ran with, or for a new one ([None]), to what was last picked.
+    /// Goes back to what [conversation] runs with, or for a new one ([None]), to the default picks.
     pub fn open(&self, conversation: Option<&str>) {
-        let picks = conversation.and_then(|conversation| self.preferences.conversation(conversation)).unwrap_or_else(|| Picks {
-            harness: self.preferences.harness().unwrap_or(self.current.get()),
-            model: String::new(),
-            effort: self.preferences.effort().unwrap_or(self.effort.get()),
-        });
+        let picks = conversation.and_then(|conversation| self.preferences.conversation(conversation)).unwrap_or_else(|| self.default_picks());
         let Some(agent) = self.get(&picks.harness) else { return };
         self.current.set(agent.name);
         self.effort.set(&picks.effort);
-        let model = self.preferences.model(agent.name).filter(|_| picks.model.is_empty()).unwrap_or(picks.model);
+        let model = if picks.model.is_empty() { self.default_model(agent.name) } else { picks.model };
         let old = agent.model.get();
         if !model.is_empty() && model != old {
             agent.model.set(&model);
@@ -88,18 +105,18 @@ impl Harnesses {
         }
     }
 
-    /// What [conversation] runs with, as opening it would pick, without opening it: what it last ran
-    /// with, or what was last picked, each harness with its own model.
+    /// What [conversation] runs with, as opening it would pick, without opening it: what it saved in
+    /// preferences, or the default picks, each harness with its own model.
     pub fn picks_for(&self, conversation: &str) -> Picks {
         if let Some(picks) = self.preferences.conversation(conversation).filter(|picks| self.get(&picks.harness).is_some()) {
             return picks;
         }
-        let agent = self.preferences.harness().and_then(|name| self.get(&name)).unwrap_or(self.current());
-        let effort = self.preferences.effort().unwrap_or(self.effort.get());
+        let agent = self.get(&self.defaults.harness).unwrap_or(self.current());
+        let effort = &self.defaults.effort;
         Picks {
             harness: agent.name.into(),
-            model: self.preferences.model(agent.name).unwrap_or(agent.model.get()),
-            effort: if agent.efforts.contains(&effort.as_str()) { effort } else { agent.efforts[0].to_string() },
+            model: self.default_model(agent.name),
+            effort: if agent.efforts.contains(&effort.as_str()) { effort.clone() } else { agent.efforts[0].to_string() },
         }
     }
 
@@ -146,15 +163,26 @@ impl Harnesses {
         self.current().assistant.clone()
     }
 
-    pub fn switch_harness(&self, name: &str) {
-        if name == self.current.get() || self.get(name).is_none() {
+    pub fn switch_harness(&self, name: &str, conversation: Option<&str>) {
+        let Some(agent) = self.get(name) else { return };
+        if name == self.current.get() {
             return;
         }
         log::info!("Switched the harness from {} to {name}", self.current.get());
         self.current.set(name);
+        let default_model = self.default_model(name);
+        let old_model = agent.model.get();
+        if !default_model.is_empty() && default_model != old_model {
+            agent.model.set(&default_model);
+            if matches!(agent.models, Models::Local(_)) {
+                self.stale.lock().unwrap().push(old_model);
+            }
+        }
         // as it runs it, so a switch back runs it there too
         self.effort.set(&self.effort());
-        self.keep();
+        if let Some(conversation) = conversation {
+            self.preferences.ran(conversation, &self.picks());
+        }
     }
 
     /// The models the current harness can be switched to.
@@ -183,7 +211,7 @@ impl Harnesses {
     }
 
     /// Switches the current harness to [model], one of its models.
-    pub async fn switch_model(&self, model: &str) {
+    pub async fn switch_model(&self, model: &str, conversation: Option<&str>) {
         let agent = self.current();
         let old = agent.model.get();
         if old == model || !self.models().await.iter().any(|m| m == model) {
@@ -191,7 +219,9 @@ impl Harnesses {
         }
         agent.model.set(model);
         log::info!("Switched {}'s model from {old} to {model}", agent.name);
-        self.keep();
+        if let Some(conversation) = conversation {
+            self.preferences.ran(conversation, &self.picks());
+        }
         if let Models::Local(ollama) = &agent.models
             && let Err(e) = ollama.unload(&old).await {
             log::warn!("Can't unload {old}: {e}");
@@ -208,16 +238,14 @@ impl Harnesses {
         if efforts.contains(&effort.as_str()) { effort } else { efforts[0].to_string() }
     }
 
-    pub fn switch_effort(&self, effort: &str) {
+    pub fn switch_effort(&self, effort: &str, conversation: Option<&str>) {
         if !self.efforts().contains(&effort) {
             return;
         }
         self.effort.set(effort);
-        self.keep();
-    }
-
-    fn keep(&self) {
-        self.preferences.pick(&self.picks());
+        if let Some(conversation) = conversation {
+            self.preferences.ran(conversation, &self.picks());
+        }
     }
 }
 
@@ -269,66 +297,88 @@ mod tests {
         Picks { harness: harness.into(), model: model.into(), effort: effort.into() }
     }
 
+    // CHAT-11
     #[tokio::test]
-    async fn switching_the_harness_offers_its_models_and_efforts_and_keeps_the_choice() {
+    async fn switching_the_harness_offers_its_models_and_efforts_and_leaves_defaults_untouched() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
         assert_eq!((h.current().name, h.effort()), ("builtin", "off".to_string()));
 
-        h.switch_harness("claude");
-        h.switch_harness("codex"); // not one of them
+        h.switch_harness("claude", Some("s1"));
+        h.switch_harness("codex", Some("s1")); // not one of them
 
         assert_eq!(h.current().name, "claude");
         assert_eq!(h.models().await, ["haiku", "opus"]);
         assert_eq!((h.efforts(), h.effort()), (&["low", "medium", "high"][..], "low".to_string())); // it can't run "off"
-        assert_eq!(harnesses(&fakes, dir.path()).picks(), picks("claude", "haiku", "low"));
+        // Saved for s1 immediately, defaults unchanged
+        let restarted = harnesses(&fakes, dir.path());
+        assert_eq!(restarted.picks(), picks("builtin", "saambha-gemma", "off"));
+        restarted.open(Some("s1"));
+        assert_eq!(restarted.picks(), picks("claude", "haiku", "low"));
     }
 
+    // CHAT-11
     #[tokio::test]
-    async fn switching_the_model_or_effort_takes_only_what_the_harness_has() {
+    async fn switching_the_model_or_effort_takes_only_what_the_harness_has_and_saves_only_the_conversation() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        h.switch_harness("claude");
+        h.switch_harness("claude", Some("s1"));
 
-        h.switch_model("opus").await;
-        h.switch_model("gpt").await;
-        h.switch_effort("high");
-        h.switch_effort("off");
+        h.switch_model("opus", Some("s1")).await;
+        h.switch_model("gpt", Some("s1")).await;
+        h.switch_effort("high", Some("s1"));
+        h.switch_effort("off", Some("s1"));
 
         assert_eq!(h.picks(), picks("claude", "opus", "high"));
-        assert_eq!(harnesses(&fakes, dir.path()).picks(), picks("claude", "opus", "high"));
+        let restarted = harnesses(&fakes, dir.path());
+        assert_eq!(restarted.picks(), picks("builtin", "saambha-gemma", "off"));
+        restarted.open(Some("s1"));
+        assert_eq!(restarted.picks(), picks("claude", "opus", "high"));
     }
 
+    // CHAT-11
     #[tokio::test]
-    async fn a_conversation_goes_back_to_what_it_ran_with_and_a_new_one_to_what_was_picked() {
+    async fn a_conversation_goes_back_to_its_saved_picks_and_a_new_one_to_defaults() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        h.switch_harness("claude");
-        h.switch_model("opus").await;
-        h.ran("s1");
-        h.switch_harness("agy");
-        h.switch_effort("high");
-        h.ran("s2");
+        h.switch_harness("claude", Some("s1"));
+        h.switch_model("opus", Some("s1")).await;
+        h.switch_harness("agy", Some("s2"));
+        h.switch_effort("high", Some("s2"));
 
         h.open(Some("s1"));
         assert_eq!(h.picks(), picks("claude", "opus", "low"));
+        h.open(Some("s2"));
+        assert_eq!(h.picks(), picks("agy", "gemini", "high"));
         h.open(None);
-        assert_eq!(h.picks(), picks("agy", "gemini", "high"));
+        assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
         h.open(Some("unknown"));
-        assert_eq!(h.picks(), picks("agy", "gemini", "high"));
+        assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
+    }
+
+    // CHAT-11
+    #[tokio::test]
+    async fn switching_harness_on_a_conversation_starts_at_that_harness_default_model() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.switch_harness("claude", Some("s1"));
+        h.switch_model("opus", Some("s1")).await;
+
+        h.open(None);
+        h.switch_harness("claude", Some("s2"));
+        assert_eq!(h.picks(), picks("claude", "haiku", "low"));
     }
 
     #[tokio::test]
     async fn a_conversation_runs_with_what_opening_it_would_pick_without_opening_it() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        std::fs::write(dir.path().join("preferences.json"), r#"{"harness":"claude","effort":"low","models":{"claude":"opus"}}"#).unwrap();
         let h = harnesses(&fakes, dir.path());
-        h.ran("s1");
-        h.switch_harness("claude");
-        h.switch_model("opus").await;
+        h.ran_with("s1", &picks("builtin", "saambha-gemma", "off"));
         h.open(Some("s1"));
 
         assert_eq!(h.picks_for("s1"), picks("builtin", "saambha-gemma", "off"));
-        // what was last picked, its effort one the harness has
+        // defaults from preferences.json, unaffected by opening s1
         assert_eq!(h.picks_for("new"), picks("claude", "opus", "low"));
         assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
         h.ran_with("s2", &picks("agy", "gemini", "high"));
@@ -340,7 +390,7 @@ mod tests {
         let fakes = Fakes::default();
         let dir = tempfile::tempdir().unwrap();
         let h = harnesses(&fakes, dir.path());
-        h.switch_harness("agy");
+        h.switch_harness("agy", None);
 
         assert_eq!(h.models().await, ["gemini-4-hydrogen", "gemini-4-neon"]);
     }

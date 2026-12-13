@@ -42,3 +42,9 @@
   toast dismisses (timeout, close button, replaced by another toast, or Saambha exiting), the conversation
   is permanently erased from Saambha's history without touching the underlying harness session.
   Scheduled-task conversations are not offered *Pin* or *Delete* and cannot be deleted this way.
+- **CHAT-11** Switching the harness, model, or effort in the chat applies only to the shown conversation and
+  does not change the default picks for new conversations. When an existing conversation is shown, the switch
+  is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
+  another conversation and back, or restarting keeps the new pick. When *New conversation* is shown, the
+  switch applies to the conversation started by the next message; clicking *New conversation* starts from the
+  default picks (from `preferences.json`, falling back to settings).

@@ -641,7 +641,7 @@ pub mod tests {
         let w = world();
         call(&w, Method::POST, "/command", Some(json!({"text": "play Starboy", "speak": "none"})), local(), None).await;
 
-        w.services.harnesses.switch_harness("claude");
+        w.services.switch_harness("claude");
         call(&w, Method::POST, "/command", Some(json!({"text": "louder", "speak": "none"})), local(), None).await;
         call(&w, Method::POST, "/command", Some(json!({"text": "thanks", "speak": "none"})), local(), None).await;
 
@@ -654,11 +654,10 @@ pub mod tests {
         assert_eq!(conversations[0].session, "conv-1");
         assert_eq!(conversations[0].entries.iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play Starboy", "louder", "thanks"]);
 
-        w.services.harnesses.switch_harness("builtin");
+        w.services.new_conversation();
+        assert_eq!(w.services.harnesses.current().name, "builtin"); // default untouched
         w.services.resume("conv-1");
         assert_eq!(w.services.harnesses.current().name, "claude"); // the one it ran in last
-        w.services.new_conversation();
-        assert_eq!(w.services.harnesses.current().name, "builtin"); // the one picked last
     }
 
     #[tokio::test]

@@ -229,7 +229,10 @@ pub struct World {
 }
 
 pub fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    world_in(tempfile::tempdir().unwrap())
+}
+
+pub fn world_in(dir: tempfile::TempDir) -> World {
     let now = Arc::new(AtomicU64::new(1_000_000));
     let clock = { let now = now.clone(); move || now.load(Ordering::SeqCst) as f64 };
     let devices = Arc::new(DeviceRegistry::new(dir.path().join("devices.json")));
