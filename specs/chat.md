@@ -56,3 +56,19 @@
   another conversation and back, or restarting keeps the new pick. When *New conversation* is shown, the
   switch applies to the conversation started by the next message; clicking *New conversation* starts from the
   default picks (from `preferences.json`, falling back to settings).
+- **CHAT-12** When the first message of a conversation is sent, Saambha asks the `builtin` harness's current
+  model, alongside the reply and whichever harness gives it, for a title of at most six words summing up the
+  request. The reply never waits on it, and the request for it is not part of the conversation or its
+  context. Until the title comes, or if the model fails, the conversation is titled with its first message
+  (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is kept across
+  restarts. An agent's conversation (started by `saambha agent`) is titled the same way from the task it
+  is given. A branched conversation keeps the title of the conversation it is branched from, and asks for
+  none of its own. A task's conversation is titled with the task's name as words: its dashes as spaces,
+  its first letter capitalised (`job-search` is *Job search*).
+- **CHAT-13** The `builtin` harness's model is the OpenAI-compatible chat completions API at
+  `SAAMBHA_OLLAMA_URL` (`POST /v1/chat/completions`), asked for the model `SAAMBHA_BUILTIN_MODEL`. A title
+  (CHAT-12) is asked for there in a request of its own, whichever harness answers the conversation; the title
+  is the text of the answer's first choice, trimmed.
+- **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
+  title, and sends `branch` there as the user's message; the chat shows the copy, and the conversation the
+  reply was in is left as it is.

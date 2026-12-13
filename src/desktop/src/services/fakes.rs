@@ -225,6 +225,8 @@ pub struct World {
     pub ollama: Arc<FakeOllama>,
     /// The flags Saambha was restarted with.
     pub restarts: Arc<Mutex<Vec<Vec<String>>>>,
+    /// What titles conversations.
+    pub titles: Arc<crate::titles::tests::FakeChat>,
     pub dir: tempfile::TempDir,
 }
 
@@ -260,6 +262,8 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let ollama = Arc::new(FakeOllama::default());
     let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let restarted_with = restarts.clone();
+    let titles = Arc::new(crate::titles::tests::FakeChat::default());
+    let builtin_model = Arc::new(Choice::new("saambha-gemma4:e4b"));
     let services = Arc::new(Services {
         team,
         skills_dir: std::env::temp_dir().join("saambha-test-skills"),
@@ -268,7 +272,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         reply_tries: 2,
         auto_compact: 0.75,
         harnesses: Harnesses::new(vec![
-            Agent { name: "builtin", assistant: assistant.clone(), model: Arc::new(Choice::new("saambha-gemma4:e4b")),
+            Agent { name: "builtin", assistant: assistant.clone(), model: builtin_model.clone(),
                     models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
             Agent { name: "claude", assistant: claude.clone(), model: Arc::new(Choice::new("haiku")),
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
@@ -280,6 +284,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
         new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
         history: ChatHistory::new(dir.path().join("history.jsonl"), clock.clone()),
+        titler: Arc::new(crate::titles::Titler { chat: titles.clone(), model: builtin_model }),
         log: LogFile::new(dir.path().join("saambha.log"), 1000),
         transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),
         mouse: Box::new(move || {
@@ -299,5 +304,5 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         watches,
         restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
     });
-    World { services, assistant, claude, agent, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, dir }
+    World { services, assistant, claude, agent, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, titles, dir }
 }

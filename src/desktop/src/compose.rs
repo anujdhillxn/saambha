@@ -21,6 +21,7 @@ use crate::agent::{Assistant, Harness};
 use crate::server::{api, https};
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
+use crate::titles::Titler;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::model::activity::{self, HeavyTaskDetector};
@@ -203,6 +204,10 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
     let effort = Arc::new(Choice::new(&settings.effort));
     let harnesses = harnesses(settings, &effort)?;
+    let titler = Arc::new(Titler {
+        chat: Arc::new(OpenAiChat::new(&settings.ollama_url)),
+        model: harnesses.get("builtin").expect("the builtin harness, always there").model.clone(),
+    });
     Ok(Arc::new(Services {
         team: team(settings),
         skills_dir: settings.skills_dir.clone(),
@@ -235,6 +240,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         open: OpenConversation::new(settings.conversation_file.clone(), settings.conversation_ttl as f64, now),
         new_conversation_id: Box::new(sessions::uuid),
         history: ChatHistory::new(settings.history_file.clone(), now),
+        titler,
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),
         mouse: Box::new(move || VirtualMouse::open(&uinput, "Saambha mouse").map(|mouse| Box::new(mouse) as Box<dyn Mouse>)),
