@@ -49,7 +49,8 @@
   not the sidebar is open. The vertical gap between consecutive rail buttons matches the vertical gap
   between the header's sidebar toggle button and the *Conversations* rail button across the hairline border
   (9 pixels between buttons). The sidebar shows one section at a time: *Conversations* the
-  conversation list and *New conversation*, *Tasks* the scheduled tasks, *Agents* an empty section. The
+  conversation list and *New conversation*, *Tasks* the scheduled tasks, *Agents* the defaults for new conversations and the agents
+  main Saambha can hand tasks to (AGENT-4 to AGENT-7). The
   rail's button for the section shown is marked as active while the sidebar is open. Clicking a button
   opens the sidebar on its section; clicking the active one closes the sidebar, as does the header's
   sidebar toggle, which opens it again on the section last shown. The *Tasks* button carries a dot while a
