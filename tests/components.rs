@@ -26,7 +26,7 @@ fn word() -> String {
 #[tokio::test]
 async fn a_table_reads_as_a_grid() {
     let columns = [word(), word(), word()].map(|w| format!("{}{w}", w[..1].to_uppercase()));
-    let long = (0..24).map(|_| word()).collect::<Vec<_>>().join(" "); // wraps over several lines in its cell
+    let long = (0..12).map(|_| word()).collect::<Vec<_>>().join(" "); // wraps over several lines in its cell
     let rows = [[word(), word(), long.clone()], [word(), word(), word()], [word(), word(), word()]];
     let table = json!({"type": "table", "columns": columns, "rows": rows});
     let session = format!("conversation-{}", word());

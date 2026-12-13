@@ -19,12 +19,17 @@
     desktop.py <pid> tree            every node on screen: its role, name, description, actions and extents (in its window's pixels)
     desktop.py <pid> states <name>   the states of the button named <name> (any kind of button), one per line;
                                      then its description; exits 1 if there's none
+    desktop.py <pid> listed          every node on screen inside a list item (a sidebar entry, say), one per line:
+                                     its role, name, description and actions, tab-separated
+    desktop.py <pid> poke <line>     puts the pointer over the node in a list item that `listed` shows as <line>,
+                                     prints `listed` while it hovers there, then clicks it; exits 1 if there's none
     desktop.py <pid> send <text>     puts <text> in the command field and clicks Send; exits 1 if there's no field
 """
 import json
 import re
 import subprocess
 import sys
+import time
 import warnings
 
 import gi
@@ -86,6 +91,25 @@ def x_window(pid, width, height):
         if owner.strip().endswith(f"= {pid}"):
             return int(found[4]), int(found[5])
     return None
+
+
+def in_list_items(root):
+    """(window, node) for every node on screen inside a list's item."""
+    for i in range(root.get_child_count()):
+        window = root.get_child_at_index(i)
+        for node in showing(window):
+            if node.get_role_name() != "list":
+                continue
+            for j in range(node.get_child_count()):
+                for inner in showing(node.get_child_at_index(j)):
+                    yield window, inner
+
+
+def line_of(node):
+    action = node.get_action_iface()
+    actions = [action.get_action_name(i) for i in range(action.get_n_actions())] if action else []
+    text = [node.get_role_name(), node.get_name() or "", node.get_description() or "", ",".join(actions)]
+    return "\t".join(t.replace("\n", " ").replace("\t", " ") for t in text)
 
 
 def main(pid, command, *args):
@@ -212,6 +236,27 @@ def main(pid, command, *args):
                         value.set_current_value((value.get_maximum_value() - page) * float(args[1]))
                     print(json.dumps({"at": value.get_current_value(), "max": value.get_maximum_value(), "page": page}))
                     return 0
+        return 1
+    if command == "listed":
+        for _, node in in_list_items(root):
+            print(line_of(node))
+        return 0
+    if command == "poke":
+        for window, node in in_list_items(root):
+            if line_of(node) != args[0]:
+                continue
+            box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            at = x_window(pid, size.width, size.height)
+            if at is None:
+                print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
+                return 1
+            x, y = at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2
+            Atspi.generate_mouse_event(x, y, "abs")
+            time.sleep(0.7)
+            for _, under in in_list_items(root):
+                print(line_of(under))
+            return 0 if click_at(x, y) else 1
         return 1
     raise SystemExit(f"unknown command {command}")
 
