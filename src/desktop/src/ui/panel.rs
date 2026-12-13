@@ -3,6 +3,7 @@
 //! it fills and the harness and model under it, and what else can be done about it.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -17,8 +18,10 @@ use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Listing, Server, View};
 use crate::ui::theme;
-use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, spinner_or_stop, step, taken, watch_row};
+pub use toast::{Toast, ToastAction};
+use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, set_menu_item_label, spinner_or_stop, step, taken, watch_row};
 
+mod toast;
 mod widgets;
 
 /// What the sidebar shows, picked on the rail left of it.
@@ -65,7 +68,7 @@ struct ListedTask {
 }
 
 /// A conversation as listed in the sidebar.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 struct ListedConversation {
     session: String,
     title: String,
@@ -75,6 +78,14 @@ struct ListedConversation {
     /// When it last said something.
     time: f64,
     mark: Mark,
+    pinned: bool,
+}
+
+/// A row in the sidebar's Conversations list: either a section heading or a conversation.
+#[derive(Debug, PartialEq)]
+enum SidebarRow {
+    Heading(&'static str),
+    Conversation(ListedConversation),
 }
 
 /// The mark on a sidebar entry: none, a spinner while only watched commands run in its conversation, or a
@@ -168,6 +179,21 @@ pub struct Panel {
     older_scroll: Rc<RefCell<Option<glib::SignalHandlerId>>>,
     /// Opens a copy of the conversation: there for one that's said something and isn't a task's.
     branch: gtk::Button,
+    /// Pins or unpins the open regular conversation.
+    pin_item: gtk::Button,
+    /// Deletes the open regular conversation (with Undo via [toast]).
+    delete_item: gtk::Button,
+    /// Right-click context menu shared across sidebar conversation rows.
+    row_menu: gtk::Popover,
+    row_menu_pin: gtk::Button,
+    row_menu_target: RefCell<Option<(String, String)>>,
+    /// Generic floating toast overlay at the bottom of the conversation pane.
+    toast: Rc<Toast>,
+    /// Pinned conversation session IDs, kept across restarts.
+    pinned_sessions: RefCell<HashSet<String>>,
+    pinned_file: Saved<HashSet<String>>,
+    /// Conversations hidden pending Undo dismissal before permanent history removal.
+    pending_deletes: RefCell<HashSet<String>>,
     /// Above the chat, not scrolled with it: what the task is, when the conversation is a task's.
     pinned: gtk::Box,
     /// Beside a task's name in the header: shows or hides its card.
@@ -198,8 +224,8 @@ pub struct Panel {
     tasks_listed: RefCell<Vec<ListedTask>>,
     seen: RefCell<std::collections::HashMap<String, f64>>,
     seen_file: Saved<std::collections::HashMap<String, f64>>,
-    /// The conversations listed, in order.
-    listed: RefCell<Vec<ListedConversation>>,
+    /// The rows listed in the Conversations list, in order.
+    listed: RefCell<Vec<SidebarRow>>,
     shown: Rc<RefCell<Option<Shown>>>,
     /// The conversation shown, and its rows not built yet, those before what the chat shows.
     older: RefCell<(String, Vec<Row>)>,
@@ -207,6 +233,8 @@ pub struct Panel {
     viewing: RefCell<Option<String>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
     current: RefCell<Option<String>>,
+    /// Title of the currently shown conversation, for the header menu's Delete toast.
+    current_title: RefCell<String>,
     /// The latest of the views asked for: only it is shown, however they come back.
     refreshes: std::cell::Cell<u64>,
     /// The latest refresh shown.
@@ -219,6 +247,7 @@ impl Panel {
     pub fn new(server: Server, listing: Saved<bool>, close: impl Fn() + 'static, pop: impl Fn() + 'static,
                logs: impl Fn() + 'static, resized: impl Fn() + 'static) -> Rc<Self> {
         let seen_file = Saved::new(glib::user_data_dir().join("saambha/tasks_seen.json"));
+        let pinned_file: Saved<HashSet<String>> = listing.sibling("pinned.json");
         let conversations = gtk::ListBox::builder().css_classes(["conversations"]).build();
         conversations.set_placeholder(Some(&gtk::Label::builder().label("No conversations yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let sidebar = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["sidebar"]).width_request(theme::SIDEBAR_WIDTH)
@@ -260,17 +289,33 @@ impl Panel {
         let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
         let menu_button = icon_button(icon::MENU, "Menu");
+        let pin_item = menu_item(icon::PIN, "Pin", "Pin this conversation to the top");
+        pin_item.set_visible(false);
         let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
         branch.set_visible(false);
+        let delete_item = menu_item(icon::DELETE, "Delete", "Delete this conversation");
+        delete_item.add_css_class("danger");
+        delete_item.set_visible(false);
         let logs_button = menu_item(icon::LOGS, "Detailed logs", "");
         let menu_items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        menu_items.append(&pin_item);
         menu_items.append(&branch);
+        menu_items.append(&delete_item);
         menu_items.append(&logs_button);
         // Below the button and lined up with its right edge, like the models' popup above the model.
         let menu = gtk::Popover::builder().child(&menu_items).css_classes(["menu"]).position(gtk::PositionType::Bottom)
             .halign(gtk::Align::End).has_arrow(false).build();
         menu.set_parent(&menu_button);
         menu_button.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
+
+        let row_menu_pin = menu_item(icon::PIN, "Pin", "Pin this conversation to the top");
+        let row_menu_delete = menu_item(icon::DELETE, "Delete", "Delete this conversation");
+        row_menu_delete.add_css_class("danger");
+        let row_menu_items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        row_menu_items.append(&row_menu_pin);
+        row_menu_items.append(&row_menu_delete);
+        let row_menu = gtk::Popover::builder().child(&row_menu_items).css_classes(["menu"]).has_arrow(false).build();
+        row_menu.set_parent(&sidebar);
         let close_button = icon_button(icon::CLOSE, "Close");
         let pop_button = icon_button(icon::POP_OUT, POP_OUT);
         let doing_state = Rc::new(std::cell::Cell::new((State::Ready, 0)));
@@ -405,10 +450,13 @@ impl Panel {
 
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
+        let toast = Toast::new();
+        let pane = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
+        pane.add_overlay(toast.widget());
         // The conversation's parts kept a readable width, centred, in a wide window.
         main.append(&Column::new(&pairing));
         main.append(&Column::new(&pinned));
-        main.append(&scroller);
+        main.append(&pane);
         main.append(&Column::new(&footer));
         let body = gtk::Box::builder().css_classes(["body"]).vexpand(true).build();
         body.append(&rail_box);
@@ -422,8 +470,8 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
@@ -451,11 +499,36 @@ impl Panel {
             panel.collapsed.save(&collapsed);
             panel.fold(&name);
         }));
+        panel.pin_item.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
+            menu.popdown();
+            if let Some(session) = panel.current.borrow().clone() {
+                panel.toggle_pin(&session);
+            }
+        }));
         panel.branch.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
             menu.popdown();
             panel.server.branch();
             panel.show(None);
             panel.focus();
+        }));
+        panel.delete_item.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
+            menu.popdown();
+            if let Some(session) = panel.current.borrow().clone() {
+                let title = panel.current_title.borrow().clone();
+                panel.delete_conversation(session, title);
+            }
+        }));
+        panel.row_menu_pin.connect_clicked(glib::clone!(#[weak] panel, move |_| {
+            panel.row_menu.popdown();
+            if let Some((session, _)) = panel.row_menu_target.borrow().clone() {
+                panel.toggle_pin(&session);
+            }
+        }));
+        row_menu_delete.connect_clicked(glib::clone!(#[weak] panel, move |_| {
+            panel.row_menu.popdown();
+            if let Some((session, title)) = panel.row_menu_target.borrow().clone() {
+                panel.delete_conversation(session, title);
+            }
         }));
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.viewing.replace(None);
@@ -490,7 +563,10 @@ impl Panel {
             glib::ControlFlow::Continue
         }));
         panel.conversations.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
-            let session = panel.listed.borrow().get(row.index() as usize).map(|listed| listed.session.clone());
+            let session = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
+                SidebarRow::Conversation(listed) => Some(listed.session.clone()),
+                SidebarRow::Heading(_) => None,
+            });
             if let Some(session) = session {
                 panel.viewing.replace(None);
                 panel.server.resume(&session);
@@ -498,6 +574,24 @@ impl Panel {
                 panel.focus();
             }
         }));
+        let right_click = gtk::GestureClick::builder().button(3).build();
+        right_click.connect_pressed(glib::clone!(#[weak] panel, move |_, _, x, y| {
+            let Some(row) = panel.conversations.row_at_y(y as i32) else { return };
+            let target = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
+                SidebarRow::Conversation(c) => Some((c.session.clone(), c.title.clone(), c.pinned)),
+                SidebarRow::Heading(_) => None,
+            });
+            let Some((session, title, is_pinned)) = target else { return };
+            set_menu_item_label(&panel.row_menu_pin, if is_pinned { "Unpin" } else { "Pin" });
+            panel.row_menu_target.replace(Some((session, title)));
+            let point = panel.conversations
+                .compute_point(&panel.sidebar, &gtk::graphene::Point::new(x as f32, y as f32))
+                .map(|p| (p.x() as i32, p.y() as i32))
+                .unwrap_or((x as i32, y as i32));
+            panel.row_menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(point.0, point.1, 1, 1)));
+            panel.row_menu.popup();
+        }));
+        panel.conversations.add_controller(right_click);
         for (button, allowed) in [(allow, true), (deny, false)] {
             let server = panel.server.clone();
             button.connect_clicked(move |_| server.answer_pairing(allowed));
@@ -554,6 +648,84 @@ impl Panel {
 
     pub fn widget(&self) -> &gtk::Box {
         &self.card
+    }
+
+    /// Commits any pending toast dismiss callback (such as an un-undone delete) before exit.
+    pub fn quitting(&self) {
+        self.toast.dismiss();
+    }
+
+    /// Shows a generic floating toast at the bottom of the conversation pane.
+    pub fn show_toast(&self, message: &str, action: Option<ToastAction>, on_dismiss: Option<Box<dyn FnOnce()>>) {
+        self.toast.show(message, action, on_dismiss);
+    }
+
+    /// Dismisses any visible toast immediately, running its dismiss callback.
+    pub fn dismiss_toast(&self) {
+        self.toast.dismiss();
+    }
+
+    /// Whether the toast overlay is currently visible.
+    pub fn toast_visible(&self) -> bool {
+        self.toast.is_visible()
+    }
+
+    /// Toggles the pinned state of [session] and persists it across restarts.
+    pub fn toggle_pin(self: &Rc<Self>, session: &str) {
+        if self.tasks_listed.borrow().iter().any(|t| t.session.as_deref() == Some(session)) {
+            return;
+        }
+        {
+            let mut pinned = self.pinned_sessions.borrow_mut();
+            if !pinned.remove(session) {
+                pinned.insert(session.to_string());
+            }
+            self.pinned_file.save(&pinned);
+        }
+        self.show(None);
+    }
+
+    /// Removes [session] from the list immediately, stopping any active run and switching to
+    /// New conversation if open, with an Undo toast that permanently erases history on dismiss.
+    pub fn delete_conversation(self: &Rc<Self>, session: String, title: String) {
+        if self.tasks_listed.borrow().iter().any(|t| t.session.as_deref() == Some(session.as_str())) {
+            return;
+        }
+        self.server.stop(Some(&session));
+        let was_open = self.current.borrow().as_deref() == Some(session.as_str());
+        if was_open {
+            self.viewing.replace(None);
+            self.server.new_conversation();
+        }
+        self.pending_deletes.borrow_mut().insert(session.clone());
+        self.show(None);
+        let undo_panel = self.clone();
+        let undo_session = session.clone();
+        let commit_panel = self.clone();
+        let commit_session = session;
+        self.toast.show(
+            &format!("Deleted {title}"),
+            Some(ToastAction {
+                label: "Undo".into(),
+                run: Box::new(move || {
+                    undo_panel.pending_deletes.borrow_mut().remove(&undo_session);
+                    if was_open && undo_panel.current.borrow().is_none() {
+                        undo_panel.server.resume(&undo_session);
+                    }
+                    undo_panel.show(None);
+                }),
+            }),
+            Some(Box::new(move || {
+                commit_panel.pending_deletes.borrow_mut().remove(&commit_session);
+                let mut pinned = commit_panel.pinned_sessions.borrow_mut();
+                if pinned.remove(&commit_session) {
+                    commit_panel.pinned_file.save(&pinned);
+                }
+                drop(pinned);
+                commit_panel.server.delete_conversation(&commit_session);
+                commit_panel.show(None);
+            })),
+        );
     }
 
     /// Sizes the card for a screen [height] pixels tall: the size it then is, border and all. The
@@ -723,6 +895,14 @@ impl Panel {
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
+        *self.current_title.borrow_mut() = title;
+        let regular = conversation.is_some() && task.is_none();
+        self.pin_item.set_visible(regular);
+        self.delete_item.set_visible(regular);
+        if regular {
+            let is_pinned = current.as_deref().is_some_and(|s| self.pinned_sessions.borrow().contains(s));
+            set_menu_item_label(&self.pin_item, if is_pinned { "Unpin" } else { "Pin" });
+        }
         self.branch.set_visible(conversation.is_some()); // a task's too: its copy is a conversation of its own
         self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), rows, task.map(|task| (task.name, task.about)));
         if let Some(context) = context {
@@ -868,38 +1048,50 @@ impl Panel {
     /// Lists [conversations], [current] (a session) selected.
     fn show_conversations(&self, conversations: &[Listing], current: Option<&str>) {
         let activity = self.activity.borrow();
-        let listed: Vec<ListedConversation> = conversations.iter()
-            .map(|Listing { session, title, time, agent, nested }| ListedConversation {
-                session: session.clone(), title: title.clone(), agent: agent.clone(), nested: *nested,
-                time: *time, mark: Mark::of(&activity, Some(session), activity.running.contains(session)),
-            })
-            .collect();
-        drop(activity);
-        if *self.listed.borrow() != listed {
+        let pinned = self.pinned_sessions.borrow();
+        let pending = self.pending_deletes.borrow();
+        let rows = order_conversations(conversations, &pinned, &pending, &activity);
+        drop((activity, pinned, pending));
+        if *self.listed.borrow() != rows {
             self.conversations.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for ListedConversation { session, title, agent, nested, time, mark } in &listed {
-                let row = gtk::Box::builder().spacing(theme::GAP).build();
-                if *nested {
-                    row.set_margin_start(theme::NEST);
+            for item in &rows {
+                match item {
+                    SidebarRow::Heading(label) => {
+                        let heading = gtk::Label::builder().label(*label).css_classes(["section-label"]).xalign(0.0).build();
+                        let row = gtk::ListBoxRow::builder().child(&heading).selectable(false).activatable(false).css_classes(["section-heading"]).build();
+                        self.conversations.append(&row);
+                    }
+                    SidebarRow::Conversation(ListedConversation { session, title, agent, nested, time, mark, pinned }) => {
+                        let row = gtk::Box::builder().spacing(theme::GAP).build();
+                        if *nested {
+                            row.set_margin_start(theme::NEST);
+                        }
+                        let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
+                        let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
+                        if let Some(agent) = agent {
+                            named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
+                        }
+                        named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
+                        text.append(&named);
+                        text.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).build());
+                        row.append(&text);
+                        if *pinned {
+                            let pin = icon::new(icon::PIN);
+                            pin.add_css_class("pin-mark");
+                            pin.set_valign(gtk::Align::Center);
+                            row.append(&pin);
+                        }
+                        if let Some(mark) = self.mark(*mark, Some(session.clone())) {
+                            row.append(&mark);
+                        }
+                        self.conversations.append(&row);
+                    }
                 }
-                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
-                let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
-                if let Some(agent) = agent {
-                    named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
-                }
-                named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
-                text.append(&named);
-                text.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).build());
-                row.append(&text);
-                if let Some(mark) = self.mark(*mark, Some(session.clone())) {
-                    row.append(&mark);
-                }
-                self.conversations.append(&row);
             }
-            *self.listed.borrow_mut() = listed;
+            *self.listed.borrow_mut() = rows;
         }
-        let at = current.and_then(|current| self.listed.borrow().iter().position(|listed| listed.session == current));
+        let at = current.and_then(|current| self.listed.borrow().iter().position(|item| matches!(item, SidebarRow::Conversation(c) if c.session == current)));
         match at.and_then(|at| self.conversations.row_at_index(at as i32)) {
             Some(row) => self.conversations.select_row(Some(&row)),
             None => self.conversations.unselect_all(),
@@ -1289,6 +1481,66 @@ fn with_pictures(typed: &str, pictures: &[std::path::PathBuf]) -> String {
     format!("{typed}\n\n[Pasted pictures, read them to see them: {}]", files.join(", ")).trim().to_string()
 }
 
+/// Builds the sidebar's Conversations rows: pinned conversations newest-first under "Pinned",
+/// followed by unpinned conversations under "Recent" when any are pinned, hiding pending deletes.
+fn order_conversations(
+    conversations: &[Listing],
+    pinned: &HashSet<String>,
+    pending_deletes: &HashSet<String>,
+    activity: &Activity,
+) -> Vec<SidebarRow> {
+    let to_listed = |l: &Listing, is_pinned: bool, nested: bool| ListedConversation {
+        session: l.session.clone(),
+        title: l.title.clone(),
+        agent: l.agent.clone(),
+        nested,
+        time: l.time,
+        mark: Mark::of(activity, Some(&l.session), activity.running.contains(&l.session)),
+        pinned: is_pinned,
+    };
+    let mut pinned_items = Vec::new();
+    let mut recent_items = Vec::new();
+    let mut parent_in_pinned = false;
+    let mut parent_in_recent = false;
+    for l in conversations {
+        if pending_deletes.contains(&l.session) {
+            if !l.nested {
+                parent_in_pinned = false;
+                parent_in_recent = false;
+            }
+            continue;
+        }
+        let is_pinned = pinned.contains(&l.session);
+        if is_pinned {
+            let nested = l.nested && parent_in_pinned;
+            if !l.nested {
+                parent_in_pinned = true;
+                parent_in_recent = false;
+            }
+            pinned_items.push(to_listed(l, true, nested));
+        } else {
+            let nested = l.nested && parent_in_recent;
+            if !l.nested {
+                parent_in_recent = true;
+                parent_in_pinned = false;
+            }
+            recent_items.push(to_listed(l, false, nested));
+        }
+    }
+    let mut rows = Vec::new();
+    if !pinned_items.is_empty() {
+        rows.push(SidebarRow::Heading("Pinned"));
+        rows.extend(pinned_items.into_iter().map(SidebarRow::Conversation));
+        if !recent_items.is_empty() {
+            rows.push(SidebarRow::Heading("Recent"));
+            rows.extend(recent_items.into_iter().map(SidebarRow::Conversation));
+        }
+    } else {
+        rows.extend(recent_items.into_iter().map(SidebarRow::Conversation));
+    }
+    rows
+}
+
 /// The live activity rows shown below the messages for a running conversation.
 fn working_rows(work: Option<&Work>) -> Vec<Step> {
     let Some(work) = work else { return Vec::new() };
@@ -1366,6 +1618,43 @@ mod tests {
     #[test]
     fn working_rows_is_empty_when_not_working() {
         assert!(working_rows(None).is_empty());
+    }
+
+    fn listing(session: &str, time: f64, nested: bool) -> Listing {
+        Listing { session: session.into(), title: session.into(), time, agent: None, nested }
+    }
+
+    #[test]
+    fn order_conversations_groups_pinned_above_recent_and_hides_pending_deletes() {
+        let listings = vec![listing("c3", 30.0, false), listing("c2", 20.0, false), listing("c1", 10.0, false)];
+        let empty = HashSet::new();
+        let activity = Activity::default();
+
+        // Without pins, no section headings are inserted.
+        let flat = order_conversations(&listings, &empty, &empty, &activity);
+        let flat_sessions: Vec<_> = flat.iter().map(|r| match r {
+            SidebarRow::Heading(h) => format!("#{h}"),
+            SidebarRow::Conversation(c) => c.session.clone(),
+        }).collect();
+        assert_eq!(flat_sessions, ["c3", "c2", "c1"]);
+
+        // Pinning c1 and c3 puts them newest-first under Pinned, with c2 under Recent.
+        let pinned: HashSet<String> = ["c1".into(), "c3".into()].into();
+        let grouped = order_conversations(&listings, &pinned, &empty, &activity);
+        let grouped_rows: Vec<_> = grouped.iter().map(|r| match r {
+            SidebarRow::Heading(h) => format!("#{h}"),
+            SidebarRow::Conversation(c) => format!("{}:{}", c.session, c.pinned),
+        }).collect();
+        assert_eq!(grouped_rows, ["#Pinned", "c3:true", "c1:true", "#Recent", "c2:false"]);
+
+        // Pending deletes are hidden; if all unpinned are hidden, Recent heading is omitted.
+        let pending: HashSet<String> = ["c2".into()].into();
+        let hidden = order_conversations(&listings, &pinned, &pending, &activity);
+        let hidden_rows: Vec<_> = hidden.iter().map(|r| match r {
+            SidebarRow::Heading(h) => format!("#{h}"),
+            SidebarRow::Conversation(c) => c.session.clone(),
+        }).collect();
+        assert_eq!(hidden_rows, ["#Pinned", "c3", "c1"]);
     }
 }
 

@@ -25,6 +25,23 @@
   close buttons) spans the full width of the card and window above both the sidebar and the conversation.
   The sidebar sits below the header bar on the left, separated from the header by a hairline border and from
   the conversation by a vertical hairline border.
+- **CHAT-7** The chat has a generic floating toast overlay at the bottom of the conversation pane (above
+  the command bar), available to any chat feature in both the card and the popped-out window. A toast shows
+  a message, an optional action button (such as *Undo*), and a close button, and dismisses itself after
+  about five seconds. Showing a new toast replaces any visible toast after running the replaced toast's
+  dismiss callback.
+- **CHAT-8** The chat header's menu (when a regular conversation is open) and right-clicking a conversation
+  in the sidebar's *Conversations* list both offer *Pin* (or *Unpin* when pinned) and *Delete*. Pinned
+  conversations sit at the top of the *Conversations* list under a *Pinned* heading, newest first, with a
+  pin icon; when any conversation is pinned, unpinned conversations follow under *Recent*. Pins persist
+  across restarts.
+- **CHAT-9** Picking *Delete* (from the header menu or a sidebar row's right-click menu) removes the
+  conversation from the list immediately, stops any active run in it, switches the chat to
+  *New conversation* if it was open, and shows a toast (`Deleted <title>`) with an *Undo* button. Clicking
+  *Undo* before the toast dismisses restores the conversation, its history, and its pinned state. Once the
+  toast dismisses (timeout, close button, replaced by another toast, or Saambha exiting), the conversation
+  is permanently erased from Saambha's history without touching the underlying harness session.
+  Scheduled-task conversations are not offered *Pin* or *Delete* and cannot be deleted this way.
 - **CHAT-10** Below the header bar, a narrow rail of three icon buttons (*Conversations*, *Tasks* and
   *Agents*, top to bottom) sits on the far left of the card and window, left of the sidebar, whether or
   not the sidebar is open. The sidebar shows one section at a time: *Conversations* the
@@ -33,3 +50,9 @@
   opens the sidebar on its section; clicking the active one closes the sidebar, as does the header's
   sidebar toggle, which opens it again on the section last shown. The *Tasks* button carries a dot while a
   task has something unread. The chat opens on *Conversations*.
+- **CHAT-11** Switching the harness, model, or effort in the chat applies only to the shown conversation and
+  does not change the default picks for new conversations. When an existing conversation is shown, the switch
+  is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
+  another conversation and back, or restarting keeps the new pick. When *New conversation* is shown, the
+  switch applies to the conversation started by the next message; clicking *New conversation* starts from the
+  default picks (from `preferences.json`, falling back to settings).

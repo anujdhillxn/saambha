@@ -95,8 +95,21 @@ impl Services {
     /// Runs [text], from [source], as a command in [conversation], the one the chat shows (a new one if
     /// it shows none), however long it has gone unused: it's opened, so its reply shows there.
     pub async fn run_in_shown(self: &Arc<Self>, conversation: Option<&str>, text: &str, source: Source) -> Reply {
-        let conversation = conversation.map_or_else(|| (self.new_conversation_id)(), str::to_string);
-        self.resume(&conversation);
+        let conversation = match conversation {
+            Some(id) => {
+                if self.open.shown().as_deref() != Some(id) {
+                    self.resume(id);
+                } else {
+                    self.open.open(id);
+                }
+                id.to_string()
+            }
+            None => {
+                let id = (self.new_conversation_id)();
+                self.open.open(&id);
+                id
+            }
+        };
         self.run_in(&conversation, text, false, source).await
     }
 
@@ -418,6 +431,38 @@ impl Services {
         self.open.open(conversation);
     }
 
+    /// Erases [conversation] from Saambha's history without touching the underlying harness session,
+    /// stopping any active run in it and closing it if open. Scheduled-task conversations are refused.
+    pub fn delete_conversation(&self, conversation: &str) -> bool {
+        if self.tasks.list().iter().any(|task| task.conversation.as_deref() == Some(conversation)) {
+            return false;
+        }
+        self.stop_in(conversation);
+        let removed = self.history.delete(conversation);
+        if self.open.shown().as_deref() == Some(conversation) {
+            self.new_conversation();
+        }
+        removed
+    }
+
+    /// Switches the harness for the shown conversation (or the new one about to start), leaving the
+    /// default picks untouched.
+    pub fn switch_harness(&self, name: &str) {
+        self.harnesses.switch_harness(name, self.open.shown().as_deref());
+    }
+
+    /// Switches the current harness's model for the shown conversation (or the new one about to start),
+    /// leaving the default picks untouched.
+    pub async fn switch_model(&self, model: &str) {
+        self.harnesses.switch_model(model, self.open.shown().as_deref()).await;
+    }
+
+    /// Switches the effort for the shown conversation (or the new one about to start), leaving the
+    /// default picks untouched.
+    pub fn switch_effort(&self, effort: &str) {
+        self.harnesses.switch_effort(effort, self.open.shown().as_deref());
+    }
+
     /// Starts [command] in the background in [cwd] for [conversation]: returns its watch id once
     /// started. When it finishes on its own, its exit status and output wake [conversation].
     pub fn watch(self: &Arc<Self>, conversation: &str, command: &str, cwd: Option<std::path::PathBuf>) -> Result<u64, String> {
@@ -602,7 +647,7 @@ mod tests {
 
     use super::*;
     use crate::agent::preferences::Preferences;
-    use crate::services::fakes::world;
+    use crate::services::fakes::{world, world_in};
     use crate::status::State;
 
     /// Keeps an exchange in [conversation]: [said] (by Saambha itself if [automatic]) and the reply [reply].
@@ -683,10 +728,12 @@ mod tests {
     // TASK-1
     #[tokio::test]
     async fn a_task_runs_with_what_was_picked_hands_its_chat_over_and_leaves_the_chats_picks_be() {
-        let w = world();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("preferences.json"), r#"{"harness":"claude","effort":"low","models":{"claude":"haiku"}}"#).unwrap();
+        let w = world_in(dir);
         w.services.tasks.keep("job-search", "task-conversation");
         exchange(&w, "task-conversation", "find jobs", "Two found", true);
-        w.services.harnesses.switch_harness("claude");
+        w.services.harnesses.ran_with("chat", &picks("builtin", "saambha-gemma4:e4b", "off"));
         w.services.harnesses.open(Some("chat")); // the chat shows a conversation that runs elsewhere
         let chats = w.services.harnesses.picks();
 
@@ -708,7 +755,7 @@ mod tests {
         let w = world();
         w.services.tasks.keep("job-search", "task-conversation");
         w.services.run_task("job-search", "find jobs").await.unwrap();
-        w.services.harnesses.switch_harness("claude");
+        w.services.switch_harness("claude");
 
         w.services.run_task("job-search", "find more").await.unwrap();
 
@@ -955,16 +1002,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn switching_the_model_unloads_the_old_one_and_keeps_the_choice() {
+    async fn switching_the_model_unloads_the_old_one_and_saves_only_the_open_conversation() {
         let w = world();
+        w.services.resume("conv-1");
 
-        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
-        w.services.harnesses.switch_model("saambha-gemma4:12b").await;
+        w.services.switch_model("saambha-gemma4:12b").await;
+        w.services.switch_model("saambha-gemma4:12b").await;
 
         assert_eq!(w.services.harnesses.current().model.get(), "saambha-gemma4:12b");
         assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
-        assert_eq!(kept.model("builtin").as_deref(), Some("saambha-gemma4:12b"));
+        assert_eq!(kept.model("builtin"), None);
+        assert_eq!(kept.conversation("conv-1"), Some(picks("builtin", "saambha-gemma4:12b", "off")));
+    }
+
+    // CHAT-11
+    #[tokio::test]
+    async fn switching_harness_on_an_existing_conversation_runs_typed_messages_there_and_leaves_defaults_be() {
+        let w = world();
+        w.services.run_in_shown(None, "first", Source::Typed).await;
+        assert_eq!(w.assistant.asked.lock().unwrap().len(), 1);
+
+        // Switch the open conversation (conv-1) from builtin to claude and send a typed message.
+        w.services.switch_harness("claude");
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.harness(), None);
+        assert_eq!(kept.conversation("conv-1"), Some(picks("claude", "haiku", "low")));
+
+        w.services.run_in_shown(Some("conv-1"), "second", Source::Typed).await;
+        assert_eq!(w.claude.asked.lock().unwrap().len(), 1);
+        assert_eq!(w.assistant.asked.lock().unwrap().len(), 1);
+
+        // Switching to a new conversation returns to the default (builtin); resuming conv-1 returns to claude.
+        w.services.new_conversation();
+        assert_eq!(w.services.harnesses.picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+        w.services.resume("conv-1");
+        assert_eq!(w.services.harnesses.picks(), picks("claude", "haiku", "low"));
+    }
+
+    // CHAT-11
+    #[tokio::test]
+    async fn switching_harness_on_new_conversation_applies_to_it_without_changing_defaults() {
+        let w = world();
+        w.services.new_conversation();
+        w.services.switch_harness("claude");
+
+        w.services.run_in_shown(None, "hello", Source::Typed).await;
+
+        assert_eq!(w.claude.asked.lock().unwrap().len(), 1);
+        assert!(w.assistant.asked.lock().unwrap().is_empty());
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.harness(), None);
+        assert_eq!(kept.conversation("conv-1"), Some(picks("claude", "haiku", "low")));
+
+        w.services.new_conversation();
+        assert_eq!(w.services.harnesses.picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
     }
 
     #[tokio::test]

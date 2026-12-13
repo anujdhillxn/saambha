@@ -19,7 +19,7 @@ use gtk::{gdk, glib, graphene};
 use saambha::compose;
 use saambha::settings::Settings;
 use saambha::status::{Activity, Step, Watching, Work};
-use saambha::ui::panel::Panel;
+use saambha::ui::panel::{Panel, ToastAction};
 use saambha::ui::saved::Saved;
 use saambha::ui::server::Server;
 use saambha::ui::theme;
@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 20] = [
+    let checks: [(&str, Check); 23] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -71,6 +71,9 @@ fn main() {
         ("messages_can_be_copied", messages_can_be_copied),
         ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
         ("a_new_reply_after_many_steps_scrolls_to_the_end", a_new_reply_after_many_steps_scrolls_to_the_end),
+        ("toast_overlay_shows_replaces_and_dismisses", toast_overlay_shows_replaces_and_dismisses),
+        ("pin_and_unpin_conversations", pin_and_unpin_conversations),
+        ("delete_conversation_with_undo_and_commit", delete_conversation_with_undo_and_commit),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -314,7 +317,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
         while let Some(this) = row {
             let label = first_of::<gtk::Label>(&this).unwrap();
             // an agent's task nested under the conversation that started it
-            let nest = this.first_child().map_or(0, |entry| entry.margin_start()) as f32;
+            let nest = if find(&this, "agent").is_some() { theme::NEST as f32 } else { 0.0 };
             on(&format!("the conversation {:?}", label.label()), bounds(&label, &world.card).x(), side.x() + edge + nest);
             row = this.next_sibling();
         }
@@ -989,4 +992,125 @@ fn show(rect: &graphene::Rect) -> String {
 
 fn report(problems: Vec<String>) -> Result<(), String> {
     if problems.is_empty() { Ok(()) } else { Err(problems.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n")) }
+}
+
+fn settle(w: &World) {
+    wait_for(|| w.panel.settled(), "the panel to settle");
+    while glib::MainContext::default().iteration(false) {}
+}
+
+/// CHAT-7: Generic floating toast overlay shows above the footer, replaces an active toast after
+/// running its dismiss callback, and hides on dismiss.
+fn toast_overlay_shows_replaces_and_dismisses(w: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let first_dismissed = Rc::new(Cell::new(false));
+    let second_dismissed = Rc::new(Cell::new(false));
+    let flag1 = first_dismissed.clone();
+    w.panel.show_toast("First toast", Some(ToastAction { label: "Undo".into(), run: Box::new(|| {}) }), Some(Box::new(move || flag1.set(true))));
+    let (width, height) = w.laid_out.get();
+    w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+    if !w.panel.toast_visible() {
+        problems.push("toast didn't become visible".into());
+    }
+    if let (Some(toast), Some(footer)) = (find(&w.card, "toast"), find(&w.card, "footer")) {
+        let toast_box = bounds(&toast, &w.card);
+        let footer_box = bounds(&footer, &w.card);
+        let main = main_side(w);
+        if !within(&toast_box, &main) {
+            problems.push(format!("toast ({}) pokes out of conversation pane ({})", show(&toast_box), show(&main)));
+        }
+        if toast_box.y() + toast_box.height() > footer_box.y() + EPSILON {
+            problems.push(format!("toast ({}) overlaps footer ({})", show(&toast_box), show(&footer_box)));
+        }
+    } else {
+        problems.push("toast or footer widget not found".into());
+    }
+    let flag2 = second_dismissed.clone();
+    w.panel.show_toast("Second toast", None, Some(Box::new(move || flag2.set(true))));
+    settle(w);
+    if !first_dismissed.get() {
+        problems.push("replacing toast didn't run the first toast's dismiss callback".into());
+    }
+    if second_dismissed.get() || !w.panel.toast_visible() {
+        problems.push("second toast should still be visible".into());
+    }
+    w.panel.dismiss_toast();
+    settle(w);
+    if !second_dismissed.get() || w.panel.toast_visible() {
+        problems.push("dismiss_toast didn't hide toast or run dismiss callback".into());
+    }
+    report(problems)
+}
+
+/// CHAT-8: Pinning puts a conversation under "Pinned" with a pin icon and unpinned under "Recent";
+/// unpinning removes the headings and restores the flat list.
+fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    w.panel.toggle_pin("earlier");
+    settle(w);
+    let headings: Vec<String> = all(&w.card, "section-label")
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok().map(|l| l.label().to_string()))
+        .collect();
+    if headings != ["Pinned", "Recent"] {
+        problems.push(format!("expected [Pinned, Recent] headings when pinned, got {headings:?}"));
+    }
+    if all(&w.card, "pin-mark").len() != 1 {
+        problems.push(format!("expected 1 pin icon, got {}", all(&w.card, "pin-mark").len()));
+    }
+    // Clean up by unpinning.
+    w.panel.toggle_pin("earlier");
+    settle(w);
+    if !all(&w.card, "section-label").is_empty() {
+        problems.push("section headings should disappear when nothing is pinned".into());
+    }
+    report(problems)
+}
+
+/// CHAT-9: Deleting removes a conversation immediately and offers Undo; Undo restores it, while
+/// dismissing the toast permanently erases it from history.
+fn delete_conversation_with_undo_and_commit(w: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let count_rows = |card: &gtk::Widget| -> usize {
+        let Some(list) = all(card, "conversations").into_iter().next().and_then(|widget| widget.downcast::<gtk::ListBox>().ok()) else { return 0 };
+        let mut n = 0;
+        while list.row_at_index(n).is_some() {
+            n += 1;
+        }
+        n as usize
+    };
+    let before = count_rows(&w.card);
+    w.panel.delete_conversation("earlier".into(), "merge vs rebase".into());
+    settle(w);
+    if count_rows(&w.card) != before - 1 {
+        problems.push(format!("expected {} rows after delete, got {}", before - 1, count_rows(&w.card)));
+    }
+    if !w.panel.toast_visible() {
+        problems.push("Undo toast didn't appear after delete".into());
+    }
+    // Click Undo on the toast and verify restoration.
+    let Some(undo) = find(&w.card, "toast-action").and_then(|widget| widget.downcast::<gtk::Button>().ok()) else {
+        return Err("  Undo button not found on toast".into());
+    };
+    undo.emit_clicked();
+    settle(w);
+    if w.panel.toast_visible() {
+        problems.push("toast stayed visible after clicking Undo".into());
+    }
+    if count_rows(&w.card) != before {
+        problems.push(format!("expected {before} rows after Undo, got {}", count_rows(&w.card)));
+    }
+    // Verify permanent deletion on dismiss in an isolated world so the shared world keeps its fixtures.
+    let isolated = world();
+    let iso_before = count_rows(&isolated.card);
+    isolated.panel.delete_conversation("earlier".into(), "merge vs rebase".into());
+    settle(&isolated);
+    isolated.panel.dismiss_toast();
+    settle(&isolated);
+    isolated.panel.show(None);
+    settle(&isolated);
+    if count_rows(&isolated.card) != iso_before - 1 {
+        problems.push(format!("expected {} rows after committed delete, got {}", iso_before - 1, count_rows(&isolated.card)));
+    }
+    report(problems)
 }
