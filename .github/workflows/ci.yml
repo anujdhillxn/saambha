@@ -2,9 +2,10 @@
 # the model comparison (tests/models.rs) need the desktop session, the models and a Claude login, so they
 # stay on the machine.
 #
-# The desktop checks run side by side: lint, unit tests and the release build at once, then the black-box
-# tests on that build, split across runners by suite (the longest ones on their own). `desktop` passes when all of them do, and is the check
-# master's protection asks for.
+# The desktop checks run side by side, on a machine with their packages installed (.github/ci/Dockerfile,
+# built by `image` when it changes): lint, unit tests and the release build at once, then the black-box tests
+# on that build, split across runners by suite (the longest ones on their own). `desktop` passes when all of
+# them do, and is the check master's protection asks for.
 name: CI
 
 on:
@@ -16,12 +17,44 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  packages: read
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  lint:
+  image:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      name: ${{ steps.name.outputs.name }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/desktop
+      - id: name
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}-ci:${{ hashFiles('.github/ci/Dockerfile', 'scripts/gtk4-layer-shell.sh') }}" >> "$GITHUB_OUTPUT"
+      - run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: docker manifest inspect "$NAME" >/dev/null 2>&1 || { docker build -f .github/ci/Dockerfile -t "$NAME" . && docker push "$NAME"; }
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+
+  lint:
+    needs: image
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.image.outputs.name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             src/desktop
@@ -32,20 +65,33 @@ jobs:
         working-directory: tests
 
   unit:
+    needs: image
     runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.image.outputs.name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged # bubblewrap's namespaces, for the agents' sandboxes
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/desktop
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/desktop
       - run: xvfb-run -a cargo test # a display for tests/ui.rs
         working-directory: src/desktop
 
   build:
+    needs: image
     runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.image.outputs.name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/desktop
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/desktop
       - run: cargo build --release
@@ -59,9 +105,15 @@ jobs:
           retention-days: 1
 
   blackbox:
-    needs: build
+    needs: [image, build]
     name: blackbox (${{ matrix.name }})
     runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.image.outputs.name }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged # bubblewrap's namespaces, for the agents' sandboxes
     strategy:
       fail-fast: false
       matrix:
@@ -74,27 +126,25 @@ jobs:
             rest: true
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/desktop
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tests
-          cache-key: blackbox
+          shared-key: blackbox
       - uses: actions/download-artifact@v4
         with:
           name: saambha
-          path: ${{ runner.temp }}/saambha
-      - run: chmod +x "$RUNNER_TEMP"/saambha/saambha "$RUNNER_TEMP"/saambha/fakes/*
+          path: saambha-build
+      - run: chmod +x saambha-build/saambha saambha-build/fakes/*
       # The rest: every suite the other runners don't take, so a new one runs without being listed here.
       - if: matrix.rest
         run: echo "ARGS=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name | select(. != "chat" and . != "window") | "--test \(.)"' | tr '\n' ' ')" >> "$GITHUB_ENV"
         working-directory: tests
       # The black-box tests answer the app on its desktop, through the accessibility bus of their own session.
-      - run: dbus-run-session -- xvfb-run -a support/accessible-session.sh cargo test ${{ matrix.args }} $ARGS
+      - run: SAAMBHA_BIN="$GITHUB_WORKSPACE/saambha-build/saambha" dbus-run-session -- xvfb-run -a support/accessible-session.sh cargo test ${{ matrix.args }} $ARGS
         working-directory: tests
-        env:
-          SAAMBHA_BIN: ${{ runner.temp }}/saambha/saambha
 
   desktop:
-    needs: [lint, unit, build, blackbox]
+    needs: [image, lint, unit, build, blackbox]
     if: always()
     runs-on: ubuntu-24.04
     steps:
