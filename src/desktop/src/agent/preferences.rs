@@ -64,6 +64,26 @@ impl Preferences {
         self.kept.lock().unwrap().conversations.get(conversation).cloned()
     }
 
+    /// New conversations start in [harness], with [model] (kept as its model).
+    pub fn set_harness(&self, harness: &str, model: &str) {
+        self.change(|kept| {
+            kept.harness = Some(harness.into());
+            kept.models.insert(harness.into(), model.into());
+        });
+    }
+
+    /// New conversations in [harness] start with [model].
+    pub fn set_model(&self, harness: &str, model: &str) {
+        self.change(|kept| {
+            kept.models.insert(harness.into(), model.into());
+        });
+    }
+
+    /// New conversations start at [effort].
+    pub fn set_effort(&self, effort: &str) {
+        self.change(|kept| kept.effort = Some(effort.into()));
+    }
+
     /// [conversation] ran with [picks].
     pub fn ran(&self, conversation: &str, picks: &Picks) {
         self.change(|kept| {
@@ -128,6 +148,21 @@ mod tests {
 
         assert_eq!(preferences.conversation("s2"), Some(picks("agy", "gemini", "low")));
         assert_eq!(preferences.conversation("s3"), None);
+    }
+
+    #[test]
+    fn default_picks_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let preferences = Preferences::new(path.clone());
+
+        preferences.set_harness("agy", "gemini");
+        preferences.set_model("claude", "opus");
+        preferences.set_effort("high");
+
+        let again = Preferences::new(path);
+        assert_eq!((again.harness(), again.effort()), (Some("agy".into()), Some("high".into())));
+        assert_eq!((again.model("agy"), again.model("claude")), (Some("gemini".into()), Some("opus".into())));
     }
 
     #[test]

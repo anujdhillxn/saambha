@@ -250,7 +250,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let team = crate::agents::team::Team::new(vec![dir.path().join("saambha")], dir.path().join("agents"), {
         let agent = agent.clone();
         Box::new(move |_, _, _, _| Ok(agent.clone() as Arc<dyn crate::agent::Assistant>))
-    });
+    }, std::collections::HashMap::from([("claude".into(), "sonnet".into())]));
     let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
     let status = Arc::new(Status::new(Duration::from_secs(5)));
     *assistant.status.lock().unwrap() = Some(status.clone());

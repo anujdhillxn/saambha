@@ -7,6 +7,8 @@ use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 use crate::agent::Context;
+use crate::agent::preferences::Picks;
+use crate::agents::Agent;
 use crate::history::Conversation;
 use crate::services::Services;
 use crate::status::Activity;
@@ -266,6 +268,42 @@ impl Server {
 
     pub fn switch_effort(&self, effort: &str) {
         self.services.switch_effort(effort);
+    }
+
+    /// What new conversations start with, the models of its harness (none if it has no list) and its efforts.
+    pub async fn defaults(&self) -> (Picks, Vec<String>, &'static [&'static str]) {
+        let services = self.services.clone();
+        self.runtime.spawn(async move {
+            let harnesses = &services.harnesses;
+            let defaults = harnesses.defaults();
+            let agent = harnesses.get(&defaults.harness).expect("the default harness is one of them");
+            (defaults, harnesses.models_of(agent).await, agent.efforts)
+        }).await.expect("listing the defaults doesn't panic")
+    }
+
+    pub fn set_default_harness(&self, name: &str) {
+        self.services.harnesses.set_default_harness(name);
+    }
+
+    pub async fn set_default_model(&self, model: &str) {
+        let (services, model) = (self.services.clone(), model.to_string());
+        let _ = self.runtime.spawn(async move { services.harnesses.set_default_model(&model).await }).await;
+    }
+
+    pub fn set_default_effort(&self, effort: &str) {
+        self.services.harnesses.set_default_effort(effort);
+    }
+
+    /// The agents tasks can be handed to, each with the model it runs, as their AGENT.md files say now.
+    pub async fn agents(&self) -> Result<Vec<(Agent, String)>, String> {
+        let services = self.services.clone();
+        self.runtime.spawn_blocking(move || {
+            let team = &services.team;
+            team.agents().map(|agents| agents.into_iter().map(|agent| {
+                let model = team.model(&agent);
+                (agent, model)
+            }).collect())
+        }).await.map_err(|e| e.to_string())?
     }
 
     /// The log from [offset] on (without one, its end), and the offset to carry on from.

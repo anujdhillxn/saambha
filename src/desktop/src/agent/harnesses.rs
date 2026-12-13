@@ -43,7 +43,7 @@ pub struct Harnesses {
     agents: Vec<Agent>,
     current: Choice,
     effort: Arc<Choice>,
-    defaults: Defaults,
+    defaults: Mutex<Defaults>,
     preferences: Preferences,
     /// Local models switched from by opening a conversation or switching harness, to unload before the next command.
     stale: Mutex<Vec<String>>,
@@ -68,19 +68,57 @@ impl Harnesses {
         let default_effort = preferences.effort().unwrap_or_else(|| effort.get());
         effort.set(&default_effort);
         let defaults = Defaults { harness: default_harness.clone(), effort: default_effort, models: default_models };
-        Ok(Harnesses { agents, current: Choice::new(&default_harness), effort, defaults, preferences, stale: Mutex::default(), listed: Mutex::default() })
+        Ok(Harnesses { agents, current: Choice::new(&default_harness), effort, defaults: Mutex::new(defaults), preferences, stale: Mutex::default(), listed: Mutex::default() })
     }
 
     fn default_model(&self, harness: &str) -> String {
-        self.defaults.models.get(harness).cloned().unwrap_or_default()
+        self.defaults.lock().unwrap().models.get(harness).cloned().unwrap_or_default()
     }
 
     fn default_picks(&self) -> Picks {
+        let defaults = self.defaults.lock().unwrap();
         Picks {
-            harness: self.defaults.harness.clone(),
-            model: self.default_model(&self.defaults.harness),
-            effort: self.defaults.effort.clone(),
+            harness: defaults.harness.clone(),
+            model: defaults.models.get(defaults.harness.as_str()).cloned().unwrap_or_default(),
+            effort: defaults.effort.clone(),
         }
+    }
+
+    /// What new conversations start with, the effort one the harness can run at.
+    pub fn defaults(&self) -> Picks {
+        let picks = self.default_picks();
+        let agent = self.get(&picks.harness).unwrap_or(self.current());
+        let effort = if agent.efforts.contains(&picks.effort.as_str()) { picks.effort } else { agent.efforts[0].to_string() };
+        Picks { harness: agent.name.into(), model: self.default_model(agent.name), effort }
+    }
+
+    /// New conversations start in [name], with the model kept for it; kept across restarts.
+    pub fn set_default_harness(&self, name: &str) {
+        let Some(agent) = self.get(name) else { return };
+        let model = self.default_model(agent.name);
+        self.defaults.lock().unwrap().harness = agent.name.into();
+        self.preferences.set_harness(agent.name, &model);
+    }
+
+    /// New conversations in the default harness start with [model], one of its models; kept across restarts.
+    pub async fn set_default_model(&self, model: &str) {
+        let harness = self.defaults.lock().unwrap().harness.clone();
+        let Some(agent) = self.get(&harness) else { return };
+        if !self.models_of(agent).await.iter().any(|m| m == model) {
+            return;
+        }
+        self.defaults.lock().unwrap().models.insert(agent.name, model.into());
+        self.preferences.set_model(agent.name, model);
+    }
+
+    /// New conversations start at [effort], one the default harness runs at; kept across restarts.
+    pub fn set_default_effort(&self, effort: &str) {
+        let harness = self.defaults.lock().unwrap().harness.clone();
+        if !self.get(&harness).is_some_and(|agent| agent.efforts.contains(&effort)) {
+            return;
+        }
+        self.defaults.lock().unwrap().effort = effort.into();
+        self.preferences.set_effort(effort);
     }
 
     /// What the next command runs with.
@@ -111,13 +149,7 @@ impl Harnesses {
         if let Some(picks) = self.preferences.conversation(conversation).filter(|picks| self.get(&picks.harness).is_some()) {
             return picks;
         }
-        let agent = self.get(&self.defaults.harness).unwrap_or(self.current());
-        let effort = &self.defaults.effort;
-        Picks {
-            harness: agent.name.into(),
-            model: self.default_model(agent.name),
-            effort: if agent.efforts.contains(&effort.as_str()) { effort.clone() } else { agent.efforts[0].to_string() },
-        }
+        self.defaults()
     }
 
     /// [conversation] ran with [picks].
@@ -187,7 +219,11 @@ impl Harnesses {
 
     /// The models the current harness can be switched to.
     pub async fn models(&self) -> Vec<String> {
-        let agent = self.current();
+        self.models_of(self.current()).await
+    }
+
+    /// The models [agent] can be switched to.
+    pub async fn models_of(&self, agent: &Agent) -> Vec<String> {
         match &agent.models {
             Models::Listed(models) => models.clone(),
             Models::Local(ollama) => match ollama.installed_models().await {
@@ -383,6 +419,36 @@ mod tests {
         assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
         h.ran_with("s2", &picks("agy", "gemini", "high"));
         assert_eq!(h.picks_for("s2"), picks("agy", "gemini", "high"));
+    }
+
+    // AGENT-4, AGENT-5
+    #[tokio::test]
+    async fn default_picks_are_saved_at_once_and_only_new_conversations_take_them() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.switch_harness("claude", Some("s1"));
+        h.switch_model("opus", None).await;
+        h.open(None);
+        assert_eq!(h.defaults(), picks("builtin", "saambha-gemma", "off"));
+
+        h.set_default_harness("claude");
+        assert_eq!(h.defaults(), picks("claude", "haiku", "low")); // its kept model; it can't run "off"
+        assert_eq!(h.models_of(h.get("claude").unwrap()).await, ["haiku", "opus"]);
+        h.set_default_model("opus").await;
+        h.set_default_model("gpt").await; // not one of claude's
+        h.set_default_effort("high");
+        h.set_default_effort("off"); // not one of claude's
+        h.set_default_harness("codex"); // not one of them
+
+        assert_eq!(h.defaults(), picks("claude", "opus", "high"));
+        assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off")); // the conversation shown keeps its own
+        assert_eq!(h.picks_for("s1"), picks("claude", "haiku", "low"));
+        let restarted = harnesses(&fakes, dir.path());
+        assert_eq!(restarted.defaults(), picks("claude", "opus", "high"));
+        restarted.open(None);
+        assert_eq!(restarted.picks(), picks("claude", "opus", "high"));
+        h.set_default_harness("builtin");
+        assert_eq!(harnesses(&fakes, dir.path()).defaults(), picks("builtin", "saambha-gemma", "high"));
     }
 
     #[tokio::test]
