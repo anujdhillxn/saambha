@@ -3,9 +3,11 @@
 The chat can leave its card by the dot for an ordinary window, and come back.
 
 - **WIN-1** The chat's header has a *Pop out* button between the menu and close buttons. Clicking it moves
-  the chat from the card into an ordinary window titled *Saambha*, with the app's icon: it has the window
-  manager's usual title bar, can be moved, resized and maximized, and shows in Alt+Tab and the dock. It
-  opens on the same conversation, at the same scroll position, with any text typed but not sent.
+  the chat from the card into an ordinary window titled *Saambha*, with the app's icon: its title bar is
+  the chat's header bar (sidebar toggle and conversation title on the left; status indicator, menu,
+  *Back to the card*, and the window's minimize, maximize and close controls on the right), can be dragged
+  to move, resized and maximized, and shows in Alt+Tab and the dock. It opens on the same conversation, at
+  the same scroll position, with any text typed but not sent.
 - **WIN-2** In the window the same button reads *Back to the card*, the card's close button is hidden, and
   clicking *Back to the card* moves the chat back to the card (shown, as when the dot is clicked). Closing
   the window from its title bar also moves the chat back to the card, which stays hidden. Either way the
