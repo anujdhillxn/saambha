@@ -1,0 +1,14 @@
+# What the tests take: the black-box tests (tests/), which answer the app on a display of its own through
+# the accessibility tree, and saambha-test's runs of them. One apt package a line, with why it's needed:
+# install.sh installs what's missing on this machine, and CI's image (.github/ci/Dockerfile) all of it.
+xvfb  # the display of its own the app runs on
+xauth  # xvfb-run's access to that display
+dbus-x11  # the session bus for that display
+at-spi2-core  # the accessibility bus the tests read the app through
+python3-gi  # the tests' desktop helpers (tests/support/*.py) reach it from Python
+gir1.2-atspi-2.0  # ... the accessibility bus
+gir1.2-gtk-3.0  # ... and the windows on screen
+python3-xlib  # ... and X itself
+x11-utils  # xprop and xwininfo, for the windows
+libglib2.0-bin  # gdbus, which starts the accessibility bus
+jq  # reads cargo's JSON (CI picks the suites with it)

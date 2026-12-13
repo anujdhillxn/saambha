@@ -1,0 +1,10 @@
+# What building the app and its parts takes. One apt package a line, with why it's needed: install.sh
+# installs what's missing on this machine, and CI's image (.github/ci/Dockerfile) all of it.
+build-essential  # compiles the app and speech recognition
+cmake  # builds speech recognition (whisper.cpp)
+libgtk-4-dev  # the app's dot and chat panel (GTK 4)
+meson  # builds gtk4-layer-shell, which the dot floats above the other windows with
+ninja-build  # builds gtk4-layer-shell
+curl  # downloads Rust, gtk4-layer-shell, speech, its models and the harness
+ca-certificates  # those downloads, over HTTPS
+git  # the agents' workspaces and the repo's hooks
