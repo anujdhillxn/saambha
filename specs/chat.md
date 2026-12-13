@@ -32,7 +32,8 @@
   (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is kept across
   restarts. An agent's conversation (started by `saambha agent`) is titled the same way from the task it
   is given. A branched conversation keeps the title of the conversation it is branched from, and asks for
-  none of its own. A task's conversation is titled with the task's name.
+  none of its own. A task's conversation is titled with the task's name as words: its dashes as spaces,
+  its first letter capitalised (`job-search` is *Job search*).
 - **CHAT-8** The `builtin` harness's model is the OpenAI-compatible chat completions API at
   `SAAMBHA_OLLAMA_URL` (`POST /v1/chat/completions`), asked for the model `SAAMBHA_BUILTIN_MODEL`. A title
   (CHAT-7) is asked for there in a request of its own, whichever harness answers the conversation; the title
