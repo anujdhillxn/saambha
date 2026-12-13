@@ -339,3 +339,59 @@ async fn the_chat_shows_a_thinking_indicator_while_a_command_runs_and_clears_it_
         "CHAT-5: clicked Stop; expected \"Thinking\" indicator to clear; on screen: {:?}", app.on_screen().await);
 }
 
+/// CHAT-11
+#[tokio::test]
+async fn switching_harness_and_model_applies_only_to_the_shown_conversation() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let app = App::start("claude", &[], &[]).await;
+    app.click_dot().await;
+
+    // First message runs in the default harness (claude).
+    let first = format!("{} {}", word(), word());
+    app.type_in_chat(&first).await;
+    assert!(eventually(async || !runs(&app).is_empty()).await,
+        "CHAT-11: typed {first:?} in default harness claude; claude never ran");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&first))).await,
+        "CHAT-11: waited for first reply; on screen: {:?}", app.on_screen().await);
+
+    // Switch the open conversation to agy + gemini-4-neon in the chat UI.
+    app.click("claude · claude-haiku-5-5 ▾").await;
+    app.click("agy").await;
+    app.click("gemini-4-neon").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "agy · gemini-4-neon")).await,
+        "CHAT-11: switched open conversation to agy + gemini-4-neon; expected button label \"agy · gemini-4-neon\"; on screen: {:?}", app.on_screen().await);
+
+    // Saved immediately on the conversation, leaving defaults untouched.
+    let prefs: Value = serde_json::from_str(&app.file(".local/share/saambha/preferences.json")).unwrap();
+    assert!(prefs["harness"].is_null(), "CHAT-11: expected default harness to remain unset; got {prefs}");
+    let convs = prefs["conversations"].as_object().unwrap();
+    assert_eq!(convs.len(), 1, "CHAT-11: expected one conversation in preferences.json; got {prefs}");
+    let (session, saved) = convs.iter().next().unwrap();
+    let session = session.clone();
+    assert_eq!((saved["harness"].as_str(), saved["model"].as_str()), (Some("agy"), Some("gemini-4-neon")),
+        "CHAT-11: expected conversation {session} saved as agy/gemini-4-neon; got {saved}");
+
+    // Sending a typed message in this conversation runs on agy with gemini-4-neon, not claude.
+    let second = format!("{} {}", word(), word());
+    app.type_in_chat(&second).await;
+    let agy_runs = || -> Vec<Value> {
+        app.file("agy/agy_calls.jsonl").lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+    assert!(eventually(async || !agy_runs().is_empty()).await,
+        "CHAT-11: switched conversation {session} to agy + gemini-4-neon and typed {second:?}; agy never ran (claude runs: {:?})", runs(&app));
+    assert_eq!(runs(&app).len(), 1, "CHAT-11: expected claude not to run again after switching to agy; runs: {:?}", runs(&app));
+    let agy_args: Vec<String> = agy_runs()[0]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    let model = agy_args.iter().position(|a| a == "--model").map(|i| agy_args[i + 1].as_str());
+    assert_eq!(model, Some("gemini-4-neon"), "CHAT-11: expected agy --model gemini-4-neon; args: {agy_args:?}");
+
+    // Clicking New conversation starts from the default (claude), not agy.
+    app.click("New conversation").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "claude · claude-haiku-5-5")).await,
+        "CHAT-11: clicked New conversation; expected default \"claude · claude-haiku-5-5\"; on screen: {:?}", app.on_screen().await);
+
+    // Restarting and opening the conversation restores agy + gemini-4-neon.
+    let app = app.restart(&[("OPEN_CONVERSATION", &session)]).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "agy · gemini-4-neon")).await,
+        "CHAT-11: restarted with OPEN_CONVERSATION={session}; expected \"agy · gemini-4-neon\"; on screen: {:?}", app.on_screen().await);
+}
+

@@ -1,6 +1,6 @@
-//! The harness, model and effort picked in the chat: the last picked, which new conversations start
-//! with, and what each conversation last ran with, which it goes back to when opened. Kept in a file of
-//! Saambha's own, so the settings in .env are only the defaults before anything is picked.
+//! The harness, model and effort kept across restarts: the default picks for new conversations, and
+//! what each conversation runs with (which it goes back to when opened). Kept in a file of Saambha's
+//! own, so the settings in .env are only the defaults when unset there.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -59,16 +59,7 @@ impl Preferences {
         self.kept.lock().unwrap().models.get(harness).cloned()
     }
 
-    /// Picked in the chat: what new conversations start with.
-    pub fn pick(&self, picks: &Picks) {
-        self.change(|kept| {
-            kept.harness = Some(picks.harness.clone());
-            kept.effort = Some(picks.effort.clone());
-            kept.models.insert(picks.harness.clone(), picks.model.clone());
-        });
-    }
-
-    /// What [conversation] last ran with.
+    /// What [conversation] runs with.
     pub fn conversation(&self, conversation: &str) -> Option<Picks> {
         self.kept.lock().unwrap().conversations.get(conversation).cloned()
     }
@@ -109,14 +100,15 @@ mod tests {
     }
 
     #[test]
-    fn picks_are_kept_for_the_next_start() {
+    fn defaults_and_conversation_picks_are_read_from_disk() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("saambha/preferences.json");
         let preferences = Preferences::new(path.clone());
         assert_eq!((preferences.harness(), preferences.effort(), preferences.model("agy")), (None, None, None));
 
-        preferences.pick(&picks("agy", "gemini", "high"));
-        preferences.pick(&picks("claude", "opus", "low"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"harness":"claude","effort":"low","models":{"agy":"gemini","claude":"opus"}}"#).unwrap();
+        let preferences = Preferences::new(path.clone());
         preferences.ran("s1", &picks("agy", "gemini", "high"));
 
         let again = Preferences::new(path);
