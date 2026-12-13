@@ -419,3 +419,56 @@ async fn f11_makes_the_window_fullscreen_and_back() {
     assert!(chat_window(&app).is_some() && shows(&app, "Back to the card").await && shows(&app, "Send").await,
         "WIN-7: pressed Escape in the chat's window (not fullscreen); expected the chat to stay in its window; the window is {}, and on screen: {:?}", json!(chat_window(&app)), app.on_screen().await);
 }
+
+/// Where [name] sits on screen, as (x, y, width, height), from the accessibility tree: the first node of
+/// [roles] named it, or None.
+fn extents(tree: &str, roles: &[&str], name: &str) -> Option<[i64; 4]> {
+    tree.lines().find_map(|line| {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 5 || !roles.contains(&cols[0]) || cols[1].trim_matches(['\'', '"']) != name { return None; }
+        let nums: Vec<i64> = cols[4].trim_matches(['(', ')']).split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        <[i64; 4]>::try_from(nums).ok()
+    })
+}
+
+/// The header bar's place against the sidebar's and the conversation's, wherever the chat shows.
+async fn header_spans_sidebar_and_conversation(app: &App, where_: &str) {
+    const BUTTON: &[&str] = &["button", "push button", "toggle button"];
+    let tree = ask(app, &["tree"]).await;
+    let find = |name: &str, roles: &[&str]| extents(&tree, roles, name)
+        .unwrap_or_else(|| panic!("CHAT-6: with the chat in its {where_}, expected {name:?} on screen; the accessibility tree:\n{tree}"));
+    let toggle = find("Hide conversations", BUTTON);
+    let new = find("New conversation", BUTTON);
+    let send = find("Send", BUTTON);
+    let mut header = vec![("Hide conversations", toggle), ("Menu", find("Menu", BUTTON))];
+    let last = if where_ == "card" { "Close" } else { "Back to the card" };
+    if where_ == "card" { header.push(("Pop out", find("Pop out", BUTTON))); }
+    header.push((last, find(last, BUTTON)));
+    let below = new[1].min(send[1]);
+    for (name, at) in &header {
+        assert!(at[1] + at[3] <= below,
+            "CHAT-6: with the chat in its {where_}, expected the header bar above both the sidebar and the conversation; its {name} button spans y {} to {}, but the sidebar's New conversation starts at y {} and the conversation's Send at y {}",
+            at[1], at[1] + at[3], new[1], send[1]);
+    }
+    let sidebar_right = new[0] + new[2];
+    assert!(toggle[0] < sidebar_right,
+        "CHAT-6: with the chat in its {where_}, expected the header bar to span the sidebar too, its sidebar toggle at the left above the sidebar; the toggle starts at x {}, right of the sidebar's New conversation (x {} to {sidebar_right})", toggle[0], new[0]);
+    let end = header.last().unwrap().1;
+    assert!(end[0] >= send[0],
+        "CHAT-6: with the chat in its {where_}, expected the header bar to span the conversation's width, its {last} button at the right; {last} starts at x {}, left of the conversation's Send (x {})", end[0], send[0]);
+    assert!(new[0] + new[2] <= send[0],
+        "CHAT-6: with the chat in its {where_}, expected the sidebar on the left of the conversation, below the header; New conversation spans x {} to {}, Send starts at x {}", new[0], new[0] + new[2], send[0]);
+}
+
+/// CHAT-6
+#[tokio::test]
+async fn the_header_bar_spans_the_sidebar_and_the_conversation() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    window_manager();
+    let (app, _) = open(3).await;
+    header_spans_sidebar_and_conversation(&app, "card").await;
+    pop_out(&app).await;
+    assert!(eventually(async || shows(&app, "Back to the card").await).await,
+        "WIN-2: clicked Pop out; expected a Back to the card button in the window's header; on screen: {:?}", app.on_screen().await);
+    header_spans_sidebar_and_conversation(&app, "window").await;
+}
