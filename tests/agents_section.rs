@@ -206,6 +206,11 @@ struct Agent {
 }
 
 impl Agent {
+    /// An agent known only by [name], to find its entry.
+    fn named(name: &str) -> Agent {
+        Agent { name: name.into(), ..Agent::random("claude", None, false) }
+    }
+
     fn random(harness: &'static str, model: Option<&'static str>, network: bool) -> Agent {
         Agent {
             name: word(),
@@ -340,15 +345,31 @@ async fn the_section_lists_every_agent_with_its_settings_as_they_are() {
         if a.network { "on" } else { "off" }, if edited.network { "on" } else { "off" });
 }
 
-/// AGENT-6
+/// AGENT-6. Saambha's own repo may hold agents (it does where Saambha's repo is there, as in CI): the
+/// section lists whatever `saambha agents` lists, an agent_repos repo with no agents adds none, and it
+/// reads "No agents" just when there are none.
 #[tokio::test]
-async fn with_no_agents_the_section_reads_no_agents() {
+async fn an_agent_repo_with_none_adds_none_and_no_agents_shows_only_when_none_are_listed() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let empty = repo(&[]);
     let app = App::start("claude", &[("AGENT_REPOS", &empty.path().to_string_lossy())], &[]).await;
+    let out = app.cli(&["agents"], &[], None);
+    assert!(out.status.success(), "AGENT-6: ran `saambha agents` with SAAMBHA_AGENT_REPOS={}; it failed: {out:?}", empty.path().display());
+    let listed = String::from_utf8_lossy(&out.stdout).into_owned();
+    let names: Vec<&str> = listed.lines().filter_map(|l| l.split_once(':').map(|(n, _)| n.trim())).filter(|n| !n.is_empty()).collect();
+    let when = format!("SAAMBHA_AGENT_REPOS={} holds no agents (`saambha agents` lists {listed:?}); opened the Agents section", empty.path().display());
     app.click_dot().await;
     open_agents(&app).await;
-    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "No agents")).await,
-        "AGENT-6: SAAMBHA_AGENT_REPOS={} holds no agents; opened the Agents section; expected it to read \"No agents\"; it shows:\n{}",
-        empty.path().display(), agents(&app).await);
+
+    let shows = async || {
+        let shown = agents(&app).await;
+        let none = shown.lines().any(|l| l.split('\t').nth(1).is_some_and(|n| n.trim_matches(['\'', '"']) == "No agents"));
+        let all = names.iter().all(|n| entry(&shown, &Agent::named(n), &[]).is_some());
+        if names.is_empty() { none } else { all && !none }
+    };
+    let wanted = if names.is_empty() { "it to read \"No agents\"".to_string() } else { format!("Saambha's own agents {names:?} listed, and not \"No agents\"") };
+    assert!(eventually(shows).await, "AGENT-6: {when}; expected {wanted}; it shows:\n{}", agents(&app).await);
+    let shown = agents(&app).await;
+    assert!(!shown.contains(&*empty.path().to_string_lossy()),
+        "AGENT-6: {when}; expected no agent listed from {} (it holds none); it shows:\n{shown}", empty.path().display());
 }
