@@ -7,28 +7,18 @@ cd "$(dirname "$0")/../src/desktop"
 step() { printf '\n== %s\n' "$*"; }
 
 step "System packages"
-packages=()
-reasons=()
-need() {  # need <why> <apt package>...
-    packages+=("${@:2}")
-    reasons+=("  ${*:2}: $1")
-}
-command -v sox &>/dev/null || need "records the hotkey's voice commands" sox
-command -v aplay &>/dev/null || need "plays the spoken replies" alsa-utils
-command -v curl &>/dev/null || need "downloads speech, its models and the harness" curl
-command -v openssl &>/dev/null || need "makes the HTTPS certificates" openssl
-command -v cc &>/dev/null || need "building the app and speech recognition" build-essential
-command -v cmake &>/dev/null || need "building speech recognition (whisper.cpp)" cmake
-pkg-config --exists gtk4 2>/dev/null || need "building the app (GTK 4)" libgtk-4-dev
-command -v meson &>/dev/null || need "building gtk4-layer-shell, which the dot floats above the other windows with" meson
-command -v ninja &>/dev/null || need "building gtk4-layer-shell" ninja-build
-command -v bwrap &>/dev/null || need "the sandbox the agents Saambha hands tasks to work in" bubblewrap
-command -v Xvfb &>/dev/null || need "the display of its own saambha-test runs the app on" xvfb
-
-if [ ${#packages[@]} -gt 0 ]; then
-    echo "Installing with apt, which needs your password (sudo):"
-    printf '%s\n' "${reasons[@]}"
-    sudo apt-get install -y "${packages[@]}"
+# scripts/packages/*.txt: one apt package a line, with why it's needed after a #.
+missing=()
+for list in ../../scripts/packages/*.txt; do
+    while read -r package why; do
+        dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "ok installed" && continue
+        missing+=("$package")
+        echo "  $package: ${why#\# }"
+    done < <(grep -v '^#' "$list")
+done
+if [ ${#missing[@]} -gt 0 ]; then
+    echo "Installing those with apt, which needs your password (sudo)"
+    sudo apt-get install -y "${missing[@]}"
 else
     echo "all installed"
 fi

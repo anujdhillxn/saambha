@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: name
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}-ci:${{ hashFiles('.github/ci/Dockerfile', 'scripts/gtk4-layer-shell.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}-ci:${{ hashFiles('.github/ci/Dockerfile', 'scripts/packages/*.txt', 'scripts/gtk4-layer-shell.sh') }}" >> "$GITHUB_OUTPUT"
       - run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}

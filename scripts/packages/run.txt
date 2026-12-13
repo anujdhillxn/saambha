@@ -1,0 +1,6 @@
+# What the app uses as it runs. One apt package a line, with why it's needed: install.sh installs what's
+# missing on this machine, and CI's image (.github/ci/Dockerfile) all of it.
+sox  # records the hotkey's voice commands
+alsa-utils  # plays the spoken replies
+openssl  # makes the HTTPS certificates
+bubblewrap  # the sandbox the agents Saambha hands tasks to work in
