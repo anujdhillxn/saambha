@@ -23,6 +23,12 @@ window.overlay {
 
 /* On the row below the header, not the header, so the header's items keep its centre line. */
 .body { border-top: var(--hairline) solid @border; }
+.rail {
+  padding: var(--rail-pad);
+  background-color: @surface_deep;
+  border-right: var(--hairline) solid @border;
+}
+.rail .mark { background-color: @accent; border-radius: var(--mark); }
 .sidebar {
   background-color: @surface_deep;
   border-right: var(--hairline) solid @border;
@@ -98,6 +104,7 @@ window.overlay {
 .card button.icon { padding: var(--icon-pad); background: none; }
 .card button.icon:hover { background: @control; }
 .card button.icon.on { color: @accent; }
+.card .rail button.icon.on { background: @control; }
 .card button.icon.toggle, .card button.icon.toggle:hover { color: @text; opacity: 1; } /* as its task's name */
 /* Send, Stop and Pause: one size, whatever their icons' widths. */
 .card button.icon.action { min-width: var(--icon); padding: var(--space-m); }

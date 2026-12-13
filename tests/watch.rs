@@ -198,6 +198,9 @@ async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
     let conversation = last_run_conversation(&app);
     assert!(!conversation.is_empty(), "test setup: sent {sent}; the agent's run had no SAAMBHA_CONVERSATION");
     app.click("New conversation").await;
+    if body["task"].is_string() {
+        app.click("Tasks").await;
+    }
     tokio::time::sleep(Duration::from_secs(1)).await;
     let running = listed(&app).await;
     assert!(end_hung_agent(&app) > 0, "test setup: no hung fake agent to end the run with");

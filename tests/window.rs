@@ -313,7 +313,7 @@ async fn in_a_wide_window_the_conversation_stays_readable_and_works() {
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.ends_with(&command))).await,
         "WIN-5: typed \"{command}\" in the window's command field and clicked Send; expected the agent's reply (the fake's \"You said: ...{command}\") in the conversation, as in the card; on screen: {:?}", app.on_screen().await);
 
-    app.click("Hide conversations").await; // so only the conversation spans the window
+    app.click(&sidebar_toggle(&app, "window").await).await; // so only the conversation spans the window
     tokio::time::sleep(Duration::from_secs(1)).await;
     // The conversation's column: from the leftmost thing it shows (a reply, a time) to the rightmost (what
     // was said), as laid out in the window. Not any one message: replies sit left in it, what was said right.
@@ -434,13 +434,15 @@ fn extents(tree: &str, roles: &[&str], name: &str) -> Option<[i64; 4]> {
 /// The header bar's place against the sidebar's and the conversation's, wherever the chat shows.
 async fn header_spans_sidebar_and_conversation(app: &App, where_: &str) {
     const BUTTON: &[&str] = &["button", "push button", "toggle button"];
+    // The spec doesn't name the sidebar toggle: it's the header's leftmost button.
+    let toggle_name = sidebar_toggle(app, where_).await;
     let tree = ask(app, &["tree"]).await;
     let find = |name: &str, roles: &[&str]| extents(&tree, roles, name)
         .unwrap_or_else(|| panic!("CHAT-6: with the chat in its {where_}, expected {name:?} on screen; the accessibility tree:\n{tree}"));
-    let toggle = find("Hide conversations", BUTTON);
+    let toggle = find(&toggle_name, BUTTON);
     let new = find("New conversation", BUTTON);
     let send = find("Send", BUTTON);
-    let mut header = vec![("Hide conversations", toggle), ("Menu", find("Menu", BUTTON))];
+    let mut header = vec![("the sidebar toggle", toggle), ("Menu", find("Menu", BUTTON))];
     // In the window, the header is its title bar, with the window's controls at its right end (WIN-1).
     let last = "Close";
     header.push(if where_ == "card" { ("Pop out", find("Pop out", BUTTON)) } else { ("Back to the card", find("Back to the card", BUTTON)) });
@@ -515,14 +517,15 @@ async fn the_windows_title_bar_is_the_chats_header() {
     let find = |name: &str, roles: &[&str]| extents(&tree, roles, name)
         .unwrap_or_else(|| panic!("WIN-1: with the chat in its window, expected {name:?} in its header; the accessibility tree:\n{tree}"));
     const BUTTON: &[&str] = &["button", "push button", "toggle button"];
-    let toggle = find("Hide conversations", BUTTON);
+    let toggle_name = sidebar_toggle(&app, "window").await;
+    let toggle = find(&toggle_name, BUTTON);
     let menu = find("Menu", BUTTON);
     let status = tree.lines().find_map(|line| {
         let cols: Vec<&str> = line.split('\t').collect();
         let at = extents(line, &[cols[0]], cols.get(1)?.trim_matches(['\'', '"']))?;
         (cols.get(2)? .trim_matches(['\'', '"']) == "Ready" && at[0] > toggle[0] && at[0] < menu[0] && at[1] < menu[1] + menu[3]).then_some(at)
     }).unwrap_or_else(|| panic!("WIN-1: with the chat in its window, ready, expected its status indicator (described Ready) in the header left of Menu; the accessibility tree:\n{tree}"));
-    let mut row = vec![("Hide conversations".to_string(), toggle), ("the status indicator".to_string(), status), ("Menu".to_string(), menu),
+    let mut row = vec![(format!("the sidebar toggle ({toggle_name})"), toggle), ("the status indicator".to_string(), status), ("Menu".to_string(), menu),
         ("Back to the card".to_string(), find("Back to the card", BUTTON))];
     for (what, starts) in CONTROLS {
         let (name, at) = button_starting(&tree, starts).unwrap();
@@ -568,4 +571,233 @@ async fn the_windows_title_bar_is_the_chats_header() {
         "WIN-1: clicked the minimize control ({minimize}) in the window's header; expected the window minimized (off screen); it's still shown: {}", json!(chat_window(&app)));
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(dot(&app).is_none(), "WIN-3: minimized the chat's window; expected the chat still in it and the dot hidden; the dot is on screen: {}", json!(dot(&app)));
+}
+
+/// The rail's buttons (CHAT-10), top to bottom.
+const RAIL: [&str; 3] = ["Conversations", "Tasks", "Agents"];
+const ANY_BUTTON: &[&str] = &["button", "push button", "toggle button", "radio button"];
+
+/// The states of the button named [name] and its description, or None if it's not on screen.
+async fn button_states(app: &App, name: &str) -> Option<(Vec<String>, String)> {
+    let out = desktop(app.pid(), &["states", name]).await;
+    if !out.status.success() { return None; }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut states = Vec::new();
+    let mut description = String::new();
+    for line in text.lines() {
+        match line.strip_prefix("description: ") { Some(d) => description = d.into(), None => states.push(line.to_string()) }
+    }
+    Some((states, description))
+}
+
+/// Whether the rail's button [name] is marked as the active one: checked, pressed or selected.
+async fn marked_active(app: &App, name: &str) -> bool {
+    button_states(app, name).await.is_some_and(|(s, _)| s.iter().any(|s| ["checked", "pressed", "selected"].contains(&s.as_str())))
+}
+
+/// Which of the rail's buttons are marked active, for messages.
+async fn rail_marks(app: &App) -> Vec<(&'static str, Option<Vec<String>>)> {
+    let mut marks = Vec::new();
+    for name in RAIL { marks.push((name, button_states(app, name).await.map(|(s, _)| s))); }
+    marks
+}
+
+/// Where the rail's buttons sit, top to bottom, checking they're all there, in order, at the far left
+/// below the header; [where_] and [sidebar] (open or closed) for messages.
+async fn rail_in_place(app: &App, where_: &str, sidebar: &str) -> [[i64; 4]; 3] {
+    let tree = ask(app, &["tree"]).await;
+    let at = RAIL.map(|name| extents(&tree, ANY_BUTTON, name)
+        .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {name} button on screen; the accessibility tree:\n{tree}")));
+    for i in 0..2 {
+        assert!(at[i][1] + at[i][3] <= at[i + 1][1] + 2,
+            "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's buttons top to bottom {RAIL:?}; {} spans y {} to {}, {} starts at y {}", RAIL[i], at[i][1], at[i][1] + at[i][3], RAIL[i + 1], at[i + 1][1]);
+        assert!((at[i][0] - at[i + 1][0]).abs() <= 8,
+            "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's buttons in one narrow column; {} starts at x {}, {} at x {}", RAIL[i], at[i][0], RAIL[i + 1], at[i + 1][0]);
+    }
+    let send = extents(&tree, ANY_BUTTON, "Send")
+        .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_}, expected the conversation's Send on screen; the accessibility tree:\n{tree}"));
+    let menu = extents(&tree, ANY_BUTTON, "Menu")
+        .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_}, expected the header's Menu on screen; the accessibility tree:\n{tree}"));
+    assert!(menu[1] + menu[3] <= at[0][1],
+        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail below the header bar; the header's Menu spans y {} to {}, the rail's Conversations starts at y {}", menu[1], menu[1] + menu[3], at[0][1]);
+    assert!(at[0][0] + at[0][2] <= send[0],
+        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail left of the conversation; Conversations spans x {} to {}, Send starts at x {}", at[0][0], at[0][0] + at[0][2], send[0]);
+    // At the far left: nothing on screen below the header starts left of it.
+    let leftmost = tree.lines().filter_map(|line| {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 5 || ["frame", "panel", "filler", "scroll pane", "viewport", "window", "scroll bar", "separator"].contains(&cols[0]) { return None; }
+        let n: Vec<i64> = cols[4].trim_matches(['(', ')']).split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        (n.len() == 4 && n[2] > 0 && n[1] >= at[0][1]).then(|| (n[0], format!("{} {}", cols[0], cols[1])))
+    }).min_by_key(|(x, _)| *x);
+    if let Some((x, what)) = leftmost {
+        assert!(at[0][0] <= x,
+            "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail on the far left; {what} starts at x {x}, left of the rail (x {})", at[0][0]);
+    }
+    at
+}
+
+/// Clicks the rail's [name] and checks the sidebar opens on its section, [name] marked active and the others not.
+async fn open_section(app: &App, name: &str, where_: &str, had: &str, task: &str) {
+    app.click(name).await;
+    let others: Vec<&str> = RAIL.into_iter().filter(|n| *n != name).collect();
+    let marked = async || {
+        if !marked_active(app, name).await { return false; }
+        for other in &others { if marked_active(app, other).await { return false; } }
+        true
+    };
+    assert!(eventually(marked).await,
+        "CHAT-10: with the chat in its {where_} ({had}), clicked the rail's {name}; expected {name} alone marked active (checked, pressed or selected); the rail's states: {:?}", rail_marks(app).await);
+    let section = async || {
+        let shown = app.on_screen().await;
+        let new = shown.iter().any(|s| s == "New conversation");
+        let listed = shown.iter().any(|s| s.contains(task));
+        match name { "Conversations" => new, "Tasks" => !new && listed, _ => !new && !listed }
+    };
+    let wanted = match name {
+        "Conversations" => "the conversation list and New conversation".to_string(),
+        "Tasks" => format!("the scheduled tasks (task {task:?}), and not New conversation"),
+        _ => format!("an empty section: neither New conversation nor task {task:?}"),
+    };
+    assert!(eventually(section).await,
+        "CHAT-10: with the chat in its {where_} ({had}), clicked the rail's {name}; expected the sidebar to show {wanted}; on screen: {:?}", app.on_screen().await);
+}
+
+/// The header's sidebar toggle: the leftmost button above the rail.
+async fn sidebar_toggle(app: &App, where_: &str) -> String {
+    let tree = ask(app, &["tree"]).await;
+    let top = extents(&tree, ANY_BUTTON, "Conversations").map_or(i64::MAX, |at| at[1]);
+    tree.lines().filter_map(|line| {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 5 || !ANY_BUTTON.contains(&cols[0]) { return None; }
+        let name = cols[1].trim_matches(['\'', '"']).to_string();
+        let at = extents(&tree, &[cols[0]], &name)?;
+        (at[1] + at[3] <= top && !name.is_empty()).then_some((at[0], name))
+    }).min().map(|(_, name)| name)
+        .unwrap_or_else(|| panic!("CHAT-10, CHAT-6: with the chat in its {where_}, expected the header's sidebar toggle (its leftmost button, above the rail); the accessibility tree:\n{tree}"))
+}
+
+/// Closed: no section's content shown, and (as the empty Agents section shows nothing either) no rail button marked active.
+async fn sidebar_closed(app: &App, task: &str) -> bool {
+    for name in RAIL { if marked_active(app, name).await { return false; } }
+    let shown = app.on_screen().await;
+    !shown.iter().any(|s| s == "New conversation" || s.contains(task))
+}
+
+/// The rail, its sections, its active marks and the toggle, wherever the chat shows; [task] a task that's run.
+async fn rail_works(app: &App, where_: &str, task: &str) {
+    rail_in_place(app, where_, "open").await;
+    assert!(eventually(async || marked_active(app, "Conversations").await && !marked_active(app, "Tasks").await && !marked_active(app, "Agents").await).await,
+        "CHAT-10: opened the chat in its {where_}; expected it on Conversations, the rail's Conversations alone marked active (checked, pressed or selected); the rail's states: {:?}", rail_marks(app).await);
+    assert!(app.on_screen().await.iter().any(|s| s == "New conversation"),
+        "CHAT-10: opened the chat in its {where_}; expected the sidebar on Conversations (its New conversation); on screen: {:?}", app.on_screen().await);
+
+    // Each section in a random order, then clicking the active one closes the sidebar.
+    let mut order = RAIL.to_vec();
+    let n = RandomState::new().hash_one(3u8) as usize;
+    order.rotate_left(n % 3);
+    if n % 2 == 1 { order.swap(1, 2); }
+    // Not Conversations first: it's active already, and clicking it would close the sidebar.
+    if order[0] == "Conversations" { order.rotate_left(1); }
+    let mut had = "the sidebar on Conversations".to_string();
+    for name in &order {
+        open_section(app, name, where_, &had, task).await;
+        had = format!("the sidebar on {name}");
+    }
+    let last = *order.last().unwrap();
+    app.click(last).await;
+    assert!(eventually(async || sidebar_closed(app, task).await).await,
+        "CHAT-10: with the chat in its {where_} ({had}), clicked the active {last}; expected the sidebar closed; on screen: {:?}", app.on_screen().await);
+    assert!(eventually(async || { let mut none = true; for n in RAIL { none &= !marked_active(app, n).await; } none }).await,
+        "CHAT-10: with the chat in its {where_}, closed the sidebar (clicked the active {last}); expected no rail button marked active; the rail's states: {:?}", rail_marks(app).await);
+    rail_in_place(app, where_, "closed").await;
+
+    // Closed, a rail button opens the sidebar on its section.
+    let pick = order[0];
+    open_section(app, pick, where_, "the sidebar closed", task).await;
+
+    // The header's toggle closes it, and opens it again on the section last shown.
+    let toggle = sidebar_toggle(app, where_).await;
+    // Once: clicking renames it (it reads Show… once the sidebar's closed), so a retry wouldn't find it.
+    desktop(app.pid(), &["click", &toggle]).await;
+    assert!(eventually(async || sidebar_closed(app, task).await).await,
+        "CHAT-10: with the chat in its {where_} (the sidebar on {pick}), clicked the header's sidebar toggle ({toggle:?}); expected the sidebar closed (no section shown, no rail button marked active); on screen: {:?}; the rail's states: {:?}", app.on_screen().await, rail_marks(app).await);
+    rail_in_place(app, where_, "closed").await;
+    let toggle = sidebar_toggle(app, where_).await;
+    // Once: clicking renames it (it reads Show… once the sidebar's closed), so a retry wouldn't find it.
+    desktop(app.pid(), &["click", &toggle]).await;
+    let section = async || {
+        let shown = app.on_screen().await;
+        let new = shown.iter().any(|s| s == "New conversation");
+        let listed = shown.iter().any(|s| s.contains(task));
+        marked_active(app, pick).await && match pick { "Conversations" => new, "Tasks" => !new && listed, _ => !new && !listed }
+    };
+    assert!(eventually(section).await,
+        "CHAT-10: with the chat in its {where_}, closed the sidebar on {pick} with the header's toggle, then clicked the toggle ({toggle:?}) again; expected the sidebar open again on {pick}, {pick} marked active; on screen: {:?}; the rail's states: {:?}", app.on_screen().await, rail_marks(app).await);
+}
+
+/// Runs scheduled task [task]; what was sent, for messages.
+async fn run_task(app: &App, task: &str) -> String {
+    let body = json!({"text": format!("{} {}", word(), word()), "speak": "none", "task": task});
+    let sent = format!("POST /command {body}");
+    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "CHAT-10: ran a scheduled task, {sent}; expected 200, got {status} {reply}");
+    sent
+}
+
+/// CHAT-10
+#[tokio::test]
+async fn the_rail_picks_the_sidebars_section_in_the_card_and_the_window() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    window_manager();
+    let session = format!("conversation-{}", word());
+    let (history, _) = conversation(&session, 3);
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
+    assert!(eventually(async || shows(&app, "Pop out").await).await, "WIN-1: opened the chat in its card; expected its Pop out; on screen: {:?}", app.on_screen().await);
+    let task = format!("task-{}", word());
+    run_task(&app, &task).await;
+    rail_works(&app, "card", &task).await;
+    // The window opens as the chat does, on Conversations: start it afresh, on the same files.
+    let app = app.restart(&[("OPEN_CONVERSATION", &session)]).await;
+    assert!(eventually(async || shows(&app, "Pop out").await).await, "WIN-1: restarted; expected the chat's Pop out; on screen: {:?}", app.on_screen().await);
+    pop_out(&app).await;
+    assert!(eventually(async || shows(&app, "Back to the card").await).await,
+        "WIN-2: clicked Pop out; expected a Back to the card button in the window's header; on screen: {:?}", app.on_screen().await);
+    rail_works(&app, "window", &task).await;
+}
+
+/// What the Tasks button shows, besides its states: its description.
+async fn tasks_button(app: &App) -> Option<(Vec<String>, String)> {
+    button_states(app, "Tasks").await
+}
+
+/// Checks the Tasks button gets a dot once a task has run (something unread), and loses it once read.
+async fn tasks_dot(app: &App, where_: &str) {
+    let before = tasks_button(app).await;
+    assert!(before.is_some(), "CHAT-10: with the chat in its {where_}, expected the rail's Tasks button; on screen: {:?}", app.on_screen().await);
+    let task = format!("task-{}", word());
+    let sent = run_task(app, &task).await;
+    let carries = async || tasks_button(app).await.is_some_and(|(_, d)| d.to_lowercase().contains("unread"));
+    assert!(eventually(carries).await,
+        "CHAT-10: with the chat in its {where_}, the rail's Tasks button {before:?} (states, description); ran a scheduled task, {sent}; expected the Tasks button to carry a dot (its accessible description telling of something unread); it's {:?}", tasks_button(app).await);
+    if !marked_active(app, "Tasks").await { app.click("Tasks").await; }
+    assert!(eventually(async || marked_active(app, "Tasks").await && app.on_screen().await.iter().any(|s| s.contains(&task))).await,
+        "CHAT-10: with the chat in its {where_}, task {task:?} ran ({sent}); opened the Tasks section; expected it listed there; on screen: {:?}", app.on_screen().await);
+    // Let the sidebar settle where it'll stay before clicking it with the mouse.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    app.pick(&task).await;
+    assert!(eventually(async || !carries().await).await,
+        "CHAT-10: with the chat in its {where_}, a task {task:?} ran ({sent}), its Tasks dot shown; opened the Tasks section and picked {task:?} so nothing is unread; expected the dot gone; the Tasks button is {:?}", tasks_button(app).await);
+}
+
+/// CHAT-10
+#[tokio::test]
+async fn the_tasks_button_carries_a_dot_while_a_task_has_something_unread() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    window_manager();
+    let (app, _) = open(3).await;
+    tasks_dot(&app, "card").await;
+    pop_out(&app).await;
+    assert!(eventually(async || shows(&app, "Back to the card").await).await,
+        "WIN-2: clicked Pop out; expected a Back to the card button in the window's header; on screen: {:?}", app.on_screen().await);
+    tasks_dot(&app, "window").await;
 }

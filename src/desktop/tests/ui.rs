@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 22] = [
+    let checks: [(&str, Check); 23] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -58,6 +58,7 @@ fn main() {
         ("each_headers_items_are_evenly_spaced", each_headers_items_are_evenly_spaced),
         ("content_starts_on_the_edge", content_starts_on_the_edge),
         ("the_header_spans_the_card_above_the_sidebar_and_conversation", the_header_spans_the_card_above_the_sidebar_and_conversation),
+        ("the_rail_picks_the_sidebars_section", the_rail_picks_the_sidebars_section),
         ("in_the_window_the_header_is_its_title_bar", in_the_window_the_header_is_its_title_bar),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
@@ -315,7 +316,9 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
         let mut row = names.first_child();
         while let Some(this) = row {
             let label = first_of::<gtk::Label>(&this).unwrap();
-            on(&format!("the conversation {:?}", label.label()), bounds(&label, &world.card).x(), side.x() + edge);
+            // an agent's task nested under the conversation that started it
+            let nest = if find(&this, "agent").is_some() { theme::NEST as f32 } else { 0.0 };
+            on(&format!("the conversation {:?}", label.label()), bounds(&label, &world.card).x(), side.x() + edge + nest);
             row = this.next_sibling();
         }
     }
@@ -323,10 +326,14 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
 }
 
 fn the_conversation_keeps_its_width(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
     let card = bounds(&world.card, &world.card);
     let sidebar = find(&world.card, "sidebar").filter(|s| s.get_visible()).map_or(0.0, |s| bounds(&s, &world.card).width());
-    let conversation = card.width() - sidebar;
-    let mut problems = Vec::new();
+    let rail = bounds(&find(&world.card, "rail").unwrap(), &world.card).width();
+    let conversation = card.width() - rail - sidebar;
+    if (rail - theme::RAIL_WIDTH as f32).abs() > EPSILON {
+        problems.push(format!("the rail is {rail} wide, not {}", theme::RAIL_WIDTH));
+    }
     if sidebar > 0.0 && (sidebar - theme::SIDEBAR_WIDTH as f32).abs() > EPSILON {
         problems.push(format!("the sidebar is {sidebar} wide, not {}", theme::SIDEBAR_WIDTH));
     }
@@ -348,12 +355,17 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
         problems.push(format!("the header is at {}, {} wide, not across the card's top, {} wide", header.x(), header.width(), card.width()));
     }
     let below = header.y() + header.height() + theme::HAIRLINE as f32; // the hairline between
-    let mut sides = vec![("the conversation", main_side(world))];
+    // CHAT-10: the rail on the card's left, then the sidebar
+    let rail = bounds(&find(&world.card, "rail").unwrap(), &world.card);
+    if (rail.x() - card.x()).abs() > EPSILON {
+        problems.push(format!("the rail starts at {}, not the card's left", rail.x()));
+    }
+    let mut sides = vec![("the conversation", main_side(world)), ("the rail", rail)];
     let sidebar = find(&world.card, "sidebar").unwrap();
     if sidebar.get_visible() {
         let side = bounds(&sidebar, &world.card);
-        if (side.x() - card.x()).abs() > EPSILON {
-            problems.push(format!("the sidebar starts at {}, not the card's left", side.x()));
+        if (side.x() - (rail.x() + rail.width())).abs() > EPSILON {
+            problems.push(format!("the sidebar starts at {}, not right after the rail", side.x()));
         }
         sides.push(("the sidebar", side));
     }
@@ -400,6 +412,56 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
         return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
     }
     Ok(())
+}
+
+/// CHAT-10: the rail's buttons, top to bottom, open the sidebar on their section, the active one closes
+/// it, as does the header's toggle, which opens it again on the section last shown.
+fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let mut problems = Vec::new();
+    let rail = find(&world.card, "rail").unwrap();
+    let buttons = shown_children(&rail);
+    let names: Vec<String> = buttons.iter().filter_map(|b| b.tooltip_text()).map(|t| t.split(':').next().unwrap().to_string()).collect();
+    if names != ["Conversations", "Tasks", "Agents"] {
+        problems.push(format!("the rail has {names:?}"));
+    }
+    let tops: Vec<f32> = buttons.iter().map(|b| bounds(b, &world.card).y()).collect();
+    if !tops.is_sorted() {
+        problems.push(format!("the rail's buttons aren't top to bottom: {tops:?}"));
+    }
+    let header = bounds(&find(&world.card, "header").unwrap(), &world.card);
+    if tops.first().is_some_and(|top| *top < header.y() + header.height()) {
+        problems.push("the rail's buttons aren't below the header".to_string());
+    }
+    let state = || {
+        let open = find(&world.card, "sidebar").unwrap().get_visible();
+        let title = all(&world.card, "sidebar-title").into_iter().find(|t| shown_in(t, &world.card))
+            .and_then(|t| t.downcast::<gtk::Label>().ok()).map(|t| t.label().to_string());
+        let on: Vec<usize> = buttons.iter().enumerate().filter(|(_, b)| b.has_css_class("on")).map(|(i, _)| i).collect();
+        (open, if open { title } else { None }, on)
+    };
+    let click = |widget: &gtk::Widget| {
+        widget.clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    };
+    let section = |i: usize, name: &str| (true, Some(name.to_string()), vec![i]);
+    show_listing(world, false);
+    let header_toggle = find(&world.card, "header").and_then(|bar| bar.first_child()).unwrap();
+    for (what, clicked, expected) in [
+        ("Tasks", &buttons[1], section(1, "Tasks")),
+        ("Agents", &buttons[2], section(2, "Agents")),
+        ("Agents again", &buttons[2], (false, None, vec![])),
+        ("the header's toggle", &header_toggle, section(2, "Agents")),
+        ("the header's toggle again", &header_toggle, (false, None, vec![])),
+        ("Conversations", &buttons[0], section(0, "Conversations")),
+    ] {
+        click(clicked);
+        if state() != expected {
+            problems.push(format!("after clicking {what}, the sidebar is {:?}, not {expected:?}", state()));
+        }
+    }
+    show_listing(world, listed);
+    report(problems)
 }
 
 /// WIN-1: in its window the header is the title bar: what moves the window, at the top, with the
@@ -656,8 +718,7 @@ fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up
         while glib::MainContext::default().iteration(false) {}
         show_listing(world, listed);
     };
-    // the second list of them: the tasks' comes first
-    let conversations = all(&world.card, "conversations")[1].clone().downcast::<gtk::ListBox>().unwrap();
+    let conversations = all(&world.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
     let open = |row: i32| {
         conversations.row_at_index(row).unwrap().emit_activate();
         wait_for(|| world.panel.settled(), "the conversation opened to show");
@@ -830,7 +891,7 @@ fn shown_children(widget: &gtk::Widget) -> Vec<gtk::Widget> {
 fn shown_in(widget: &gtk::Widget, root: &gtk::Widget) -> bool {
     let mut at = Some(widget.clone());
     while let Some(this) = at {
-        if !this.get_visible() {
+        if !this.get_visible() || !this.is_child_visible() {
             return false;
         }
         if &this == root {
@@ -1011,7 +1072,7 @@ fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
 fn delete_conversation_with_undo_and_commit(w: &World) -> Result<(), String> {
     let mut problems = Vec::new();
     let count_rows = |card: &gtk::Widget| -> usize {
-        let Some(list) = all(card, "conversations").into_iter().last().and_then(|widget| widget.downcast::<gtk::ListBox>().ok()) else { return 0 };
+        let Some(list) = all(card, "conversations").into_iter().next().and_then(|widget| widget.downcast::<gtk::ListBox>().ok()) else { return 0 };
         let mut n = 0;
         while list.row_at_index(n).is_some() {
             n += 1;
