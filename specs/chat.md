@@ -30,5 +30,6 @@
   request. The reply never waits on it, and the request for it is not part of the conversation or its
   context. Until the title comes, or if the model fails, the conversation is titled with its first message
   (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is kept across
-  restarts. A branched conversation is titled the same way from the message it is branched with. A task's
-  conversation is titled with the task's name.
+  restarts. An agent's conversation (started by `saambha agent`) is titled the same way from the task it
+  is given. A branched conversation keeps the title of the conversation it is branched from, and asks for
+  none of its own. A task's conversation is titled with the task's name.
