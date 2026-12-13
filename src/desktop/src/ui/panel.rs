@@ -625,14 +625,14 @@ impl Panel {
         // As the chat grows, its end stays in view if it was, and otherwise what's in view stays.
         adjustment.connect_upper_notify(glib::clone!(#[weak] panel, move |adjustment| {
             if panel.stick.get() {
-                adjustment.set_value(end(adjustment));
+                panel.scroll_to(adjustment, end(adjustment));
             } else if let Some(from_end) = panel.anchor.take() {
-                adjustment.set_value(adjustment.upper() - from_end);
+                panel.scroll_to(adjustment, adjustment.upper() - from_end);
             }
         }));
         adjustment.connect_page_size_notify(glib::clone!(#[weak] panel, move |adjustment| {
             if panel.stick.get() {
-                adjustment.set_value(end(adjustment));
+                panel.scroll_to(adjustment, end(adjustment));
             }
         }));
         adjustment.connect_value_changed(glib::clone!(#[weak] panel, move |adjustment| {
@@ -1579,6 +1579,19 @@ impl Panel {
                 }
             }));
             self.models.append(&slider);
+        }
+    }
+
+    /// Sets [adjustment] to [value] and re-queues the viewport's allocation off layout signals:
+    /// calling `set_value` inside `GtkViewport::size_allocate` drops the viewport's `queue_allocate`,
+    /// leaving the rendered scroll offset behind the adjustment's value.
+    fn scroll_to(&self, adjustment: &gtk::Adjustment, value: f64) {
+        adjustment.set_value(value);
+        if let Some(viewport) = self.scroller.child() {
+            glib::idle_add_local_full(glib::Priority::HIGH_IDLE, glib::clone!(#[weak] viewport, #[upgrade_or] glib::ControlFlow::Break, move || {
+                viewport.queue_allocate();
+                glib::ControlFlow::Break
+            }));
         }
     }
 

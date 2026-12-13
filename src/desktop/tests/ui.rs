@@ -868,6 +868,9 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
     let mut problems = Vec::new();
 
     // 1. New user message arrives (pending reply): appended in place, scrolled to the end.
+    world.panel.show(Some(&Activity::default()));
+    wait_for(|| world.panel.settled(), "idle before send");
+    wait_frames(4);
     let sent = json!({"time": 1_796_100_240.0, "said": "what u waiting for", "reply": "", "details": "", "session": "current"}).to_string();
     std::fs::write(&history_path, format!("{original}{sent}\n")).unwrap();
     world.panel.show(None);
@@ -878,6 +881,12 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
     }
     if (adjustment.value() - end(&adjustment)).abs() > 1.0 {
         problems.push(format!("  after sending message, value {} != end {}", adjustment.value(), end(&adjustment)));
+    }
+    if let Some(last_said) = all(&world.card, "said").into_iter().last()
+        && let Some(bounds) = last_said.compute_bounds(&scroller)
+        && f64::from(bounds.y() + bounds.height()) > f64::from(scroller.height()) + 1.0
+    {
+        problems.push(format!("  after sending message, new bubble is below viewport ({}..{} > {})", bounds.y(), bounds.y() + bounds.height(), scroller.height()));
     }
 
     // 2. Reply arrives for that message: still appended in place, still scrolled to the end.
@@ -891,6 +900,12 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
     }
     if (adjustment.value() - end(&adjustment)).abs() > 1.0 {
         problems.push(format!("  after reply arrived, value {} != end {}", adjustment.value(), end(&adjustment)));
+    }
+    if let Some(last_reply) = all(&world.card, "reply").into_iter().last()
+        && let Some(bounds) = last_reply.compute_bounds(&scroller)
+        && f64::from(bounds.y() + bounds.height()) > f64::from(scroller.height()) + 1.0
+    {
+        problems.push(format!("  after reply arrived, new bubble is below viewport ({}..{} > {})", bounds.y(), bounds.y() + bounds.height(), scroller.height()));
     }
 
     // 3. User scrolls up; another message arrives and does not yank them away from what they're reading.
