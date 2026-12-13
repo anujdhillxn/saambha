@@ -191,12 +191,12 @@ pub struct Panel {
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
-    /// Active [Panel::scroll_to_end] tick callback, replaced on a new scroll request or when older rows load.
-    scroll_tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
-    /// Generation counter for [Panel::scroll_to_end] so stale idle callbacks don't run.
-    scroll_gen: Rc<std::cell::Cell<u64>>,
-    /// Pending [Panel::show_older] upper-notify handler, disconnected if the chat rebuilds or scrolls to end.
-    older_scroll: Rc<RefCell<Option<glib::SignalHandlerId>>>,
+    /// Whether the chat's end is in view, so it's kept there as the chat grows.
+    stick: Rc<std::cell::Cell<bool>>,
+    /// How far from the chat's end the view was when older rows were added above it, to keep it there.
+    anchor: Rc<std::cell::Cell<Option<f64>>>,
+    /// Whether [Panel::show_older] is waiting for the chat to be laid out.
+    loading: Rc<std::cell::Cell<bool>>,
     /// Opens a copy of the conversation: there for one that's said something and isn't a task's.
     branch: gtk::Button,
     /// Pins or unpins the open regular conversation.
@@ -249,6 +249,8 @@ pub struct Panel {
     /// The rows listed in the Conversations list, in order.
     listed: RefCell<Vec<SidebarRow>>,
     shown: Rc<RefCell<Option<Shown>>>,
+    /// The rows of the conversation shown, built or not.
+    shown_rows: Rc<RefCell<Vec<Row>>>,
     /// The conversation shown, and its rows not built yet, those before what the chat shows.
     older: RefCell<(String, Vec<Row>)>,
     /// A task opened from the sidebar, showing its details card and run list.
@@ -492,8 +494,8 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
@@ -567,15 +569,10 @@ impl Panel {
             panel.open_task(&name, last);
         }));
         // Tasks run on their own: look for what they've said now and then.
+        // The whole view, as a refresh of its own would drop one already asked for.
         glib::timeout_add_seconds_local(10, glib::clone!(#[weak] panel, #[upgrade_or] glib::ControlFlow::Break, move || {
             if panel.card.is_mapped() {
-                panel.refresh(|panel, view| {
-                    if view.task.is_some() {
-                        panel.show_view(view);
-                    } else {
-                        panel.show_tasks(view.tasks, view.current.as_deref(), panel.viewing.borrow().as_deref());
-                    }
-                });
+                panel.show(None);
             }
             glib::ControlFlow::Continue
         }));
@@ -619,10 +616,27 @@ impl Panel {
                 panel.show_older();
             }
         }));
-        panel.scroller.vadjustment().connect_changed(glib::clone!(#[weak] panel, move |adjustment| {
+        let adjustment = panel.scroller.vadjustment();
+        adjustment.connect_changed(glib::clone!(#[weak] panel, move |adjustment| {
             if adjustment.upper() <= adjustment.page_size() {
                 panel.show_older();
             }
+        }));
+        // As the chat grows, its end stays in view if it was, and otherwise what's in view stays.
+        adjustment.connect_upper_notify(glib::clone!(#[weak] panel, move |adjustment| {
+            if panel.stick.get() {
+                adjustment.set_value(end(adjustment));
+            } else if let Some(from_end) = panel.anchor.take() {
+                adjustment.set_value(adjustment.upper() - from_end);
+            }
+        }));
+        adjustment.connect_page_size_notify(glib::clone!(#[weak] panel, move |adjustment| {
+            if panel.stick.get() {
+                adjustment.set_value(end(adjustment));
+            }
+        }));
+        adjustment.connect_value_changed(glib::clone!(#[weak] panel, move |adjustment| {
+            panel.stick.set(adjustment.value() >= end(adjustment) - 1.0);
         }));
         panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.open_conversation().as_deref())));
         panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));
@@ -782,6 +796,10 @@ impl Panel {
     /// Runs [moved], which moves the card elsewhere, keeping where the chat is scrolled to.
     /// The same part of the conversation stays in view, however its rows rewrap at the new width.
     pub fn keep_scroll(&self, moved: impl FnOnce()) {
+        if self.stick.get() {
+            moved(); // the end stays in view
+            return;
+        }
         let adjustment = self.scroller.vadjustment();
         let anchor = chat::anchor(&rows(&self.chat), adjustment.value());
         moved();
@@ -1019,6 +1037,7 @@ impl Panel {
         self.attachments.set_visible(false);
         let text = with_pictures(&typed, &pictures);
         let (panel, conversation) = (self.clone(), self.current.borrow().clone());
+        self.scroll_to_end();
         glib::spawn_future_local(async move {
             panel.server.send_command(conversation.as_deref(), &text, crate::services::Source::Typed).await;
             panel.show(None);
@@ -1200,7 +1219,6 @@ impl Panel {
         }
         self.working.set_visible(!rows.is_empty());
         *self.working_on.borrow_mut() = rows;
-        self.scroll_to_end();
     }
 
     /// Lists [watches] running in this conversation, each with a hover-to-stop spinner; none, and nothing's shown.
@@ -1215,7 +1233,6 @@ impl Panel {
         }
         self.watching.set_visible(!watches.is_empty());
         *self.watching_on.borrow_mut() = watches.to_vec();
-        self.scroll_to_end();
     }
 
     /// Shows [task]'s details card and its [runs] in chronological order as clickable links.
@@ -1321,8 +1338,30 @@ impl Panel {
         };
         self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
         *self.next.borrow_mut() = next;
-        let latest = rows.split_off(rows.len().saturating_sub(CHAT_BATCH));
+        let same = self.shown.borrow().as_ref().is_some_and(|prev| match prev {
+            Shown::Conversation { entries, run_task: prev_task } => {
+                !session.is_empty()
+                    && entries.first().is_some_and(|entry| entry.session == session)
+                    && prev_task == &run_task
+            }
+            Shown::Task { .. } => false,
+        });
+        let prior = self.shown_rows.borrow().clone();
+        if same && rows.len() >= prior.len() && rows[..prior.len()] == prior[..] {
+            *self.shown.borrow_mut() = Some(shown);
+            let mut after = self.working.prev_sibling();
+            for row in rows[prior.len()..].iter().cloned() {
+                if let Some(widget) = self.row(row, &session) {
+                    self.chat.insert_child_after(&widget, after.as_ref());
+                    after = Some(widget);
+                }
+            }
+            *self.shown_rows.borrow_mut() = rows;
+            return;
+        }
         *self.shown.borrow_mut() = Some(shown);
+        *self.shown_rows.borrow_mut() = rows.clone();
+        let latest = rows.split_off(rows.len().saturating_sub(CHAT_BATCH));
         clear(&self.chat);
         clear(&self.pinned);
         self.toggle.set_visible(false);
@@ -1360,31 +1399,31 @@ impl Panel {
         self.chat.append(&self.watching);
         *self.older.borrow_mut() = (session, rows);
         // the rows before, till they fill the chat
-        let (width, height) = (self.chat.width(), self.scroller.height());
-        while self.chat.measure(gtk::Orientation::Vertical, width).1 < height && self.build_older() {}
+        let (width, height) = (self.scroller.width().min(theme::CONVERSATION_WIDEST), self.scroller.height());
+        if width > 0 && height > 0 {
+            while self.chat.measure(gtk::Orientation::Vertical, width).1 <= height && self.build_older() {}
+        }
         self.scroll_to_end();
     }
 
     /// Builds the rows before those the chat shows, a batch of them, keeping what's in view where it is.
-    fn show_older(&self) {
-        let adjustment = self.scroller.vadjustment();
-        let from_end = adjustment.upper() - adjustment.value();
-        if !self.build_older() {
+    /// Deferred off layout signals so GTK doesn't drop the resize queued inside size_allocate.
+    fn show_older(self: &Rc<Self>) {
+        if self.older.borrow().1.is_empty() || self.loading.replace(true) {
             return;
         }
-        self.cancel_scroll_to_end();
-        if let Some(id) = self.older_scroll.borrow_mut().take() {
-            adjustment.disconnect(id);
-        }
-        // Once they're laid out, the chat's grown above what's in view: scroll down by as much.
-        let handler = self.older_scroll.clone();
-        let id = adjustment.connect_upper_notify(glib::clone!(#[strong] handler, move |adjustment| {
-            adjustment.set_value(adjustment.upper() - from_end);
-            if let Some(id) = handler.borrow_mut().take() {
-                adjustment.disconnect(id);
+        let panel = self.clone();
+        glib::idle_add_local_once(move || {
+            panel.loading.set(false);
+            let adjustment = panel.scroller.vadjustment();
+            let from_end = adjustment.upper() - adjustment.value();
+            if !panel.build_older() {
+                return;
             }
-        }));
-        self.older_scroll.borrow_mut().replace(id);
+            if !panel.stick.get() {
+                panel.anchor.set(Some(from_end));
+            }
+        });
     }
 
     /// Builds the rows before those the chat shows, a batch of them; none left, and it says so.
@@ -1431,15 +1470,21 @@ impl Panel {
     /// submitting choices does too, then sends the answer as the user's command. What's shown changes
     /// with them, so the reply isn't drawn again for it.
     fn actions(&self, session: &str, time: f64) -> Rc<crate::ui::blocks::Actions> {
-        let (server, shown, session) = (self.server.clone(), self.shown.clone(), session.to_string());
+        let (server, shown, shown_rows, stick, session) =
+            (self.server.clone(), self.shown.clone(), self.shown_rows.clone(), self.stick.clone(), session.to_string());
         let changed = Rc::new(move |details: String| {
             if let Some(Shown::Conversation { entries, .. }) = shown.borrow_mut().as_mut() {
                 for entry in entries.iter_mut().filter(|entry| entry.time == time) {
                     entry.details = details.clone();
                 }
             }
+            for row in shown_rows.borrow_mut().iter_mut() {
+                if let Row::Details(text, at) = row && *at == time {
+                    *text = details.clone();
+                }
+            }
         });
-        let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed));
+        let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, stick));
         Rc::new(crate::ui::blocks::Actions {
             done: Box::new(move |path, ticked| {
                 let (server, session, changed) = &done;
@@ -1448,9 +1493,10 @@ impl Panel {
                 }
             }),
             choose: Box::new(move |path, chosen| {
-                let (server, session, changed) = &choose;
+                let (server, session, changed, stick) = &choose;
                 let Some((details, answer)) = server.choose(session, time, path, chosen) else { return };
                 changed(details);
+                stick.set(true);
                 let (server, session) = (server.clone(), session.clone());
                 glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
             }),
@@ -1536,66 +1582,18 @@ impl Panel {
         }
     }
 
-    /// Stops any in-flight [Panel::scroll_to_end] tick or idle callback.
-    fn cancel_scroll_to_end(&self) {
-        self.scroll_gen.set(self.scroll_gen.get().wrapping_add(1));
-        if let Some(id) = self.scroll_tick.borrow_mut().take() {
-            id.remove();
-        }
-    }
-
-    /// Scrolls to the end once the chat's laid out.
+    /// Scrolls to the end and sticks there as the chat grows.
     fn scroll_to_end(&self) {
+        self.anchor.set(None);
+        self.stick.set(true);
         let adjustment = self.scroller.vadjustment();
-        if let Some(id) = self.older_scroll.borrow_mut().take() {
-            adjustment.disconnect(id);
-        }
-        self.cancel_scroll_to_end();
-        let end = |a: &gtk::Adjustment| (a.upper() - a.page_size()).max(0.0);
-        let generation = self.scroll_gen.get();
-        let (idle, scroll_gen) = (adjustment.clone(), self.scroll_gen.clone());
-        glib::idle_add_local_once(move || {
-            if scroll_gen.get() == generation {
-                idle.set_value(end(&idle));
-            }
-        });
-        // GTK lays out newly appended rows on the next frame(s), after the idle tick can fire.
-        let (last_target, last_set, settled_frames, frames) = (
-            std::cell::Cell::new(end(&adjustment)),
-            std::cell::Cell::new(None::<f64>),
-            std::cell::Cell::new(0u32),
-            std::cell::Cell::new(0u32),
-        );
-        let (scroll_tick, scroll_gen) = (self.scroll_tick.clone(), self.scroll_gen.clone());
-        let id = self.scroller.add_tick_callback(move |_, _| {
-            if scroll_gen.get() == generation {
-                scroll_gen.set(generation.wrapping_add(1)); // tick owns scrolling; skip any queued idle callback
-            }
-            let target = end(&adjustment);
-            // Stop if the user scrolled away from the bottom (not when GTK clamped value on shrink).
-            if let Some(prev) = last_set.get() && adjustment.value() < prev.min(target) - 1.0 {
-                scroll_tick.borrow_mut().take();
-                return glib::ControlFlow::Break;
-            }
-            adjustment.set_value(target);
-            last_set.set(Some(adjustment.value()));
-            frames.set(frames.get() + 1);
-            // Frame 1's update runs before its layout pass, so only count settled frames after layout.
-            if frames.get() > 1 && (target - last_target.get()).abs() < 0.5 && (adjustment.value() - target).abs() < 0.5 {
-                settled_frames.set(settled_frames.get() + 1);
-            } else {
-                settled_frames.set(0);
-                last_target.set(target);
-            }
-            if settled_frames.get() >= 2 || frames.get() >= KEEP_SCROLL_FRAMES {
-                scroll_tick.borrow_mut().take();
-                glib::ControlFlow::Break
-            } else {
-                glib::ControlFlow::Continue
-            }
-        });
-        self.scroll_tick.borrow_mut().replace(id);
+        adjustment.set_value(end(&adjustment));
     }
+}
+
+/// The scroll position at the end of [adjustment].
+fn end(adjustment: &gtk::Adjustment) -> f64 {
+    (adjustment.upper() - adjustment.page_size()).max(0.0)
 }
 
 /// Where each of [chat]'s rows shown is, down it: its top and its height.
