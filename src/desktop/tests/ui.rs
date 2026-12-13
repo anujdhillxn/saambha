@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 24] = [
+    let checks: [(&str, Check); 25] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -71,6 +71,7 @@ fn main() {
         ("messages_can_be_copied", messages_can_be_copied),
         ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
         ("a_new_reply_after_many_steps_scrolls_to_the_end", a_new_reply_after_many_steps_scrolls_to_the_end),
+        ("new_messages_append_in_place_and_scroll_to_the_end", new_messages_append_in_place_and_scroll_to_the_end),
         ("toast_overlay_shows_replaces_and_dismisses", toast_overlay_shows_replaces_and_dismisses),
         ("pin_and_unpin_conversations", pin_and_unpin_conversations),
         ("delete_conversation_with_undo_and_commit", delete_conversation_with_undo_and_commit),
@@ -814,6 +815,79 @@ fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> Result<(), 
     }
     world.panel.show(Some(&world.busy));
     wait_for(|| world.panel.settled(), "busy state restored");
+    world.panel.focus();
+    world._window.set_visible(false);
+    report(problems)
+}
+
+/// Sending a message or receiving a reply in the shown conversation appends rows in place without
+/// rebuilding existing widgets, keeps the end in view while at the bottom, and respects scrolling up.
+fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(), String> {
+    let scroller = find(&main_widget(world), "chat").unwrap().ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
+    let adjustment = scroller.vadjustment();
+    let end = |a: &gtk::Adjustment| (a.upper() - a.page_size()).max(0.0);
+    let wait_frames = |n: u32| {
+        let frames = Rc::new(Cell::new(0u32));
+        let count = frames.clone();
+        scroller.add_tick_callback(move |_, _| {
+            count.set(count.get() + 1);
+            if count.get() >= n { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+        });
+        wait_for(|| frames.get() >= n, "scroll frames to tick");
+    };
+    let history_path = world._dir.path().join("history.jsonl");
+    let original = std::fs::read_to_string(&history_path).unwrap();
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
+    world.panel.focus();
+    wait_frames(4);
+
+    let first_before = all(&world.card, "said")[0].clone();
+    let mut problems = Vec::new();
+
+    // 1. New user message arrives (pending reply): appended in place, scrolled to the end.
+    let sent = json!({"time": 1_796_100_240.0, "said": "what u waiting for", "reply": "", "details": "", "session": "current"}).to_string();
+    std::fs::write(&history_path, format!("{original}{sent}\n")).unwrap();
+    world.panel.show(None);
+    wait_for(|| world.panel.settled(), "sent message to show");
+    wait_frames(4);
+    if first_before.parent().is_none() {
+        problems.push("  existing bubble was rebuilt instead of appending the sent message in place".into());
+    }
+    if (adjustment.value() - end(&adjustment)).abs() > 1.0 {
+        problems.push(format!("  after sending message, value {} != end {}", adjustment.value(), end(&adjustment)));
+    }
+
+    // 2. Reply arrives for that message: still appended in place, still scrolled to the end.
+    let answered = json!({"time": 1_796_100_240.0, "said": "what u waiting for", "reply": "All checks passed.", "details": "", "session": "current"}).to_string();
+    std::fs::write(&history_path, format!("{original}{answered}\n")).unwrap();
+    world.panel.show(None);
+    wait_for(|| world.panel.settled(), "reply to show");
+    wait_frames(4);
+    if first_before.parent().is_none() {
+        problems.push("  existing bubble was rebuilt instead of appending the reply in place".into());
+    }
+    if (adjustment.value() - end(&adjustment)).abs() > 1.0 {
+        problems.push(format!("  after reply arrived, value {} != end {}", adjustment.value(), end(&adjustment)));
+    }
+
+    // 3. User scrolls up; another message arrives and does not yank them away from what they're reading.
+    let mid = (end(&adjustment) / 2.0).max(10.0);
+    adjustment.set_value(mid);
+    wait_frames(2);
+    let follow_up = json!({"time": 1_796_100_300.0, "said": "follow up", "reply": "Noted.", "details": "", "session": "current"}).to_string();
+    std::fs::write(&history_path, format!("{original}{answered}\n{follow_up}\n")).unwrap();
+    world.panel.show(None);
+    wait_for(|| world.panel.settled(), "follow up to show");
+    wait_frames(4);
+    if (adjustment.value() - mid).abs() > 1.0 {
+        problems.push(format!("  scrolled up to {mid}, new message yanked scroll to {}", adjustment.value()));
+    }
+
+    std::fs::write(&history_path, original).unwrap();
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "history restored");
+    world.panel.focus();
     world._window.set_visible(false);
     report(problems)
 }
