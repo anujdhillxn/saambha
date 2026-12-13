@@ -76,3 +76,12 @@
 - **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
   title, and sends `branch` there as the user's message; the chat shows the copy, and the conversation the
   reply was in is left as it is.
+- **CHAT-16** Every message that runs in a conversation runs with that conversation's own harness, model
+  and effort (its entry in `preferences.json`, or the default picks if it has none), whichever conversation
+  the chat shows: typed and spoken commands, an agent's reply coming back to the conversation that started
+  it, a watched command finishing (WATCH-3), and `saambha continue`. Running it never changes another
+  conversation's picks, nor what the chat's pickers show for the shown conversation.
+- **CHAT-17** Text typed in the chat's input and not yet sent, and pictures attached and not yet sent,
+  belong to the shown conversation. Switching to another conversation shows that one's unsent text and
+  pictures (none if it has none), and switching back shows the first one's again, for as long as Saambha
+  runs. *New conversation* has its own. Sending clears only the shown conversation's.
