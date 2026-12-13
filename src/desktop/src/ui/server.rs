@@ -252,6 +252,11 @@ impl Server {
     pub fn branch(&self) {
         self.services.branch();
     }
+
+    /// Permanently erases [conversation] from Saambha's history without touching the harness session.
+    pub fn delete_conversation(&self, conversation: &str) -> bool {
+        self.services.delete_conversation(conversation)
+    }
 }
 
 #[cfg(test)]

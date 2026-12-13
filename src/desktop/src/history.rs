@@ -135,6 +135,32 @@ impl ChatHistory {
         }
     }
 
+    /// Erases every exchange of [session] from the history: whether any were removed.
+    pub fn delete(&self, session: &str) -> bool {
+        let _writing = self.writing.lock().unwrap();
+        let Ok(text) = std::fs::read_to_string(&self.path) else { return false };
+        let mut removed = false;
+        let lines: Vec<&str> = text.lines().filter(|line| {
+            let matches = read_line(line).is_some_and(|entry| entry.session == session);
+            if matches {
+                removed = true;
+            }
+            !matches
+        }).collect();
+        if !removed {
+            return false;
+        }
+        let body = if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" };
+        let rewritten = self.path.with_extension("jsonl.new");
+        let written = std::fs::write(&rewritten, body).and_then(|()| std::fs::rename(&rewritten, &self.path));
+        if let Err(e) = written {
+            log::error!("Can't delete {session} from the chat history in {}: {e}", self.path.display());
+            return false;
+        }
+        *self.read.lock().unwrap() = None;
+        true
+    }
+
     /// Changes the details of the exchange at [time] in [session] with [change] (None: leave them): whether
     /// it did.
     pub fn change_details(&self, session: &str, time: f64, change: impl FnOnce(&str) -> Option<String>) -> bool {
@@ -374,5 +400,23 @@ mod tests {
         add(&history, "louder", false, &reply("Done", ""), "s1", Vec::new(), None);
 
         assert_eq!(history.entries().iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play music", "louder"]);
+    }
+
+    #[test]
+    fn a_conversations_entries_are_deleted_leaving_others_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let (history, now) = history(&dir);
+        add(&history, "a1", false, &reply("ok", ""), "a", Vec::new(), None);
+        now.store(1060, Ordering::SeqCst);
+        add(&history, "b1", false, &reply("ok", ""), "b", Vec::new(), None);
+        now.store(1120, Ordering::SeqCst);
+        add(&history, "a2", false, &reply("ok", ""), "a", Vec::new(), None);
+
+        assert!(!history.delete("missing"));
+        assert!(history.delete("a"));
+        assert_eq!(sessions(&history.conversations()), [("b", vec!["b1"])]);
+
+        assert!(history.delete("b"));
+        assert!(history.conversations().is_empty());
     }
 }
