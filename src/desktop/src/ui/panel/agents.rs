@@ -30,7 +30,8 @@ impl AgentsSection {
         content.append(&defaults);
         content.append(&heading("Agents"));
         content.append(&agents);
-        let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&content).build();
+        // External: what it holds never widens the sidebar, whatever the agents' files say.
+        let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).child(&content).build();
         Rc::new(AgentsSection { server, root, defaults, agents })
     }
 
@@ -78,6 +79,7 @@ impl AgentsSection {
             for (name, options, current, pick) in pickers {
                 let strings: Vec<&str> = options.iter().map(String::as_str).collect();
                 let picker = gtk::DropDown::from_strings(&strings);
+                picker.set_factory(Some(&shortened()));
                 picker.set_selected(options.iter().position(|o| *o == current).unwrap_or(0) as u32);
                 picker.set_sensitive(options.len() > 1);
                 picker.set_hexpand(true);
@@ -97,7 +99,22 @@ impl AgentsSection {
 }
 
 fn heading(text: &str) -> gtk::Label {
-    gtk::Label::builder().label(text).css_classes(["sidebar-title"]).xalign(0.0).build()
+    wrapped(text, "agents-heading")
+}
+
+/// Shows a picker's choices cut short to its width, so a long model name doesn't widen it.
+fn shortened() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let label = fitted(gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build());
+        item.downcast_ref::<gtk::ListItem>().expect("a list item").set_child(Some(&label));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+        let text = item.item().and_downcast::<gtk::StringObject>().map(|s| s.string()).unwrap_or_default();
+        item.child().and_downcast::<gtk::Label>().expect("its label").set_label(&text);
+    });
+    factory
 }
 
 fn wrapped(text: &str, class: &str) -> gtk::Label {
