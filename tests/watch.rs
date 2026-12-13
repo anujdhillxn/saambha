@@ -131,3 +131,131 @@ async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(app.agent_calls().len(), before_calls, "WATCH-4: cancelled watch woke Saambha");
 }
+
+/// A fresh lower-case word, so nothing can be special-cased to pass.
+fn word() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let mut n = RandomState::new().hash_one(0u8);
+    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
+}
+
+/// Every node shown inside a list item (the sidebar's entries), as "role\tname\tdescription\tactions".
+async fn listed(app: &App) -> Vec<String> {
+    let out = support::desktop(app.pid(), &["listed"]).await;
+    String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect()
+}
+
+/// What's in [more] beyond [less], counting repeats.
+fn beyond(more: &[String], less: &[String]) -> Vec<String> {
+    let mut left = less.to_vec();
+    more.iter().filter(|line| match left.iter().position(|l| l == *line) {
+        Some(i) => { left.remove(i); false }
+        None => true,
+    }).cloned().collect()
+}
+
+/// The conversation the fake agent's last run was in (SAAMBHA_CONVERSATION).
+fn last_run_conversation(app: &App) -> String {
+    app.file("agent/claude_calls.jsonl").lines().rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|v| v["conversation"].as_str().filter(|c| !c.is_empty()).map(String::from))
+        .unwrap_or_default()
+}
+
+/// Ends the fake agent hung in [app]'s workspace (it `exec`s `sleep`) as if it died; how many it ended.
+fn end_hung_agent(app: &App) -> usize {
+    let workspace = std::fs::canonicalize(app.work.path().join("agent")).unwrap();
+    let mut ended = 0;
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else { continue };
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok();
+        if cmdline.starts_with(b"sleep\0") && cwd.as_deref() == Some(workspace.as_path())
+            && std::process::Command::new("kill").arg(pid.to_string()).status().is_ok_and(|s| s.success()) {
+            ended += 1;
+        }
+    }
+    ended
+}
+
+/// Learns what the sidebar shows for a conversation with a run going on (sent [body], kept going by the
+/// hung fake agent, with the chat moved to a new conversation), then starts a watch in that conversation and
+/// checks its sidebar entry shows the same, stays a spinner under the pointer, and ignores clicks.
+async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let app = App::start("claude", &[], &[]).await;
+    let sent = format!("POST /command {body}");
+    app.click_dot().await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "New conversation")).await,
+        "test setup: clicked the dot; expected the chat open (a New conversation button); on screen: {:?}", app.on_screen().await);
+
+    // A run going on, in a conversation the chat isn't showing: what its sidebar entry shows.
+    app.write("agent/claude_mode", "hang");
+    let asked = body.clone();
+    let asker = app.device(HERE, None);
+    let asking = tokio::spawn(async move { asker.post("/command", Some(asked)).await });
+    assert!(eventually(async || !app.agent_calls().is_empty()).await, "test setup: sent {sent}; the agent was never run");
+    let conversation = last_run_conversation(&app);
+    assert!(!conversation.is_empty(), "test setup: sent {sent}; the agent's run had no SAAMBHA_CONVERSATION");
+    app.click("New conversation").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let running = listed(&app).await;
+    assert!(end_hung_agent(&app) > 0, "test setup: no hung fake agent to end the run with");
+    app.write("agent/claude_mode", "");
+    assert!(eventually(async || dot(&app).await.as_deref() == Some("Ready")).await,
+        "test setup: sent {sent}, then its agent's process ended; expected the dot back to \"Ready\", it is {:?}", dot(&app).await);
+    let _ = tokio::time::timeout(Duration::from_secs(10), asking).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let idle = listed(&app).await;
+    let spinner = beyond(&running, &idle);
+    assert!(!spinner.is_empty(),
+        "WATCH-6: sent {sent} ({kind}) and, its run going on, chose New conversation; expected the sidebar entry of its conversation to show the running spinner, something it doesn't show once the run is over; the sidebar's entries showed the same during the run as after: {idle:?}");
+
+    // A watch in that conversation, with no run going on: its entry shows the same spinner.
+    let gate = app.work.path().join(format!("release-{}", word()));
+    let pid_file = app.work.path().join(format!("watched-{}.pid", word()));
+    let cmd = format!("echo $$ > {}; while [ ! -f {} ]; do sleep 0.05; done", pid_file.display(), gate.display());
+    let calls = app.agent_calls().len();
+    let started = app.cli(&["watch", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
+    assert!(started.status.success(), "WATCH-1: saambha watch {cmd:?} in conversation {conversation} failed: {started:?}");
+    // The spinner is what the run's mark shows besides its text ("Running", say) and its Stop button, which a
+    // watch's must not be (WATCH-6): so only what has no name.
+    let spinner: Vec<String> = spinner.into_iter().filter(|l| l.split('\t').nth(1).is_some_and(str::is_empty)).collect();
+    assert!(!spinner.is_empty(),
+        "WATCH-6: sent {sent} ({kind}); during its run its sidebar entry showed nothing but text and a Stop button beyond what it shows once the run is over: no spinner apart from those");
+    assert!(eventually(async || { let now = listed(&app).await; beyond(&spinner, &now).is_empty() && !beyond(&now, &idle).is_empty() }).await,
+        "WATCH-6: ran saambha watch {cmd:?} in the conversation of {sent} ({kind}), which has no run going on and isn't the one shown; expected its sidebar entry to show the spinner a run going on shows there, not counting its text and Stop button ({spinner:?}), beyond what the entries show with nothing going on ({idle:?}); the sidebar's entries show {:?}", listed(&app).await);
+    assert!(eventually(async || pid_file.exists()).await, "WATCH-1: watched command {cmd:?} never started");
+    let watched: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+
+    // Under the pointer it stays a spinner; clicking it does nothing.
+    let poked = support::desktop(app.pid(), &["poke", &spinner[0]]).await;
+    assert!(poked.status.success(), "WATCH-6: couldn't point at the spinner ({:?}) in the sidebar; {}", spinner[0], String::from_utf8_lossy(&poked.stderr));
+    let hovering: Vec<String> = String::from_utf8_lossy(&poked.stdout).lines().map(String::from).collect();
+    let appeared = beyond(&hovering, &listed(&app).await);
+    assert!(beyond(&spinner, &hovering).is_empty() && !appeared.iter().any(|l| l.to_lowercase().contains("stop")),
+        "WATCH-6: with the pointer over the sidebar spinner of a conversation with only a watch going on, expected it to stay a spinner ({spinner:?}), not turn into a Stop button; under the pointer the sidebar's entries showed {hovering:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(support::running(watched),
+        "WATCH-6: clicked the sidebar spinner of a conversation with only a watch going on; expected nothing to happen, but the watched command {cmd:?} was ended");
+    assert_eq!(app.agent_calls().len(), calls,
+        "WATCH-6: clicked the sidebar spinner of a conversation with only a watch going on; expected nothing to happen, but Saambha was run");
+    assert!(beyond(&spinner, &listed(&app).await).is_empty(),
+        "WATCH-6: clicked the sidebar spinner of a conversation with its watch still running; expected it still shown ({spinner:?}); the sidebar's entries show {:?}", listed(&app).await);
+
+    std::fs::write(&gate, "go").unwrap();
+    assert!(eventually(async || !support::running(watched) && dot(&app).await.as_deref() == Some("Ready")).await,
+        "test setup: released the watched command; expected it to end and the dot back to \"Ready\"");
+}
+
+/// WATCH-6
+#[tokio::test]
+async fn a_conversation_with_a_watch_spins_in_the_conversations_list() {
+    a_watch_spins_in_the_sidebar("a conversation", json!({"text": format!("{} {}", word(), word()), "speak": "none", "typed": true})).await;
+}
+
+/// WATCH-6
+#[tokio::test]
+async fn a_task_conversation_with_a_watch_spins_in_the_sidebar_and_tasks_list() {
+    a_watch_spins_in_the_sidebar("a task's conversation", json!({"text": format!("{} {}", word(), word()), "speak": "none", "task": format!("task-{}", word())})).await;
+}
