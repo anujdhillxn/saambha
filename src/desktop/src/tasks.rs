@@ -1,9 +1,10 @@
-//! Tasks: commands run on a schedule, each in a conversation of its own, listed in the chat's Tasks section.
+//! Tasks: commands run on a schedule, each run in a new conversation of its own, listed in the chat's
+//! Tasks section.
 //!
 //! A task <name> is a systemd user timer, saambha-task-<name>.timer, whose service runs
-//! `saambha task <name> <command>`. Its conversation is kept in <dir>/<name>.session, and it runs with an
-//! agent of its own, made for what its conversation runs with, so it doesn't wait for the conversation open
-//! in the chat.
+//! `saambha task <name> <command>`. Its run conversations are kept in <dir>/<name>.session (one per line,
+//! oldest first), and it runs with an agent of its own, made for what its run picks, so it doesn't wait
+//! for the conversation open in the chat.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -42,8 +43,8 @@ pub struct Task {
     pub name: String,
     /// Whether its timer is on; None if it has none (it was only run by hand).
     pub on: Option<bool>,
-    /// Its conversation, once it has run.
-    pub conversation: Option<String>,
+    /// Its run conversations, oldest first.
+    pub runs: Vec<String>,
     pub running: bool,
     pub about: About,
 }
@@ -58,6 +59,8 @@ pub struct Tasks {
     make: MakeAssistant,
     /// Each task's agent, and what it runs with.
     agents: Mutex<HashMap<String, Made>>,
+    /// Serialises updates to `<name>.session` when runs overlap.
+    writing: Mutex<()>,
     timers: Box<dyn Timers>,
 }
 
@@ -68,7 +71,7 @@ pub fn valid_name(name: &str) -> bool {
 
 impl Tasks {
     pub fn new(dir: PathBuf, make: MakeAssistant, timers: Box<dyn Timers>) -> Tasks {
-        Tasks { dir, make, agents: Mutex::default(), timers }
+        Tasks { dir, make, agents: Mutex::default(), writing: Mutex::default(), timers }
     }
 
     /// [name]'s agent, running with [picks]: made anew when they change.
@@ -87,16 +90,28 @@ impl Tasks {
         if valid_name(name) { Ok(()) } else { Err(format!("{name:?} isn't a task name: use lowercase letters, digits and dashes")) }
     }
 
-    /// [name]'s conversation, once it has run.
-    pub fn conversation(&self, name: &str) -> Option<String> {
-        let id = std::fs::read_to_string(self.file(name)).ok()?;
-        Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    /// [name]'s run conversations, oldest first.
+    pub fn runs(&self, name: &str) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(self.file(name)) else { return Vec::new() };
+        let mut runs = Vec::new();
+        for line in text.lines().map(str::trim).filter(|id| !id.is_empty()) {
+            if !runs.iter().any(|existing| existing == line) {
+                runs.push(line.to_string());
+            }
+        }
+        runs
     }
 
-    /// Keeps [conversation] as [name]'s.
-    pub fn keep(&self, name: &str, conversation: &str) {
-        if let Err(e) = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(self.file(name), conversation)) {
-            log::error!("Can't keep task {name}'s conversation: {e}");
+    /// Records [conversation] as a run of [name].
+    pub fn record(&self, name: &str, conversation: &str) {
+        let _guard = self.writing.lock().unwrap();
+        let mut runs = self.runs(name);
+        if !runs.iter().any(|existing| existing == conversation) {
+            runs.push(conversation.to_string());
+        }
+        let content = format!("{}\n", runs.join("\n"));
+        if let Err(e) = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(self.file(name), content)) {
+            log::error!("Can't keep task {name}'s run conversation: {e}");
         }
     }
 
@@ -116,7 +131,7 @@ impl Tasks {
         let agents = self.agents.lock().unwrap();
         names.into_iter().map(|name| Task {
             on: on.remove(&name),
-            conversation: self.conversation(&name),
+            runs: self.runs(&name),
             running: agents.get(&name).is_some_and(|(_, agent)| agent.busy()),
             about: self.timers.about(&name),
             name,
@@ -219,15 +234,31 @@ mod tests {
     #[test]
     fn tasks_are_those_with_timers_and_those_that_ran() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("job-search.session"), "sess-1\n").unwrap();
+        std::fs::write(dir.path().join("job-search.session"), "sess-1\nsess-3\n").unwrap();
         std::fs::write(dir.path().join("by-hand.session"), "sess-2").unwrap();
         let tasks = Tasks::new(dir.path().into(), Box::new(|_| Err("unused".into())),
                                Box::new(FakeTimers(vec![("job-search".into(), true), ("paused".into(), false)])));
 
         let list = tasks.list();
 
-        let names: Vec<_> = list.iter().map(|t| (t.name.as_str(), t.on, t.conversation.as_deref())).collect();
-        assert_eq!(names, [("by-hand", None, Some("sess-2")), ("job-search", Some(true), Some("sess-1")), ("paused", Some(false), None)]);
+        let names: Vec<_> = list.iter().map(|t| (t.name.as_str(), t.on, t.runs.clone())).collect();
+        assert_eq!(names, [
+            ("by-hand", None, vec!["sess-2".to_string()]),
+            ("job-search", Some(true), vec!["sess-1".to_string(), "sess-3".to_string()]),
+            ("paused", Some(false), Vec::new()),
+        ]);
+    }
+
+    #[test]
+    fn recording_runs_appends_in_order_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::new(dir.path().into(), Box::new(|_| Err("unused".into())), Box::new(FakeTimers(Vec::new())));
+
+        tasks.record("job-search", "run-1");
+        tasks.record("job-search", "run-2");
+        tasks.record("job-search", "run-1");
+
+        assert_eq!(tasks.runs("job-search"), ["run-1", "run-2"]);
     }
 
     #[test]

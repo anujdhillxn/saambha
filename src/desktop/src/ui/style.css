@@ -79,6 +79,33 @@ window.overlay {
   border-radius: var(--radius-control);
   background-color: @control;
 }
+.card button.task-run {
+  padding: var(--space-m) var(--row-inset);
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+  background-color: @control;
+}
+.card button.task-run:hover {
+  background-color: @control_hover;
+  border-color: @accent;
+}
+.card button.task-run .when { margin-top: 0; }
+.task-run-state {
+  font-size: var(--text-tiny);
+  font-weight: 600;
+  color: @text_muted;
+}
+.task-run-state.running { color: @working; }
+.task-run-state.finished { color: @ready; }
+.task-run-preview { color: @text; }
+.card button.task-back {
+  padding: var(--space-xs) var(--space-m);
+  background: none;
+  color: @accent;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.card button.task-back:hover { background-color: @control; }
 .conversations .unread { color: @accent; font-size: var(--text-small); }
 /* The agent an agent's task is for, before its title. */
 .conversations .agent { color: @accent; font-size: var(--text-small); font-weight: bold; }

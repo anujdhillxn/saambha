@@ -1,20 +1,23 @@
-//! Scheduled tasks (specs/tasks.md): which harness, model and effort a task's run picks. Runs are
-//! `POST /command` with "task" from this machine; which harness ran is told by which fake CLI logged the
-//! run, and its model and effort by the `--model`/`--effort` it was given. Picks are set as a user's
-//! choices are kept, in preferences.json (the app's data folder, ~/.local/share/saambha), changed while
-//! the app is down: the selected harness ("harness"), each harness's model ("models") and the effort
-//! ("effort"), and each conversation's own picks ("conversations"). Needs a desktop session (or xvfb-run).
+//! Scheduled tasks (specs/tasks.md): each run starts a new conversation with the selected harness,
+//! model and effort, and is linked from the task's view while staying out of the main Conversations list.
+//! Runs are `POST /command` with "task" from this machine; which harness ran is told by which fake CLI
+//! logged the run, and its model and effort by `--model`/`--effort`. Needs a desktop session (or xvfb-run)
+//! with its accessibility bus.
 
 mod support;
 
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{App, HERE, eventually};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
+
+/// Held by UI tests that click on screen, so mouse events don't cross between apps.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
@@ -76,7 +79,29 @@ fn active(prefs: &Value) -> Value {
 
 /// TASK-1
 #[tokio::test]
-async fn a_new_task_uses_the_selected_harness_its_model_and_the_effort_and_records_them() {
+async fn each_run_of_a_task_starts_a_new_conversation() {
+    let app = App::start("claude", &[], &[]).await;
+    let task = format!("task-{}", word());
+    let first = run_task(&app, &task, &format!("first {}", word())).await;
+    let second = run_task(&app, &task, &format!("second {}", word())).await;
+
+    let claude = runs(&app, "claude");
+    assert_eq!(claude.len(), 2, "TASK-1: sent {first} then {second}; expected two claude runs; got {claude:?}");
+    let s1 = arg(&claude[0], "--session-id");
+    let s2 = arg(&claude[1], "--session-id");
+    assert!(s1.is_some() && s2.is_some() && s1 != s2,
+        "TASK-1: sent {first} then {second}; expected two distinct fresh --session-id values; got {s1:?} and {s2:?} (args: {:?}, {:?})",
+        claude[0]["args"], claude[1]["args"]);
+    assert!(arg(&claude[1], "--resume").is_none(),
+        "TASK-1: sent {second}; expected a fresh session rather than --resume; got {}", claude[1]["args"]);
+    let convs = conversations(&app);
+    assert_eq!(convs.len(), 2,
+        "TASK-1: sent {first} then {second}; expected 2 separate conversations recorded in preferences.json; got {convs:?}");
+}
+
+/// TASK-2
+#[tokio::test]
+async fn a_task_run_uses_the_selected_harness_its_model_and_the_effort_and_records_them() {
     let app = App::start("claude", &[], &[]).await;
     let (model, effort, claude_model) = (agy_model(), effort(), format!("claude-{}", word()));
     let app = app.restart_with(&[], |home| edit_preferences(home, |p| {
@@ -91,21 +116,34 @@ async fn a_new_task_uses_the_selected_harness_its_model_and_the_effort_and_recor
 
     let agy = runs(&app, "agy");
     assert!(runs(&app, "claude").is_empty() && agy.len() == 1,
-        "TASK-1: with {chosen}, sent {sent} (a task with no saved picks); expected it run once in agy, not claude; agy ran {agy:?}, claude ran {:?}", runs(&app, "claude"));
+        "TASK-2: with {chosen}, sent {sent}; expected it run once in agy, not claude; agy ran {agy:?}, claude ran {:?}", runs(&app, "claude"));
     let (got_model, got_effort) = (arg(&agy[0], "--model"), arg(&agy[0], "--effort"));
     assert!(got_model.as_deref() == Some(model) && got_effort.as_deref() == Some(effort),
-        "TASK-1: with {chosen}, sent {sent}; expected agy run with --model {model} --effort {effort}; it was run with {}", agy[0]["args"]);
+        "TASK-2: with {chosen}, sent {sent}; expected agy run with --model {model} --effort {effort}; it was run with {}", agy[0]["args"]);
 
     let prefs = preferences(&app);
     let recorded: Vec<&Value> = prefs["conversations"].as_object().map(|c| c.values().collect()).unwrap_or_default();
     let expected = json!({"harness": "agy", "model": model, "effort": effort});
     assert!(recorded.iter().any(|r| **r == expected),
-        "TASK-1: with {chosen}, sent {sent}; expected its conversation's picks recorded in preferences.json as {expected}; its conversations are {}", prefs["conversations"]);
+        "TASK-2: with {chosen}, sent {sent}; expected its conversation's picks recorded in preferences.json as {expected}; its conversations are {}", prefs["conversations"]);
     assert_eq!(active(&prefs), before,
-        "TASK-1: with {chosen}, sent {sent}; expected the chat's active harness, models and effort in preferences.json left as they were");
+        "TASK-2: with {chosen}, sent {sent}; expected the chat's active harness, models and effort in preferences.json left as they were");
+
+    // Switching the selected harness for a later run of the same task applies to the new run conversation.
+    let app = app.restart_with(&[], |home| edit_preferences(home, |p| {
+        p["harness"] = json!("claude");
+        p["effort"] = json!("low");
+    })).await;
+    let before2 = active(&preferences(&app));
+    let second = run_task(&app, &task, &format!("{} {}", word(), word())).await;
+    let claude = runs(&app, "claude");
+    assert_eq!(claude.len(), 1, "TASK-2: after switching selected harness to claude, sent {second}; expected claude run once; got {claude:?}");
+    assert!(arg(&claude[0], "--model").as_deref() == Some(claude_model.as_str()) && arg(&claude[0], "--effort").as_deref() == Some("low"),
+        "TASK-2: sent {second}; expected claude run with --model {claude_model} --effort low; got {}", claude[0]["args"]);
+    assert_eq!(active(&preferences(&app)), before2, "TASK-2: expected active picks left unchanged");
 }
 
-/// TASK-1
+/// TASK-2
 #[tokio::test]
 async fn a_tasks_model_belongs_to_its_harness() {
     let app = App::start("claude", &[], &[]).await;
@@ -116,77 +154,79 @@ async fn a_tasks_model_belongs_to_its_harness() {
     })).await;
     let sent = run_task(&app, &format!("task-{}", word()), &word()).await;
     let agy = runs(&app, "agy");
-    assert_eq!(agy.len(), 1, "TASK-1: with selected harness agy in preferences.json, sent {sent}; expected one agy run; got {agy:?}");
+    assert_eq!(agy.len(), 1, "TASK-2: with selected harness agy in preferences.json, sent {sent}; expected one agy run; got {agy:?}");
     let model = arg(&agy[0], "--model");
     assert!(model.as_deref() != Some(claude_model.as_str()) && !model.as_deref().unwrap_or("").starts_with("claude"),
-        "TASK-1: with selected harness agy, no agy model chosen and claude's model {claude_model}, sent {sent}; expected agy run with an agy model, not a Claude one; it was run with --model {model:?}");
+        "TASK-2: with selected harness agy, no agy model chosen and claude's model {claude_model}, sent {sent}; expected agy run with an agy model, not a Claude one; it was run with --model {model:?}");
     let prefs = preferences(&app);
     let recorded = prefs["conversations"].as_object().and_then(|c| c.values().next().cloned()).unwrap_or(Value::Null);
     assert!(recorded["harness"] == "agy" && !recorded["model"].as_str().unwrap_or("claude").starts_with("claude"),
-        "TASK-1: sent {sent} with agy selected; expected its picks recorded as agy with an agy model; recorded {recorded}");
+        "TASK-2: sent {sent} with agy selected; expected its picks recorded as agy with an agy model; recorded {recorded}");
 }
 
-/// TASK-1
+/// TASK-3, TASK-4
 #[tokio::test]
-async fn a_task_keeps_its_conversations_picks_whatever_is_selected() {
-    let app = App::start("claude", &[], &[]).await;
+async fn task_view_links_each_run_and_clicking_one_opens_its_conversation() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let chat_session = format!("chat-{}", word());
+    let chat_said = format!("regular {}", word());
+    let history = vec![json!({"time": now - 60, "said": chat_said, "reply": "Regular reply.", "session": chat_session})];
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &chat_session)], &history).await;
+    assert!(eventually(async || app.on_screen().await.contains(&"Regular reply.".to_string())).await,
+        "test setup: expected chat panel showing Regular reply.; on screen: {:?}", app.on_screen().await);
+
     let task = format!("task-{}", word());
-    let first = run_task(&app, &task, &word()).await;
-    let convs = conversations(&app);
-    assert_eq!(convs.len(), 1, "TASK-1: sent {first}; expected its conversation's picks recorded in preferences.json; conversations: {convs:?}");
-    let picks = preferences(&app)["conversations"][&convs[0]].clone();
-    let session = arg(&runs(&app, "claude")[0], "--session-id");
+    let first_prompt = format!("alpha-{}", word());
+    let second_prompt = format!("beta-{}", word());
+    run_task(&app, &task, &first_prompt).await;
+    run_task(&app, &task, &second_prompt).await;
 
-    let effort = effort();
-    let app = app.restart_with(&[], |home| edit_preferences(home, |p| {
-        p["harness"] = json!("agy");
-        p["effort"] = json!(effort);
-        p["models"] = json!({"agy": agy_model()});
-    })).await;
-    let before = active(&preferences(&app));
-    let second = run_task(&app, &task, &word()).await;
-    let claude = runs(&app, "claude");
-    assert!(runs(&app, "agy").is_empty() && claude.len() == 2,
-        "TASK-1: sent {first} (run in claude, picks {picks}), then selected agy with effort {effort}, then sent {second}; expected the task's own saved picks used: run in claude again, not agy; claude ran {claude:?}, agy ran {:?}", runs(&app, "agy"));
-    let run = &claude[1];
-    assert!(arg(run, "--model").as_ref() == picks["model"].as_str().map(String::from).as_ref()
-        && arg(run, "--effort").as_ref() == picks["effort"].as_str().map(String::from).as_ref(),
-        "TASK-1: then sent {second} with agy and effort {effort} selected; expected the task's saved picks {picks} used; claude was run with {}", run["args"]);
-    assert!(session.is_some() && arg(run, "--resume") == session,
-        "TASK-1: then sent {second}; expected it to carry on its claude session {session:?}; claude was run with {}", run["args"]);
-    let prefs = preferences(&app);
-    assert_eq!(prefs["conversations"][&convs[0]], picks, "TASK-1: after {second}, expected the task conversation's recorded picks unchanged");
-    assert_eq!(active(&prefs), before, "TASK-1: after {second}, expected the chat's active harness, models and effort left as they were");
-}
+    let claude_before = runs(&app, "claude");
+    assert_eq!(claude_before.len(), 2);
+    let first_session = arg(&claude_before[0], "--session-id").expect("first run session");
 
-/// TASK-1
-#[tokio::test]
-async fn a_task_switched_to_another_harness_is_handed_its_chat_so_far() {
-    let app = App::start("claude", &[], &[]).await;
-    let task = format!("task-{}", word());
-    let said = format!("{} {}", word(), word());
-    let first = run_task(&app, &task, &said).await;
-    let convs = conversations(&app);
-    assert_eq!(convs.len(), 1, "TASK-1: sent {first}; expected its conversation's picks recorded in preferences.json; conversations: {convs:?}");
-    let conv = convs[0].clone();
+    // TASK-4: neither task run appears in the main Conversations list, and Tasks shows unread mark.
+    assert!(eventually(async || app.descriptions().await.iter().any(|d| d == "Has unread tasks")).await,
+        "TASK-4: expected unread indicator on Tasks rail button after task runs finished; descriptions: {:?}", app.descriptions().await);
+    let shown_in_convs = app.on_screen().await;
+    assert!(!shown_in_convs.iter().any(|s| s.contains(&first_prompt) || s.contains(&second_prompt)),
+        "TASK-4: task runs leaked into Conversations list: {shown_in_convs:?}");
 
-    let (model, effort) = (agy_model(), effort());
-    let picks = json!({"harness": "agy", "model": model, "effort": effort});
-    let app = app.restart_with(&[], |home| edit_preferences(home, |p| {
-        p["conversations"][&conv] = picks.clone();
-    })).await;
-    let before = active(&preferences(&app));
-    let second = run_task(&app, &task, &word()).await;
-    let agy = runs(&app, "agy");
-    assert_eq!(agy.len(), 1,
-        "TASK-1: sent {first} (run in claude), then its conversation's picks set to {picks}, then sent {second}; expected it run once in agy; agy ran {agy:?}");
-    let run = &agy[0];
-    assert!(arg(run, "--model").as_deref() == Some(model) && arg(run, "--effort").as_deref() == Some(effort),
-        "TASK-1: then sent {second}; expected agy run with its saved --model {model} --effort {effort}; it was run with {}", run["args"]);
-    let input = run["input"].as_str().unwrap_or("");
-    assert!(arg(run, "-r").is_none() && input.contains(&said),
-        "TASK-1: then sent {second}, agy having no session for the conversation; expected agy started anew and handed the chat so far (holding {said:?}); it was run with {}, given {input:?}", run["args"]);
-    assert!(eventually(async || preferences(&app)["conversations"][&conv] == picks).await,
-        "TASK-1: after {second}, expected the conversation's picks in preferences.json to stay {picks}; they are {}", preferences(&app)["conversations"][&conv]);
-    assert_eq!(active(&preferences(&app)), before, "TASK-1: after {second}, expected the chat's active harness, models and effort left as they were");
+    // Open the Tasks section and pick the task.
+    app.click("Tasks").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == &task || s == "Something new")).await,
+        "TASK-4: expected task {task} with unread dot in Tasks list; on screen: {:?}", app.on_screen().await);
+    app.pick(&task).await;
+
+    // TASK-3: task view shows Run now button and both runs in chronological order with Finished state and previews.
+    assert!(eventually(async || {
+        let screen = app.on_screen().await;
+        screen.iter().any(|s| s == "Run now")
+            && screen.iter().any(|s| s.contains("Finished") && s.contains(&first_prompt))
+            && screen.iter().any(|s| s.contains("Finished") && s.contains(&second_prompt))
+    }).await, "TASK-3: expected task view with Run now and both linked runs; on screen: {:?}", app.on_screen().await);
+
+    // Clicking the first run opens its full conversation (and not the second run).
+    let first_button = app.on_screen().await.into_iter()
+        .find(|s| s.contains("Finished") && s.contains(&first_prompt))
+        .expect("first run button label");
+    app.click(&first_button).await;
+
+    assert!(eventually(async || {
+        let screen = app.on_screen().await;
+        screen.iter().any(|s| s.starts_with("You said: ") && s.contains(&first_prompt))
+            && !screen.iter().any(|s| s.contains(&second_prompt))
+    }).await, "TASK-3: clicking first run did not open only its conversation; on screen: {:?}", app.on_screen().await);
+
+    // Sending a follow-up message in the opened run conversation resumes that run's session.
+    let followup = format!("followup {}", word());
+    app.type_in_chat(&followup).await;
+    assert!(eventually(async || runs(&app, "claude").len() == 3).await,
+        "TASK-3: follow-up message in run conversation never ran claude");
+    let third = &runs(&app, "claude")[2];
+    assert_eq!(arg(third, "--resume").as_deref(), Some(first_session.as_str()),
+        "TASK-3: follow-up in first run should resume {first_session}; got {}", third["args"]);
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&followup))).await,
+        "TASK-3: follow-up reply did not appear in the run conversation; on screen: {:?}", app.on_screen().await);
 }

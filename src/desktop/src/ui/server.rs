@@ -53,42 +53,108 @@ fn nest(conversations: Vec<Conversation>, agents: &std::collections::HashMap<Str
     nested
 }
 
+/// One run of a scheduled task, for the task's view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskRun {
+    pub session: String,
+    /// When the run started.
+    pub time: f64,
+    /// Whether the run has produced a reply yet.
+    pub finished: bool,
+    /// Short plain-text preview of the run's reply.
+    pub preview: String,
+}
+
+/// The longest preview shown on a task run link, in characters.
+const RUN_PREVIEW_CHARS: usize = 120;
+
+/// Short plain-text preview of a run's reply.
+pub fn run_preview(conversation: &Conversation) -> String {
+    let Some(entry) = conversation.entries.first() else { return String::new() };
+    let raw = if !entry.reply.is_empty() {
+        entry.reply.clone()
+    } else if !entry.details.is_empty() {
+        let text = crate::agent::reply::as_text(&entry.details);
+        if text.is_empty() { entry.details.clone() } else { text }
+    } else {
+        return String::new();
+    };
+    let line = raw.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= RUN_PREVIEW_CHARS {
+        collapsed
+    } else {
+        let mut s: String = collapsed.chars().take(RUN_PREVIEW_CHARS - 1).collect();
+        s.push('…');
+        s
+    }
+}
+
 /// What the panel shows, at one moment.
 pub struct View {
-    /// The conversation open.
+    /// The conversation open (None for New conversation or a task's view).
     pub current: Option<String>,
     pub listings: Vec<Listing>,
-    /// The tasks, by name, each with when it last said something, if it has.
+    /// The tasks, by name, each with when its latest finished run ran, if any.
     pub tasks: Vec<(Task, Option<f64>)>,
     /// The open conversation's exchanges, and its rows ready to build (formatted off the main loop).
     pub conversation: Option<Conversation>,
     pub rows: Vec<crate::ui::chat::Row>,
-    /// The task whose conversation is open, or the one viewed while none is.
+    /// The task being viewed (details card and run list), when opened from the sidebar.
     pub task: Option<Task>,
+    /// The runs of [task], oldest first.
+    pub task_runs: Vec<TaskRun>,
+    /// The task whose run conversation [current] is, if it's one.
+    pub run_task: Option<String>,
     /// How much of the model's context the open conversation fills, where the harness knows.
     pub context: Option<Context>,
 }
 
-/// The [View] of [conversations] and [tasks], [current] open, [viewing] the task opened without one.
+/// Whether [conversation]'s initial exchange has a reply.
+fn run_finished(conversation: &Conversation) -> bool {
+    conversation.entries.first().is_some_and(|e| !e.reply.is_empty() || !e.details.is_empty())
+}
+
+/// The [View] of [conversations] and [tasks], [current] open, [viewing] the task opened in the sidebar.
 fn gather(conversations: Vec<Conversation>, tasks: Vec<Task>, agents: &std::collections::HashMap<String, (String, String)>,
           current: Option<String>, viewing: Option<&str>, context: Option<Context>) -> View {
     let conversation = current.as_deref().and_then(|current| conversations.iter().find(|c| c.session == current)).cloned();
+    let run_task = current.as_deref()
+        .and_then(|current| tasks.iter().find(|task| task.runs.iter().any(|run| run == current)))
+        .map(|task| task.name.clone());
     let task = match current.as_deref() {
-        Some(current) => tasks.iter().find(|task| task.conversation.as_deref() == Some(current)),
-        None => viewing.and_then(|viewing| tasks.iter().find(|task| task.name == viewing)),
-    }.cloned();
+        Some(_) => None,
+        None => viewing.and_then(|viewing| tasks.iter().find(|task| task.name == viewing)).cloned(),
+    };
+    let task_runs = task.as_ref().map(|task| {
+        task.runs.iter().map(|session| {
+            match conversations.iter().find(|c| c.session == *session) {
+                Some(c) => TaskRun {
+                    session: session.clone(),
+                    time: c.entries.first().map_or(0.0, |e| e.time),
+                    finished: run_finished(c),
+                    preview: run_preview(c),
+                },
+                None => TaskRun { session: session.clone(), time: 0.0, finished: false, preview: String::new() },
+            }
+        }).collect()
+    }).unwrap_or_default();
     let tasks: Vec<(Task, Option<f64>)> = tasks.into_iter().map(|task| {
-        let last = conversations.iter().find(|c| Some(&c.session) == task.conversation.as_ref())
-            .and_then(|c| c.entries.last()).map(|e| e.time);
+        let last = task.runs.iter()
+            .filter_map(|run| conversations.iter().find(|c| c.session == *run))
+            .filter(|c| run_finished(c))
+            .filter_map(|c| c.entries.first().map(|e| e.time))
+            .max_by(f64::total_cmp);
         (task, last)
     }).collect();
     let own = conversations.into_iter()
-        .filter(|c| !tasks.iter().any(|(task, _)| task.conversation.as_ref() == Some(&c.session))).collect();
+        .filter(|c| !tasks.iter().any(|(task, _)| task.runs.iter().any(|run| run == &c.session)))
+        .collect();
     let rows = conversation.as_ref().map(|c| {
         let now = gtk::glib::DateTime::now_local().expect("the time now");
         crate::ui::chat::rows(&c.entries, &now)
     }).unwrap_or_default();
-    View { current, listings: nest(own, agents), tasks, conversation, rows, task, context }
+    View { current, listings: nest(own, agents), tasks, conversation, rows, task, task_runs, run_task, context }
 }
 
 impl Server {
@@ -285,36 +351,61 @@ mod tests {
         ]);
     }
 
-    fn task(name: &str, conversation: Option<&str>) -> Task {
-        Task { name: name.into(), on: Some(true), conversation: conversation.map(Into::into), running: false, about: Default::default() }
+    fn task(name: &str, runs: &[&str]) -> Task {
+        Task { name: name.into(), on: Some(true), runs: runs.iter().map(|s| (*s).into()).collect(), running: false, about: Default::default() }
     }
 
-    fn said_at(session: &str, time: f64) -> Conversation {
-        let entry = serde_json::from_value(serde_json::json!({"session": session, "time": time})).expect("an entry");
+    fn replied_at(session: &str, time: f64, reply: &str, details: &str) -> Conversation {
+        let entry = serde_json::from_value(serde_json::json!({
+            "session": session, "time": time, "reply": reply, "details": details,
+        })).expect("an entry");
         Conversation { session: session.into(), entries: vec![entry] }
     }
 
     #[test]
-    fn a_view_lists_the_conversations_but_the_tasks_and_shows_the_open_one() {
-        let conversations = vec![said_at("chat", 2.0), said_at("news-run", 1.0)];
-        let tasks = vec![task("news", Some("news-run")), task("idle", None)];
+    fn a_view_keeps_task_runs_out_of_conversations_and_tracks_latest_finished_run() {
+        let conversations = vec![
+            replied_at("chat", 3.0, "hi", ""),
+            replied_at("news-2", 2.0, "", ""), // still running
+            replied_at("news-1", 1.0, "Two headlines.", ""),
+        ];
+        let tasks = vec![task("news", &["news-1", "news-2"]), task("idle", &[])];
 
-        let view = gather(conversations, tasks, &Default::default(), Some("news-run".into()), None, None);
+        let view = gather(conversations, tasks, &Default::default(), None, Some("news"), None);
 
         let listed: Vec<&str> = view.listings.iter().map(|l| l.session.as_str()).collect();
         assert_eq!(listed, ["chat"]);
         let lasts: Vec<(&str, Option<f64>)> = view.tasks.iter().map(|(task, last)| (task.name.as_str(), *last)).collect();
         assert_eq!(lasts, [("news", Some(1.0)), ("idle", None)]);
-        assert_eq!(view.conversation.map(|c| c.session).as_deref(), Some("news-run"));
         assert_eq!(view.task.map(|t| t.name).as_deref(), Some("news"));
+        assert_eq!(view.task_runs, [
+            TaskRun { session: "news-1".into(), time: 1.0, finished: true, preview: "Two headlines.".into() },
+            TaskRun { session: "news-2".into(), time: 2.0, finished: false, preview: String::new() },
+        ]);
+    }
+
+    #[test]
+    fn opening_a_task_run_shows_its_conversation_and_names_its_task() {
+        let details = serde_json::json!({"type": "text", "text": "Found 3 roles.\nMore below."}).to_string();
+        let conversations = vec![replied_at("jobs-1", 10.0, "", &details)];
+        let tasks = vec![task("job-search", &["jobs-1"])];
+
+        assert_eq!(run_preview(&conversations[0]), "Found 3 roles.");
+
+        let view = gather(conversations, tasks, &Default::default(), Some("jobs-1".into()), None, None);
+
+        assert!(view.listings.is_empty());
+        assert!(view.task.is_none());
+        assert_eq!(view.conversation.map(|c| c.session).as_deref(), Some("jobs-1"));
+        assert_eq!(view.run_task.as_deref(), Some("job-search"));
     }
 
     #[test]
     fn a_task_viewed_shows_only_while_no_conversation_is_open() {
-        let tasks = || vec![task("idle", None)];
+        let tasks = || vec![task("idle", &[])];
 
         let viewed = gather(Vec::new(), tasks(), &Default::default(), None, Some("idle"), None);
-        let sent = gather(vec![said_at("chat", 1.0)], tasks(), &Default::default(), Some("chat".into()), Some("idle"), None);
+        let sent = gather(vec![replied_at("chat", 1.0, "hi", "")], tasks(), &Default::default(), Some("chat".into()), Some("idle"), None);
 
         assert_eq!(viewed.task.map(|t| t.name).as_deref(), Some("idle"));
         assert!(sent.task.is_none());
