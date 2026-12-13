@@ -7,7 +7,9 @@
 //! CHAT-2: which conversation the chat keeps showing as it is hidden (its Close button) and shown again
 //! (clicking the dot), and with a conversation picked by clicking it in the Conversations list, told by the conversation's earlier reply, which shows only in the conversation itself.
 //! The mouse clicks land on whatever is on top there, and every app's dot sits in the same place, so these
-//! tests take turns (ONE_AT_A_TIME). Needs a desktop session (or xvfb-run) with its accessibility bus.
+//! tests take turns (ONE_AT_A_TIME). CHAT-15: the context bar's auto-compact mark is dragged with the mouse along
+//! the bar (as a fraction of its width), and what it set read back from preferences.json and from what it compacts.
+//! Needs a desktop session (or xvfb-run) with its accessibility bus.
 
 mod support;
 
@@ -16,7 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, LAN, eventually};
+use support::model::{Answer, Model};
+use support::{App, LAN, desktop, eventually};
 
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
@@ -314,7 +317,9 @@ async fn agy_shows_the_context_bar_across_restarts_and_compacts_on_click() {
 #[tokio::test]
 async fn the_chat_shows_a_thinking_indicator_while_a_command_runs_and_clears_it_on_stop() {
     let _turn = ONE_AT_A_TIME.lock().await;
-    let app = App::start("claude", &[], &[]).await;
+    // A failing titles model, so the conversation is titled with its first message (CHAT-12) and found by it.
+    let titles = Model::start(Answer::Fail).await;
+    let app = App::start("claude", &[("OLLAMA_URL", titles.url.as_str())], &[]).await;
     app.click_dot().await;
     app.write("agent/claude_mode", "hang");
 
@@ -395,3 +400,155 @@ async fn switching_harness_and_model_applies_only_to_the_shown_conversation() {
         "CHAT-11: restarted with OPEN_CONVERSATION={session}; expected \"agy · gemini-4-neon\"; on screen: {:?}", app.on_screen().await);
 }
 
+
+const PREFERENCES: &str = ".local/share/saambha/preferences.json";
+/// How far the threshold a drag sets may lie from where it let go, as a fraction of the bar (a pixel or two, and the mark's own width).
+const NEAR: f64 = 0.03;
+
+/// A fraction in [low, high), fresh each run.
+fn fraction(low: f64, high: f64, salt: u8) -> f64 {
+    low + (high - low) * (RandomState::new().hash_one(salt) % 1000) as f64 / 1000.0
+}
+
+/// Drags with the mouse along the context bar from [from] to [to] of its width; whether there was a bar to drag.
+async fn drag(app: &App, from: f64, to: f64) -> bool {
+    desktop(app.pid(), &["drag", "Context:", &from.to_string(), &to.to_string()]).await.status.success()
+}
+
+/// The auto-compact threshold saved in preferences.json, if any.
+fn saved_threshold(app: &App) -> Option<f64> {
+    serde_json::from_str::<Value>(&app.file(PREFERENCES)).ok().and_then(|p| p["auto_compact"].as_f64())
+}
+
+/// The fake agy's runs, oldest first.
+fn agy_runs(app: &App) -> Vec<Value> {
+    app.file("agy/agy_calls.jsonl").lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+/// The context bar's description, if it shows.
+async fn context_bar(app: &App) -> Option<String> {
+    app.descriptions().await.into_iter().find(|d| d.starts_with("Context: "))
+}
+
+/// Whether the context bar comes to start [prefix].
+async fn bar_shows(app: &App, prefix: &str) -> bool {
+    eventually(async || context_bar(app).await.is_some_and(|d| d.starts_with(prefix))).await
+}
+
+/// "2.9K" as tokens (K and M in 1024s, as 976.6K is a 1M window).
+fn tokens(text: &str) -> Option<f64> {
+    let (number, scale) = match text.chars().last()? {
+        'K' => (&text[..text.len() - 1], 1024.0),
+        'M' => (&text[..text.len() - 1], 1024.0 * 1024.0),
+        _ => (text, 1.0),
+    };
+    number.replace(',', "").parse::<f64>().ok().map(|n| n * scale)
+}
+
+/// The window the context bar's "Context: <used> of <window> tokens" gives.
+fn window_of(bar: &str) -> Option<f64> {
+    tokens(bar.strip_prefix("Context: ")?.split(" of ").nth(1)?.split_whitespace().next()?)
+}
+
+/// Drags the mark from [from] to [to] and checks, for CHAT-15, that it saved [expected] without compacting.
+async fn drag_sets(app: &App, from: f64, to: f64, expected: f64, bar: &str) {
+    let before = agy_runs(app).len();
+    assert!(drag(app, from, to).await, "CHAT-15: no context bar to drag; descriptions: {:?}", app.descriptions().await);
+    let near = async || saved_threshold(app).is_some_and(|t| (t - expected).abs() <= NEAR);
+    assert!(eventually(near).await,
+        "CHAT-15: dragged the auto-compact mark along the context bar from {from:.2} to {to:.2} of its width; expected preferences.json auto_compact {expected:.2} (within {NEAR}, clamped to 0.10..=0.95); got {:?}", saved_threshold(app));
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let after = agy_runs(app);
+    assert_eq!(after.len(), before,
+        "CHAT-15: dragged the auto-compact mark from {from:.2} to {to:.2} of the bar; expected no compaction on release, but agy ran again: {:?}", &after[before..]);
+    assert!(bar_shows(app, bar).await,
+        "CHAT-15: dragged the auto-compact mark from {from:.2} to {to:.2}; expected the context bar still to show {bar:?}, uncompacted; got {:?}", context_bar(app).await);
+}
+
+/// CHAT-15, CHAT-4
+#[tokio::test]
+async fn dragging_the_auto_compact_mark_sets_a_clamped_saved_threshold_and_a_click_still_compacts() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let app = App::start("agy", &[], &[]).await;
+    app.click_dot().await;
+    let typed = format!("{} {}", word(), word());
+    app.type_in_chat(&typed).await;
+    let full = "Context: 2.9K of 976.6K tokens";
+    assert!(bar_shows(&app, full).await, "CHAT-3: ran {typed:?} in agy; expected the context bar ({full}); got {:?}", context_bar(&app).await);
+
+    // The mark starts at the default, 0.75 (SAAMBHA_AUTO_COMPACT unset).
+    let first = fraction(0.2, 0.6, 3);
+    drag_sets(&app, 0.75, first, first, full).await;
+    drag_sets(&app, first, fraction(1.1, 1.5, 4), 0.95, full).await;
+    drag_sets(&app, 0.95, fraction(-0.5, 0.0, 5), 0.10, full).await;
+
+    // Kept across a restart, over SAAMBHA_AUTO_COMPACT: the mark is where it was left, at 0.10.
+    let app = app.restart(&[("AUTO_COMPACT", "0.75")]).await;
+    app.click_dot().await;
+    assert!(bar_shows(&app, full).await, "CHAT-3: restarted; expected the context bar ({full}); got {:?}", context_bar(&app).await);
+    assert!(saved_threshold(&app).is_some_and(|t| (t - 0.10).abs() <= NEAR),
+        "CHAT-15: dragged the threshold to 0.10 and restarted with SAAMBHA_AUTO_COMPACT=0.75; expected preferences.json still to hold auto_compact 0.10; got {:?}", saved_threshold(&app));
+    let second = fraction(0.3, 0.55, 6);
+    drag_sets(&app, 0.10, second, second, full).await;
+
+    // A click away from the mark, without dragging, compacts at once.
+    let spot = 0.9;
+    assert!(drag(&app, spot, spot).await, "CHAT-15: no context bar to click; descriptions: {:?}", app.descriptions().await);
+    assert!(bar_shows(&app, "Context: 350 of 976.6K tokens").await,
+        "CHAT-15, CHAT-4: clicked the context bar at {spot} of its width without dragging (mark at {second:.2}); expected it to compact to 350 of 976.6K; got {:?}", context_bar(&app).await);
+    let last = agy_runs(&app).last().cloned().expect("agy ran");
+    assert_eq!(serde_json::from_str::<Value>(last["input"].as_str().unwrap()).unwrap()["message"]["content"], "/compact",
+        "CHAT-15, CHAT-4: clicked the context bar without dragging; expected agy to run /compact; got {last}");
+}
+
+/// CHAT-15
+#[tokio::test]
+async fn a_threshold_dragged_below_the_context_used_compacts_builtin_before_the_next_command() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let model = Model::start(Answer::Text(json!({"say": word()}).to_string())).await;
+    let name = format!("model-{}", word());
+    // SAAMBHA_AUTO_COMPACT at its top, so only the dragged threshold can compact.
+    let app = App::start("builtin", &[("OLLAMA_URL", model.url.as_str()), ("BUILTIN_MODEL", name.as_str()), ("AUTO_COMPACT", "0.95")], &[]).await;
+    app.click_dot().await;
+    let first = format!("{} {}", word(), word());
+    app.type_in_chat(&first).await;
+    assert!(eventually(async || context_bar(&app).await.is_some()).await,
+        "CHAT-3: ran {first:?} in builtin; expected the context bar; descriptions: {:?}", app.descriptions().await);
+    let bar = context_bar(&app).await.unwrap();
+    let window = window_of(&bar).unwrap_or_else(|| panic!("CHAT-3: expected the context bar as \"Context: <used> of <window> tokens\"; got {bar:?}"));
+
+    // Use about 60% of the window: under SAAMBHA_AUTO_COMPACT (0.95), so nothing compacts yet.
+    let used = (window * 0.6) as u64;
+    model.use_tokens(used);
+    let second = format!("{} {}", word(), word());
+    app.type_in_chat(&second).await;
+    assert!(eventually(async || context_bar(&app).await.and_then(|b| tokens(b.strip_prefix("Context: ")?.split(" of ").next()?)).is_some_and(|t| t / window > 0.5)).await,
+        "CHAT-3: sent {second:?} with the builtin model using {used} of {window} tokens; expected the context bar to show about 60%; got {:?}", context_bar(&app).await);
+    model.use_tokens(10);
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    // Drag the mark below that: no compaction on release, but before the next command.
+    let threshold = fraction(0.2, 0.45, 7);
+    let before = model.requests().len();
+    assert!(drag(&app, 0.95, threshold).await, "CHAT-15: no context bar to drag; descriptions: {:?}", app.descriptions().await);
+    assert!(eventually(async || saved_threshold(&app).is_some_and(|t| (t - threshold).abs() <= NEAR)).await,
+        "CHAT-15: dragged the auto-compact mark from 0.95 (SAAMBHA_AUTO_COMPACT) to {threshold:.2} of the bar; expected preferences.json auto_compact {threshold:.2}; got {:?}", saved_threshold(&app));
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(model.requests().len(), before,
+        "CHAT-15: dragged the auto-compact mark to {threshold:.2} with about 60% of the context used; expected no compaction on release; the builtin model was asked {:?}", &model.requests()[before..]);
+
+    // Uncompacted, the command's request carries the earlier turns whole: the second command's did.
+    let carrying = |text: &str| model.requests().into_iter().map(|(_, body)| body)
+        .find(|body| body["messages"].as_array().and_then(|m| m.last()).is_some_and(|m| m["content"].as_str().is_some_and(|c| c.contains(text))));
+    let earlier = carrying(&second).expect("the second command reached the builtin model");
+    assert!(earlier.to_string().contains(&first),
+        "CHAT-3: sent {first:?} then {second:?} in builtin, nothing compacted; expected the second command's request to carry the first whole; it was {earlier}");
+
+    let third = format!("{} {}", word(), word());
+    app.type_in_chat(&third).await;
+    assert!(eventually(async || carrying(&third).is_some()).await,
+        "CHAT-15: sent {third:?}; expected it to reach the builtin model; it was asked {:?}", &model.requests()[before..]);
+    let request = carrying(&third).unwrap();
+    assert!(!request.to_string().contains(&first),
+        "CHAT-15, CHAT-4: dragged the threshold to {threshold:.2}, under the 60% of the context used, then sent {third:?}; expected the conversation compacted before it, so its request no longer carries the earlier message {first:?} whole; it was {request}");
+}

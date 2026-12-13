@@ -24,6 +24,11 @@
                                      its role, name, description and actions, tab-separated
     desktop.py <pid> poke <line>     puts the pointer over the node in a list item that `listed` shows as <line>,
                                      prints `listed` while it hovers there, then clicks it; exits 1 if there's none
+    desktop.py <pid> drag <description> <from> <to>
+                                     drags, with the mouse, across the node whose description starts <description>
+                                     (the context bar, say): presses at <from> of its width from its left edge,
+                                     moves in steps to <to> (either may lie outside 0..1) and releases there;
+                                     prints its extents {"x", "y", "width", "height"} JSON; exits 1 if there's none
     desktop.py <pid> send <text>     puts <text> in the command field and clicks Send; exits 1 if there's no field
 """
 import json
@@ -184,6 +189,33 @@ def main(pid, command, *args):
                 for state in node.get_state_set().get_states():
                     print(state.value_nick)
                 print(f"description: {node.get_description() or ''}")
+                return 0
+        return 1
+    if command == "drag":
+        for i in range(root.get_child_count()):
+            window = root.get_child_at_index(i)
+            for node in showing(window):
+                if not (node.get_description() or "").startswith(args[0]):
+                    continue
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                at = x_window(pid, size.width, size.height)
+                if at is None:
+                    print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
+                    return 1
+                y = at[1] + box.y + box.height // 2
+                start, end = (at[0] + box.x + round(box.width * float(f)) for f in args[1:3])
+                Atspi.generate_mouse_event(start, y, "abs")
+                time.sleep(0.2)
+                Atspi.generate_mouse_event(start, y, "b1p")
+                steps = 12
+                for step in range(1, steps + 1):
+                    time.sleep(0.05)
+                    Atspi.generate_mouse_event(start + (end - start) * step // steps, y, "abs")
+                time.sleep(0.2)
+                Atspi.generate_mouse_event(end, y, "b1r")
+                Atspi.generate_mouse_event(0, 0, "abs")
+                print(json.dumps({"x": box.x, "y": box.y, "width": box.width, "height": box.height}))
                 return 0
         return 1
     if command == "send":
