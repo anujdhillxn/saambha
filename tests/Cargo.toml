@@ -54,3 +54,7 @@ path = "tasks.rs"
 [[test]]
 name = "titles"
 path = "titles.rs"
+
+[[test]]
+name = "agents_section"
+path = "agents_section.rs"
