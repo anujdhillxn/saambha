@@ -39,11 +39,17 @@ pub struct Entry {
     /// What the run took, if the harness said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// The title the model gave the conversation, kept on its first exchange.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// The conversation this exchange was had in, if it's a copy made by branching.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
 
 impl Entry {
     pub fn exchange(time: f64, said: &str, reply: &str, details: &str, session: &str) -> Entry {
-        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), usage: None }
+        Entry { time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), usage: None, title: String::new(), origin: String::new() }
     }
 }
 
@@ -128,10 +134,29 @@ impl ChatHistory {
         conversations
     }
 
-    /// Copies the conversation [from] as [to]'s beginning: a branch of it.
+    /// Copies the conversation [from], with its title, as [to]'s beginning: a branch of it.
     pub fn branch(&self, from: &str, to: &str) {
         for entry in self.entries().into_iter().filter(|entry| entry.session == from) {
-            self.write(&Entry { session: to.into(), ..entry });
+            let origin = if entry.origin.is_empty() { from.into() } else { entry.origin };
+            self.write(&Entry { session: to.into(), origin, ..entry });
+        }
+    }
+
+    /// Titles [conversation] [title], and the branches copied from it since: on the first exchange of
+    /// each, had in [conversation].
+    pub fn titled(&self, conversation: &str, title: &str) {
+        let mut begun = std::collections::HashSet::new();
+        let kept = self.rewrite(|entry| {
+            let first = begun.insert(entry.session.clone());
+            let had_in = if entry.origin.is_empty() { &entry.session } else { &entry.origin };
+            if !first || had_in != conversation {
+                return false;
+            }
+            entry.title = title.into();
+            true
+        });
+        if !kept {
+            log::warn!("Not keeping the conversation's title: what it's from isn't there");
         }
     }
 
@@ -258,6 +283,25 @@ mod tests {
         let details: Vec<(String, String)> = history.entries().into_iter().map(|e| (e.session, e.details)).collect();
         assert_eq!(details[0], ("a".into(), "before".into()));
         assert_eq!(details[2], ("c".into(), "ticked".into()));
+    }
+
+    #[test]
+    fn a_title_is_kept_and_branches_keep_it_whenever_it_comes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (history, _) = history(&dir);
+        history.asked("play some music", false, "a");
+        history.asked("play some music", false, "d"); // the same, at the same time, elsewhere
+        history.asked("louder", false, "a");
+
+        history.branch("a", "b");
+        history.titled("a", "Music playback");
+        history.branch("a", "c");
+        history.branch("c", "e");
+
+        let reread = ChatHistory::new(dir.path().join("saambha/history.jsonl"), || 0.0);
+        let titles: Vec<(String, String)> = reread.entries().into_iter().filter(|e| !e.title.is_empty()).map(|e| (e.session, e.said)).collect();
+        let first = |session: &str| (session.to_string(), "play some music".to_string());
+        assert_eq!(titles, [first("a"), first("b"), first("c"), first("e")]);
     }
 
     /// Keeps [said] and its [reply] at once.

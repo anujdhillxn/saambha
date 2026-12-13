@@ -17,6 +17,7 @@ pub mod services;
 pub mod settings;
 pub mod status;
 pub mod tasks;
+pub mod titles;
 pub mod ui;
 pub mod voice_input;
 pub mod voice_output;
