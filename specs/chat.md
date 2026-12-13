@@ -21,3 +21,7 @@
   current task (such as `Thinking` or `Compacting`, or `Thinking` once prior steps have finished). The live
   activity clears once the reply arrives or the run stops, and only appears in the conversation that is
   running.
+- **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, menu, pop-out and
+  close buttons) spans the full width of the card and window above both the sidebar and the conversation.
+  The sidebar sits below the header bar on the left, separated from the header by a hairline border and from
+  the conversation by a vertical hairline border.
