@@ -3,7 +3,7 @@
 # stay on the machine.
 #
 # The desktop checks run side by side: lint, unit tests and the release build at once, then the black-box
-# tests on that build, split across runners by suite. `desktop` passes when all of them do, and is the check
+# tests on that build, split across runners by suite (the longest ones on their own). `desktop` passes when all of them do, and is the check
 # master's protection asks for.
 name: CI
 
@@ -66,11 +66,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # chat.rs is the longest suite: what conversation a command goes to on one runner, the rest of it on another.
-          - name: chat, routing
-            args: --test chat -- a_typed_message a_spoken_command
-          - name: chat, panel
-            args: --test chat -- --skip a_typed_message --skip a_spoken_command
+          - name: chat
+            args: --test chat
           - name: window
             args: --test window
           - name: the rest
