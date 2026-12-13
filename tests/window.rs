@@ -608,11 +608,26 @@ async fn rail_in_place(app: &App, where_: &str, sidebar: &str) -> [[i64; 4]; 3] 
     let tree = ask(app, &["tree"]).await;
     let at = RAIL.map(|name| extents(&tree, ANY_BUTTON, name)
         .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {name} button on screen; the accessibility tree:\n{tree}")));
+    let toggle_name = sidebar_toggle(app, where_).await;
+    let toggle = extents(&tree, ANY_BUTTON, &toggle_name)
+        .unwrap_or_else(|| panic!("CHAT-6: with the chat in its {where_} and the sidebar {sidebar}, expected the header's sidebar toggle ({toggle_name:?}) on screen; the accessibility tree:\n{tree}"));
+    // CHAT-6: the sidebar toggle aligns horizontally with the rail's icon buttons below it.
+    assert!(((toggle[0] * 2 + toggle[2]) - (at[0][0] * 2 + at[0][2])).abs() <= 2,
+        "CHAT-6: with the chat in its {where_} and the sidebar {sidebar}, expected the sidebar toggle to align horizontally with the rail's Conversations button; toggle is x {}..{}, Conversations is x {}..{}",
+        toggle[0], toggle[0] + toggle[2], at[0][0], at[0][0] + at[0][2]);
+    // CHAT-10: 9px vertical gap between the sidebar toggle and Conversations, matching consecutive rail buttons.
+    let toggle_gap = at[0][1] - (toggle[1] + toggle[3]);
+    assert!((toggle_gap - 9).abs() <= 1,
+        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected a 9px vertical gap between the sidebar toggle (y {}..{}) and Conversations (y {}), got {toggle_gap}",
+        toggle[1], toggle[1] + toggle[3], at[0][1]);
     for i in 0..2 {
         assert!(at[i][1] + at[i][3] <= at[i + 1][1] + 2,
             "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's buttons top to bottom {RAIL:?}; {} spans y {} to {}, {} starts at y {}", RAIL[i], at[i][1], at[i][1] + at[i][3], RAIL[i + 1], at[i + 1][1]);
         assert!((at[i][0] - at[i + 1][0]).abs() <= 8,
             "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's buttons in one narrow column; {} starts at x {}, {} at x {}", RAIL[i], at[i][0], RAIL[i + 1], at[i + 1][0]);
+        let rail_gap = at[i + 1][1] - (at[i][1] + at[i][3]);
+        assert!((rail_gap - toggle_gap).abs() <= 1,
+            "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the vertical gap between {} and {} ({rail_gap}px) to match the gap from the sidebar toggle to Conversations ({toggle_gap}px)", RAIL[i], RAIL[i + 1]);
     }
     let send = extents(&tree, ANY_BUTTON, "Send")
         .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_}, expected the conversation's Send on screen; the accessibility tree:\n{tree}"));

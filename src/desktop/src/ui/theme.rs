@@ -96,8 +96,8 @@ pub const ICON: i32 = 16;
 pub const ICON_PAD: i32 = SPACE_S;
 /// How long a mark takes to fade into another, as the stylesheet's transitions do (ms).
 pub const FADE_MS: u32 = 150;
-/// The headers' height.
-pub const BAR: i32 = 52;
+/// The headers' height: a button and its rail-sized clearance above and below.
+pub const BAR: i32 = ICON + 2 * ICON_PAD + 2 * RAIL_PAD;
 /// The borders' width: the card's, and the lines between its parts.
 pub const HAIRLINE: i32 = 1;
 /// The headers' sides: their first and last things then sit on EDGE.
@@ -116,8 +116,10 @@ pub const CONTEXT_MARK_HEIGHT: i32 = SPACE_L;
 pub const CONTEXT_MARK_WIDTH: i32 = SPACE_XXS;
 
 pub const SIDEBAR_WIDTH: i32 = 210;
-/// Around each of the rail's buttons, between them and from its sides.
+/// Around the rail's buttons from its sides.
 pub const RAIL_PAD: i32 = SPACE_XS;
+/// Between consecutive rail buttons: matches the gap from the header's sidebar toggle across the hairline.
+pub const RAIL_GAP: i32 = 2 * RAIL_PAD + HAIRLINE;
 /// The rail of the sidebar's sections, left of it, its hairline border and all: a button and its pad
 /// either side, so the button sits on whole pixels.
 pub const RAIL_WIDTH: i32 = ICON + 2 * ICON_PAD + 2 * RAIL_PAD + HAIRLINE;
@@ -240,7 +242,7 @@ mod tests {
 
     #[test]
     fn the_stylesheet_has_the_lengths_filled_in() {
-        assert_eq!(with_lengths("padding: 0 var(--bar-inset); min-height: var(--bar);"), "padding: 0 10px; min-height: 52px;");
+        assert_eq!(with_lengths("padding: 0 var(--bar-inset); min-height: var(--bar);"), "padding: 0 10px; min-height: 36px;");
         assert!(!stylesheet().contains("var("));
     }
 
