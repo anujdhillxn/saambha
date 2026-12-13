@@ -74,12 +74,18 @@ impl App {
     }
 
     /// Quits it as a session's end does (SIGTERM), and starts it again on the same files and home.
-    pub async fn restart(mut self, extra: &[(&str, &str)]) -> App {
+    pub async fn restart(self, extra: &[(&str, &str)]) -> App {
+        self.restart_with(extra, |_| {}).await
+    }
+
+    /// Quits it as [restart] does, changes its files with [change] while it's down, and starts it again.
+    pub async fn restart_with(mut self, extra: &[(&str, &str)], change: impl FnOnce(&Path)) -> App {
         let _ = Command::new("kill").arg(self.pid().to_string()).status();
         let pid = self.pid() as i32;
         eventually(async || !running(pid)).await; // saves what it keeps on the way out
         let (work, harness) = (std::mem::replace(&mut self.work, tempfile::tempdir().unwrap()), self.harness);
         drop(self);
+        change(work.path());
         App::start_in(work, harness, extra).await
     }
 
