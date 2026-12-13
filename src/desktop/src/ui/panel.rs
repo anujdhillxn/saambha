@@ -32,6 +32,7 @@ struct ListedTask {
     /// Whether its timer is on, if it has one.
     on: Option<bool>,
     running: bool,
+    mark: Mark,
     description: String,
 }
 
@@ -45,7 +46,28 @@ struct ListedConversation {
     nested: bool,
     /// When it last said something.
     time: f64,
-    running: bool,
+    mark: Mark,
+}
+
+/// The mark on a sidebar entry: none, a spinner while only watched commands run in its conversation, or a
+/// spinner that stops the run under the pointer while one goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Idle,
+    Watched,
+    Running,
+}
+
+impl Mark {
+    /// The mark for [session], [running] if a run goes on in it.
+    fn of(activity: &Activity, session: Option<&str>, running: bool) -> Mark {
+        let watched = session.is_some_and(|session| !activity.watching_in(session).is_empty());
+        match (running, watched) {
+            (true, _) => Mark::Running,
+            (false, true) => Mark::Watched,
+            (false, false) => Mark::Idle,
+        }
+    }
 }
 
 /// The task a conversation is: its name, and what it is, for the card atop the chat.
@@ -699,14 +721,16 @@ impl Panel {
     fn show_tasks(&self, tasks: Vec<(crate::tasks::Task, Option<f64>)>, current: Option<&str>) {
         let listed: Vec<_> = tasks.into_iter()
             .map(|(task, last)| {
-                let running = task.running || task.conversation.as_ref().is_some_and(|session| self.activity.borrow().running.contains(session));
-                ListedTask { name: task.name, session: task.conversation, last, on: task.on, running, description: task.about.description }
+                let activity = self.activity.borrow();
+                let running = task.running || task.conversation.as_ref().is_some_and(|session| activity.running.contains(session));
+                let mark = Mark::of(&activity, task.conversation.as_deref(), running);
+                ListedTask { name: task.name, session: task.conversation, last, on: task.on, running, mark, description: task.about.description }
             }).collect();
         self.tasks_section.set_visible(!listed.is_empty());
         if *self.tasks_listed.borrow() != listed {
             self.tasks.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for ListedTask { name, session, last, on, running, description } in &listed {
+            for ListedTask { name, session, last, on, running, mark, description } in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
                 if !description.is_empty() {
                     row.set_tooltip_text(Some(description));
@@ -726,8 +750,8 @@ impl Panel {
                 if unseen {
                     row.append(&gtk::Label::builder().label("●").css_classes(["unread"]).valign(gtk::Align::Center).tooltip_text("Something new").build());
                 }
-                if *running {
-                    row.append(&self.running_mark(session.clone()));
+                if let Some(mark) = self.mark(*mark, session.clone()) {
+                    row.append(&mark);
                 }
                 if let Some(on) = on {
                     let switch = gtk::Switch::builder().active(*on).valign(gtk::Align::Center).tooltip_text("Runs on its schedule").build();
@@ -751,17 +775,18 @@ impl Panel {
 
     /// Lists [conversations], [current] (a session) selected.
     fn show_conversations(&self, conversations: &[Listing], current: Option<&str>) {
-        let running = self.activity.borrow().running.clone();
+        let activity = self.activity.borrow();
         let listed: Vec<ListedConversation> = conversations.iter()
             .map(|Listing { session, title, time, agent, nested }| ListedConversation {
                 session: session.clone(), title: title.clone(), agent: agent.clone(), nested: *nested,
-                time: *time, running: running.contains(session),
+                time: *time, mark: Mark::of(&activity, Some(session), activity.running.contains(session)),
             })
             .collect();
+        drop(activity);
         if *self.listed.borrow() != listed {
             self.conversations.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for ListedConversation { session, title, agent, nested, time, running } in &listed {
+            for ListedConversation { session, title, agent, nested, time, mark } in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
                 if *nested {
                     row.set_margin_start(theme::NEST);
@@ -775,8 +800,8 @@ impl Panel {
                 text.append(&named);
                 text.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).build());
                 row.append(&text);
-                if *running {
-                    row.append(&self.running_mark(Some(session.clone())));
+                if let Some(mark) = self.mark(*mark, Some(session.clone())) {
+                    row.append(&mark);
                 }
                 self.conversations.append(&row);
             }
@@ -789,10 +814,19 @@ impl Panel {
         }
     }
 
-    /// The mark on a sidebar entry while its conversation [session] runs: a spinner, a stop button under
-    /// the pointer.
+    /// The widget for [mark] on the sidebar entry for [session]; watches are stopped from their own rows.
+    fn mark(&self, mark: Mark, session: Option<String>) -> Option<gtk::Widget> {
+        match mark {
+            Mark::Idle => None,
+            Mark::Watched => Some(spinner_or_stop(false).upcast()),
+            Mark::Running => Some(self.running_mark(session).upcast()),
+        }
+    }
+
+    /// The mark on a sidebar entry while a run goes on in its conversation [session]: a spinner, a stop
+    /// button under the pointer.
     fn running_mark(&self, session: Option<String>) -> gtk::Button {
-        let button = spinner_or_stop();
+        let button = spinner_or_stop(true);
         let server = self.server.clone();
         button.connect_clicked(move |button| {
             if let Some(session) = &session {
@@ -1181,6 +1215,27 @@ fn working_rows(work: Option<&Work>) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn watching(conversation: &str) -> Activity {
+        Activity { watching: vec![Watching { id: 1, conversation: conversation.into(), command: "make".into() }], ..Activity::default() }
+    }
+
+    #[test]
+    fn mark_is_a_plain_spinner_while_only_a_watch_runs() {
+        assert_eq!(Mark::of(&watching("a"), Some("a"), false), Mark::Watched);
+    }
+
+    #[test]
+    fn mark_stops_the_run_while_one_goes_on_even_with_a_watch() {
+        assert_eq!(Mark::of(&watching("a"), Some("a"), true), Mark::Running);
+        assert_eq!(Mark::of(&Activity::default(), Some("a"), true), Mark::Running);
+    }
+
+    #[test]
+    fn mark_ignores_watches_in_other_conversations() {
+        assert_eq!(Mark::of(&watching("b"), Some("a"), false), Mark::Idle);
+        assert_eq!(Mark::of(&watching("b"), None, false), Mark::Idle);
+    }
 
     #[test]
     fn working_rows_shows_task_spinner_when_no_steps_yet() {
