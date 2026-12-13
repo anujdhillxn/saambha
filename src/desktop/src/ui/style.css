@@ -256,3 +256,36 @@ textview.log > text {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+
+/* Replace GTK's default Adwaita blue with the accent. */
+.card link, .card link:visited, .card link:active { color: @accent; }
+.card link:hover { color: @accent_hover; }
+.card selection, .card selection:focus-within,
+textview.log > text > selection, textview.log > text > selection:focus-within {
+  background-color: alpha(@accent, 0.35);
+  color: @text;
+}
+.card check, .card radio {
+  background-image: none;
+  background-color: @control;
+  border-color: @border;
+  box-shadow: none;
+}
+.card check:checked, .card check:indeterminate, .card radio:checked, .card radio:indeterminate {
+  background-image: none;
+  background-color: @accent;
+  border-color: @accent;
+  color: @on_accent;
+}
+.card scale > trough, popover.models scale > trough { background-color: @control_hover; border-color: @border; }
+.card scale > trough > highlight, popover.models scale > trough > highlight { background-color: @accent; border-color: @accent; }
+.card scale > trough > slider, popover.models scale > trough > slider {
+  background-image: none;
+  background-color: @text;
+  border-color: @surface_deep;
+  box-shadow: none;
+}
+.card *:focus:focus-visible, .card scale:focus:focus-visible > trough,
+popover.models *:focus:focus-visible, popover.models scale:focus:focus-visible > trough {
+  outline-color: alpha(@accent, 0.7);
+}
