@@ -294,7 +294,10 @@ textview.log > text > selection, textview.log > text > selection:focus-within {
   border-color: @surface_deep;
   box-shadow: none;
 }
+.card scale > trough > slider:active, popover.models scale > trough > slider:active { border-color: @accent; }
+scrollbar > range > trough > slider:hover:active { background-color: @accent; }
 .card *:focus:focus-visible, .card scale:focus:focus-visible > trough,
+.card expander-widget:focus:focus-visible > box > title,
 popover.models *:focus:focus-visible, popover.models scale:focus:focus-visible > trough {
   outline-color: alpha(@accent, 0.7);
 }
