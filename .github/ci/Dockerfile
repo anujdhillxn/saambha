@@ -13,7 +13,8 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # The app links gtk4-layer-shell from ~/.local/lib (src/desktop/build.rs), but jobs here run with their own
-# HOME: it goes on the system's library path instead.
+# HOME: it goes in /usr/local/lib instead, which Rust's linker (rust-lld) is told of, as it doesn't look there.
+ENV LIBRARY_PATH=/usr/local/lib
 COPY scripts/gtk4-layer-shell.sh /tmp/
 RUN HOME=/tmp/layer-shell /tmp/gtk4-layer-shell.sh \
     && cp -a /tmp/layer-shell/.local/lib/libgtk4-layer-shell.so* /usr/local/lib/ && ldconfig \
