@@ -79,6 +79,12 @@ pub struct Panel {
     pop: gtk::Button,
     /// Closes the card; hidden in the window, whose title bar closes it.
     close: gtk::Button,
+    /// The header, which is the window's title bar while the chat is in it: held by [handle] there.
+    header: gtk::Box,
+    /// Lets the header move and maximize the window: only there, as on the stage it would move the stage.
+    handle: gtk::WindowHandle,
+    /// The window's minimize, maximize and close buttons, at the header's end while the chat is in it.
+    controls: [gtk::Button; 3],
     /// In the window's header, where the dot isn't shown: a coloured dot or running-count badge for what Saambha is doing.
     doing: gtk::DrawingArea,
     doing_state: Rc<std::cell::Cell<(State, usize)>>,
@@ -218,8 +224,22 @@ impl Panel {
         let named = gtk::Box::builder().hexpand(true).build();
         named.append(&title);
         named.append(&toggle);
-        let header = bar(&[list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), menu_button.upcast(),
-                                pop_button.clone().upcast(), close_button.clone().upcast()]);
+        let controls = [icon_button(icon::MINIMIZE, "Minimize"), icon_button(icon::MAXIMIZE, "Maximize"), icon_button(icon::QUIT, "Close the window")];
+        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), menu_button.upcast(),
+                                               pop_button.clone().upcast(), close_button.clone().upcast()];
+        parts.extend(controls.iter().map(|button| button.clone().upcast()));
+        let header = bar(&parts);
+        let [minimize, maximize, quit] = &controls;
+        let window = |button: &gtk::Button| button.root().and_downcast::<gtk::Window>().expect("the header is in a window");
+        minimize.connect_clicked(move |button| window(button).minimize());
+        maximize.connect_clicked(move |button| {
+            let window = window(button);
+            window.set_maximized(!window.is_maximized());
+        });
+        quit.connect_clicked(move |button| window(button).close());
+        for button in &controls {
+            button.set_visible(false);
+        }
 
         let asking = fitted(gtk::Label::builder().hexpand(true).xalign(0.0).wrap(true).build());
         let deny = gtk::Button::with_label("Deny");
@@ -319,9 +339,10 @@ impl Panel {
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
         card.append(&header);
         card.append(&body);
+        let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -471,11 +492,20 @@ impl Panel {
         self.pop.set_tooltip_text(Some(tip));
         self.close.set_visible(!windowed);
         self.doing.set_visible(windowed);
+        for button in &self.controls {
+            button.set_visible(windowed);
+        }
         if windowed {
+            self.card.remove(&self.header);
+            self.handle.set_child(Some(&self.header));
+            self.card.prepend(&self.handle);
             self.card.add_css_class("windowed");
             self.card.set_size_request(-1, -1);
         } else {
             self.card.remove_css_class("windowed");
+            self.card.remove(&self.handle);
+            self.handle.set_child(None::<&gtk::Widget>);
+            self.card.prepend(&self.header);
         }
     }
 

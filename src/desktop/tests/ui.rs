@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 18] = [
+    let checks: [(&str, Check); 19] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -58,6 +58,7 @@ fn main() {
         ("each_headers_items_are_evenly_spaced", each_headers_items_are_evenly_spaced),
         ("content_starts_on_the_edge", content_starts_on_the_edge),
         ("the_header_spans_the_card_above_the_sidebar_and_conversation", the_header_spans_the_card_above_the_sidebar_and_conversation),
+        ("in_the_window_the_header_is_its_title_bar", in_the_window_the_header_is_its_title_bar),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
@@ -390,14 +391,51 @@ fn the_models_pop_up_over_the_panel(world: &World) -> Result<(), String> {
 
 // Walking the widgets
 
-/// Every problem under [widget]: children overlapping in a row or column, poking out of what holds
-/// them (but what scrolls, which is bigger than its window on purpose), and text cut off.
 fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
     let title = find(&find(&world.card, "header").unwrap(), "title").unwrap().downcast::<gtk::Label>().unwrap().label();
     if title != "play some music" {
         return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
     }
     Ok(())
+}
+
+/// WIN-1: in its window the header is the title bar: what moves the window, at the top, with the
+/// window's controls after Back to the card, in place of the card's close, laid out as in the card.
+fn in_the_window_the_header_is_its_title_bar(world: &World) -> Result<(), String> {
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    world.panel.set_windowed(true);
+    let (width, height) = world.laid_out.get();
+    world.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+    let mut problems = Vec::new();
+    let header = find(&world.card, "header").unwrap();
+    if !header.parent().is_some_and(|handle| handle.is::<gtk::WindowHandle>() && world.card.first_child() == Some(handle)) {
+        problems.push("the header isn't at the top of the card, moving the window".to_string());
+    }
+    let tips: Vec<String> = shown_children(&header).iter().filter_map(|item| item.tooltip_text()).map(Into::into).collect();
+    let end = ["Menu", "Back to the card", "Minimize", "Maximize", "Close the window"];
+    if !tips.ends_with(&end.map(String::from)) {
+        problems.push(format!("the header ends {tips:?}, not {end:?}"));
+    }
+    for check in [each_headers_items_share_its_centre_line, each_headers_items_are_evenly_spaced] {
+        if let Err(why) = check(world) {
+            problems.push(why);
+        }
+    }
+    let glyphs: Vec<graphene::Rect> = shown_children(&header).iter().filter(|i| i.has_css_class("icon"))
+        .map(|button| bounds(&button.first_child().unwrap(), &world.card)).collect();
+    let (edge, card) = (theme::EDGE as f32, bounds(&world.card, &world.card));
+    let last = glyphs.last().unwrap();
+    for (what, at, on) in [("first", glyphs[0].x(), card.x() + edge), ("last", last.x() + last.width(), card.x() + card.width() - edge)] {
+        if (at - on).abs() > EPSILON {
+            problems.push(format!("the header's {what} icon is at {at}, the window's edge at {on}"));
+        }
+    }
+    world.panel.set_windowed(false);
+    show_listing(world, listed);
+    if find(&world.card, "header").unwrap().parent().as_ref() != Some(world.card.upcast_ref()) || button(&world.card, "Minimize").is_some_and(|b| b.get_visible()) {
+        problems.push("back in the card, the header isn't the card's own, without the window's controls".to_string());
+    }
+    report(problems)
 }
 
 /// Each conversation running has a mark on the right end of its sidebar entry, that stops it.
@@ -736,6 +774,8 @@ fn messages_can_be_copied(world: &World) -> Result<(), String> {
     report(problems)
 }
 
+/// Every problem under [widget]: children overlapping in a row or column, poking out of what holds
+/// them (but what scrolls, which is bigger than its window on purpose), and text cut off.
 fn walk(widget: &gtk::Widget, card: &gtk::Widget, problems: &mut Vec<String>) {
     if widget.is::<gtk::Scrollbar>() {
         return; // GTK lays out its own parts, the slider a pixel past its trough

@@ -1,6 +1,6 @@
-//! The chat in an ordinary window, out of its card: titled Saambha, with the app's icon, moved, resized,
-//! maximized and made fullscreen as any other, and where it was left (and whether the chat was in it)
-//! kept for next time.
+//! The chat in an ordinary window, out of its card: titled Saambha, with the app's icon, and with the
+//! chat's header as its only title bar. It's moved, resized, maximized and made fullscreen as any other
+//! window, and where it was left, and whether the chat was in it, is kept for next time.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -98,6 +98,8 @@ impl ChatWindow {
             .icon_name(ICON)
             .default_width(placement.width)
             .default_height(placement.height)
+            // Drawn by the app rather than the window manager, and empty: the chat's header is the title bar.
+            .titlebar(&gtk::Box::builder().visible(false).build())
             .build();
         let me = Rc::new(ChatWindow { window, saved, placement: Cell::new(placement), keeping: RefCell::default() });
         me.window.connect_close_request(move |_| {
