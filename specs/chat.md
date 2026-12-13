@@ -25,7 +25,30 @@
   close buttons) spans the full width of the card and window above both the sidebar and the conversation.
   The sidebar sits below the header bar on the left, separated from the header by a hairline border and from
   the conversation by a vertical hairline border.
-- **CHAT-7** When the first message of a conversation is sent, Saambha asks the `builtin` harness's current
+- **CHAT-7** The chat has a generic floating toast overlay at the bottom of the conversation pane (above
+  the command bar), available to any chat feature in both the card and the popped-out window. A toast shows
+  a message, an optional action button (such as *Undo*), and a close button, and dismisses itself after
+  about five seconds. Showing a new toast replaces any visible toast after running the replaced toast's
+  dismiss callback.
+- **CHAT-8** The chat header's menu (when a regular conversation is open) and right-clicking a conversation
+  in the sidebar's *Conversations* list both offer *Pin* (or *Unpin* when pinned) and *Delete*. Pinned
+  conversations sit at the top of the *Conversations* list under a *Pinned* heading, newest first, with a
+  pin icon; when any conversation is pinned, unpinned conversations follow under *Recent*. Pins persist
+  across restarts.
+- **CHAT-9** Picking *Delete* (from the header menu or a sidebar row's right-click menu) removes the
+  conversation from the list immediately, stops any active run in it, switches the chat to
+  *New conversation* if it was open, and shows a toast (`Deleted <title>`) with an *Undo* button. Clicking
+  *Undo* before the toast dismisses restores the conversation, its history, and its pinned state. Once the
+  toast dismisses (timeout, close button, replaced by another toast, or Saambha exiting), the conversation
+  is permanently erased from Saambha's history without touching the underlying harness session.
+  Scheduled-task conversations are not offered *Pin* or *Delete* and cannot be deleted this way.
+- **CHAT-11** Switching the harness, model, or effort in the chat applies only to the shown conversation and
+  does not change the default picks for new conversations. When an existing conversation is shown, the switch
+  is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
+  another conversation and back, or restarting keeps the new pick. When *New conversation* is shown, the
+  switch applies to the conversation started by the next message; clicking *New conversation* starts from the
+  default picks (from `preferences.json`, falling back to settings).
+- **CHAT-12** When the first message of a conversation is sent, Saambha asks the `builtin` harness's current
   model, alongside the reply and whichever harness gives it, for a title of at most six words summing up the
   request. The reply never waits on it, and the request for it is not part of the conversation or its
   context. Until the title comes, or if the model fails, the conversation is titled with its first message
@@ -34,10 +57,10 @@
   is given. A branched conversation keeps the title of the conversation it is branched from, and asks for
   none of its own. A task's conversation is titled with the task's name as words: its dashes as spaces,
   its first letter capitalised (`job-search` is *Job search*).
-- **CHAT-8** The `builtin` harness's model is the OpenAI-compatible chat completions API at
+- **CHAT-13** The `builtin` harness's model is the OpenAI-compatible chat completions API at
   `SAAMBHA_OLLAMA_URL` (`POST /v1/chat/completions`), asked for the model `SAAMBHA_BUILTIN_MODEL`. A title
-  (CHAT-7) is asked for there in a request of its own, whichever harness answers the conversation; the title
+  (CHAT-12) is asked for there in a request of its own, whichever harness answers the conversation; the title
   is the text of the answer's first choice, trimmed.
-- **CHAT-9** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
+- **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
   title, and sends `branch` there as the user's message; the chat shows the copy, and the conversation the
   reply was in is left as it is.

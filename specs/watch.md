@@ -16,3 +16,8 @@ reporting back to that conversation when they finish.
   processes without waking Saambha.
 - **WATCH-5** `POST /watch` is accepted only from this machine (403 otherwise) and refuses an empty
   command or missing conversation (400/422).
+- **WATCH-6** While a watched command runs, the conversation it was started from shows the running
+  spinner on its entry in the sidebar (in the conversations list, and in the Tasks list for a task's
+  conversation), as a conversation with a run going on does. While the conversation has no run going
+  on, that spinner stays a spinner under the pointer and clicking it does nothing: watches are stopped
+  from their own rows (WATCH-4).

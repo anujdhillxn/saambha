@@ -70,16 +70,29 @@ pub(super) fn menu_item(strokes: icon::Strokes, label: &str, tooltip: &str) -> g
     button
 }
 
+/// Updates the text label of a button built by [menu_item].
+pub(super) fn set_menu_item_label(button: &gtk::Button, label: &str) {
+    if let Some(widget) = button.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
+        widget.set_label(label);
+    }
+}
+
 pub(super) fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
 }
 
-/// A spinner that fades into a stop button under the pointer, and stays one once it's clicked.
-pub(super) fn spinner_or_stop() -> gtk::Button {
+/// A spinner that, if [stoppable], fades into a stop button under the pointer, and stays one once it's
+/// clicked; otherwise the pointer passes through it.
+pub(super) fn spinner_or_stop(stoppable: bool) -> gtk::Button {
     let marks = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(theme::FADE_MS).build();
     marks.add_named(&gtk::Spinner::builder().spinning(true).build(), Some("running"));
     marks.add_named(&icon::new(icon::STOP), Some("stop"));
-    let button = gtk::Button::builder().child(&marks).css_classes(["icon", "running"]).valign(gtk::Align::Center).tooltip_text("Stop").build();
+    let button = gtk::Button::builder().child(&marks).css_classes(["icon", "running"]).valign(gtk::Align::Center).build();
+    if !stoppable {
+        button.set_can_target(false);
+        return button;
+    }
+    button.set_tooltip_text(Some("Stop"));
     let hover = gtk::EventControllerMotion::new();
     hover.connect_enter(glib::clone!(#[weak] marks, move |_, _, _| marks.set_visible_child_name("stop")));
     hover.connect_leave(glib::clone!(#[weak] marks, #[weak] button, move |_| if !button.has_css_class("stopping") {
@@ -130,7 +143,7 @@ pub(super) fn step(what: &str, done: bool) -> gtk::Box {
 /// A background command being watched: a spinner that turns into a stop button on hover, beside the
 /// command text.
 pub(super) fn watch_row(command: &str, stop: impl Fn() + 'static) -> gtk::Box {
-    let button = spinner_or_stop();
+    let button = spinner_or_stop(true);
     button.set_tooltip_text(Some("Stop watching"));
     button.update_property(&[gtk::accessible::Property::Label(&format!("Stop watching {command}"))]);
     button.connect_clicked(move |button| {

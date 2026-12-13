@@ -51,6 +51,17 @@ window.overlay {
 }
 .conversations > row:hover { background-color: @control; }
 .conversations > row:selected { background-color: @control_hover; color: @text; }
+.conversations > row.section-heading {
+  padding: var(--space-s) var(--row-inset) var(--space-xs);
+  margin-bottom: 0;
+}
+.conversations > row.section-heading:hover { background-color: transparent; }
+.conversations .section-label {
+  font-size: var(--text-tiny);
+  font-weight: 600;
+  color: @text_faint;
+}
+.conversations .pin-mark { color: @accent; }
 .conversations .when { margin-top: 0; }
 /* What a task is, above its chat: set off from it as the footer is, by a hairline. */
 .pinned {
@@ -212,7 +223,28 @@ popover.models > contents, popover.menu > contents {
 }
 .card .models button.choice, .card .menu button.item { padding: var(--space-s) var(--field-x); background: none; font-size: var(--text-small); }
 .card .models button.choice:hover, .card .menu button.item:hover { background: @control; }
+.card .menu button.item.danger { color: @stop; }
+.card .menu button.item.danger:hover { background: alpha(@stop, 0.15); }
 .card .models button.choice.current { color: @accent; font-weight: 600; }
+
+.toast {
+  padding: var(--space-s) var(--space-s) var(--space-s) var(--field-x);
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+  background-color: @surface_deep;
+  box-shadow: 0 6px 18px @shadow;
+  font-size: var(--text-small);
+  animation: rise 150ms ease-out;
+}
+.card .toast button.toast-action {
+  padding: var(--space-xs) var(--space-m);
+  background: none;
+  color: @accent;
+  font-weight: 600;
+}
+.card .toast button.toast-action:hover { background: @control; }
+.card .toast button.toast-close { padding: var(--space-xs); color: @text_muted; }
+.card .toast button.toast-close:hover { color: @text; }
 .card .models label.heading { padding: var(--space-xs) var(--field-x) 0; color: @text_muted; font-size: var(--text-small); }
 .card .models scale.effort { margin: 0 var(--field-x); font-size: var(--text-small); }
 

@@ -1,4 +1,4 @@
-//! A stand-in for the `builtin` harness's model (specs/chat.md, CHAT-8): an OpenAI-compatible chat
+//! A stand-in for the `builtin` harness's model (specs/chat.md, CHAT-13): an OpenAI-compatible chat
 //! completions API over plain HTTP on a port of its own, for SAAMBHA_OLLAMA_URL. It keeps every request it
 //! gets, and answers each as it's told: with a given text, a failure, or not until released.
 

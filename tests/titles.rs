@@ -1,4 +1,4 @@
-//! Conversation titles (specs/chat.md, CHAT-7 to CHAT-9). The `builtin` harness's model is a stand-in
+//! Conversation titles (specs/chat.md, CHAT-12 to CHAT-14). The `builtin` harness's model is a stand-in
 //! chat completions API (support/model.rs) at SAAMBHA_OLLAMA_URL, which answers with a fresh title, fails, or
 //! hangs; conversations are answered by the fake Claude Code, so every request the stand-in gets is for a
 //! title. Where a title shows is read from the accessibility tree: the header bar is what sits above the
@@ -84,7 +84,7 @@ fn asked(request: &Value) -> String {
     request["messages"].as_array().map(|m| m.iter().map(|m| m["content"].to_string()).collect::<Vec<_>>().join("\n")).unwrap_or_default()
 }
 
-/// CHAT-7, CHAT-8
+/// CHAT-12, CHAT-13
 #[tokio::test]
 async fn the_first_message_asks_the_builtin_model_for_a_title_which_the_chat_shows() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -92,30 +92,30 @@ async fn the_first_message_asks_the_builtin_model_for_a_title_which_the_chat_sho
     let model = Model::start(Answer::Text(format!("  {title}\n"))).await;
     let (app, name) = start(&model, &[]).await;
     let first = words(4);
-    let sent = command(&app, &first.join(" "), "CHAT-7").await;
+    let sent = command(&app, &first.join(" "), "CHAT-12").await;
     app.click_dot().await;
 
     assert!(eventually(async || !model.requests().is_empty()).await,
-        "CHAT-8: sent {sent} (a conversation's first message), SAAMBHA_OLLAMA_URL {}; expected a request for its title there; none came", model.url);
+        "CHAT-13: sent {sent} (a conversation's first message), SAAMBHA_OLLAMA_URL {}; expected a request for its title there; none came", model.url);
     let (target, body) = &model.requests()[0];
     assert_eq!(target, "POST /v1/chat/completions",
-        "CHAT-8: sent {sent}; expected the title asked for with POST /v1/chat/completions at SAAMBHA_OLLAMA_URL; got {target} {body}");
+        "CHAT-13: sent {sent}; expected the title asked for with POST /v1/chat/completions at SAAMBHA_OLLAMA_URL; got {target} {body}");
     assert_eq!(body["model"], json!(name),
-        "CHAT-8: SAAMBHA_BUILTIN_MODEL {name}, sent {sent}; expected the title asked of model {name}; the request was {body}");
+        "CHAT-13: SAAMBHA_BUILTIN_MODEL {name}, sent {sent}; expected the title asked of model {name}; the request was {body}");
     let text = asked(body);
     assert!(first.iter().all(|w| text.contains(w.as_str())),
-        "CHAT-7: sent {sent}; expected the title request to carry the request to sum up ({:?}); its messages were {text}", first.join(" "));
+        "CHAT-12: sent {sent}; expected the title request to carry the request to sum up ({:?}); its messages were {text}", first.join(" "));
 
     assert!(titled(&app, &title).await,
-        "CHAT-7, CHAT-8: sent {sent}; the model answered {:?}; expected the title {title:?} (trimmed) in the chat's header bar and sidebar; header and sidebar hold it {:?} times; {}",
+        "CHAT-12, CHAT-13: sent {sent}; the model answered {:?}; expected the title {title:?} (trimmed) in the chat's header bar and sidebar; header and sidebar hold it {:?} times; {}",
         format!("  {title}\n"), places(&app, &title).await, screen(&app).await);
 
     let calls = runs(&app);
     assert!(calls.iter().all(|c| !c.to_string().contains(&title)),
-        "CHAT-7: sent {sent}; expected the title request not part of the conversation; the conversation's harness was given the title {title:?}: {calls:?}");
+        "CHAT-12: sent {sent}; expected the title request not part of the conversation; the conversation's harness was given the title {title:?}: {calls:?}");
 }
 
-/// CHAT-7
+/// CHAT-12
 #[tokio::test]
 async fn only_the_first_message_asks_for_a_title_and_the_title_stays_out_of_the_conversation() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -123,27 +123,27 @@ async fn only_the_first_message_asks_for_a_title_and_the_title_stays_out_of_the_
     let model = Model::start(Answer::Text(title.clone())).await;
     let (app, _) = start(&model, &[]).await;
     let first = words(3).join(" ");
-    let sent = command(&app, &first, "CHAT-7").await;
+    let sent = command(&app, &first, "CHAT-12").await;
     app.click_dot().await;
     assert!(titled(&app, &title).await,
-        "CHAT-7: sent {sent}, the model answering {title:?}; expected that title in the header bar and sidebar; {}", screen(&app).await);
+        "CHAT-12: sent {sent}, the model answering {title:?}; expected that title in the header bar and sidebar; {}", screen(&app).await);
 
     let second = words(3).join(" ");
     app.type_in_chat(&second).await;
     assert!(eventually(async || runs(&app).len() >= 2).await,
-        "CHAT-7: then typed {second:?} in the same conversation; the agent was never run for it");
+        "CHAT-12: then typed {second:?} in the same conversation; the agent was never run for it");
     tokio::time::sleep(Duration::from_secs(1)).await; // time for a second title request, if it makes one
     let requests = model.requests();
     assert_eq!(requests.len(), 1,
-        "CHAT-7: sent {sent}, then typed {second:?} in the same conversation; expected only its first message to ask for a title; the model got {requests:?}");
+        "CHAT-12: sent {sent}, then typed {second:?} in the same conversation; expected only its first message to ask for a title; the model got {requests:?}");
     let second_run = &runs(&app)[1];
     assert!(!second_run.to_string().contains(&title),
-        "CHAT-7: typed {second:?} after the title {title:?} came; expected the title request not part of the conversation's context; the harness was run with {second_run}");
+        "CHAT-12: typed {second:?} after the title {title:?} came; expected the title request not part of the conversation's context; the harness was run with {second_run}");
     assert!(titled(&app, &title).await,
-        "CHAT-7: typed a second message {second:?}; expected the title {title:?} kept; {}", screen(&app).await);
+        "CHAT-12: typed a second message {second:?}; expected the title {title:?} kept; {}", screen(&app).await);
 }
 
-/// CHAT-7
+/// CHAT-12
 #[tokio::test]
 async fn the_reply_never_waits_on_the_title_and_the_first_message_titles_it_until_then() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -154,22 +154,22 @@ async fn the_reply_never_waits_on_the_title_and_the_first_message_titles_it_unti
     let parts = words(4);
     let first = format!("  {}\t {}\n\n{}   {} ", parts[0], parts[1], parts[2], parts[3]);
     let collapsed = parts.join(" ");
-    let sent = command(&app, &first, "CHAT-7").await; // its reply came, the model still holding the title
+    let sent = command(&app, &first, "CHAT-12").await; // its reply came, the model still holding the title
     app.click_dot().await;
 
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&parts[3]))).await,
-        "CHAT-7: sent {sent} with the builtin model not answering the title; expected the reply not to wait on it and show in the chat; {}", screen(&app).await);
-    assert!(!model.requests().is_empty(), "CHAT-7: sent {sent}; expected a title request to the builtin model alongside the reply; none came");
+        "CHAT-12: sent {sent} with the builtin model not answering the title; expected the reply not to wait on it and show in the chat; {}", screen(&app).await);
+    assert!(!model.requests().is_empty(), "CHAT-12: sent {sent}; expected a title request to the builtin model alongside the reply; none came");
     assert!(titled(&app, &collapsed).await,
-        "CHAT-7: sent {sent}, its title not yet come; expected the conversation titled with its first message, whitespace collapsed ({collapsed:?}), in the header bar and sidebar; they hold it {:?} times; {}",
+        "CHAT-12: sent {sent}, its title not yet come; expected the conversation titled with its first message, whitespace collapsed ({collapsed:?}), in the header bar and sidebar; they hold it {:?} times; {}",
         places(&app, &collapsed).await, screen(&app).await);
 
     model.release();
     assert!(titled(&app, &title).await,
-        "CHAT-7: sent {sent}; then the model answered the title {title:?}; expected the header bar and sidebar to show it; {}", screen(&app).await);
+        "CHAT-12: sent {sent}; then the model answered the title {title:?}; expected the header bar and sidebar to show it; {}", screen(&app).await);
 }
 
-/// CHAT-7
+/// CHAT-12
 #[tokio::test]
 async fn a_failed_title_leaves_the_first_message_as_title() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -178,16 +178,16 @@ async fn a_failed_title_leaves_the_first_message_as_title() {
     let parts = words(3);
     let first = format!("{}  \n {}\t{}", parts[0], parts[1], parts[2]);
     let collapsed = parts.join(" ");
-    let sent = command(&app, &first, "CHAT-7").await;
+    let sent = command(&app, &first, "CHAT-12").await;
     app.click_dot().await;
-    assert!(eventually(async || !model.requests().is_empty()).await, "CHAT-7: sent {sent}; expected a title request to the builtin model; none came");
+    assert!(eventually(async || !model.requests().is_empty()).await, "CHAT-12: sent {sent}; expected a title request to the builtin model; none came");
     tokio::time::sleep(Duration::from_secs(1)).await; // its failure taken in
     assert!(titled(&app, &collapsed).await,
-        "CHAT-7: sent {sent}, the builtin model failing (500); expected the conversation titled with its first message, whitespace collapsed ({collapsed:?}), in the header bar and sidebar; they hold it {:?} times; {}",
+        "CHAT-12: sent {sent}, the builtin model failing (500); expected the conversation titled with its first message, whitespace collapsed ({collapsed:?}), in the header bar and sidebar; they hold it {:?} times; {}",
         places(&app, &collapsed).await, screen(&app).await);
 }
 
-/// CHAT-7
+/// CHAT-12
 #[tokio::test]
 async fn a_title_is_kept_across_restarts() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -195,22 +195,22 @@ async fn a_title_is_kept_across_restarts() {
     let model = Model::start(Answer::Text(title.clone())).await;
     let (app, name) = start(&model, &[]).await;
     let first = words(3).join(" ");
-    let sent = command(&app, &first, "CHAT-7").await;
+    let sent = command(&app, &first, "CHAT-12").await;
     app.click_dot().await;
-    assert!(titled(&app, &title).await, "CHAT-7: sent {sent}, the model answering {title:?}; expected that title shown; {}", screen(&app).await);
+    assert!(titled(&app, &title).await, "CHAT-12: sent {sent}, the model answering {title:?}; expected that title shown; {}", screen(&app).await);
 
     model.answer(Answer::Fail); // so it can't be asked again
     let app = app.restart(&[("OLLAMA_URL", &model.url), ("BUILTIN_MODEL", &name)]).await;
     app.click_dot().await;
     assert!(eventually(async || places(&app, &title).await.1 > 0).await,
-        "CHAT-7: sent {sent}, titled {title:?}, then restarted Saambha (the model now failing); expected the sidebar still to show {title:?}; {}", screen(&app).await);
+        "CHAT-12: sent {sent}, titled {title:?}, then restarted Saambha (the model now failing); expected the sidebar still to show {title:?}; {}", screen(&app).await);
     app.pick(&title).await;
     assert!(titled(&app, &title).await,
-        "CHAT-7: after the restart, picked {title:?} in the sidebar; expected the header bar to show {title:?}; {}", screen(&app).await);
-    assert_eq!(model.requests().len(), 1, "CHAT-7: the title came before the restart; expected it kept, not asked for again; the model got {:?}", model.requests());
+        "CHAT-12: after the restart, picked {title:?} in the sidebar; expected the header bar to show {title:?}; {}", screen(&app).await);
+    assert_eq!(model.requests().len(), 1, "CHAT-12: the title came before the restart; expected it kept, not asked for again; the model got {:?}", model.requests());
 }
 
-/// CHAT-7, CHAT-9
+/// CHAT-12, CHAT-14
 #[tokio::test]
 async fn a_branch_keeps_its_conversations_title_and_asks_for_none() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -218,9 +218,9 @@ async fn a_branch_keeps_its_conversations_title_and_asks_for_none() {
     let model = Model::start(Answer::Text(title.clone())).await;
     let (app, _) = start(&model, &[]).await;
     let first = words(3).join(" ");
-    let sent = command(&app, &first, "CHAT-9").await;
+    let sent = command(&app, &first, "CHAT-14").await;
     app.click_dot().await;
-    assert!(titled(&app, &title).await, "CHAT-7: sent {sent}, the model answering {title:?}; expected that title shown; {}", screen(&app).await);
+    assert!(titled(&app, &title).await, "CHAT-12: sent {sent}, the model answering {title:?}; expected that title shown; {}", screen(&app).await);
 
     let branch = format!("carry on {}", word());
     let say = format!("Branching {}", word());
@@ -230,48 +230,48 @@ async fn a_branch_keeps_its_conversations_title_and_asks_for_none() {
     app.type_in_chat(&second).await;
     // The run replying with the branch has begun; the next (the branch's own message) hangs, so it can't
     // branch again.
-    assert!(eventually(async || runs(&app).len() >= 2).await, "CHAT-9: typed {second:?}; the agent was never run for it");
+    assert!(eventually(async || runs(&app).len() >= 2).await, "CHAT-14: typed {second:?}; the agent was never run for it");
     app.write("agent/claude_mode", "hang");
     let did = format!("sent {sent}, titled {title:?}, then typed {second:?}, answered {reply}");
 
     assert!(eventually(async || runs(&app).iter().any(|r| r["input"].as_str().is_some_and(|i| i.contains(&branch)))).await,
-        "CHAT-9: {did}; expected {branch:?} sent as the user's message in a copy of the conversation; the agent's runs: {:?}", runs(&app));
+        "CHAT-14: {did}; expected {branch:?} sent as the user's message in a copy of the conversation; the agent's runs: {:?}", runs(&app));
     let earlier = format!("You said: {first}");
     assert!(eventually(async || {
         let shown = app.on_screen().await;
         shown.iter().any(|s| s.contains(&branch)) && shown.iter().any(|s| s.starts_with("You said: ") && s.contains(&first))
     }).await,
-        "CHAT-9: {did}; expected the chat to show the copy: its history (the reply {earlier:?}) and {branch:?} sent there; {}", screen(&app).await);
+        "CHAT-14: {did}; expected the chat to show the copy: its history (the reply {earlier:?}) and {branch:?} sent there; {}", screen(&app).await);
     assert!(eventually(async || { let (h, s) = places(&app, &title).await; h > 0 && s >= 2 }).await,
-        "CHAT-7, CHAT-9: {did}; expected the copy titled {title:?} like the conversation it branched from (shown in the header bar), and both in the sidebar under it; header and sidebar hold it {:?} times; {}",
+        "CHAT-12, CHAT-14: {did}; expected the copy titled {title:?} like the conversation it branched from (shown in the header bar), and both in the sidebar under it; header and sidebar hold it {:?} times; {}",
         places(&app, &title).await, screen(&app).await);
     let requests = model.requests();
-    assert_eq!(requests.len(), 1, "CHAT-7: {did}; expected the branch to ask for no title of its own; the model got {requests:?}");
+    assert_eq!(requests.len(), 1, "CHAT-12: {did}; expected the branch to ask for no title of its own; the model got {requests:?}");
 
-    // CHAT-9: the conversation branched from is left as it is.
+    // CHAT-14: the conversation branched from is left as it is.
     let _ = std::fs::remove_file(app.work.path().join("agent/claude_reply")); // no more branches
     let _ = std::fs::remove_file(app.work.path().join("agent/claude_mode")); // so it answers again
     let has = |shown: &[String], text: &str| shown.iter().any(|s| s.contains(text));
     let Some(original) = showing(&app, &title, &first, |shown| !has(shown, &branch)).await else {
-        panic!("CHAT-9: {did}; expected the conversation it branched from in the sidebar (titled {title:?}) with its history as it was, without {branch:?}; no conversation titled {title:?} shows that; {}", screen(&app).await)
+        panic!("CHAT-14: {did}; expected the conversation it branched from in the sidebar (titled {title:?}) with its history as it was, without {branch:?}; no conversation titled {title:?} shows that; {}", screen(&app).await)
     };
     let was = [first.clone(), format!("You said: {first}"), second.clone(), say.clone()];
     let missing: Vec<&String> = was.iter().filter(|w| !has(&original, w)).collect();
     assert!(missing.is_empty(),
-        "CHAT-9: {did}; expected the conversation it branched from to show its history as it was ({was:?}); picked it in the sidebar, it lacks {missing:?}; on screen: {original:?}");
+        "CHAT-14: {did}; expected the conversation it branched from to show its history as it was ({was:?}); picked it in the sidebar, it lacks {missing:?}; on screen: {original:?}");
 
     let third = words(3).join(" ");
     app.type_in_chat(&third).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&third))).await,
-        "CHAT-9: {did}; then typed {third:?} in the conversation it branched from; expected its reply there; {}", screen(&app).await);
+        "CHAT-14: {did}; then typed {third:?} in the conversation it branched from; expected its reply there; {}", screen(&app).await);
     let shown = app.on_screen().await;
     assert!(!has(&shown, &branch),
-        "CHAT-9: {did}; then typed {third:?} in the conversation it branched from; expected that conversation still without {branch:?}; on screen: {shown:?}");
+        "CHAT-14: {did}; then typed {third:?} in the conversation it branched from; expected that conversation still without {branch:?}; on screen: {shown:?}");
     let Some(copy) = showing(&app, &title, &branch, |_| true).await else {
-        panic!("CHAT-9: {did}, then typed {third:?} in the original; expected the copy (titled {title:?}, holding {branch:?}) still in the sidebar; {}", screen(&app).await)
+        panic!("CHAT-14: {did}, then typed {third:?} in the original; expected the copy (titled {title:?}, holding {branch:?}) still in the sidebar; {}", screen(&app).await)
     };
     assert!(!has(&copy, &third),
-        "CHAT-9: {did}, then typed {third:?} in the conversation it branched from; expected it not to show in the copy; picked the copy, on screen: {copy:?}");
+        "CHAT-14: {did}, then typed {third:?} in the conversation it branched from; expected it not to show in the copy; picked the copy, on screen: {copy:?}");
 }
 
 /// Picks, one after another, each conversation in the sidebar titled [title]; what the chat shows of the
@@ -303,7 +303,7 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "test setup: git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// CHAT-7
+/// CHAT-12
 #[tokio::test]
 async fn an_agents_conversation_is_titled_from_its_task() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -324,19 +324,19 @@ async fn an_agents_conversation_is_titled_from_its_task() {
     let body = json!({"agent": "worker", "text": task, "parent": format!("p-{}", word())});
     let sent = format!("POST /agents {body} (as `saambha agent worker {task:?}`)");
     let (status, reply) = app.device(HERE, None).post("/agents", Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "CHAT-7: sent {sent}; expected 200, got {status} {reply}");
+    assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
 
     assert!(eventually(async || !model.requests().is_empty()).await,
-        "CHAT-7: sent {sent}; expected the agent's conversation to ask the builtin model for a title; none came");
+        "CHAT-12: sent {sent}; expected the agent's conversation to ask the builtin model for a title; none came");
     let (_, request) = &model.requests()[0];
     assert!(request["model"] == json!(name) && asked(request).contains(&task),
-        "CHAT-7, CHAT-8: sent {sent}; expected the title asked of {name} from the task {task:?}; the request was {request}");
+        "CHAT-12, CHAT-13: sent {sent}; expected the title asked of {name} from the task {task:?}; the request was {request}");
     app.click_dot().await;
     assert!(eventually(async || app.on_screen().await.contains(&title)).await,
-        "CHAT-7: sent {sent}, the model answering {title:?}; expected the agent's conversation titled {title:?} in the chat; {}", screen(&app).await);
+        "CHAT-12: sent {sent}, the model answering {title:?}; expected the agent's conversation titled {title:?} in the chat; {}", screen(&app).await);
 }
 
-/// CHAT-7
+/// CHAT-12
 #[tokio::test]
 async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -348,12 +348,12 @@ async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
     let body = json!({"text": words(3).join(" "), "speak": "none", "task": task});
     let sent = format!("POST /command {body}");
     let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "CHAT-7: sent {sent}; expected 200, got {status} {reply}");
+    assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
     app.click_dot().await;
     assert!(eventually(async || places(&app, &named).await.1 > 0).await,
-        "CHAT-7: sent {sent} (scheduled task {task:?}); expected its conversation titled with its name as words, {named:?}, in the sidebar; {}", screen(&app).await);
+        "CHAT-12: sent {sent} (scheduled task {task:?}); expected its conversation titled with its name as words, {named:?}, in the sidebar; {}", screen(&app).await);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let shown = app.on_screen().await;
     assert!(places(&app, &named).await.1 > 0 && !shown.contains(&other),
-        "CHAT-7: sent {sent}, the builtin model answering titles {other:?}; expected the task's conversation to keep its name as words, {named:?}, as title; {}", screen(&app).await);
+        "CHAT-12: sent {sent}, the builtin model answering titles {other:?}; expected the task's conversation to keep its name as words, {named:?}, as title; {}", screen(&app).await);
 }
