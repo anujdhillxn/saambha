@@ -92,10 +92,11 @@ fn team(settings: &Settings) -> crate::agents::team::Team {
     let mut repos = vec![crate::settings::repo(&crate::settings::root())];
     repos.extend(settings.agent_repos.split(',').map(str::trim).filter(|r| !r.is_empty())
         .map(|r| r.strip_prefix("~/").map_or_else(|| PathBuf::from(r), |rest| home.join(rest))));
+    let models = ["builtin", "agy", "claude"].into_iter().map(|name| (name.to_string(), model(settings, name).get())).collect();
     let settings = settings.clone();
     crate::agents::team::Team::new(repos, settings.agents_dir.clone(), Box::new(move |agent, workspace, prompt, state| {
         agent_assistant(&settings, agent, workspace, prompt, state)
-    }))
+    }), models)
 }
 
 /// [agent]'s assistant for a task in [workspace], told [prompt], in its sandbox, its state in [state].
@@ -127,7 +128,7 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
         workspace: workspace.to_path_buf(),
         system_prompt_file: prompt_file,
         prompt_vars: Vec::new(),
-        model: Arc::new(Choice::new(definition.model.as_deref().unwrap_or(&settings.claude_model))),
+        model: definition.model.as_deref().map_or_else(|| model(settings, &definition.harness), |named| Arc::new(Choice::new(named))),
         effort: Arc::new(Choice::new(&settings.effort)),
         sessions: Sessions::new(state.join("sessions")),
         timeout: definition.time.unwrap_or(Duration::from_secs(settings.agent_timeout)),
