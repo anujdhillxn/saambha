@@ -56,16 +56,16 @@ fn runs(app: &App) -> Vec<Value> {
 /// Where [name] shows in the chat: how many times in its header bar, and in its sidebar.
 async fn places(app: &App, name: &str) -> (usize, usize) {
     let tree = String::from_utf8_lossy(&desktop(app.pid(), &["tree"]).await.stdout).into_owned();
-    let nodes: Vec<(String, [i64; 4])> = tree.lines().filter_map(|line| {
+    let nodes: Vec<(String, String, [i64; 4])> = tree.lines().filter_map(|line| {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 5 { return None; }
         let nums: Vec<i64> = cols[4].trim_matches(['(', ')']).split(',').filter_map(|n| n.trim().parse().ok()).collect();
-        Some((cols[1].trim_matches(['\'', '"']).to_string(), <[i64; 4]>::try_from(nums).ok()?))
+        Some((cols[0].to_string(), cols[1].trim_matches(['\'', '"']).to_string(), <[i64; 4]>::try_from(nums).ok()?))
     }).collect();
-    let Some((_, new)) = nodes.iter().find(|(n, _)| n == "New conversation") else { return (0, 0) };
-    let shown: Vec<&[i64; 4]> = nodes.iter().filter(|(n, _)| n == name).map(|(_, at)| at).collect();
-    let header = shown.iter().filter(|at| at[1] + at[3] <= new[1]).count();
-    let sidebar = shown.iter().filter(|at| at[1] + at[3] > new[1] && at[0] < new[0] + new[2]).count();
+    let Some((_, _, edge)) = nodes.iter().find(|(r, n, _)| n == "New conversation" || (r == "label" && n == "Tasks")) else { return (0, 0) };
+    let shown: Vec<&[i64; 4]> = nodes.iter().filter(|(_, n, _)| n == name).map(|(_, _, at)| at).collect();
+    let header = shown.iter().filter(|at| at[1] + at[3] <= edge[1]).count();
+    let sidebar = shown.iter().filter(|at| at[1] + at[3] > edge[1] && at[0] < edge[0] + edge[2]).count();
     (header, sidebar)
 }
 
@@ -350,6 +350,7 @@ async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
     let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
     app.click_dot().await;
+    app.click("Tasks").await;
     assert!(eventually(async || places(&app, &named).await.1 > 0).await,
         "CHAT-12: sent {sent} (scheduled task {task:?}); expected its conversation titled with its name as words, {named:?}, in the sidebar; {}", screen(&app).await);
     tokio::time::sleep(Duration::from_secs(1)).await;
