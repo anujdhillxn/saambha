@@ -277,6 +277,15 @@ textview.log > text > selection, textview.log > text > selection:focus-within {
   border-color: @accent;
   color: @on_accent;
 }
+.card switch { background-color: @control_hover; border-color: @border; color: @text_muted; }
+.card switch:checked { background-color: @accent; border-color: @accent; color: @on_accent; }
+.card switch > slider {
+  background-image: none;
+  background-color: @text;
+  border-color: @surface_deep;
+  box-shadow: none;
+}
+.card switch:checked > slider { border-color: @accent; }
 .card scale > trough, popover.models scale > trough { background-color: @control_hover; border-color: @border; }
 .card scale > trough > highlight, popover.models scale > trough > highlight { background-color: @accent; border-color: @accent; }
 .card scale > trough > slider, popover.models scale > trough > slider {
