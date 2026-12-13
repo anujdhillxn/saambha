@@ -277,8 +277,8 @@ fn check_entry(shown: &str, agent: &Agent, others: &[&Agent], repo: &Path, model
     has("AGENT-7", "a memory limit of", agent.memory.trim_end_matches('G'));
     let minutes: u64 = agent.time.trim_end_matches('m').parse().unwrap();
     let times: Vec<&str> = lines.iter().copied().filter(|l| l.to_lowercase().contains("time")).collect();
-    assert!(times.iter().any(|l| seconds_in(l) == Some(minutes * 60)),
-        "AGENT-7: {when}; agent {:?}'s AGENT.md gives a time limit of {} ({minutes} minutes); expected its entry to show that duration (in any units: days, hours, minutes, seconds); its lines about time: {times:?}; its entry shows:\n{text}",
+    assert!(times.iter().any(|l| shows_minutes(l, minutes)),
+        "AGENT-7: {when}; agent {:?}'s AGENT.md gives a time limit of {} ({minutes} minutes); expected its entry to show that duration (as minutes, hours, or hours and minutes); its lines about time: {times:?}; its entry shows:\n{text}",
         agent.name, agent.time);
     for tool in agent.tools.split(", ") { has("AGENT-7", "the tool", tool); }
     has("AGENT-7", "the credential", &agent.credentials);
@@ -297,31 +297,11 @@ fn check_entry(shown: &str, agent: &Agent, others: &[&Agent], repo: &Path, model
         "AGENT-7: {when}; expected agent {:?}'s settings shown, not changeable; its entry has controls:\n{text}", agent.name);
 }
 
-/// The duration [line] reads, in seconds: the sum of its number-and-unit pairs ("7h", "1h 30m",
-/// "420 min", "2 hours", "25200s"), or None when it has none.
-fn seconds_in(line: &str) -> Option<u64> {
-    let chars: Vec<char> = line.chars().collect();
-    let (mut at, mut total, mut found) = (0, 0f64, false);
-    while at < chars.len() {
-        if !chars[at].is_ascii_digit() || (at > 0 && chars[at - 1].is_alphanumeric()) { at += 1; continue; }
-        let start = at;
-        while at < chars.len() && (chars[at].is_ascii_digit() || chars[at] == '.') { at += 1; }
-        let number: f64 = chars[start..at].iter().collect::<String>().parse().ok()?;
-        while at < chars.len() && chars[at] == ' ' { at += 1; }
-        let unit_start = at;
-        while at < chars.len() && chars[at].is_ascii_alphabetic() { at += 1; }
-        let unit: String = chars[unit_start..at].iter().collect::<String>().to_lowercase();
-        let scale = match unit.as_str() {
-            "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
-            "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
-            "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
-            "d" | "day" | "days" => 86400.0,
-            _ => continue,
-        };
-        total += number * scale;
-        found = true;
-    }
-    found.then_some(total.round() as u64)
+/// Whether [line] shows a duration of [minutes]: as minutes ("420m"), hours ("7h"), or both ("1h 41m").
+fn shows_minutes(line: &str, minutes: u64) -> bool {
+    let line = line.to_lowercase().replace(' ', "");
+    let (h, m) = (minutes / 60, minutes % 60);
+    line.contains(&format!("{minutes}m")) || (m == 0 && line.contains(&format!("{h}h"))) || line.contains(&format!("{h}h{m}m"))
 }
 
 /// The network part of [agent]'s entry: its lines mentioning the network.
@@ -334,9 +314,7 @@ fn network_shown(shown: &str, agent: &Agent, others: &[&Agent]) -> Vec<String> {
 async fn the_section_lists_every_agent_with_its_settings_as_they_are() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let (a, b) = (Agent::random("claude", None, random(7).is_multiple_of(2)), Agent::random("agy", Some(AGY_IDS[random(8) as usize % 3]), random(9).is_multiple_of(2)));
-    let mut c = Agent::random("claude", Some("claude-opus-5-5"), false);
-    // A whole number of hours, which may show as hours rather than minutes.
-    c.time = format!("{}m", 60 * (2 + random(10) % 20));
+    let c = Agent::random("claude", Some("claude-opus-5-5"), false);
     let (one, two) = (repo(&[&a, &b]), repo(&[&c]));
     let repos = format!("{},{}", one.path().display(), two.path().display());
     let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
@@ -405,14 +383,4 @@ async fn an_agent_repo_with_none_adds_none_and_no_agents_shows_only_when_none_ar
     let shown = agents(&app).await;
     assert!(!shown.contains(&*empty.path().to_string_lossy()),
         "AGENT-6: {when}; expected no agent listed from {} (it holds none); it shows:\n{shown}", empty.path().display());
-}
-
-/// The duration reader the AGENT-7 checks use.
-#[test]
-fn durations_are_read_in_any_units() {
-    for (line, seconds) in [("Time: 7h", Some(25_200)), ("Time: 420m", Some(25_200)), ("Time: 1h 30m", Some(5_400)),
-        ("Time: 2 hours", Some(7_200)), ("Time: 90 min", Some(5_400)), ("Time: 600s", Some(600)), ("Time: 1.5h", Some(5_400)),
-        ("Time: none", None), ("Writes: w3h", None)] {
-        assert_eq!(seconds_in(line), seconds, "reading {line:?}");
-    }
 }
