@@ -72,7 +72,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      options: --privileged # bubblewrap's namespaces, for the agents' sandboxes
+      options: --init --privileged # --init reaps zombies (killed watches); --privileged for bubblewrap's sandboxes
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -113,7 +113,7 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      options: --privileged # bubblewrap's namespaces, for the agents' sandboxes
+      options: --init --privileged # --init reaps zombies (killed watches); --privileged for bubblewrap's sandboxes
     strategy:
       fail-fast: false
       matrix:
