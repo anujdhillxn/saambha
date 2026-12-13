@@ -184,23 +184,31 @@ impl Services {
         log::info!("Branched the conversation {from} as {to}");
     }
 
-    /// Runs [text] as the task [name], in its own conversation: the reply, kept in the history.
+    /// Runs [text] as the task [name], in its own conversation, with what that runs with (as any
+    /// conversation does), leaving the chat's picks be: the reply, kept in the history.
     pub async fn run_task(&self, name: &str, text: &str) -> Result<Reply, String> {
-        let agent = self.tasks.agent(name)?;
+        crate::tasks::Tasks::check(name)?;
         let conversation = self.tasks.conversation(name).unwrap_or_else(|| {
             let new = (self.new_conversation_id)();
             self.tasks.keep(name, &new);
             new
         });
-        log::info!("TASK {name}: {text:?}");
+        let picks = self.harnesses.picks_for(&conversation);
+        let agent = self.tasks.agent(name, &picks)?;
+        log::info!("TASK {name} with {picks:?}: {text:?}");
+        let mut asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
+        if !agent.knows(&conversation) && self.history.conversations().iter().any(|c| c.session == conversation) {
+            log::info!("Carrying the task {name}'s conversation on in the {} harness", picks.harness);
+            asked = self.handoff(&conversation) + &asked;
+        }
         self.compact_if_full(&*agent, &conversation).await;
-        let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
         let time = self.history.asked(text, true, &conversation);
         let run = self.runs.start(&conversation, false);
         self.status.set_task(&conversation, &format!("Running task {name}"));
         let answer = self.ask(&*agent, &conversation, &asked, &|_| {}, &run).await;
         let reply = self.checked(&*agent, &conversation, answer, &|_| {}, &run).await;
         self.history.answered(&conversation, time, &reply, Vec::new(), None);
+        self.harnesses.ran_with(&conversation, &picks);
         drop(run);
         self.status.done(&conversation);
         Ok(reply)
@@ -666,6 +674,47 @@ mod tests {
 
         assert_eq!(w.assistant.tasks.lock().unwrap()[0].as_deref(), Some("Running task job-search"));
         assert!(w.services.status.activity().working.is_empty());
+    }
+
+    fn picks(harness: &str, model: &str, effort: &str) -> crate::agent::preferences::Picks {
+        crate::agent::preferences::Picks { harness: harness.into(), model: model.into(), effort: effort.into() }
+    }
+
+    // TASK-1
+    #[tokio::test]
+    async fn a_task_runs_with_what_was_picked_hands_its_chat_over_and_leaves_the_chats_picks_be() {
+        let w = world();
+        w.services.tasks.keep("job-search", "task-conversation");
+        exchange(&w, "task-conversation", "find jobs", "Two found", true);
+        w.services.harnesses.switch_harness("claude");
+        w.services.harnesses.open(Some("chat")); // the chat shows a conversation that runs elsewhere
+        let chats = w.services.harnesses.picks();
+
+        w.services.run_task("job-search", "find more").await.unwrap();
+
+        let asked = w.claude.asked.lock().unwrap()[0].clone();
+        assert!(asked.contains("You: Two found") && asked.ends_with("find more"), "{asked}");
+        assert_eq!(w.services.harnesses.picks(), chats);
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.conversation("task-conversation"), Some(picks("claude", "haiku", "low")));
+
+        w.services.run_task("job-search", "and more").await.unwrap();
+        assert!(!w.claude.asked.lock().unwrap()[1].contains("You: Two found"), "the harness knows it now");
+    }
+
+    // TASK-1
+    #[tokio::test]
+    async fn a_task_goes_back_to_what_its_conversation_ran_with() {
+        let w = world();
+        w.services.tasks.keep("job-search", "task-conversation");
+        w.services.run_task("job-search", "find jobs").await.unwrap();
+        w.services.harnesses.switch_harness("claude");
+
+        w.services.run_task("job-search", "find more").await.unwrap();
+
+        assert_eq!(w.assistant.asked.lock().unwrap().len(), 2);
+        assert!(w.claude.asked.lock().unwrap().is_empty());
+        assert_eq!(w.services.harnesses.picks().harness, "claude");
     }
 
     #[tokio::test]
