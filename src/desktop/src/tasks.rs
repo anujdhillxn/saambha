@@ -2,13 +2,15 @@
 //!
 //! A task <name> is a systemd user timer, saambha-task-<name>.timer, whose service runs
 //! `saambha task <name> <command>`. Its conversation is kept in <dir>/<name>.session, and it runs with an
-//! agent of its own, so it doesn't wait for the conversation open in the chat.
+//! agent of its own, made for what its conversation runs with, so it doesn't wait for the conversation open
+//! in the chat.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::agent::Assistant;
+use crate::agent::preferences::Picks;
 
 /// The timers that run tasks.
 pub trait Timers: Send + Sync {
@@ -46,13 +48,16 @@ pub struct Task {
     pub about: About,
 }
 
-pub type MakeAssistant = Box<dyn Fn() -> Result<Arc<dyn Assistant>, String> + Send + Sync>;
+/// An agent that runs with these picks.
+pub type MakeAssistant = Box<dyn Fn(&Picks) -> Result<Arc<dyn Assistant>, String> + Send + Sync>;
+
+type Made = (Picks, Arc<dyn Assistant>);
 
 pub struct Tasks {
     dir: PathBuf,
-    /// A task's agent.
     make: MakeAssistant,
-    agents: Mutex<HashMap<String, Arc<dyn Assistant>>>,
+    /// Each task's agent, and what it runs with.
+    agents: Mutex<HashMap<String, Made>>,
     timers: Box<dyn Timers>,
 }
 
@@ -66,18 +71,20 @@ impl Tasks {
         Tasks { dir, make, agents: Mutex::default(), timers }
     }
 
-    /// [name]'s agent, made the first time it's asked for.
-    pub fn agent(&self, name: &str) -> Result<Arc<dyn Assistant>, String> {
-        if !valid_name(name) {
-            return Err(format!("{name:?} isn't a task name: use lowercase letters, digits and dashes"));
-        }
+    /// [name]'s agent, running with [picks]: made anew when they change.
+    pub fn agent(&self, name: &str, picks: &Picks) -> Result<Arc<dyn Assistant>, String> {
         let mut agents = self.agents.lock().unwrap();
-        if let Some(agent) = agents.get(name) {
+        if let Some((made_with, agent)) = agents.get(name) && made_with == picks {
             return Ok(agent.clone());
         }
-        let agent = (self.make)()?;
-        agents.insert(name.to_string(), agent.clone());
+        let agent = (self.make)(picks)?;
+        agents.insert(name.to_string(), (picks.clone(), agent.clone()));
         Ok(agent)
+    }
+
+    /// Checks [name] can name a task.
+    pub fn check(name: &str) -> Result<(), String> {
+        if valid_name(name) { Ok(()) } else { Err(format!("{name:?} isn't a task name: use lowercase letters, digits and dashes")) }
     }
 
     /// [name]'s conversation, once it has run.
@@ -110,7 +117,7 @@ impl Tasks {
         names.into_iter().map(|name| Task {
             on: on.remove(&name),
             conversation: self.conversation(&name),
-            running: agents.get(&name).is_some_and(|agent| agent.busy()),
+            running: agents.get(&name).is_some_and(|(_, agent)| agent.busy()),
             about: self.timers.about(&name),
             name,
         }).collect()
@@ -214,7 +221,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("job-search.session"), "sess-1\n").unwrap();
         std::fs::write(dir.path().join("by-hand.session"), "sess-2").unwrap();
-        let tasks = Tasks::new(dir.path().into(), Box::new(|| Err("unused".into())),
+        let tasks = Tasks::new(dir.path().into(), Box::new(|_| Err("unused".into())),
                                Box::new(FakeTimers(vec![("job-search".into(), true), ("paused".into(), false)])));
 
         let list = tasks.list();

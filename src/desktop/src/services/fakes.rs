@@ -289,8 +289,8 @@ pub fn world() -> World {
         pacer: Box::new(|| Pacer::new(1.0, 0.15)),
         hostname: "desktop".into(),
         tasks: crate::tasks::Tasks::new(dir.path().join("tasks"), {
-            let assistant = assistant.clone();
-            Box::new(move || Ok(assistant.clone() as Arc<dyn crate::agent::Assistant>))
+            let (assistant, claude) = (assistant.clone(), claude.clone());
+            Box::new(move |picks| Ok(if picks.harness == "claude" { claude.clone() } else { assistant.clone() } as Arc<dyn crate::agent::Assistant>))
         }, Box::new(NoTimers)),
         runs,
         watches,

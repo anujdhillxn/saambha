@@ -203,8 +203,6 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
     let effort = Arc::new(Choice::new(&settings.effort));
     let harnesses = harnesses(settings, &effort)?;
-    // Tasks run in the harness Saambha started with.
-    let task_model = harnesses.current().model.clone();
     Ok(Arc::new(Services {
         team: team(settings),
         skills_dir: settings.skills_dir.clone(),
@@ -214,8 +212,8 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         auto_compact: settings.auto_compact,
         harnesses,
         tasks: crate::tasks::Tasks::new(settings.tasks_dir.clone(), {
-            let (settings, model) = (settings.clone(), task_model);
-            Box::new(move || harness(&settings, &settings.harness, &model, &effort))
+            let settings = settings.clone();
+            Box::new(move |picks| harness(&settings, &picks.harness, &Arc::new(Choice::new(&picks.model)), &Arc::new(Choice::new(&picks.effort))))
         }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
         runs: crate::runs::Runs::new(status.clone()),
         watches: crate::watches::Watches::new(status.clone()),

@@ -88,6 +88,26 @@ impl Harnesses {
         }
     }
 
+    /// What [conversation] runs with, as opening it would pick, without opening it: what it last ran
+    /// with, or what was last picked, each harness with its own model.
+    pub fn picks_for(&self, conversation: &str) -> Picks {
+        if let Some(picks) = self.preferences.conversation(conversation).filter(|picks| self.get(&picks.harness).is_some()) {
+            return picks;
+        }
+        let agent = self.preferences.harness().and_then(|name| self.get(&name)).unwrap_or(self.current());
+        let effort = self.preferences.effort().unwrap_or(self.effort.get());
+        Picks {
+            harness: agent.name.into(),
+            model: self.preferences.model(agent.name).unwrap_or(agent.model.get()),
+            effort: if agent.efforts.contains(&effort.as_str()) { effort } else { agent.efforts[0].to_string() },
+        }
+    }
+
+    /// [conversation] ran with [picks].
+    pub fn ran_with(&self, conversation: &str, picks: &Picks) {
+        self.preferences.ran(conversation, picks);
+    }
+
     /// [conversation] ran with what's picked now.
     pub fn ran(&self, conversation: &str) {
         self.preferences.ran(conversation, &self.picks());
@@ -296,6 +316,23 @@ mod tests {
         assert_eq!(h.picks(), picks("agy", "gemini", "high"));
         h.open(Some("unknown"));
         assert_eq!(h.picks(), picks("agy", "gemini", "high"));
+    }
+
+    #[tokio::test]
+    async fn a_conversation_runs_with_what_opening_it_would_pick_without_opening_it() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.ran("s1");
+        h.switch_harness("claude");
+        h.switch_model("opus").await;
+        h.open(Some("s1"));
+
+        assert_eq!(h.picks_for("s1"), picks("builtin", "saambha-gemma", "off"));
+        // what was last picked, its effort one the harness has
+        assert_eq!(h.picks_for("new"), picks("claude", "opus", "low"));
+        assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
+        h.ran_with("s2", &picks("agy", "gemini", "high"));
+        assert_eq!(h.picks_for("s2"), picks("agy", "gemini", "high"));
     }
 
     #[tokio::test]
