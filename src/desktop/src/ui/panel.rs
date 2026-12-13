@@ -16,7 +16,7 @@ use crate::ui::column::Column;
 use crate::ui::dot;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::{Listing, Server, View};
+use crate::ui::server::{Listing, Server, TaskRun, View};
 use crate::ui::theme;
 pub use toast::{Toast, ToastAction};
 use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, set_menu_item_label, spinner_or_stop, step, taken, watch_row};
@@ -56,9 +56,11 @@ impl Section {
 #[derive(PartialEq)]
 struct ListedTask {
     name: String,
-    /// Its conversation, once it has run.
-    session: Option<String>,
-    /// When it last said something.
+    /// Its run conversations, oldest first.
+    sessions: Vec<String>,
+    /// Its currently running run conversations.
+    running_sessions: Vec<String>,
+    /// When its latest finished run ran.
     last: Option<f64>,
     /// Whether its timer is on, if it has one.
     on: Option<bool>,
@@ -107,13 +109,31 @@ impl Mark {
             (false, false) => Mark::Idle,
         }
     }
+
+    /// The mark for a task with [sessions], [running] if any run goes on.
+    fn of_many(activity: &Activity, sessions: &[String], running: bool) -> Mark {
+        let watched = sessions.iter().any(|session| !activity.watching_in(session).is_empty());
+        match (running, watched) {
+            (true, _) => Mark::Running,
+            (false, true) => Mark::Watched,
+            (false, false) => Mark::Idle,
+        }
+    }
 }
 
-/// The task a conversation is: its name, and what it is, for the card atop the chat.
-type TaskCard = (String, crate::tasks::About);
-
-/// What the chat shows: the conversation's exchanges, and its task's card if it's a task's.
-type Shown = (Vec<Entry>, Option<TaskCard>);
+/// What the chat pane currently shows: either a conversation or a task's run list.
+#[derive(PartialEq)]
+enum Shown {
+    Conversation {
+        entries: Vec<Entry>,
+        run_task: Option<String>,
+    },
+    Task {
+        name: String,
+        about: crate::tasks::About,
+        runs: Vec<(TaskRun, bool)>,
+    },
+}
 
 const PLACEHOLDER: &str = "Type a command";
 /// The most frames [Panel::keep_scroll] waits for the chat to settle at its new width.
@@ -194,8 +214,10 @@ pub struct Panel {
     pinned_file: Saved<HashSet<String>>,
     /// Conversations hidden pending Undo dismissal before permanent history removal.
     pending_deletes: RefCell<HashSet<String>>,
-    /// Above the chat, not scrolled with it: what the task is, when the conversation is a task's.
+    /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
+    /// The command composer at the bottom, hidden while viewing a task's run list.
+    footer: gtk::Box,
     /// Beside a task's name in the header: shows or hides its card.
     toggle: gtk::Button,
     /// The tasks whose card is folded away, kept across restarts.
@@ -229,7 +251,7 @@ pub struct Panel {
     shown: Rc<RefCell<Option<Shown>>>,
     /// The conversation shown, and its rows not built yet, those before what the chat shows.
     older: RefCell<(String, Vec<Row>)>,
-    /// A task opened that has no conversation yet (it hasn't run): its card shows over a new conversation.
+    /// A task opened from the sidebar, showing its details card and run list.
     viewing: RefCell<Option<String>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
     current: RefCell<Option<String>>,
@@ -470,7 +492,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -491,7 +513,10 @@ impl Panel {
         }));
         panel.context.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.compact()));
         panel.toggle.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            let Some(name) = panel.shown.borrow().as_ref().and_then(|(_, about)| about.as_ref().map(|(name, _)| name.clone())) else { return };
+            let Some(name) = panel.shown.borrow().as_ref().and_then(|shown| match shown {
+                Shown::Task { name, .. } => Some(name.clone()),
+                Shown::Conversation { .. } => None,
+            }) else { return };
             let mut collapsed = panel.collapsed.load().unwrap_or_default();
             if !collapsed.remove(&name) {
                 collapsed.insert(name.clone());
@@ -537,28 +562,20 @@ impl Panel {
             panel.focus();
         }));
         panel.tasks.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
-            let task = panel.tasks_listed.borrow().get(row.index() as usize).map(|task| (task.name.clone(), task.session.clone(), task.last));
-            let Some((name, session, last)) = task else { return };
-            match session {
-                Some(session) => {
-                    panel.seen.borrow_mut().insert(name, last.unwrap_or(0.0));
-                    panel.seen_file.save(&panel.seen.borrow());
-                    panel.tasks_listed.borrow_mut().clear(); // to draw it again, without its dot
-                    panel.viewing.replace(None);
-                    panel.server.resume(&session);
-                }
-                None => {
-                    panel.server.new_conversation();
-                    panel.viewing.replace(Some(name));
-                }
-            }
-            panel.show(None);
-            panel.focus();
+            let task = panel.tasks_listed.borrow().get(row.index() as usize).map(|task| (task.name.clone(), task.last));
+            let Some((name, last)) = task else { return };
+            panel.open_task(&name, last);
         }));
         // Tasks run on their own: look for what they've said now and then.
         glib::timeout_add_seconds_local(10, glib::clone!(#[weak] panel, #[upgrade_or] glib::ControlFlow::Break, move || {
             if panel.card.is_mapped() {
-                panel.refresh(|panel, view| panel.show_tasks(view.tasks, view.current.as_deref()));
+                panel.refresh(|panel, view| {
+                    if view.task.is_some() {
+                        panel.show_view(view);
+                    } else {
+                        panel.show_tasks(view.tasks, view.current.as_deref(), panel.viewing.borrow().as_deref());
+                    }
+                });
             }
             glib::ControlFlow::Continue
         }));
@@ -672,7 +689,7 @@ impl Panel {
 
     /// Toggles the pinned state of [session] and persists it across restarts.
     pub fn toggle_pin(self: &Rc<Self>, session: &str) {
-        if self.tasks_listed.borrow().iter().any(|t| t.session.as_deref() == Some(session)) {
+        if self.tasks_listed.borrow().iter().any(|t| t.sessions.iter().any(|s| s == session)) {
             return;
         }
         {
@@ -688,7 +705,7 @@ impl Panel {
     /// Removes [session] from the list immediately, stopping any active run and switching to
     /// New conversation if open, with an Undo toast that permanently erases history on dismiss.
     pub fn delete_conversation(self: &Rc<Self>, session: String, title: String) {
-        if self.tasks_listed.borrow().iter().any(|t| t.session.as_deref() == Some(session.as_str())) {
+        if self.tasks_listed.borrow().iter().any(|t| t.sessions.iter().any(|s| s == session.as_str())) {
             return;
         }
         self.server.stop(Some(&session));
@@ -880,31 +897,66 @@ impl Panel {
         });
     }
 
+    /// Opens [name]'s task view (details card and chronological run list), marking runs up to [last] seen.
+    fn open_task(self: &Rc<Self>, name: &str, last: Option<f64>) {
+        if let Some(last) = last {
+            self.seen.borrow_mut().insert(name.to_string(), last);
+            self.seen_file.save(&self.seen.borrow());
+            self.tasks_listed.borrow_mut().clear(); // to draw it again, without its dot
+        }
+        self.viewing.replace(Some(name.to_string()));
+        self.server.new_conversation();
+        self.show(None);
+    }
+
+    /// Opens a task run's full conversation so the user can read it and send follow-up messages.
+    fn open_run(self: &Rc<Self>, session: &str) {
+        self.viewing.replace(None);
+        self.server.resume(session);
+        self.show(None);
+        self.focus();
+    }
+
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, context } = view;
+        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context } = view;
         self.current.replace(current.clone());
         if current.is_some() {
-            self.viewing.replace(None); // a command was sent: it's a conversation of its own now
+            self.viewing.replace(None); // a conversation opened: leave the task view
         }
+        let viewing_task = self.viewing.borrow().clone();
         self.show_activity(current.as_deref());
         self.show_conversations(&listings, current.as_deref());
-        self.show_tasks(tasks, current.as_deref());
-        let title = match &task {
-            Some(task) => task_title(&task.name),
-            None => conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
+        self.show_tasks(tasks, current.as_deref(), viewing_task.as_deref());
+        let now = glib::DateTime::now_local().expect("the time now");
+        let title = match (&task, &run_task) {
+            (Some(task), _) => task_title(&task.name),
+            (None, Some(name)) => match conversation.as_ref().and_then(|c| c.entries.first()).map(|e| e.time) {
+                Some(time) => format!("{} · {}", task_title(name), chat::when(time, &now)),
+                None => task_title(name),
+            },
+            (None, None) => conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
         *self.current_title.borrow_mut() = title;
-        let regular = conversation.is_some() && task.is_none();
+        let regular = conversation.is_some() && task.is_none() && run_task.is_none();
         self.pin_item.set_visible(regular);
         self.delete_item.set_visible(regular);
         if regular {
             let is_pinned = current.as_deref().is_some_and(|s| self.pinned_sessions.borrow().contains(s));
             set_menu_item_label(&self.pin_item, if is_pinned { "Unpin" } else { "Pin" });
         }
-        self.branch.set_visible(conversation.is_some()); // a task's too: its copy is a conversation of its own
-        self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), rows, task.map(|task| (task.name, task.about)));
+        self.branch.set_visible(conversation.is_some());
+        let footer_was_visible = self.footer.get_visible();
+        self.footer.set_visible(task.is_none());
+        if !footer_was_visible && task.is_none() {
+            self.text.grab_focus();
+        }
+        if let Some(task) = task {
+            self.show_task_view(task, task_runs);
+        } else {
+            self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), rows, run_task);
+        }
         if let Some(context) = context {
             let fill = chat::fill(context, self.server.auto_compact());
             let color = match fill.level {
@@ -973,15 +1025,25 @@ impl Panel {
         });
     }
 
-    /// Lists the tasks: each one's name, when it last said something (or that it's running or paused), a dot
-    /// if that's new, and a switch for its timer. The one whose conversation [current] is selected.
-    fn show_tasks(&self, tasks: Vec<(crate::tasks::Task, Option<f64>)>, current: Option<&str>) {
+    /// Lists the tasks: each one's name, when its latest run finished (or that it's running or paused), a dot
+    /// if a run finished since it was last opened, and a switch for its timer.
+    fn show_tasks(&self, tasks: Vec<(crate::tasks::Task, Option<f64>)>, current: Option<&str>, viewing: Option<&str>) {
         let listed: Vec<_> = tasks.into_iter()
             .map(|(task, last)| {
                 let activity = self.activity.borrow();
-                let running = task.running || task.conversation.as_ref().is_some_and(|session| activity.running.contains(session));
-                let mark = Mark::of(&activity, task.conversation.as_deref(), running);
-                ListedTask { name: task.name, session: task.conversation, last, on: task.on, running, mark, description: task.about.description }
+                let running_sessions: Vec<String> = task.runs.iter().filter(|session| activity.running.contains(*session)).cloned().collect();
+                let running = task.running || !running_sessions.is_empty();
+                let mark = Mark::of_many(&activity, &task.runs, running);
+                ListedTask {
+                    name: task.name,
+                    sessions: task.runs,
+                    running_sessions,
+                    last,
+                    on: task.on,
+                    running,
+                    mark,
+                    description: task.about.description,
+                }
             }).collect();
         let unread = listed.iter().any(|task| task.last.is_some_and(|last| self.unseen(&task.name, last)));
         self.tasks_mark.set_visible(unread);
@@ -995,7 +1057,7 @@ impl Panel {
         if *self.tasks_listed.borrow() != listed {
             self.tasks.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
-            for ListedTask { name, session, last, on, running, mark, description } in &listed {
+            for ListedTask { name, running_sessions, last, on, running, mark, description, .. } in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();
                 if !description.is_empty() {
                     row.set_tooltip_text(Some(description));
@@ -1015,7 +1077,7 @@ impl Panel {
                 if unseen {
                     row.append(&gtk::Label::builder().label("●").css_classes(["unread"]).valign(gtk::Align::Center).tooltip_text("Something new").build());
                 }
-                if let Some(mark) = self.mark(*mark, session.clone()) {
+                if let Some(mark) = self.mark(*mark, running_sessions.clone()) {
                     row.append(&mark);
                 }
                 if let Some(on) = on {
@@ -1033,7 +1095,9 @@ impl Panel {
             }
             *self.tasks_listed.borrow_mut() = listed;
         }
-        let at = current.and_then(|current| self.tasks_listed.borrow().iter().position(|task| task.session.as_deref() == Some(current)));
+        let at = viewing
+            .and_then(|viewing| self.tasks_listed.borrow().iter().position(|task| task.name == viewing))
+            .or_else(|| current.and_then(|current| self.tasks_listed.borrow().iter().position(|task| task.sessions.iter().any(|s| s == current))));
         match at.and_then(|at| self.tasks.row_at_index(at as i32)) {
             Some(row) => self.tasks.select_row(Some(&row)),
             None => self.tasks.unselect_all(),
@@ -1082,7 +1146,7 @@ impl Panel {
                             pin.set_valign(gtk::Align::Center);
                             row.append(&pin);
                         }
-                        if let Some(mark) = self.mark(*mark, Some(session.clone())) {
+                        if let Some(mark) = self.mark(*mark, vec![session.clone()]) {
                             row.append(&mark);
                         }
                         self.conversations.append(&row);
@@ -1098,23 +1162,24 @@ impl Panel {
         }
     }
 
-    /// The widget for [mark] on the sidebar entry for [session]; watches are stopped from their own rows.
-    fn mark(&self, mark: Mark, session: Option<String>) -> Option<gtk::Widget> {
+    /// The widget for [mark] on the sidebar entry for [sessions]; watches are stopped from their own rows.
+    fn mark(&self, mark: Mark, sessions: Vec<String>) -> Option<gtk::Widget> {
         match mark {
             Mark::Idle => None,
             Mark::Watched => Some(spinner_or_stop(false).upcast()),
-            Mark::Running => Some(self.running_mark(session).upcast()),
+            Mark::Running => Some(self.running_mark(sessions).upcast()),
         }
     }
 
-    /// The mark on a sidebar entry while a run goes on in its conversation [session]: a spinner, a stop
-    /// button under the pointer.
-    fn running_mark(&self, session: Option<String>) -> gtk::Button {
+    /// The mark on a sidebar entry while a run goes on in [sessions]: a spinner, a stop button under the pointer.
+    fn running_mark(&self, sessions: Vec<String>) -> gtk::Button {
         let button = spinner_or_stop(true);
         let server = self.server.clone();
         button.connect_clicked(move |button| {
-            if let Some(session) = &session {
-                server.stop(Some(session));
+            if !sessions.is_empty() {
+                for session in &sessions {
+                    server.stop(Some(session));
+                }
                 button.add_css_class("stopping"); // pulses until the run ends and its mark goes
                 button.set_sensitive(false);
             }
@@ -1153,47 +1218,130 @@ impl Panel {
         self.scroll_to_end();
     }
 
-    /// Shows [entries] (as [rows]), under what the task is ([about]) if it's a task's conversation.
-    fn show_chat(&self, entries: Vec<Entry>, mut rows: Vec<Row>, about: Option<TaskCard>) {
-        let shown = (entries, about);
+    /// Shows [task]'s details card and its [runs] in chronological order as clickable links.
+    fn show_task_view(self: &Rc<Self>, task: crate::tasks::Task, runs: Vec<TaskRun>) {
+        let activity = self.activity.borrow();
+        let runs_with_state: Vec<(TaskRun, bool)> = runs.into_iter()
+            .map(|run| {
+                let running = activity.running.contains(&run.session);
+                (run, running)
+            })
+            .collect();
+        drop(activity);
+        let shown = Shown::Task { name: task.name.clone(), about: task.about.clone(), runs: runs_with_state.clone() };
         if self.shown.borrow().as_ref() == Some(&shown) {
             return;
         }
-        let next = shown.0.last().map(|entry| entry.next.clone()).unwrap_or_default();
+        *self.shown.borrow_mut() = Some(shown);
+        *self.older.borrow_mut() = (String::new(), Vec::new());
+        clear(&self.chat);
+        clear(&self.pinned);
+        self.toggle.set_visible(true);
+        self.fold(&task.name);
+
+        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).css_classes(["task-about"]).build();
+        let run_button = gtk::Button::builder().label("Run now").halign(gtk::Align::Start).margin_top(theme::SPACE_XXS).build();
+        let (server, name) = (self.server.clone(), task.name.clone());
+        run_button.connect_clicked(move |button| {
+            server.run_task_now(&name);
+            button.set_label("Started: its run shows below");
+            button.set_sensitive(false);
+        });
+        for (text, class) in [(task.about.description, "title"), (task.about.schedule, "when"), (task.about.command, "details")] {
+            if !text.is_empty() {
+                card.append(&gtk::Label::builder().label(text).css_classes([class]).xalign(0.0).wrap(true)
+                    .wrap_mode(pango::WrapMode::WordChar).selectable(true).build());
+            }
+        }
+        card.append(&run_button);
+        self.pinned.append(&card);
+
+        if runs_with_state.is_empty() {
+            let empty = gtk::Label::builder()
+                .label("No runs yet")
+                .css_classes(["empty"])
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .vexpand(true)
+                .build();
+            self.chat.append(&empty);
+        } else {
+            let now = glib::DateTime::now_local().expect("the time now");
+            for (run, running) in runs_with_state {
+                let when = if run.time > 0.0 { chat::when(run.time, &now) } else { String::new() };
+                let state = if running { "Running" } else { "Finished" };
+                let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).hexpand(true).build();
+                let header = gtk::Box::builder().spacing(theme::GAP).hexpand(true).build();
+                if !when.is_empty() {
+                    header.append(&gtk::Label::builder().label(&when).css_classes(["when"]).xalign(0.0).build());
+                }
+                header.append(&gtk::Label::builder()
+                    .label(state)
+                    .css_classes(["task-run-state", if running { "running" } else { "finished" }])
+                    .hexpand(true)
+                    .xalign(1.0)
+                    .build());
+                content.append(&header);
+                if !run.preview.is_empty() {
+                    content.append(&fitted(gtk::Label::builder()
+                        .label(&run.preview)
+                        .css_classes(["task-run-preview"])
+                        .xalign(0.0)
+                        .ellipsize(pango::EllipsizeMode::End)
+                        .build()));
+                }
+                let button = gtk::Button::builder().child(&content).css_classes(["task-run"]).hexpand(true).build();
+                let accessible = match (when.is_empty(), run.preview.is_empty()) {
+                    (false, false) => format!("{when} · {state} · {}", run.preview),
+                    (false, true) => format!("{when} · {state}"),
+                    (true, false) => format!("{state} · {}", run.preview),
+                    (true, true) => state.to_string(),
+                };
+                button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+                let session = run.session.clone();
+                button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
+                self.chat.append(&button);
+            }
+        }
+        self.scroll_to_end();
+    }
+
+    /// Shows [entries] (as [rows]), with a back link to [run_task] if it's a scheduled task's run conversation.
+    fn show_chat(self: &Rc<Self>, entries: Vec<Entry>, mut rows: Vec<Row>, run_task: Option<String>) {
+        let shown = Shown::Conversation { entries, run_task: run_task.clone() };
+        if self.shown.borrow().as_ref() == Some(&shown) {
+            return;
+        }
+        let (next, session) = match &shown {
+            Shown::Conversation { entries, .. } => (
+                entries.last().map(|entry| entry.next.clone()).unwrap_or_default(),
+                entries.first().map(|entry| entry.session.clone()).unwrap_or_default(),
+            ),
+            Shown::Task { .. } => unreachable!(),
+        };
         self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
         *self.next.borrow_mut() = next;
-        let session = shown.0.first().map(|entry| entry.session.clone()).unwrap_or_default();
-        let about = shown.1.clone();
         let latest = rows.split_off(rows.len().saturating_sub(CHAT_BATCH));
         *self.shown.borrow_mut() = Some(shown);
         clear(&self.chat);
         clear(&self.pinned);
-        self.toggle.set_visible(about.is_some());
-        if let Some((name, _)) = &about {
-            self.fold(name);
+        self.toggle.set_visible(false);
+        if let Some(name) = run_task {
+            let back = gtk::Button::builder()
+                .label(format!("← {}", task_title(&name)))
+                .css_classes(["task-back"])
+                .halign(gtk::Align::Start)
+                .build();
+            back.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| {
+                let last = panel.tasks_listed.borrow().iter().find(|t| t.name == name).and_then(|t| t.last);
+                panel.open_task(&name, last);
+            }));
+            self.pinned.append(&back);
+            self.pinned.set_visible(true);
         } else {
             self.pinned.set_visible(false);
         }
-        let task = about.is_some();
-        if let Some((name, about)) = about {
-            let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).css_classes(["task-about"]).build();
-            let run = gtk::Button::builder().label("Run now").halign(gtk::Align::Start).margin_top(theme::SPACE_XXS).build();
-            let (server, task) = (self.server.clone(), name.clone());
-            run.connect_clicked(move |button| {
-                server.run_task_now(&task);
-                button.set_label("Started: its reply shows here");
-                button.set_sensitive(false);
-            });
-            for (text, class) in [(about.description, "title"), (about.schedule, "when"), (about.command, "details")] {
-                if !text.is_empty() {
-                    card.append(&gtk::Label::builder().label(text).css_classes([class]).xalign(0.0).wrap(true)
-                        .wrap_mode(pango::WrapMode::WordChar).selectable(true).build());
-                }
-            }
-            card.append(&run);
-            self.pinned.append(&card);
-        }
-        if latest.is_empty() && !task {
+        if latest.is_empty() {
             let empty = gtk::Label::builder()
                 .label("Your commands and Saambha's replies show up here")
                 .css_classes(["empty"])
@@ -1285,7 +1433,7 @@ impl Panel {
     fn actions(&self, session: &str, time: f64) -> Rc<crate::ui::blocks::Actions> {
         let (server, shown, session) = (self.server.clone(), self.shown.clone(), session.to_string());
         let changed = Rc::new(move |details: String| {
-            if let Some((entries, _)) = shown.borrow_mut().as_mut() {
+            if let Some(Shown::Conversation { entries, .. }) = shown.borrow_mut().as_mut() {
                 for entry in entries.iter_mut().filter(|entry| entry.time == time) {
                     entry.details = details.clone();
                 }

@@ -223,30 +223,25 @@ impl Services {
         log::info!("Branched the conversation {from} as {to}");
     }
 
-    /// Runs [text] as the task [name], in its own conversation, with what that runs with (as any
-    /// conversation does), leaving the chat's picks be: the reply, kept in the history.
+    /// Runs [text] as the task [name], in a new conversation of its own, with the default picks,
+    /// leaving the chat's active picks be: the reply, kept in the history.
     pub async fn run_task(&self, name: &str, text: &str) -> Result<Reply, String> {
         crate::tasks::Tasks::check(name)?;
-        let conversation = self.tasks.conversation(name).unwrap_or_else(|| {
-            let new = (self.new_conversation_id)();
-            self.tasks.keep(name, &new);
-            new
-        });
+        let conversation = (self.new_conversation_id)();
         let picks = self.harnesses.picks_for(&conversation);
         let agent = self.tasks.agent(name, &picks)?;
-        log::info!("TASK {name} with {picks:?}: {text:?}");
-        let mut asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        if !agent.knows(&conversation) && self.started(&conversation) {
-            log::info!("Carrying the task {name}'s conversation on in the {} harness", picks.harness);
-            asked = self.handoff(&conversation) + &asked;
-        }
-        self.compact_if_full(&*agent, &conversation).await;
+        log::info!("TASK {name} in {conversation} with {picks:?}: {text:?}");
+        let steps = StepTracker::new(self.status.clone(), &conversation);
+        let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
         let time = self.history.asked(text, true, &conversation);
+        self.tasks.record(name, &conversation);
         let run = self.runs.start(&conversation, false);
         self.status.set_task(&conversation, &format!("Running task {name}"));
-        let answer = self.ask(&*agent, &conversation, &asked, &|_| {}, &run).await;
-        let reply = self.checked(&*agent, &conversation, answer, &|_| {}, &run).await;
-        self.history.answered(&conversation, time, &reply, Vec::new(), None);
+        let on_event = |event| steps.on_event(event);
+        let answer = self.ask(&*agent, &conversation, &asked, &on_event, &run).await;
+        let reply = self.checked(&*agent, &conversation, answer, &on_event, &run).await;
+        let (steps, usage) = steps.taken();
+        self.history.answered(&conversation, time, &reply, steps, usage);
         self.harnesses.ran_with(&conversation, &picks);
         drop(run);
         self.status.done(&conversation);
@@ -464,7 +459,7 @@ impl Services {
     /// Erases [conversation] from Saambha's history without touching the underlying harness session,
     /// stopping any active run in it and closing it if open. Scheduled-task conversations are refused.
     pub fn delete_conversation(&self, conversation: &str) -> bool {
-        if self.tasks.list().iter().any(|task| task.conversation.as_deref() == Some(conversation)) {
+        if self.tasks.list().iter().any(|task| task.runs.iter().any(|run| run == conversation)) {
             return false;
         }
         self.stop_in(conversation);
@@ -755,40 +750,41 @@ mod tests {
         crate::agent::preferences::Picks { harness: harness.into(), model: model.into(), effort: effort.into() }
     }
 
-    // TASK-1
+    // TASK-1, TASK-2
     #[tokio::test]
-    async fn a_task_runs_with_what_was_picked_hands_its_chat_over_and_leaves_the_chats_picks_be() {
+    async fn each_task_run_starts_a_new_conversation_with_default_picks_and_leaves_the_chats_picks_be() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("preferences.json"), r#"{"harness":"claude","effort":"low","models":{"claude":"haiku"}}"#).unwrap();
         let w = world_in(dir);
-        w.services.tasks.keep("job-search", "task-conversation");
-        exchange(&w, "task-conversation", "find jobs", "Two found", true);
         w.services.harnesses.ran_with("chat", &picks("builtin", "saambha-gemma4:e4b", "off"));
         w.services.harnesses.open(Some("chat")); // the chat shows a conversation that runs elsewhere
         let chats = w.services.harnesses.picks();
 
+        w.services.run_task("job-search", "find jobs").await.unwrap();
         w.services.run_task("job-search", "find more").await.unwrap();
 
-        let asked = w.claude.asked.lock().unwrap()[0].clone();
-        assert!(asked.contains("You: Two found") && asked.ends_with("find more"), "{asked}");
+        let runs = w.services.tasks.runs("job-search");
+        assert_eq!(runs.len(), 2);
+        assert_ne!(runs[0], runs[1]);
+        assert_eq!(w.claude.asked.lock().unwrap().len(), 2);
         assert_eq!(w.services.harnesses.picks(), chats);
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
-        assert_eq!(kept.conversation("task-conversation"), Some(picks("claude", "haiku", "low")));
-
-        w.services.run_task("job-search", "and more").await.unwrap();
-        assert!(!w.claude.asked.lock().unwrap()[1].contains("You: Two found"), "the harness knows it now");
+        for run in &runs {
+            assert_eq!(kept.conversation(run), Some(picks("claude", "haiku", "low")));
+        }
+        assert!(!w.services.delete_conversation(&runs[0]));
     }
 
-    // TASK-1
+    // TASK-1, TASK-2
     #[tokio::test]
-    async fn a_task_goes_back_to_what_its_conversation_ran_with() {
+    async fn switching_the_chats_harness_does_not_affect_scheduled_task_runs() {
         let w = world();
-        w.services.tasks.keep("job-search", "task-conversation");
         w.services.run_task("job-search", "find jobs").await.unwrap();
         w.services.switch_harness("claude");
 
         w.services.run_task("job-search", "find more").await.unwrap();
 
+        assert_eq!(w.services.tasks.runs("job-search").len(), 2);
         assert_eq!(w.assistant.asked.lock().unwrap().len(), 2);
         assert!(w.claude.asked.lock().unwrap().is_empty());
         assert_eq!(w.services.harnesses.picks().harness, "claude");
@@ -1086,16 +1082,16 @@ mod tests {
     #[tokio::test]
     async fn stopping_a_conversation_stops_only_what_runs_in_it() {
         let w = world();
-        w.services.tasks.keep("job-search", "task-conversation");
         w.assistant.holding.store(true, Ordering::SeqCst);
         let services = w.services.clone();
         let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
-        while w.services.status.activity().running != ["task-conversation"] {
+        while w.services.status.activity().running.is_empty() {
             tokio::task::yield_now().await;
         }
+        let running = w.services.status.activity().running[0].clone();
 
         w.services.stop_in("other-conversation");
-        w.services.stop_in("task-conversation");
+        w.services.stop_in(&running);
 
         assert_eq!(task.await.unwrap().unwrap().summary, "Stopped.");
         assert!(w.services.status.activity().running.is_empty());

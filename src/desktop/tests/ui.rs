@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 23] = [
+    let checks: [(&str, Check); 24] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -74,6 +74,7 @@ fn main() {
         ("toast_overlay_shows_replaces_and_dismisses", toast_overlay_shows_replaces_and_dismisses),
         ("pin_and_unpin_conversations", pin_and_unpin_conversations),
         ("delete_conversation_with_undo_and_commit", delete_conversation_with_undo_and_commit),
+        ("task_view_shows_linked_runs_and_opens_a_run_conversation", task_view_shows_linked_runs_and_opens_a_run_conversation),
     ];
     let mut failed = 0;
     for (name, check) in checks {
@@ -136,15 +137,18 @@ fn world() -> World {
             {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
         // an agent's task, started from the current conversation, with a long title, listed under it
         said(1_796_100_180.0, "Turn strangers away with a 401, and log every attempt they make", "done: it's in.", "", "agent-task"),
+        // two runs of a scheduled task: kept out of the Conversations list and linked from the task's view
+        json!({"time": 1_796_050_000.0, "said": "check openings", "reply": "Two new roles found in London and Zurich with long details to ellipsize cleanly.", "session": "task-run-1", "automatic": true}).to_string(),
+        json!({"time": 1_796_090_000.0, "said": "check openings", "reply": "", "session": "task-run-2", "automatic": true}).to_string(),
     ].into_iter()
         // a long conversation, the last in the sidebar, an hour between exchanges, so each has its time
         .chain((0..LONG).map(|i| said(1_700_000_000.0 + 3600.0 * f64::from(i), &format!("long {i}"), "ok", "", "long")))
         .collect::<Vec<_>>().join("\n");
     std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
     std::fs::write(dir.path().join("conversation"), "current").unwrap();
-    // a task that has run, with a long name, to list in the sidebar too
+    // a task that has run twice, with a long name, to list in the sidebar too
     std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
-    std::fs::write(dir.path().join("tasks/a-task-with-a-rather-long-name.session"), "task-session").unwrap();
+    std::fs::write(dir.path().join("tasks/a-task-with-a-rather-long-name.session"), "task-run-1\ntask-run-2\n").unwrap();
     std::fs::create_dir_all(dir.path().join("agents")).unwrap();
     std::fs::write(dir.path().join("agents/tasks.json"), json!({"agent-task": {"agent": "saambha-code", "parent": "current", "repo": "/repo",
         "rev": "abc", "workspace": {"dir": "/agents/saambha-code/tasks/agent-task", "base": "abc", "writes": [":(top)desktop"]}}}).to_string()).unwrap();
@@ -1113,4 +1117,98 @@ fn delete_conversation_with_undo_and_commit(w: &World) -> Result<(), String> {
         problems.push(format!("expected {} rows after committed delete, got {}", iso_before - 1, count_rows(&isolated.card)));
     }
     report(problems)
+}
+
+/// TASK-3, TASK-4: Opening a task shows its details card and chronological run links with clean
+/// geometry and hidden composer; clicking a run opens its full conversation with a back link.
+fn task_view_shows_linked_runs_and_opens_a_run_conversation(shared: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let listed = find(&shared.card, "sidebar").unwrap().get_visible();
+    let w = world();
+    let mut activity = w.busy.clone();
+    activity.running.push("task-run-2".into());
+    w.panel.show(Some(&activity));
+    show_listing(&w, true);
+    settle(&w);
+
+    // TASK-4: task run conversations must not appear in the main Conversations list.
+    let conv_list = all(&w.card, "conversations").into_iter().next().unwrap();
+    let conv_labels: Vec<String> = labels_in(&conv_list);
+    if conv_labels.iter().any(|l| l.contains("check openings")) {
+        problems.push(format!("task runs leaked into Conversations list: {conv_labels:?}"));
+    }
+
+    // Open the Tasks section in the rail and activate the task row.
+    let rail = find(&w.card, "rail").unwrap();
+    let tasks_button = shown_children(&rail).into_iter().nth(1).unwrap().downcast::<gtk::Button>().unwrap();
+    tasks_button.emit_clicked();
+    show_listing(&w, true);
+    settle(&w);
+    let tasks_list = all(&w.card, "conversations").into_iter().nth(1).unwrap().downcast::<gtk::ListBox>().unwrap();
+    let row = tasks_list.row_at_index(0).expect("task row");
+    row.emit_activate();
+    settle(&w);
+    show_listing(&w, listed);
+
+    if find(&w.card, "task-about").is_none() {
+        problems.push("task view missing details card (.task-about)".into());
+    }
+    if find(&w.card, "footer").is_some_and(|f| f.get_visible()) {
+        problems.push("footer should be hidden in the task view".into());
+    }
+    let runs = all(&w.card, "task-run");
+    if runs.len() != 2 {
+        problems.push(format!("expected 2 run links, got {}", runs.len()));
+    } else {
+        let first = labels_in(&runs[0]);
+        let second = labels_in(&runs[1]);
+        if !first.iter().any(|l| l == "Finished") || !first.iter().any(|l| l.contains("Two new roles")) {
+            problems.push(format!("first run link missing Finished/preview: {first:?}"));
+        }
+        if !second.iter().any(|l| l == "Running") {
+            problems.push(format!("second run link missing Running state: {second:?}"));
+        }
+    }
+    walk(&w.card, &w.card, &mut problems);
+
+    // Clicking the first run opens its conversation with reply, back button, and composer.
+    if let Some(first_run) = runs.into_iter().next().and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
+        first_run.emit_clicked();
+        settle(&w);
+        show_listing(&w, listed);
+        if find(&w.card, "task-back").is_none() {
+            problems.push("task run conversation missing back button (.task-back)".into());
+        }
+        if !find(&w.card, "footer").is_some_and(|f| f.get_visible()) {
+            problems.push("footer should be visible in a task run conversation".into());
+        }
+        let replies: Vec<String> = all(&w.card, "reply").iter().flat_map(labels_in).collect();
+        if !replies.iter().any(|l| l.contains("Two new roles")) {
+            problems.push(format!("task run conversation missing its reply: {replies:?}"));
+        }
+        walk(&w.card, &w.card, &mut problems);
+
+        // Clicking back returns to the task view.
+        if let Some(back) = find(&w.card, "task-back").and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
+            back.emit_clicked();
+            settle(&w);
+            if find(&w.card, "task-about").is_none() || all(&w.card, "task-run").len() != 2 {
+                problems.push("clicking back did not return to the task view".into());
+            }
+        }
+    }
+    report(problems)
+}
+
+fn labels_in(widget: &gtk::Widget) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        out.push(label.label().to_string());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        out.extend(labels_in(&c));
+        child = c.next_sibling();
+    }
+    out
 }
