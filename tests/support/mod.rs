@@ -6,6 +6,8 @@
 
 #![allow(dead_code)] // each test program uses part of it
 
+pub mod model;
+
 use std::net::{IpAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
