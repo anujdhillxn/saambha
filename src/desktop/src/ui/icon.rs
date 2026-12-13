@@ -16,6 +16,10 @@ pub const BRANCH: Strokes = &[&[(7.0, 4.0), (7.0, 20.0)], &[(7.0, 15.0), (17.0, 
 pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 12.0)]];
 pub const CLOSE: Strokes = &[&[(5.5, 12.0), (18.5, 12.0)]];
 pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
+// The sidebar's sections: a speech bubble, a checklist, and a robot's head.
+pub const CHATS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 16.0), (10.0, 16.0), (6.0, 20.0), (6.0, 16.0), (4.0, 16.0), (4.0, 5.0)]];
+pub const TASKS: Strokes = &[&[(4.0, 7.0), (6.0, 9.0), (9.5, 5.5)], &[(13.0, 7.0), (20.0, 7.0)], &[(4.0, 16.0), (6.0, 18.0), (9.5, 14.5)], &[(13.0, 16.0), (20.0, 16.0)]];
+pub const AGENTS: Strokes = &[&[(4.0, 9.0), (20.0, 9.0), (20.0, 20.0), (4.0, 20.0), (4.0, 9.0)], &[(12.0, 9.0), (12.0, 4.0)], &[(9.0, 13.5), (9.0, 15.5)], &[(15.0, 13.5), (15.0, 15.5)]];
 pub const DONE: Strokes = &[&[(4.0, 12.0), (9.5, 17.5), (20.0, 7.0)]];
 pub const EXPAND: Strokes = &[&[(5.5, 9.0), (12.0, 15.5), (18.5, 9.0)]];
 pub const COLLAPSE: Strokes = &[&[(5.5, 15.0), (12.0, 8.5), (18.5, 15.0)]];
@@ -74,7 +78,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT] {
+        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, CHATS, TASKS, AGENTS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }

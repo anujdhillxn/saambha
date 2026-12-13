@@ -116,6 +116,13 @@ pub const CONTEXT_MARK_HEIGHT: i32 = SPACE_L;
 pub const CONTEXT_MARK_WIDTH: i32 = SPACE_XXS;
 
 pub const SIDEBAR_WIDTH: i32 = 210;
+/// Around each of the rail's buttons, between them and from its sides.
+pub const RAIL_PAD: i32 = SPACE_XS;
+/// The rail of the sidebar's sections, left of it, its hairline border and all: a button and its pad
+/// either side, so the button sits on whole pixels.
+pub const RAIL_WIDTH: i32 = ICON + 2 * ICON_PAD + 2 * RAIL_PAD + HAIRLINE;
+/// The mark on a rail button whose section has something unread.
+pub const MARK: i32 = SPACE_S;
 /// The most characters of the harness and model shown, past which it's cut short: so the footer's row fits
 /// beside Send, Stop and Pause whatever the font.
 pub const MODEL_NAME_CHARS: i32 = 12;
@@ -137,7 +144,7 @@ pub const TEXT_SMALL: i32 = 12;
 pub const TEXT_TINY: i32 = 11;
 
 /// The lengths, by the names the stylesheet uses them by.
-const LENGTHS: [(&str, i32); 28] = [
+const LENGTHS: [(&str, i32); 30] = [
     ("space-xxs", SPACE_XXS), ("space-xs", SPACE_XS), ("space-s", SPACE_S), ("space-m", SPACE_M), ("space-l", SPACE_L),
     ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("icon-pad", ICON_PAD), ("bar", BAR),
     ("bar-inset", BAR_INSET), ("list-inset", LIST_INSET), ("row-inset", ROW_INSET), ("field-x", FIELD_X), ("field-y", FIELD_Y),
@@ -145,7 +152,7 @@ const LENGTHS: [(&str, i32); 28] = [
     ("radius-card", RADIUS_CARD), ("radius-bubble", RADIUS_BUBBLE), ("radius-field", RADIUS_FIELD),
     ("radius-control", RADIUS_CONTROL), ("radius-tail", RADIUS_TAIL),
     ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
-    ("hairline", HAIRLINE),
+    ("hairline", HAIRLINE), ("rail-pad", RAIL_PAD), ("mark", MARK),
 ];
 
 /// The colour of what Saambha is doing.

@@ -21,6 +21,34 @@ use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, s
 
 mod widgets;
 
+/// What the sidebar shows, picked on the rail left of it.
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Conversations,
+    Tasks,
+    Agents,
+}
+
+impl Section {
+    const ALL: [Section; 3] = [Section::Conversations, Section::Tasks, Section::Agents];
+
+    fn name(self) -> &'static str {
+        match self {
+            Section::Conversations => "Conversations",
+            Section::Tasks => "Tasks",
+            Section::Agents => "Agents",
+        }
+    }
+
+    fn icon(self) -> icon::Strokes {
+        match self {
+            Section::Conversations => icon::CHATS,
+            Section::Tasks => icon::TASKS,
+            Section::Agents => icon::AGENTS,
+        }
+    }
+}
+
 /// A task as listed in the sidebar.
 #[derive(PartialEq)]
 struct ListedTask {
@@ -69,9 +97,16 @@ pub struct Panel {
     server: Server,
     card: gtk::Box,
     sidebar: gtk::Box,
+    /// The sidebar's sections, one shown at a time; the rail's buttons for them, in [Section::ALL]'s
+    /// order; and the one shown, or last shown while the sidebar is put away.
+    sections: gtk::Stack,
+    rail: [gtk::Button; 3],
+    section: std::cell::Cell<Section>,
+    /// On the Tasks button while a task has something unread.
+    tasks_mark: gtk::Box,
     conversations: gtk::ListBox,
     list_button: gtk::Button,
-    /// Whether the conversations are listed, kept for next time.
+    /// Whether the sidebar is open, kept for next time.
     listing: Saved<bool>,
     resized: Box<dyn Fn()>,
     title: gtk::Label,
@@ -135,9 +170,8 @@ pub struct Panel {
     model_arrow: gtk::Label,
     models: gtk::Box,
     models_popup: gtk::Popover,
-    /// The Tasks section, its list, the tasks listed, and when each was last looked at (kept in
-    /// [seen_file]), for the dot on those with something new.
-    tasks_section: gtk::Box,
+    /// The tasks' list, the tasks listed, and when each was last looked at (kept in [seen_file]), for
+    /// the dot on those with something new.
     tasks: gtk::ListBox,
     tasks_listed: RefCell<Vec<ListedTask>>,
     seen: RefCell<std::collections::HashMap<String, f64>>,
@@ -158,7 +192,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// The card, listing the conversations as kept in [listing]; [close] puts it away, [pop] moves it
+    /// The card, its sidebar open or not as kept in [listing]; [close] puts it away, [pop] moves it
     /// into its window or back, [logs] opens the detailed logs, and [resized] is told when its size changes.
     pub fn new(server: Server, listing: Saved<bool>, close: impl Fn() + 'static, pop: impl Fn() + 'static,
                logs: impl Fn() + 'static, resized: impl Fn() + 'static) -> Rc<Self> {
@@ -169,14 +203,37 @@ impl Panel {
             .hexpand(false) // its width, however its rows expand: opening it mustn't narrow the conversation
             .visible(listing.load().unwrap_or(true)).build();
         let tasks = gtk::ListBox::builder().css_classes(["conversations"]).build();
-        let tasks_section = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).build();
-        tasks_section.append(&bar(&[gtk::Label::builder().label("Tasks").css_classes(["sidebar-title"]).build().upcast()]));
-        tasks_section.append(&tasks);
-        sidebar.append(&tasks_section);
+        tasks.set_placeholder(Some(&gtk::Label::builder().label("No tasks yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let new_button = icon_button(icon::NEW, "New conversation");
-        sidebar.append(&bar(&[gtk::Label::builder().label("Conversations").css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build().upcast(),
-                              new_button.clone().upcast()]));
-        sidebar.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&conversations).build());
+        let sections = gtk::Stack::builder().vexpand(true).build();
+        for (section, list, extra) in [(Section::Conversations, Some(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
+                                       (Section::Tasks, Some(&tasks), None), (Section::Agents, None, None)] {
+            let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+            let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
+            page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
+            if let Some(list) = list {
+                page.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build());
+            }
+            sections.add_named(&page, Some(section.name()));
+        }
+        sidebar.append(&sections);
+        let rail = Section::ALL.map(|section| {
+            let button = icon_button(section.icon(), section.name());
+            button.set_halign(gtk::Align::Center);
+            button.update_property(&[gtk::accessible::Property::Label(section.name())]);
+            button
+        });
+        let tasks_mark = gtk::Box::builder().css_classes(["mark"]).width_request(theme::MARK).height_request(theme::MARK)
+            .halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
+        let [_, tasks_button, _] = &rail;
+        let marked = gtk::Overlay::builder().child(&icon::new(icon::TASKS)).can_target(false).build();
+        marked.add_overlay(&tasks_mark);
+        tasks_button.set_child(Some(&marked));
+        let rail_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["rail"]).spacing(theme::RAIL_PAD)
+            .width_request(theme::RAIL_WIDTH).hexpand(false).build();
+        for button in &rail {
+            rail_box.append(button);
+        }
 
         let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
@@ -332,6 +389,7 @@ impl Panel {
         main.append(&scroller);
         main.append(&Column::new(&footer));
         let body = gtk::Box::builder().css_classes(["body"]).vexpand(true).build();
+        body.append(&rail_box);
         body.append(&sidebar);
         body.append(&main);
         // The header spans the card, above the conversations as well as the conversation.
@@ -342,18 +400,19 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
+            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
-            seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks_section, tasks, tasks_listed: RefCell::new(Vec::new()),
+            seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
-        panel.show_listing();
-        panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            let listed = !panel.sidebar.get_visible();
-            panel.sidebar.set_visible(listed);
-            panel.listing.save(&listed);
-            panel.show_listing();
-            (panel.resized)();
-        }));
+        panel.show_sidebar();
+        panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.set_listed(!panel.sidebar.get_visible())));
+        for (button, section) in panel.rail.iter().zip(Section::ALL) {
+            button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
+                let close = panel.sidebar.get_visible() && panel.section.get() == section;
+                panel.section.set(section);
+                panel.set_listed(!close);
+            }));
+        }
         close_button.connect_clicked(move |_| close());
         panel.pop.connect_clicked(move |_| pop());
         logs_button.connect_clicked(glib::clone!(#[weak] menu, move |_| {
@@ -479,7 +538,7 @@ impl Panel {
     /// conversation's side takes what the sidebar leaves of it, so nothing inside makes it bigger.
     pub fn fit(&self, height: i32) -> (i32, i32) {
         let sidebar = if self.sidebar.get_visible() { theme::SIDEBAR_WIDTH } else { 0 };
-        let size = (theme::CONVERSATION_WIDTH + sidebar, theme::PANEL_TALLEST.min(height - 2 * theme::SPACE_M));
+        let size = (theme::RAIL_WIDTH + sidebar + theme::CONVERSATION_WIDTH, theme::PANEL_TALLEST.min(height - 2 * theme::SPACE_M));
         self.card.set_size_request(size.0, size.1);
         size
     }
@@ -528,10 +587,28 @@ impl Panel {
         });
     }
 
-    fn show_listing(&self) {
-        let listed = self.sidebar.get_visible();
-        self.list_button.set_tooltip_text(Some(if listed { "Hide conversations" } else { "Show conversations" }));
-        if listed { self.list_button.add_css_class("on") } else { self.list_button.remove_css_class("on") }
+    /// Opens the sidebar ([listed]) on its section, or puts it away, and keeps that for next time.
+    fn set_listed(&self, listed: bool) {
+        let resized = self.sidebar.get_visible() != listed;
+        self.sidebar.set_visible(listed);
+        self.listing.save(&listed);
+        self.show_sidebar();
+        if resized {
+            (self.resized)();
+        }
+    }
+
+    /// The sidebar's section, and the header's toggle and the rail marked for whether it's open and on what.
+    fn show_sidebar(&self) {
+        let (listed, shown) = (self.sidebar.get_visible(), self.section.get());
+        self.sections.set_visible_child_name(shown.name());
+        self.list_button.set_tooltip_text(Some(if listed { "Hide the sidebar" } else { "Show the sidebar" }));
+        mark_on(&self.list_button, listed);
+        for (button, section) in self.rail.iter().zip(Section::ALL) {
+            let active = listed && section == shown;
+            mark_on(button, active);
+            button.update_state(&[gtk::accessible::State::Pressed(if active { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
+        }
     }
 
     /// Puts the keyboard in the box to type a command in, the latest of the chat in view, and the
@@ -702,7 +779,15 @@ impl Panel {
                 let running = task.running || task.conversation.as_ref().is_some_and(|session| self.activity.borrow().running.contains(session));
                 ListedTask { name: task.name, session: task.conversation, last, on: task.on, running, description: task.about.description }
             }).collect();
-        self.tasks_section.set_visible(!listed.is_empty());
+        let unread = listed.iter().any(|task| task.last.is_some_and(|last| self.unseen(&task.name, last)));
+        self.tasks_mark.set_visible(unread);
+        let [_, tasks_button, _] = &self.rail;
+        tasks_button.set_tooltip_text(Some(if unread { "Tasks: something new" } else { "Tasks" }));
+        if unread {
+            tasks_button.update_property(&[gtk::accessible::Property::Description("Has unread tasks")]);
+        } else {
+            tasks_button.reset_property(gtk::AccessibleProperty::Description);
+        }
         if *self.tasks_listed.borrow() != listed {
             self.tasks.remove_all();
             let now = glib::DateTime::now_local().expect("the time now");
@@ -722,7 +807,7 @@ impl Panel {
                 };
                 text.append(&gtk::Label::builder().label(state).css_classes(["when"]).xalign(0.0).build());
                 row.append(&text);
-                let unseen = last.is_some_and(|last| self.seen.borrow().get(name).is_none_or(|seen| last > *seen));
+                let unseen = last.is_some_and(|last| self.unseen(name, last));
                 if unseen {
                     row.append(&gtk::Label::builder().label("●").css_classes(["unread"]).valign(gtk::Align::Center).tooltip_text("Something new").build());
                 }
@@ -738,6 +823,8 @@ impl Panel {
                     });
                     row.append(&switch);
                 }
+                let row = gtk::ListBoxRow::builder().child(&row).build();
+                row.update_property(&[gtk::accessible::Property::Label(name)]);
                 self.tasks.append(&row);
             }
             *self.tasks_listed.borrow_mut() = listed;
@@ -747,6 +834,11 @@ impl Panel {
             Some(row) => self.tasks.select_row(Some(&row)),
             None => self.tasks.unselect_all(),
         }
+    }
+
+    /// Whether the task [name] has said something, at [last], since it was last looked at.
+    fn unseen(&self, name: &str, last: f64) -> bool {
+        self.seen.borrow().get(name).is_none_or(|seen| last > *seen)
     }
 
     /// Lists [conversations], [current] (a session) selected.
@@ -1178,6 +1270,11 @@ fn working_rows(work: Option<&Work>) -> Vec<Step> {
     rows
 }
 
+/// Marks [button] as on, or not.
+fn mark_on(button: &gtk::Button, on: bool) {
+    if on { button.add_css_class("on") } else { button.remove_css_class("on") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1216,3 +1313,4 @@ mod tests {
         assert!(working_rows(None).is_empty());
     }
 }
+
