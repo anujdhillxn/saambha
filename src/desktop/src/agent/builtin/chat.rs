@@ -11,11 +11,20 @@ pub struct ChatError {
     pub transient: bool,
 }
 
+/// What the model answered a request with.
+#[derive(Debug, PartialEq)]
+pub struct Completion {
+    /// Its message: its "content", and the "tool_calls" it makes.
+    pub message: Value,
+    /// The tokens of the model's context the request took, as the model reports them.
+    pub prompt_tokens: Option<usize>,
+}
+
 pub trait Chat: Send + Sync {
-    /// The model's next message after [messages] (OpenAI's chat format): its "content", and the
-    /// "tool_calls" it makes of [tools]. [effort] is how hard it thinks: "off", "low", "medium" or "high".
+    /// The model's answer to [messages] (OpenAI's chat format), offered [tools]. [effort] is how hard it
+    /// thinks: "off", "low", "medium" or "high".
     fn complete<'a>(&'a self, model: &'a str, effort: &'a str, messages: &'a [Value], tools: &'a [Value])
-                    -> BoxFuture<'a, Result<Value, ChatError>>;
+                    -> BoxFuture<'a, Result<Completion, ChatError>>;
 }
 
 pub struct OpenAiChat {
@@ -29,7 +38,7 @@ impl OpenAiChat {
         OpenAiChat { url: format!("{}/v1/chat/completions", base_url.trim_end_matches('/')), http: reqwest::Client::new() }
     }
 
-    async fn post(&self, model: &str, effort: &str, messages: &[Value], tools: &[Value]) -> Result<Value, ChatError> {
+    async fn post(&self, model: &str, effort: &str, messages: &[Value], tools: &[Value]) -> Result<Completion, ChatError> {
         // Told nothing, models like Gemma 4 think at length; Ollama's word for not at all is "none".
         let effort = if effort == "off" { "none" } else { effort };
         let mut request = json!({"model": model, "messages": messages, "reasoning_effort": effort, "stream": false});
@@ -45,13 +54,14 @@ impl OpenAiChat {
             return Err(error(body["error"]["message"].as_str().map_or_else(|| status.to_string(), String::from), transient));
         }
         let message = &body["choices"][0]["message"];
-        if message.is_object() { Ok(message.clone()) } else { Err(error(format!("no message in {body}"), false)) }
+        let prompt_tokens = body["usage"]["prompt_tokens"].as_u64().map(|n| n as usize);
+        if message.is_object() { Ok(Completion { message: message.clone(), prompt_tokens }) } else { Err(error(format!("no message in {body}"), false)) }
     }
 }
 
 impl Chat for OpenAiChat {
     fn complete<'a>(&'a self, model: &'a str, effort: &'a str, messages: &'a [Value], tools: &'a [Value])
-                    -> BoxFuture<'a, Result<Value, ChatError>> {
+                    -> BoxFuture<'a, Result<Completion, ChatError>> {
         Box::pin(self.post(model, effort, messages, tools))
     }
 }
@@ -95,9 +105,20 @@ mod tests {
 
         let message = OpenAiChat::new(&url).complete("gemma4:e4b", "high", &messages, &tools).await;
 
-        assert_eq!(message, Ok(json!({"role": "assistant", "content": "Hi"})));
+        assert_eq!(message, Ok(Completion { message: json!({"role": "assistant", "content": "Hi"}), prompt_tokens: None }));
         let [request] = requests.lock().unwrap().clone().try_into().unwrap();
         assert_eq!(request, json!({"model": "gemma4:e4b", "messages": messages, "tools": tools, "reasoning_effort": "high", "stream": false}));
+    }
+
+    #[tokio::test]
+    async fn the_context_the_model_reports_using_comes_back() {
+        let mut answer = said("Hi");
+        answer["usage"] = json!({"prompt_tokens": 9830, "completion_tokens": 2, "total_tokens": 9832});
+        let (url, _) = fake_api(StatusCode::OK, answer).await;
+
+        let completion = OpenAiChat::new(&url).complete("m", "off", &[], &[]).await.unwrap();
+
+        assert_eq!(completion.prompt_tokens, Some(9830));
     }
 
     #[tokio::test]

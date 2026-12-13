@@ -4,7 +4,9 @@
 use gtk::glib::DateTime;
 
 use crate::agent::{Context, Usage};
+use crate::agent::preferences::AutoCompact;
 use crate::history::{Conversation, Entry};
+use crate::ui::theme;
 
 const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
 
@@ -50,9 +52,32 @@ pub struct Fill {
 pub fn fill(context: Context, auto_compact: f64) -> Fill {
     let share = context.used as f64 / context.window.max(1) as f64;
     let level = if share < auto_compact / 2.0 { "roomy" } else if share < auto_compact { "filling" } else { "full" };
-    let tip = format!("Context: {} of {} tokens ({:.0}%). Compacted past {:.0}%, or click to compact now.",
+    let tip = format!("Context: {} of {} tokens ({:.0}%). Compacted past {:.0}% (drag the mark to change it), or click to compact now.",
                       tokens(context.used), tokens(context.window), share * 100.0, auto_compact * 100.0);
     Fill { share: share.min(1.0), level, tip }
+}
+
+/// A press on the context bar that took hold of its auto-compact mark: a click till it moves past the
+/// drag threshold, then a drag of the mark.
+#[derive(Debug, PartialEq)]
+pub struct MarkPress {
+    /// Where it was pressed, from the bar's left.
+    start: f64,
+    pub dragging: bool,
+}
+
+impl MarkPress {
+    /// A press at [x] on a bar [width] wide with the mark at [mark] (a share of it), if it's on the mark.
+    pub fn on(x: f64, width: f64, mark: f64) -> Option<MarkPress> {
+        ((x - width * mark).abs() <= f64::from(theme::CONTEXT_MARK_REACH)).then_some(MarkPress { start: x, dragging: false })
+    }
+
+    /// Moved [dx] from where it was pressed ([past] the drag threshold or not): where the mark goes, once
+    /// it's a drag.
+    pub fn moved(&mut self, dx: f64, width: f64, past: bool) -> Option<f64> {
+        self.dragging |= past;
+        self.dragging.then(|| AutoCompact::clamp((self.start + dx) / width.max(1.0)))
+    }
 }
 
 /// [n] tokens, in K (1024, as context windows are counted) from 1024 on.
@@ -253,8 +278,40 @@ mod tests {
         let level = |used| fill(Context { used, window: 16384 }, 0.75).level;
         assert_eq!([level(800), level(6000), level(8192), level(12288), level(20000)], ["roomy", "roomy", "filling", "full", "full"]);
         assert_eq!(fill(Context { used: 2268, window: 16384 }, 0.75).tip,
-                   "Context: 2.2K of 16K tokens (14%). Compacted past 75%, or click to compact now.");
+                   "Context: 2.2K of 16K tokens (14%). Compacted past 75% (drag the mark to change it), or click to compact now.");
         assert_eq!(fill(Context { used: 20000, window: 16384 }, 0.75).share, 1.0);
+    }
+
+    #[test]
+    fn the_level_and_tip_follow_the_auto_compact_mark() {
+        let context = Context { used: 6000, window: 16384 };
+        assert_eq!((fill(context, 0.75).level, fill(context, 0.5).level, fill(context, 0.3).level), ("roomy", "filling", "full"));
+        assert!(fill(context, 0.3).tip.contains("Compacted past 30%"), "{}", fill(context, 0.3).tip);
+    }
+
+    #[test]
+    fn only_a_press_on_the_mark_takes_hold_of_it() {
+        assert!(MarkPress::on(75.0, 100.0, 0.75).is_some());
+        assert!(MarkPress::on(75.0 + f64::from(theme::CONTEXT_MARK_REACH), 100.0, 0.75).is_some());
+        assert_eq!(MarkPress::on(40.0, 100.0, 0.75), None);
+    }
+
+    #[test]
+    fn a_press_on_the_mark_is_a_click_till_it_moves_past_the_threshold() {
+        let mut press = MarkPress::on(75.0, 100.0, 0.75).unwrap();
+        assert_eq!(press.moved(2.0, 100.0, false), None);
+        assert!(!press.dragging, "a click compacts");
+
+        assert_eq!(press.moved(-25.0, 100.0, true), Some(0.5));
+        assert_eq!(press.moved(-1.0, 100.0, false), Some(0.74), "once a drag, always a drag");
+        assert!(press.dragging);
+    }
+
+    #[test]
+    fn the_mark_is_dragged_no_further_than_10_and_95_percent() {
+        let mut press = MarkPress::on(75.0, 100.0, 0.75).unwrap();
+        assert_eq!(press.moved(-100.0, 100.0, true), Some(0.10));
+        assert_eq!(press.moved(100.0, 100.0, true), Some(0.95));
     }
 
     #[test]

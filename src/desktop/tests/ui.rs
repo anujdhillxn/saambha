@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 25] = [
+    let checks: [(&str, Check); 26] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -69,6 +69,7 @@ fn main() {
         ("watched_commands_show_with_per_watch_stop_without_main_stop", watched_commands_show_with_per_watch_stop_without_main_stop),
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
+        ("the_auto_compact_mark_is_dragged_along_the_context_bar", the_auto_compact_mark_is_dragged_along_the_context_bar),
         ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
         ("a_new_reply_after_many_steps_scrolls_to_the_end", a_new_reply_after_many_steps_scrolls_to_the_end),
         ("new_messages_append_in_place_and_scroll_to_the_end", new_messages_append_in_place_and_scroll_to_the_end),
@@ -156,7 +157,7 @@ fn world() -> World {
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
         ("HISTORY_FILE", path("history.jsonl")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
-        ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")),
+        ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")),
         ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
@@ -950,6 +951,45 @@ fn messages_can_be_copied(world: &World) -> Result<(), String> {
         }
     }
     world.panel.focus();
+    report(problems)
+}
+
+/// Drags the context bar's mark the way GTK would, from where it is by [dx], and lets it go.
+fn drag_mark(bar: &gtk::DrawingArea, from: f64, dx: f64) {
+    let drag = bar.observe_controllers().into_iter().filter_map(|c| c.ok().and_downcast::<gtk::GestureDrag>()).next().expect("the mark's drag");
+    drag.emit_by_name::<()>("drag-begin", &[&from, &0.0]);
+    drag.emit_by_name::<()>("drag-update", &[&dx, &0.0]);
+    drag.emit_by_name::<()>("drag-end", &[&dx, &0.0]);
+}
+
+fn the_auto_compact_mark_is_dragged_along_the_context_bar(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let context = find(&world.card, "context").ok_or("no context bar")?;
+    let bar = context.first_child().and_downcast::<gtk::DrawingArea>().ok_or("the context bar draws nothing")?;
+    let width = f64::from(bar.width());
+    let kept = || std::fs::read_to_string(world._dir.path().join("preferences.json")).ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).and_then(|kept| kept["auto_compact"].as_f64());
+    let tip = || context.tooltip_text().unwrap_or_default().to_string();
+
+    drag_mark(&bar, width * 0.75, -width * 0.35);
+    if !tip().contains("Compacted past 40%") {
+        problems.push(format!("dragged to 40%, the tip says {:?}", tip()));
+    }
+    if kept().is_none_or(|kept| (kept - 0.40).abs() > 0.01) {
+        problems.push(format!("dragged to 40%, kept {:?}", kept()));
+    }
+    drag_mark(&bar, width * 0.40, -width);
+    if kept() != Some(0.10) {
+        problems.push(format!("dragged past the left end, kept {:?} not 10%", kept()));
+    }
+    drag_mark(&bar, width * 0.10, width * 0.65);
+    if kept().is_none_or(|kept| (kept - 0.75).abs() > 0.01) || !tip().contains("Compacted past 75%") {
+        problems.push(format!("dragged back to 75%, kept {:?}, the tip says {:?}", kept(), tip()));
+    }
+    drag_mark(&bar, width * 0.2, width * 0.5);
+    if kept().is_none_or(|kept| (kept - 0.75).abs() > 0.01) {
+        problems.push(format!("dragging off the mark moved it to {:?}", kept()));
+    }
     report(problems)
 }
 
