@@ -42,6 +42,14 @@
   toast dismisses (timeout, close button, replaced by another toast, or Saambha exiting), the conversation
   is permanently erased from Saambha's history without touching the underlying harness session.
   Scheduled-task conversations are not offered *Pin* or *Delete* and cannot be deleted this way.
+- **CHAT-10** Below the header bar, a narrow rail of three icon buttons (*Conversations*, *Tasks* and
+  *Agents*, top to bottom) sits on the far left of the card and window, left of the sidebar, whether or
+  not the sidebar is open. The sidebar shows one section at a time: *Conversations* the
+  conversation list and *New conversation*, *Tasks* the scheduled tasks, *Agents* an empty section. The
+  rail's button for the section shown is marked as active while the sidebar is open. Clicking a button
+  opens the sidebar on its section; clicking the active one closes the sidebar, as does the header's
+  sidebar toggle, which opens it again on the section last shown. The *Tasks* button carries a dot while a
+  task has something unread. The chat opens on *Conversations*.
 - **CHAT-11** Switching the harness, model, or effort in the chat applies only to the shown conversation and
   does not change the default picks for new conversations. When an existing conversation is shown, the switch
   is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
