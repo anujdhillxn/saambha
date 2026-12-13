@@ -1,6 +1,7 @@
 //! The chat panel's own widgets: its header bars, buttons and menu items, the context bar, and the
 //! messages and steps in a conversation.
 
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -34,8 +35,8 @@ pub(super) fn fitted(label: gtk::Label) -> gtk::Label {
 }
 
 /// The bar of how full the context is ([fill]: the share used and its colour), with a mark where it's
-/// compacted ([auto_compact]).
-pub(super) fn context_bar(fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>, auto_compact: f64) -> gtk::DrawingArea {
+/// compacted ([mark], a share of the bar).
+pub(super) fn context_bar(fill: Rc<Cell<(f64, theme::Rgba)>>, mark: Rc<Cell<f64>>) -> gtk::DrawingArea {
     let bar = gtk::DrawingArea::builder().content_width(theme::CONTEXT_BAR_WIDTH).content_height(theme::CONTEXT_MARK_HEIGHT).build();
     bar.set_draw_func(move |_, cr, width, height| {
         let (width, height) = (f64::from(width), f64::from(height));
@@ -50,10 +51,66 @@ pub(super) fn context_bar(fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>, auto_co
         cr.rectangle(0.0, top, width * share, bar_height);
         let _ = cr.fill();
         paint(theme::TEXT_MUTED);
-        cr.rectangle(width * auto_compact - mark_width / 2.0, 0.0, mark_width, height);
+        cr.rectangle(width * mark.get() - mark_width / 2.0, 0.0, mark_width, height);
         let _ = cr.fill();
     });
     bar
+}
+
+/// Lets [bar]'s mark be dragged along it: [moved] with each place it's dragged to, [dropped] where it's
+/// let go. A press on the mark that doesn't move past the drag threshold stays a click of the bar; one
+/// that does is a drag, which the button the bar is in learns from what's returned, true from the drag
+/// till it's let go: its own click gesture sees the release before the bar does, so it clicks anyway.
+pub(super) fn drag_mark(bar: &gtk::DrawingArea, mark: Rc<Cell<f64>>, moved: impl Fn(f64) + 'static, dropped: impl Fn(f64) + 'static)
+                        -> Rc<Cell<bool>> {
+    let dragged: Rc<Cell<bool>> = Rc::default();
+    const CURSOR: &str = "ew-resize";
+    let press: Rc<RefCell<Option<chat::MarkPress>>> = Rc::default();
+    let hover = gtk::EventControllerMotion::new();
+    hover.connect_motion(glib::clone!(#[strong] mark, #[strong] press, move |hover, x, _| {
+        let bar = hover.widget().expect("the bar");
+        let on = press.borrow().is_some() || chat::MarkPress::on(x, f64::from(bar.width()), mark.get()).is_some();
+        bar.set_cursor_from_name(on.then_some(CURSOR));
+    }));
+    hover.connect_leave(glib::clone!(#[strong] press, move |hover| {
+        if press.borrow().is_none() {
+            hover.widget().expect("the bar").set_cursor_from_name(None);
+        }
+    }));
+    bar.add_controller(hover);
+
+    let drag = gtk::GestureDrag::builder().button(gtk::gdk::BUTTON_PRIMARY).build();
+    drag.connect_drag_begin(glib::clone!(#[strong] mark, #[strong] press, move |drag, x, _| {
+        let bar = drag.widget().expect("the bar");
+        match chat::MarkPress::on(x, f64::from(bar.width()), mark.get()) {
+            Some(on) => {
+                press.replace(Some(on));
+                bar.set_cursor_from_name(Some(CURSOR));
+            }
+            None => {
+                drag.set_state(gtk::EventSequenceState::Denied);
+            }
+        }
+    }));
+    drag.connect_drag_update(glib::clone!(#[strong] press, #[strong] dragged, move |drag, dx, dy| {
+        let bar = drag.widget().expect("the bar");
+        let past = bar.drag_check_threshold(0, 0, dx as i32, dy as i32);
+        let Some(to) = press.borrow_mut().as_mut().and_then(|press| press.moved(dx, f64::from(bar.width()), past)) else { return };
+        drag.set_state(gtk::EventSequenceState::Claimed);
+        dragged.set(true);
+        moved(to);
+    }));
+    drag.connect_drag_end(glib::clone!(#[strong] dragged, move |drag, _, _| {
+        // After the button's click, which comes on the same release.
+        glib::idle_add_local_once(glib::clone!(#[strong] dragged, move || dragged.set(false)));
+        let Some(done) = press.take() else { return };
+        if done.dragging {
+            dropped(mark.get());
+        }
+        drag.widget().expect("the bar").set_cursor_from_name(None);
+    }));
+    bar.add_controller(drag);
+    dragged
 }
 
 /// A choice in a popup, its icon before its name.

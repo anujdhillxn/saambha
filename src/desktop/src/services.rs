@@ -57,7 +57,7 @@ pub struct Services {
     /// Times a reply that isn't valid goes back to the agent to fix.
     pub reply_tries: u64,
     /// The share of the model's context a conversation may fill before it's compacted.
-    pub auto_compact: f64,
+    pub auto_compact: Arc<crate::agent::preferences::AutoCompact>,
     pub runs: Arc<Runs>,
     /// Background commands being watched, each stopped on its own.
     pub watches: Arc<Watches>,
@@ -319,7 +319,7 @@ impl Services {
     /// Compacts [conversation] if it fills more than auto_compact of [agent]'s model's context.
     async fn compact_if_full(&self, agent: &dyn Assistant, conversation: &str) {
         let Some(context) = agent.context(conversation) else { return };
-        if (context.used as f64) < context.window as f64 * self.auto_compact {
+        if (context.used as f64) < context.window as f64 * self.auto_compact.get() {
             return;
         }
         log::info!("The conversation fills {} of {} tokens: compacting it first", context.used, context.window);
@@ -691,6 +691,19 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("it never happened");
+    }
+
+    #[tokio::test]
+    async fn the_auto_compact_picked_applies_from_the_next_command() {
+        let w = world();
+        *w.assistant.context.lock().unwrap() = Some(crate::agent::Context { used: 5000, window: 10000 });
+
+        w.services.run_command("hi", false, Source::Typed).await;
+        assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 0, "under the default 75%");
+
+        w.services.auto_compact.set(0.4);
+        w.services.run_command("hi again", false, Source::Typed).await;
+        assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

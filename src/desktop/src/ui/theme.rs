@@ -114,6 +114,8 @@ pub const CONTEXT_BAR_WIDTH: i32 = 96;
 pub const CONTEXT_BAR_HEIGHT: i32 = SPACE_XS;
 pub const CONTEXT_MARK_HEIGHT: i32 = SPACE_L;
 pub const CONTEXT_MARK_WIDTH: i32 = SPACE_XXS;
+/// How far either side of the mark a press takes hold of it.
+pub const CONTEXT_MARK_REACH: i32 = SPACE_S;
 
 pub const SIDEBAR_WIDTH: i32 = 210;
 /// Around the rail's buttons from its sides.

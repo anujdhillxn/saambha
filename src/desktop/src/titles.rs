@@ -25,7 +25,7 @@ impl Titler {
                  no quotes, no full stop, nothing else.")}),
             json!({"role": "user", "content": command}),
         ];
-        let message = self.chat.complete(&self.model.get(), "off", &messages, &[]).await.map_err(|e| e.message)?;
+        let message = self.chat.complete(&self.model.get(), "off", &messages, &[]).await.map_err(|e| e.message)?.message;
         let title = message["content"].as_str().unwrap_or_default().trim();
         if title.is_empty() { Err("the model gave no title".into()) } else { Ok(title.into()) }
     }
@@ -39,7 +39,7 @@ pub mod tests {
 
     use super::*;
     use crate::BoxFuture;
-    use crate::agent::builtin::chat::ChatError;
+    use crate::agent::builtin::chat::{ChatError, Completion};
 
     /// Answers each request with [answer], keeping the model and messages it was asked with.
     #[derive(Default)]
@@ -49,11 +49,11 @@ pub mod tests {
     }
 
     impl Chat for FakeChat {
-        fn complete<'a>(&'a self, model: &'a str, _: &'a str, messages: &'a [Value], _: &'a [Value]) -> BoxFuture<'a, Result<Value, ChatError>> {
+        fn complete<'a>(&'a self, model: &'a str, _: &'a str, messages: &'a [Value], _: &'a [Value]) -> BoxFuture<'a, Result<Completion, ChatError>> {
             self.asked.lock().unwrap().push((model.into(), messages.to_vec()));
             let answer = self.answer.lock().unwrap().clone().unwrap_or(Err("no answer".into()));
             Box::pin(async move {
-                answer.map(|content| json!({"role": "assistant", "content": content}))
+                answer.map(|content| Completion { message: json!({"role": "assistant", "content": content}), prompt_tokens: None })
                       .map_err(|message| ChatError { message, transient: false })
             })
         }
