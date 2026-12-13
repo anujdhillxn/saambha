@@ -54,6 +54,8 @@ pub struct Activity {
     pub watching: Vec<Watching>,
     /// The device waiting to be allowed, e.g. "Pixel Watch 4 (192.168.0.12)".
     pub pairing: Option<String>,
+    /// How many titles conversations have been given, so the chat shows each as it comes.
+    pub titled: u64,
 }
 
 impl Activity {
@@ -175,6 +177,11 @@ impl Status {
         });
     }
 
+    /// A conversation has been given a title.
+    pub fn titled(&self) {
+        self.activity.send_modify(|a| a.titled += 1);
+    }
+
     pub fn set_speaking(&self, speaking: bool) {
         self.activity.send_modify(|a| a.speaking = speaking);
     }
@@ -223,6 +230,7 @@ mod tests {
             running: Vec::new(),
             watching: Vec::new(),
             pairing: None,
+            titled: 0,
         };
 
         assert_eq!(busy.look(), (State::Working, "Running skill spotify".into()));
