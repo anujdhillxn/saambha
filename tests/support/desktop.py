@@ -14,7 +14,8 @@
                                      the scroll position of the pane showing a label starting <label>,
                                      as {"at", "max", "page"} JSON (pixels); moves it to <fraction> of the way
                                      down first if given
-    desktop.py <pid> pick <name>     clicks, with the mouse, the list item on screen holding something named <name>; exits 1 if there's none
+    desktop.py <pid> pick <name> [n] clicks, with the mouse, the list item on screen holding something named <name> (the nth such, from 0;
+                                    the first by default); exits 1 if there's none
     desktop.py <pid> dot             clicks the dot (the window holding what's described by its status line), with the mouse
     desktop.py <pid> tree            every node on screen: its role, name, description, actions and extents (in its window's pixels)
     desktop.py <pid> send <text>     puts <text> in the command field and clicks Send; exits 1 if there's no field
@@ -122,10 +123,11 @@ def main(pid, command, *args):
                     continue
                 items = [node.get_child_at_index(j) for j in range(node.get_child_count())]
                 holding = [j for j, item in enumerate(items) if any(inner.get_name() == args[0] for inner in showing(item))]
-                if not holding:
+                nth = int(args[1]) if len(args) > 1 else 0
+                if len(holding) <= nth:
                     continue
                 # AT-SPI tells where the item is in its window; find that window on X by its size.
-                box = items[holding[0]].get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                box = items[holding[nth]].get_component_iface().get_extents(Atspi.CoordType.WINDOW)
                 size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
                 at = x_window(pid, size.width, size.height)
                 if at is None:
