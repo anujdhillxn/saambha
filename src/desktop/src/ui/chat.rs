@@ -28,9 +28,11 @@ pub fn when(time: f64, now: &DateTime) -> String {
     then.format(format).expect("a valid format").into()
 }
 
-/// A conversation's name in the list: what it started with.
+/// A conversation's name in the list: the title the model gave it, else what it started with.
 pub fn title(conversation: &Conversation) -> String {
-    conversation.entries.first().map(|entry| entry.said.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+    conversation.entries.iter().find(|entry| !entry.title.is_empty()).map(|entry| entry.title.clone())
+        .or_else(|| conversation.entries.first().map(|entry| entry.said.split_whitespace().collect::<Vec<_>>().join(" ")))
+        .unwrap_or_default()
 }
 
 /// How full the model's context is, as the bar under the command field shows it.
@@ -236,6 +238,14 @@ mod tests {
         let conversation = Conversation { session: "s1".into(), entries: vec![exchange(at(15, 1, 10), "play\n  some   music", "Playing"), exchange(at(15, 2, 10), "louder", "Done")] };
 
         assert_eq!(title(&conversation), "play some music");
+    }
+
+    #[test]
+    fn a_conversation_is_named_by_its_title_once_it_has_one() {
+        let branched = Entry { title: "Turning it up".into(), ..exchange(at(15, 2, 10), "louder", "Done") };
+        let conversation = Conversation { session: "s1".into(), entries: vec![exchange(at(15, 1, 10), "play some music", "Playing"), branched] };
+
+        assert_eq!(title(&conversation), "Turning it up");
     }
 
     #[test]

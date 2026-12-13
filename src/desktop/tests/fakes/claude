@@ -5,6 +5,7 @@
 #   hang         never answers
 #   fail         fails every time, as when not logged in
 #   fail-resume  when asked to --resume, fails as the real CLI does: an error result, then exit 1
+# and, if there, replies with claude_reply (a reply JSON document) instead.
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
 input=$(mktemp)
@@ -36,7 +37,11 @@ fi
 
 reply=$(mktemp)
 trap 'rm -f "$input" "$reply"' EXIT
-jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson' > "$reply" # a reply as the system prompt asks: JSON
+if [ -f claude_reply ]; then
+    jq -c 'tojson' claude_reply > "$reply"
+else
+    jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson' > "$reply" # a reply as the system prompt asks: JSON
+fi
 echo '{"type": "system", "subtype": "init"}'
 echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "spotify"}}]}}'
 jq -nc --slurpfile r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r[0]}]}}'

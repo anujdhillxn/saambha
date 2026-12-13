@@ -37,6 +37,8 @@ pub struct Services {
     /// A new conversation's id.
     pub new_conversation_id: Box<dyn Fn() -> String + Send + Sync>,
     pub history: ChatHistory,
+    /// Titles each conversation from its first message.
+    pub titler: Arc<crate::titles::Titler>,
     pub log: LogFile,
     pub transcriber: Box<dyn Transcriber>,
     /// A new mouse on the desktop, there while it's kept.
@@ -121,12 +123,16 @@ impl Services {
         let assistant = self.harnesses.assistant();
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
-        if !assistant.knows(&conversation) && self.history.conversations().iter().any(|c| c.session == conversation) {
+        let started = self.started(&conversation);
+        if !assistant.knows(&conversation) && started {
             log::info!("Carrying the conversation {conversation} on in the {} harness", self.harnesses.current().name);
             asked = self.handoff(&conversation) + &asked;
         }
         // Kept before the panel is told the command runs, so it shows the command in its conversation.
         let time = self.history.asked(text, source == Source::Saambha, &conversation);
+        if !started {
+            self.title(&conversation, text);
+        }
         let run = self.runs.start(&conversation, source != Source::Saambha);
         self.status.set_task(&conversation, "Thinking");
         let on_event = |event| steps.on_event(event);
@@ -148,6 +154,26 @@ impl Services {
             tokio::spawn(self.clone().carry_on_in_branch(conversation, reply.branch.clone()));
         }
         reply
+    }
+
+    /// Whether [conversation] has anything in the history yet.
+    fn started(&self, conversation: &str) -> bool {
+        self.history.conversations().iter().any(|c| c.session == conversation)
+    }
+
+    /// Asks for a title for [conversation] from [request], its first message, in the background, and
+    /// keeps it once it comes.
+    fn title(self: &Arc<Self>, conversation: &str, request: &str) {
+        let (me, conversation, request) = (self.clone(), conversation.to_string(), request.to_string());
+        tokio::spawn(async move {
+            match me.titler.title(&request).await {
+                Ok(title) => {
+                    me.history.titled(&conversation, &title);
+                    me.status.titled();
+                }
+                Err(why) => log::warn!("Can't title the conversation {conversation}: {why}"),
+            }
+        });
     }
 
     /// Branches [conversation] and runs [text] there. Boxed, as the command can branch again.
@@ -210,7 +236,7 @@ impl Services {
         let agent = self.tasks.agent(name, &picks)?;
         log::info!("TASK {name} with {picks:?}: {text:?}");
         let mut asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        if !agent.knows(&conversation) && self.history.conversations().iter().any(|c| c.session == conversation) {
+        if !agent.knows(&conversation) && self.started(&conversation) {
             log::info!("Carrying the task {name}'s conversation on in the {} harness", picks.harness);
             asked = self.handoff(&conversation) + &asked;
         }
@@ -251,7 +277,11 @@ impl Services {
     async fn work_on(self: Arc<Self>, conversation: String, text: String) {
         let Some(task) = self.team.task(&conversation) else { return };
         log::info!("AGENT {} in {conversation}: {text:?}", task.agent);
+        let started = self.started(&conversation);
         let time = self.history.asked(&text, false, &conversation);
+        if !started {
+            self.title(&conversation, &text);
+        }
         let run = self.runs.start(&conversation, false);
         self.status.set_task(&conversation, "Working");
         let steps = StepTracker::new(self.status.clone(), &conversation);
@@ -935,6 +965,81 @@ mod tests {
             ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
             ("conv-2".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
         ]);
+    }
+
+    /// The title each conversation has, once [n] have one.
+    async fn titles(w: &fakes::World, n: usize) -> Vec<(String, String)> {
+        let titled = || {
+            let mut titled: Vec<(String, String)> = w.services.history.conversations().into_iter()
+                .map(|c| (c.session.clone(), crate::ui::chat::title(&c))).collect();
+            titled.sort();
+            titled
+        };
+        soon(|| w.services.history.entries().iter().filter(|e| !e.title.is_empty()).count() >= n).await;
+        titled()
+    }
+
+    fn title_with(w: &fakes::World, answer: Result<&str, &str>) {
+        *w.titles.answer.lock().unwrap() = Some(answer.map(String::from).map_err(String::from));
+    }
+
+    #[tokio::test]
+    async fn a_conversations_first_message_titles_it_with_the_builtin_model_whatever_the_harness() {
+        let w = world();
+        title_with(&w, Ok("Music playback"));
+        w.services.harnesses.switch_harness("claude", None);
+        let status = w.services.status.subscribe();
+
+        w.services.run_command("play  some music", false, Source::Typed).await;
+        assert_eq!(titles(&w, 1).await, [("conv-1".to_string(), "Music playback".to_string())]);
+        w.services.run_command("louder", false, Source::Typed).await;
+
+        let asked = w.titles.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, "saambha-gemma4:e4b");
+        assert_eq!(asked[0].1[1]["content"], "play  some music");
+        assert!(status.has_changed().unwrap());
+        assert!(w.claude.asked.lock().unwrap().iter().all(|asked| !asked.contains("title")));
+    }
+
+    #[tokio::test]
+    async fn without_a_title_a_conversation_is_named_by_its_first_message() {
+        let w = world();
+        title_with(&w, Err("down"));
+
+        w.services.run_command("play  some music", false, Source::Typed).await;
+        soon(|| !w.titles.asked.lock().unwrap().is_empty()).await;
+
+        assert_eq!(titles(&w, 0).await, [("conv-1".to_string(), "play some music".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_branch_keeps_its_conversations_title_and_asks_for_none() {
+        let w = world();
+        title_with(&w, Ok("Weighing options"));
+        *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
+        w.services.run_command("let's discuss options elsewhere", false, Source::Typed).await;
+        *w.assistant.reply.lock().unwrap() = None;
+        soon(|| w.services.history.entries().len() == 3).await;
+
+        assert_eq!(titles(&w, 2).await, [("conv-1".to_string(), "Weighing options".to_string()), ("conv-2".to_string(), "Weighing options".to_string())]);
+        assert_eq!(w.titles.asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_agents_task_is_titled_from_the_task_and_a_scheduled_tasks_conversation_is_not_asked_for_one() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        title_with(&w, Ok("Turning strangers away"));
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        w.services.run_task("job-search", "Run the job-search skill").await.unwrap();
+
+        let asked: Vec<String> = w.titles.asked.lock().unwrap().iter().map(|(_, messages)| messages[1]["content"].as_str().unwrap().into()).collect();
+        assert!(asked.contains(&"Turn strangers away".to_string()), "{asked:?}");
+        assert!(!asked.iter().any(|a| a.contains("job-search")), "{asked:?}");
+        assert!(titles(&w, 2).await.contains(&(task, "Turning strangers away".to_string())));
     }
 
     #[tokio::test]
