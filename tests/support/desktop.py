@@ -17,6 +17,8 @@
     desktop.py <pid> pick <name>     clicks, with the mouse, the list item on screen holding something named <name>; exits 1 if there's none
     desktop.py <pid> dot             clicks the dot (the window holding what's described by its status line), with the mouse
     desktop.py <pid> tree            every node on screen: its role, name, description, actions and extents (in its window's pixels)
+    desktop.py <pid> states <name>   the states of the button named <name> (any kind of button), one per line;
+                                     then its description; exits 1 if there's none
     desktop.py <pid> send <text>     puts <text> in the command field and clicks Send; exits 1 if there's no field
 """
 import json
@@ -31,6 +33,10 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi  # noqa: E402
 
 warnings.simplefilter("ignore", DeprecationWarning)
+
+
+# "push button" before AT-SPI 2.56, "button" since; toggle buttons stay pressed
+BUTTONS = ("button", "push button", "toggle button", "radio button")
 
 
 def app(pid):
@@ -102,7 +108,7 @@ def main(pid, command, *args):
     if command == "click":
         for node in everything(root):
             # "push button" before AT-SPI 2.56, "button" since
-            if node.get_role_name() in ("button", "push button") and node.get_name() == args[0]:
+            if node.get_role_name() in BUTTONS and node.get_name() == args[0]:
                 return 0 if node.get_action_iface().do_action(0) else 1
         return 1
     if command == "tree":
@@ -145,6 +151,14 @@ def main(pid, command, *args):
                 print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
                 return 1
             return 0 if click_at(at[0] + size.width // 2, at[1] + size.height // 2) else 1
+        return 1
+    if command == "states":
+        for node in everything(root):
+            if node.get_role_name() in BUTTONS and node.get_name() == args[0]:
+                for state in node.get_state_set().get_states():
+                    print(state.value_nick)
+                print(f"description: {node.get_description() or ''}")
+                return 0
         return 1
     if command == "send":
         return main(pid, "type", args[0]) or main(pid, "click", "Send")
