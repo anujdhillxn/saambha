@@ -292,9 +292,9 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
             problems.push(format!("{what} is at {at}, the edge at {edge}"));
         }
     };
-    // the header spans the card (CHAT-6), so its icons sit on the card's edges
+    // the header spans the card (CHAT-6): its sidebar toggle aligns with the rail's icons, its last icon sits on the right edge
     let inside = inside_the_border(world);
-    on("the header's first icon", glyphs.first().unwrap().x(), inside.x() + edge);
+    on("the header's first icon", glyphs.first().unwrap().x(), inside.x() + (theme::SPACE_S + theme::ICON_PAD) as f32);
     on("the header's last icon", glyphs.last().unwrap().x() + glyphs.last().unwrap().width(), inside.x() + inside.width() - edge);
     for bubble in all(&world.card, "reply").into_iter().chain(all(&world.card, "when").into_iter().filter(|w| w.parent().is_some_and(|p| p.has_css_class("chat")))) {
         on(&format!("{} (from the left)", name(&bubble)), bounds(&bubble, &world.card).x(), left);
@@ -352,7 +352,8 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
     // CHAT-6: the header spans the card on top, the sidebar and the conversation below it
     let mut problems = Vec::new();
     let card = inside_the_border(world);
-    let header = bounds(&find(&world.card, "header").unwrap(), &world.card);
+    let header_widget = find(&world.card, "header").unwrap();
+    let header = bounds(&header_widget, &world.card);
     if (header.height() - theme::BAR as f32).abs() > EPSILON {
         problems.push(format!("the header is {} tall, not {}", header.height(), theme::BAR));
     }
@@ -361,9 +362,30 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
     }
     let below = header.y() + header.height() + theme::HAIRLINE as f32; // the hairline between
     // CHAT-10: the rail on the card's left, then the sidebar
-    let rail = bounds(&find(&world.card, "rail").unwrap(), &world.card);
+    let rail_widget = find(&world.card, "rail").unwrap();
+    let rail = bounds(&rail_widget, &world.card);
     if (rail.x() - card.x()).abs() > EPSILON {
         problems.push(format!("the rail starts at {}, not the card's left", rail.x()));
+    }
+    // CHAT-6, CHAT-10: the sidebar toggle aligns horizontally with the rail's buttons and has the same vertical gap to Conversations as between consecutive rail buttons
+    let toggle = bounds(&header_widget.first_child().unwrap(), &world.card);
+    let rail_buttons: Vec<graphene::Rect> = shown_children(&rail_widget).iter().map(|b| bounds(b, &world.card)).collect();
+    let toggle_cx = toggle.x() + toggle.width() / 2.0;
+    for (i, button) in rail_buttons.iter().enumerate() {
+        let cx = button.x() + button.width() / 2.0;
+        if (cx - toggle_cx).abs() > EPSILON {
+            problems.push(format!("rail button {i} is centred at x {cx}, the sidebar toggle at {toggle_cx}"));
+        }
+    }
+    let toggle_gap = rail_buttons[0].y() - (toggle.y() + toggle.height());
+    if (toggle_gap - theme::RAIL_GAP as f32).abs() > EPSILON {
+        problems.push(format!("gap from sidebar toggle to Conversations is {toggle_gap}, not {}", theme::RAIL_GAP));
+    }
+    for (i, pair) in rail_buttons.windows(2).enumerate() {
+        let gap = pair[1].y() - (pair[0].y() + pair[0].height());
+        if (gap - toggle_gap).abs() > EPSILON {
+            problems.push(format!("gap between rail buttons {i} and {} is {gap}, not {toggle_gap}", i + 1));
+        }
     }
     let mut sides = vec![("the conversation", main_side(world)), ("the rail", rail)];
     let sidebar = find(&world.card, "sidebar").unwrap();
@@ -495,7 +517,7 @@ fn in_the_window_the_header_is_its_title_bar(world: &World) -> Result<(), String
         .map(|button| bounds(&button.first_child().unwrap(), &world.card)).collect();
     let (edge, card) = (theme::EDGE as f32, bounds(&world.card, &world.card));
     let last = glyphs.last().unwrap();
-    for (what, at, on) in [("first", glyphs[0].x(), card.x() + edge), ("last", last.x() + last.width(), card.x() + card.width() - edge)] {
+    for (what, at, on) in [("first", glyphs[0].x(), card.x() + (theme::SPACE_S + theme::ICON_PAD) as f32), ("last", last.x() + last.width(), card.x() + card.width() - edge)] {
         if (at - on).abs() > EPSILON {
             problems.push(format!("the header's {what} icon is at {at}, the window's edge at {on}"));
         }

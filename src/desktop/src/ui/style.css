@@ -38,6 +38,8 @@ window.overlay {
   min-height: var(--bar);
   padding: 0 var(--bar-inset);
 }
+/* Align the sidebar toggle (24px wide) on the 36px rail's centre line: (36 - 24) / 2 = 6px. */
+.bar.header { padding-left: var(--space-s); }
 .bar > :not(button) { margin: 0 var(--icon-pad); }
 .sidebar-title {
   font-size: var(--text-small);

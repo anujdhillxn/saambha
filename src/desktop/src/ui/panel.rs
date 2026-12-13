@@ -304,7 +304,7 @@ impl Panel {
         let marked = gtk::Overlay::builder().child(&icon::new(icon::TASKS)).can_target(false).build();
         marked.add_overlay(&tasks_mark);
         tasks_button.set_child(Some(&marked));
-        let rail_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["rail"]).spacing(theme::RAIL_PAD)
+        let rail_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["rail"]).spacing(theme::RAIL_GAP)
             .width_request(theme::RAIL_WIDTH).hexpand(false).build();
         for button in &rail {
             rail_box.append(button);
