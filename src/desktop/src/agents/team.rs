@@ -41,19 +41,26 @@ pub struct Team {
     /// Each agent's state, workspaces and the tasks file.
     dir: PathBuf,
     make: MakeAssistant,
+    /// Each harness's model, for agents that name none.
+    models: HashMap<String, String>,
     tasks: Mutex<HashMap<String, Task>>,
     /// Held while handing back, so tasks replying at once don't race on their repo's worktrees.
     handing_back: Mutex<()>,
 }
 
 impl Team {
-    pub fn new(repos: Vec<PathBuf>, dir: PathBuf, make: MakeAssistant) -> Team {
+    pub fn new(repos: Vec<PathBuf>, dir: PathBuf, make: MakeAssistant, models: HashMap<String, String>) -> Team {
         let tasks = std::fs::read_to_string(dir.join("tasks.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        Team { repos, dir, make, tasks: Mutex::new(tasks), handing_back: Mutex::new(()) }
+        Team { repos, dir, make, models, tasks: Mutex::new(tasks), handing_back: Mutex::new(()) }
     }
 
     pub fn agents(&self) -> Result<Vec<Agent>, String> {
         find(&self.repos)
+    }
+
+    /// The model [agent] runs: the one it names, else its harness's.
+    pub fn model(&self, agent: &Agent) -> String {
+        agent.definition.model.clone().or_else(|| self.models.get(&agent.definition.harness).cloned()).unwrap_or_default()
     }
 
     /// Starts [name] on a task in [conversation], for [parent]: makes its workspace from its repo's
@@ -151,7 +158,7 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("saambha");
         make_repo(&repo);
-        let team = Team::new(vec![repo.clone()], dir.path().join("agents"), make);
+        let team = Team::new(vec![repo.clone()], dir.path().join("agents"), make, HashMap::from([("claude".into(), "sonnet".into())]));
         World { dir, repo, team }
     }
 
@@ -179,9 +186,20 @@ pub mod tests {
 
         assert_eq!((task.agent.as_str(), task.parent.as_str(), &task.repo), ("saambha-code", "parent", &w.repo));
         assert!(task.workspace.dir.join("src/main.rs").exists() && !task.workspace.dir.join("tests").exists());
-        let again = Team::new(vec![w.repo.clone()], w.dir.path().join("agents"), no_assistant());
+        let again = Team::new(vec![w.repo.clone()], w.dir.path().join("agents"), no_assistant(), HashMap::new());
         assert_eq!(again.task("conv-1"), Some(task));
         assert_eq!(again.task("conv-2"), None);
+    }
+
+    // AGENT-7
+    #[test]
+    fn an_agent_runs_the_model_it_names_else_its_harnesss() {
+        let w = world(no_assistant());
+        let mut agent = w.team.agents().unwrap().remove(0);
+        assert_eq!(w.team.model(&agent), "sonnet");
+
+        agent.definition.model = Some("opus".into());
+        assert_eq!(w.team.model(&agent), "opus");
     }
 
     #[test]

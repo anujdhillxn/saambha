@@ -46,6 +46,16 @@ window.overlay {
   font-weight: 600;
   color: @text_muted;
 }
+.agents-section { padding: 0 var(--edge) var(--edge); }
+.agents-section .agent-key { font-size: var(--text-small); color: @text_muted; }
+.agents-section .agent {
+  padding: var(--space-m) var(--row-inset);
+  border-radius: var(--radius-control);
+  background-color: @control;
+}
+.agents-section .agent-name { font-weight: 600; }
+.agents-section .agent-about { font-size: var(--text-small); }
+.agents-section .agent-repo, .agents-section .agent-setting { font-size: var(--text-tiny); color: @text_muted; }
 .conversations {
   padding: 0 var(--list-inset) var(--list-inset);
   background: none;
