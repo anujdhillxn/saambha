@@ -307,14 +307,18 @@ impl Panel {
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
         // The conversation's parts kept a readable width, centred, in a wide window.
-        main.append(&header);
         main.append(&Column::new(&pairing));
         main.append(&Column::new(&pinned));
         main.append(&scroller);
         main.append(&Column::new(&footer));
-        let card = gtk::Box::builder().css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
-        card.append(&sidebar);
-        card.append(&main);
+        let body = gtk::Box::builder().css_classes(["body"]).vexpand(true).build();
+        body.append(&sidebar);
+        body.append(&main);
+        // The header spans the card, above the conversations as well as the conversation.
+        header.add_css_class("header");
+        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
+        card.append(&header);
+        card.append(&body);
 
         let panel = Rc::new(Panel {
             server, card, sidebar, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, scroll_tick: Rc::default(), scroll_gen: Rc::default(), older_scroll: Rc::default(), branch, pinned, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, model, model_name,

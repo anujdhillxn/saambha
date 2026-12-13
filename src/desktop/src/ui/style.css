@@ -21,6 +21,8 @@ window.overlay {
   box-shadow: none;
 }
 
+/* On the row below the header, not the header, so the header's items keep its centre line. */
+.body { border-top: var(--hairline) solid @border; }
 .sidebar {
   background-color: @surface_deep;
   border-right: var(--hairline) solid @border;
