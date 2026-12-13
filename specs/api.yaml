@@ -76,7 +76,7 @@ paths:
                 text: { type: string, minLength: 1 }
                 speak: { enum: [desktop, none], default: desktop }
                 typed: { type: boolean, default: false, description: "Typed, not spoken: answered in full, not made for speech" }
-                task: { type: string, description: "Run as this scheduled task, in its own conversation" }
+                task: { type: string, description: "Run as this scheduled task, each run in a new conversation" }
       responses:
         "200":
           content:

@@ -1,10 +1,19 @@
 # Scheduled tasks
 
-How scheduled tasks (`saambha task <name> ...`) run.
+How scheduled tasks (`saambha task <name> ...`) run and appear in the chat.
 
-- **TASK-1** A scheduled task picks its harness, model, and effort the same way any other conversation does:
-  from its own conversation's saved picks in `preferences.json` when it has them, or otherwise from the
-  currently selected harness, that harness's model, and the current effort (falling back to settings when
-  unset). The model always belongs to the chosen harness. Running a task records its conversation's picks in
-  `preferences.json`, hands off the chat history if the chosen harness does not have a session for that
-  conversation yet, and does not change the chat's active harness, model, or effort.
+- **TASK-1** Every run of a scheduled task starts a new conversation with its own fresh session ID. Two runs
+  of the same task never share a conversation.
+- **TASK-2** A scheduled task run picks its harness, model, and effort from the currently selected harness,
+  that harness's model, and the current effort (falling back to settings when unset). The model always
+  belongs to the chosen harness. Running a task records the run conversation's picks in `preferences.json`
+  and does not change the chat's active harness, model, or effort.
+- **TASK-3** Opening a task from the sidebar's **Tasks** section shows the task's details card (description,
+  schedule, command, and a *Run now* button) followed by the task's runs in chronological order. Each run
+  appears as a clickable link showing its timestamp, state (running or finished), and a short preview of its
+  reply. Clicking a run opens that run's full conversation, where the user can read the full exchange and
+  send follow-up messages.
+- **TASK-4** Task run conversations are kept out of the sidebar's main **Conversations** list and are reached
+  through their task's view. A task's row in the **Tasks** section shows its name, state (running, paused,
+  when its latest run finished, or *Not run yet*), an unread dot when a run has finished since the task was
+  last opened, and its timer on/off switch.
