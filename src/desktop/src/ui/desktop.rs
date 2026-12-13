@@ -386,8 +386,9 @@ impl Desktop {
         self.take_input();
     }
 
-    /// Keeps what's to be kept of the chat's window, as Saambha quits.
+    /// Keeps what's to be kept of the chat's window and finishes any pending toast action, as Saambha quits.
     pub fn quitting(&self) {
+        self.panel.quitting();
         self.window.keep_now();
     }
 

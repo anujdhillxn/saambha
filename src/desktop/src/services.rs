@@ -418,6 +418,20 @@ impl Services {
         self.open.open(conversation);
     }
 
+    /// Erases [conversation] from Saambha's history without touching the underlying harness session,
+    /// stopping any active run in it and closing it if open. Scheduled-task conversations are refused.
+    pub fn delete_conversation(&self, conversation: &str) -> bool {
+        if self.tasks.list().iter().any(|task| task.conversation.as_deref() == Some(conversation)) {
+            return false;
+        }
+        self.stop_in(conversation);
+        let removed = self.history.delete(conversation);
+        if self.open.shown().as_deref() == Some(conversation) {
+            self.new_conversation();
+        }
+        removed
+    }
+
     /// Starts [command] in the background in [cwd] for [conversation]: returns its watch id once
     /// started. When it finishes on its own, its exit status and output wake [conversation].
     pub fn watch(self: &Arc<Self>, conversation: &str, command: &str, cwd: Option<std::path::PathBuf>) -> Result<u64, String> {

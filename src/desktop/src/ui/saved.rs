@@ -17,6 +17,11 @@ impl<T: Serialize + DeserializeOwned> Saved<T> {
         Self { path, kind: PhantomData }
     }
 
+    /// Another kept file in the same folder.
+    pub fn sibling<U>(&self, name: &str) -> Saved<U> {
+        Saved { path: self.path.with_file_name(name), kind: PhantomData }
+    }
+
     /// What was kept, if anything was.
     pub fn load(&self) -> Option<T> {
         serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()
