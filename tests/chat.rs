@@ -314,7 +314,9 @@ async fn agy_shows_the_context_bar_across_restarts_and_compacts_on_click() {
 #[tokio::test]
 async fn the_chat_shows_a_thinking_indicator_while_a_command_runs_and_clears_it_on_stop() {
     let _turn = ONE_AT_A_TIME.lock().await;
-    let app = App::start("claude", &[], &[]).await;
+    // No model answers at SAAMBHA_OLLAMA_URL, so the conversation keeps its first message as its title
+    // (CHAT-12), which is how it's picked from the Conversations list below.
+    let app = App::start("claude", &[("OLLAMA_URL", "http://127.0.0.1:9")], &[]).await;
     app.click_dot().await;
     app.write("agent/claude_mode", "hang");
 

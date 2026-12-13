@@ -575,6 +575,8 @@ async fn the_windows_title_bar_is_the_chats_header() {
 
 /// The rail's buttons (CHAT-10), top to bottom.
 const RAIL: [&str; 3] = ["Conversations", "Tasks", "Agents"];
+/// What the Agents section starts with (AGENT-4).
+const DEFAULTS_HEADING: &str = "Defaults for new conversations";
 const ANY_BUTTON: &[&str] = &["button", "push button", "toggle button", "radio button"];
 
 /// The states of the button named [name] and its description, or None if it's not on screen.
@@ -666,12 +668,12 @@ async fn open_section(app: &App, name: &str, where_: &str, had: &str, task: &str
         let shown = app.on_screen().await;
         let new = shown.iter().any(|s| s == "New conversation");
         let listed = shown.iter().any(|s| s.contains(task));
-        match name { "Conversations" => new, "Tasks" => !new && listed, _ => !new && !listed }
+        match name { "Conversations" => new, "Tasks" => !new && listed, _ => !new && !listed && shown.iter().any(|s| s == DEFAULTS_HEADING) }
     };
     let wanted = match name {
         "Conversations" => "the conversation list and New conversation".to_string(),
         "Tasks" => format!("the scheduled tasks (task {task:?}), and not New conversation"),
-        _ => format!("an empty section: neither New conversation nor task {task:?}"),
+        _ => format!("the Agents section ({DEFAULTS_HEADING:?}), neither New conversation nor task {task:?}"),
     };
     assert!(eventually(section).await,
         "CHAT-10: with the chat in its {where_} ({had}), clicked the rail's {name}; expected the sidebar to show {wanted}; on screen: {:?}", app.on_screen().await);
@@ -691,11 +693,11 @@ async fn sidebar_toggle(app: &App, where_: &str) -> String {
         .unwrap_or_else(|| panic!("CHAT-10, CHAT-6: with the chat in its {where_}, expected the header's sidebar toggle (its leftmost button, above the rail); the accessibility tree:\n{tree}"))
 }
 
-/// Closed: no section's content shown, and (as the empty Agents section shows nothing either) no rail button marked active.
+/// Closed: no section's content shown, and no rail button marked active.
 async fn sidebar_closed(app: &App, task: &str) -> bool {
     for name in RAIL { if marked_active(app, name).await { return false; } }
     let shown = app.on_screen().await;
-    !shown.iter().any(|s| s == "New conversation" || s.contains(task))
+    !shown.iter().any(|s| s == "New conversation" || s == DEFAULTS_HEADING || s.contains(task))
 }
 
 /// The rail, its sections, its active marks and the toggle, wherever the chat shows; [task] a task that's run.
@@ -744,7 +746,7 @@ async fn rail_works(app: &App, where_: &str, task: &str) {
         let shown = app.on_screen().await;
         let new = shown.iter().any(|s| s == "New conversation");
         let listed = shown.iter().any(|s| s.contains(task));
-        marked_active(app, pick).await && match pick { "Conversations" => new, "Tasks" => !new && listed, _ => !new && !listed }
+        marked_active(app, pick).await && match pick { "Conversations" => new, "Tasks" => !new && listed, _ => !new && !listed && shown.iter().any(|s| s == DEFAULTS_HEADING) }
     };
     assert!(eventually(section).await,
         "CHAT-10: with the chat in its {where_}, closed the sidebar on {pick} with the header's toggle, then clicked the toggle ({toggle:?}) again; expected the sidebar open again on {pick}, {pick} marked active; on screen: {:?}; the rail's states: {:?}", app.on_screen().await, rail_marks(app).await);
