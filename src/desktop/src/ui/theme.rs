@@ -98,6 +98,8 @@ pub const ICON_PAD: i32 = SPACE_S;
 pub const FADE_MS: u32 = 150;
 /// The headers' height.
 pub const BAR: i32 = 52;
+/// The borders' width: the card's, and the lines between its parts.
+pub const HAIRLINE: i32 = 1;
 /// The headers' sides: their first and last things then sit on EDGE.
 pub const BAR_INSET: i32 = EDGE - ICON_PAD;
 /// The conversations list's sides, and each row's: a name then starts on EDGE.
@@ -143,7 +145,7 @@ const LENGTHS: [(&str, i32); 28] = [
     ("radius-card", RADIUS_CARD), ("radius-bubble", RADIUS_BUBBLE), ("radius-field", RADIUS_FIELD),
     ("radius-control", RADIUS_CONTROL), ("radius-tail", RADIUS_TAIL),
     ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
-    ("hairline", 1),
+    ("hairline", HAIRLINE),
 ];
 
 /// The colour of what Saambha is doing.

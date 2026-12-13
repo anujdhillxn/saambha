@@ -57,7 +57,7 @@ fn main() {
         ("each_headers_items_share_its_centre_line", each_headers_items_share_its_centre_line),
         ("each_headers_items_are_evenly_spaced", each_headers_items_are_evenly_spaced),
         ("content_starts_on_the_edge", content_starts_on_the_edge),
-        ("the_headers_line_up_across_the_panel", the_headers_line_up_across_the_panel),
+        ("the_header_spans_the_card_above_the_sidebar_and_conversation", the_header_spans_the_card_above_the_sidebar_and_conversation),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
@@ -207,7 +207,7 @@ fn scroll_to_the_top(world: &World) {
 /// Puts the conversations list away or brings it back, as its button does, and lays the panel out as
 /// the stage does: at the size its placement asks for, measured while it's still put away.
 fn show_listing(world: &World, listed: bool) {
-    let toggle = find(&main_widget(world), "bar").and_then(|bar| bar.first_child()).filter(|b| b.has_css_class("icon")).unwrap();
+    let toggle = find(&world.card, "header").and_then(|bar| bar.first_child()).filter(|b| b.has_css_class("icon")).unwrap();
     if find(&world.card, "sidebar").unwrap().get_visible() != listed {
         toggle.downcast::<gtk::Button>().unwrap().emit_clicked();
     }
@@ -274,7 +274,7 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
     let edge = theme::EDGE as f32;
     let main = main_side(world);
     let (left, right) = (main.x() + edge, main.x() + main.width() - edge);
-    let header = find(&main_widget(world), "bar").unwrap();
+    let header = find(&world.card, "header").unwrap();
     let glyphs: Vec<graphene::Rect> = shown_children(&header).iter().filter(|i| i.has_css_class("icon"))
         .map(|button| bounds(&button.first_child().unwrap(), &world.card)).collect();
     let mut on = |what: &str, at: f32, edge: f32| {
@@ -282,8 +282,10 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
             problems.push(format!("{what} is at {at}, the edge at {edge}"));
         }
     };
-    on("the header's first icon", glyphs.first().unwrap().x(), left);
-    on("the header's last icon", glyphs.last().unwrap().x() + glyphs.last().unwrap().width(), right);
+    // the header spans the card (CHAT-6), so its icons sit on the card's edges
+    let inside = inside_the_border(world);
+    on("the header's first icon", glyphs.first().unwrap().x(), inside.x() + edge);
+    on("the header's last icon", glyphs.last().unwrap().x() + glyphs.last().unwrap().width(), inside.x() + inside.width() - edge);
     for bubble in all(&world.card, "reply").into_iter().chain(all(&world.card, "when").into_iter().filter(|w| w.parent().is_some_and(|p| p.has_css_class("chat")))) {
         on(&format!("{} (from the left)", name(&bubble)), bounds(&bubble, &world.card).x(), left);
     }
@@ -330,20 +332,33 @@ fn the_conversation_keeps_its_width(world: &World) -> Result<(), String> {
     report(problems)
 }
 
-fn the_headers_line_up_across_the_panel(world: &World) -> Result<(), String> {
-    // the panel's own headers: the sidebar's top one (Tasks, when there are any, else Conversations) and the chat's
-    let sidebar = find(&world.card, "sidebar");
-    let in_sidebar = |bar: &gtk::Widget| sidebar.as_ref().is_some_and(|s| bar.is_ancestor(s));
-    let top_of_sidebar = sidebar.as_ref().and_then(|s| all(s, "bar").into_iter().find(|bar| shown_in(bar, s)));
-    let bars: Vec<graphene::Rect> = all(&world.card, "bar").iter()
-        .filter(|bar| shown_in(bar, &world.card) && (!in_sidebar(bar) || Some(*bar) == top_of_sidebar.as_ref())).map(|bar| bounds(bar, &world.card)).collect();
-    let first = bars[0];
-    let off: Vec<String> = bars.iter().filter(|b| (b.y() - first.y()).abs() > EPSILON || (b.height() - first.height()).abs() > EPSILON)
-        .map(|b| format!("a header at {}, {} tall, where the first is at {}, {} tall", b.y(), b.height(), first.y(), first.height())).collect();
-    if bars.iter().any(|b| (b.height() - theme::BAR as f32).abs() > EPSILON) {
-        return Err(format!("  the headers aren't {} tall: {:?}", theme::BAR, bars.iter().map(|b| b.height()).collect::<Vec<_>>()));
+fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -> Result<(), String> {
+    // CHAT-6: the header spans the card on top, the sidebar and the conversation below it
+    let mut problems = Vec::new();
+    let card = inside_the_border(world);
+    let header = bounds(&find(&world.card, "header").unwrap(), &world.card);
+    if (header.height() - theme::BAR as f32).abs() > EPSILON {
+        problems.push(format!("the header is {} tall, not {}", header.height(), theme::BAR));
     }
-    report(off)
+    if (header.x() - card.x()).abs() > EPSILON || (header.width() - card.width()).abs() > EPSILON || (header.y() - card.y()).abs() > EPSILON {
+        problems.push(format!("the header is at {}, {} wide, not across the card's top, {} wide", header.x(), header.width(), card.width()));
+    }
+    let below = header.y() + header.height() + theme::HAIRLINE as f32; // the hairline between
+    let mut sides = vec![("the conversation", main_side(world))];
+    let sidebar = find(&world.card, "sidebar").unwrap();
+    if sidebar.get_visible() {
+        let side = bounds(&sidebar, &world.card);
+        if (side.x() - card.x()).abs() > EPSILON {
+            problems.push(format!("the sidebar starts at {}, not the card's left", side.x()));
+        }
+        sides.push(("the sidebar", side));
+    }
+    for (what, side) in sides {
+        if (side.y() - below).abs() > EPSILON {
+            problems.push(format!("{what} starts at {}, not right below the header at {below}", side.y()));
+        }
+    }
+    report(problems)
 }
 
 /// The harnesses and models on the left under centred headings, then the efforts on a slider.
@@ -378,7 +393,7 @@ fn the_models_pop_up_over_the_panel(world: &World) -> Result<(), String> {
 /// Every problem under [widget]: children overlapping in a row or column, poking out of what holds
 /// them (but what scrolls, which is bigger than its window on purpose), and text cut off.
 fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
-    let title = find(&main_widget(world), "title").unwrap().downcast::<gtk::Label>().unwrap().label();
+    let title = find(&find(&world.card, "header").unwrap(), "title").unwrap().downcast::<gtk::Label>().unwrap().label();
     if title != "play some music" {
         return Err(format!("  the header says {title:?}, not the current conversation's \"play some music\""));
     }
@@ -822,7 +837,14 @@ fn first_of<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
 
 /// The conversation's side of the panel: the card's last part.
 fn main_widget(world: &World) -> gtk::Widget {
-    world.card.last_child().unwrap()
+    world.card.last_child().and_then(|body| body.last_child()).unwrap()
+}
+
+/// The card within its border: where the header and the row below it are laid out.
+fn inside_the_border(world: &World) -> graphene::Rect {
+    let card = bounds(&world.card, &world.card);
+    let h = theme::HAIRLINE as f32;
+    graphene::Rect::new(card.x() + h, card.y() + h, card.width() - 2.0 * h, card.height() - 2.0 * h)
 }
 
 fn main_side(world: &World) -> graphene::Rect {
