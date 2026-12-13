@@ -25,6 +25,10 @@ pub const PAUSE: Strokes = &[&[(8.5, 6.0), (8.5, 18.0)], &[(15.5, 6.0), (15.5, 1
 // Out of a box, to a window of its own; and back into it.
 pub const POP_OUT: Strokes = &[&[(11.0, 4.0), (4.0, 4.0), (4.0, 20.0), (20.0, 20.0), (20.0, 13.0)], &[(14.0, 4.0), (20.0, 4.0), (20.0, 10.0)], &[(20.0, 4.0), (11.0, 13.0)]];
 pub const POP_IN: Strokes = &[&[(11.0, 4.0), (4.0, 4.0), (4.0, 20.0), (20.0, 20.0), (20.0, 13.0)], &[(20.0, 4.0), (12.0, 12.0)], &[(12.0, 6.0), (12.0, 12.0), (18.0, 12.0)]];
+// The window's own: minimize, maximize and close.
+pub const MINIMIZE: Strokes = &[&[(5.5, 18.5), (18.5, 18.5)]];
+pub const MAXIMIZE: Strokes = &[&[(5.5, 5.5), (18.5, 5.5), (18.5, 18.5), (5.5, 18.5), (5.5, 5.5)]];
+pub const QUIT: Strokes = &[&[(5.5, 5.5), (18.5, 18.5)], &[(18.5, 5.5), (5.5, 18.5)]];
 pub const PLAY: Strokes = &[&[(8.0, 6.0), (18.0, 12.0), (8.0, 18.0), (8.0, 6.0)]];
 
 const GRID: f64 = 24.0;
@@ -70,7 +74,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN] {
+        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }

@@ -1,11 +1,14 @@
 """The app's windows as the window manager sees them, on the X display (WIN-*).
 
     windows.py <pid> list                 its top-level windows, as JSON: id, title, shown, x, y, width,
-                                          height, icon (whether it has one), fullscreen, maximized
+                                          height, icon (whether it has one), fullscreen, maximized,
+                                          decorated (whether it asks the window manager for a title bar
+                                          of its own: _MOTIF_WM_HINTS doesn't turn decorations off)
     windows.py <pid> key <id> <keysym>    focuses window <id> and presses <keysym> (F11, Escape) on it
     windows.py <pid> close <id>           asks window <id> to close, as its title bar's close button does
     windows.py <pid> move <id> <x> <y> <width> <height>   moves and resizes it, as dragging it would
     windows.py <pid> maximize <id>        maximizes it, as its title bar's maximize button does
+    windows.py <pid> drag <id> <x> <y> <dx> <dy>   drags with the mouse from <x>,<y> in window <id> by <dx>,<dy>
     windows.py wm                         whether a window manager runs (exits 1 if not)
 
 AT-SPI gives no screen positions under GTK 4 (only positions within a window), so this asks X (python-xlib).
@@ -69,8 +72,18 @@ def describe(window):
         "skip_taskbar": atom("_NET_WM_STATE_SKIP_TASKBAR") in states,
         "fullscreen": "_NET_WM_STATE_FULLSCREEN" in state,
         "fixed": fixed(window),
+        "decorated": decorated(window),
         "maximized": {"_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"} <= state,
     }
+
+
+def decorated(window):
+    """Whether it leaves the window manager to draw its title bar: no _MOTIF_WM_HINTS turning decorations
+    (flag 2) off, and no _GTK_FRAME_EXTENTS (a toolkit drawing its own)."""
+    if prop(window, "_GTK_FRAME_EXTENTS") is not None:
+        return False
+    hints = prop(window, "_MOTIF_WM_HINTS")
+    return not (hints is not None and len(hints) >= 3 and hints[0] & 2 and hints[2] == 0)
 
 
 def fixed(window):
@@ -116,6 +129,27 @@ def main(pid, command=None, *args):
     if command == "move":
         x, y, w, h = map(int, args[1:5])
         window.configure(x=x, y=y, width=w, height=h)
+        d.sync()
+        return 0
+    if command == "drag":
+        x, y, dx, dy = map(int, args[1:5])
+        at = window.translate_coords(root, 0, 0)
+        x, y = x - at.x, y - at.y
+        xtest.fake_input(d, X.MotionNotify, x=x, y=y)
+        d.sync()
+        time.sleep(0.2)
+        xtest.fake_input(d, X.ButtonPress, 1)
+        d.sync()
+        time.sleep(0.2)
+        for step in range(1, 21):
+            xtest.fake_input(d, X.MotionNotify, x=x + dx * step // 20, y=y + dy * step // 20)
+            d.sync()
+            time.sleep(0.03)
+        time.sleep(0.3)
+        xtest.fake_input(d, X.ButtonRelease, 1)
+        d.sync()
+        time.sleep(0.5)
+        xtest.fake_input(d, X.MotionNotify, x=0, y=0)
         d.sync()
         return 0
     raise SystemExit(f"unknown command {command}")
