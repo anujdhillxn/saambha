@@ -25,3 +25,10 @@
   close buttons) spans the full width of the card and window above both the sidebar and the conversation.
   The sidebar sits below the header bar on the left, separated from the header by a hairline border and from
   the conversation by a vertical hairline border.
+- **CHAT-7** When the first message of a conversation is sent, Saambha asks the `builtin` harness's current
+  model, alongside the reply and whichever harness gives it, for a title of at most six words summing up the
+  request. The reply never waits on it, and the request for it is not part of the conversation or its
+  context. Until the title comes, or if the model fails, the conversation is titled with its first message
+  (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is kept across
+  restarts. A branched conversation is titled the same way from the message it is branched with. A task's
+  conversation is titled with the task's name.
