@@ -1,6 +1,10 @@
 # The checks from CLAUDE.md's "Before finishing" that run anywhere. The cost benchmark (tests/cost.rs) and
 # the model comparison (tests/models.rs) need the desktop session, the models and a Claude login, so they
 # stay on the machine.
+#
+# The desktop checks run side by side: lint, unit tests and the release build at once, then the black-box
+# tests on that build, split across runners by suite. `desktop` passes when all of them do, and is the check
+# master's protection asks for.
 name: CI
 
 on:
@@ -13,38 +17,92 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  desktop:
+  lint:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: src/desktop
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev meson ninja-build xvfb at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 libglib2.0-bin jq python3-xlib x11-utils
-      # Agents' sandboxes are bubblewrap, which needs the user namespaces Ubuntu's runners keep from unprivileged users.
-      - run: sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: actions/cache@v4
-        with:
-          path: ~/.local/lib/libgtk4-layer-shell*
-          key: gtk4-layer-shell-${{ hashFiles('scripts/gtk4-layer-shell.sh') }}
-      - run: scripts/gtk4-layer-shell.sh
-        working-directory: .
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/desktop
         with:
           workspaces: |
             src/desktop
             tests
       - run: cargo clippy --all-targets -- -D warnings
-      - run: xvfb-run -a cargo test # a display for tests/ui.rs
-      - run: cargo build --release
+        working-directory: src/desktop
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: tests
-      # The black-box tests answer the app on its desktop, through the accessibility bus of their own session.
-      - run: dbus-run-session -- xvfb-run -a support/accessible-session.sh cargo test
+
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/desktop
+        with:
+          workspaces: src/desktop
+      - run: xvfb-run -a cargo test # a display for tests/ui.rs
+        working-directory: src/desktop
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/desktop
+        with:
+          workspaces: src/desktop
+      - run: cargo build --release
+        working-directory: src/desktop
+      # The fakes go beside the binary, where the black-box tests look for them with SAAMBHA_BIN set.
+      - run: mkdir -p build/fakes && cp src/desktop/target/release/saambha build/ && cp src/desktop/tests/fakes/* build/fakes/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: saambha
+          path: build/
+          retention-days: 1
+
+  blackbox:
+    needs: build
+    name: blackbox (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # chat.rs is the longest suite: what conversation a command goes to on one runner, the rest of it on another.
+          - name: chat, routing
+            args: --test chat -- a_typed_message a_spoken_command
+          - name: chat, panel
+            args: --test chat -- --skip a_typed_message --skip a_spoken_command
+          - name: window
+            args: --test window
+          - name: the rest
+            rest: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/desktop
+        with:
+          workspaces: tests
+          cache-key: blackbox
+      - uses: actions/download-artifact@v4
+        with:
+          name: saambha
+          path: ${{ runner.temp }}/saambha
+      - run: chmod +x "$RUNNER_TEMP"/saambha/saambha "$RUNNER_TEMP"/saambha/fakes/*
+      # The rest: every suite the other runners don't take, so a new one runs without being listed here.
+      - if: matrix.rest
+        run: echo "ARGS=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name | select(. != "chat" and . != "window") | "--test \(.)"' | tr '\n' ' ')" >> "$GITHUB_ENV"
         working-directory: tests
+      # The black-box tests answer the app on its desktop, through the accessibility bus of their own session.
+      - run: dbus-run-session -- xvfb-run -a support/accessible-session.sh cargo test ${{ matrix.args }} $ARGS
+        working-directory: tests
+        env:
+          SAAMBHA_BIN: ${{ runner.temp }}/saambha/saambha
+
+  desktop:
+    needs: [lint, unit, build, blackbox]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
 
   android:
     runs-on: ubuntu-24.04

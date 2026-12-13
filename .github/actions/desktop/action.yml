@@ -1,0 +1,32 @@
+# What every desktop job needs before cargo: GTK 4 and the accessibility desktop the black-box tests answer
+# the app on, bubblewrap for the agents' sandboxes, gtk4-layer-shell, Rust and its cache.
+name: Desktop setup
+description: Packages, gtk4-layer-shell and Rust for the desktop app and its tests
+inputs:
+  workspaces:
+    description: The cargo workspaces to cache (rust-cache's `workspaces`)
+    required: true
+  cache-key:
+    description: A cache shared by the jobs that give the same key (rust-cache's `shared-key`); each job its own by default
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev meson ninja-build xvfb at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 libglib2.0-bin jq python3-xlib x11-utils
+    # Agents' sandboxes are bubblewrap, which needs the user namespaces Ubuntu's runners keep from unprivileged users.
+    - shell: bash
+      run: sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    - uses: actions/cache@v4
+      with:
+        path: ~/.local/lib/libgtk4-layer-shell*
+        key: gtk4-layer-shell-${{ hashFiles('scripts/gtk4-layer-shell.sh') }}
+    - shell: bash
+      run: scripts/gtk4-layer-shell.sh
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: clippy
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.workspaces }}
+        shared-key: ${{ inputs.cache-key }}
