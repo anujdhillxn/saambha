@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# The tests' own fake Codex CLI: takes the prompt on stdin when an argument is `-` (as `codex exec` does),
+# else as its last argument, and prints the JSON-lines events the real CLI does, its reply (an
+# agent_message) "You said: <prompt>" as the JSON reply document the system prompt asks for. Any argument
+# that is a thread id it gave (thread-<16 hex>) resumes that thread, wherever it is among the arguments.
+#
+# Logs each call (its args, prompt, CODEX_HOME, and the text of every file in $CODEX_HOME, links followed)
+# to codex_calls.jsonl both in its working directory and in $CODEX_HOME. Reads, from $CODEX_HOME:
+#   codex_mode   fail-resume: when asked to resume, fails as the real CLI does with an unknown thread
+#                hold: after starting its command step, waits (up to 30 s) for $CODEX_HOME/go
+# and keeps each thread it starts or resumes in $CODEX_HOME/codex_threads.
+# Reads, also from $CODEX_HOME:
+#   codex_usage  "<input> <cached> <output>" tokens for turn.completed (10000 4000 300 if not there)
+# If the prompt holds "run:<word>", it runs (reports) the command step `echo <word>`.
+set -euo pipefail
+home=${CODEX_HOME:-}
+mode=$(cat "$home/codex_mode" 2>/dev/null || true)
+input=$(mktemp)
+trap 'rm -f "$input"' EXIT
+args=("$@")
+resume=""
+stdin=""
+for a in "$@"; do
+    [ "$a" = - ] && stdin=1
+    [[ "$a" =~ ^thread-[0-9a-f]{16}$ ]] && resume=$a
+done
+if [ -n "$stdin" ]; then cat > "$input"; else printf '%s' "${args[${#args[@]} - 1]:-}" > "$input"; fi
+files=$( [ -n "$home" ] && cd "$home" 2>/dev/null && find -L . -type f ! -name 'codex_*' ! -name go -exec sh -c 'printf "== %s\n%s\n" "$1" "$(cat "$1")"' _ {} \; 2>/dev/null || true)
+line=$(jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input "$input" \
+    --arg codex_home "$home" --arg files "$files" \
+    '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input, codex_home: $codex_home, files: $files}' --args -- "$@")
+echo "$line" >> codex_calls.jsonl
+[ -n "$home" ] && [ "$home" != "$PWD" ] && echo "$line" >> "$home/codex_calls.jsonl" 2>/dev/null || true
+
+if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
+    jq -nc --arg t "$resume" '{type: "error", message: ("thread not found: " + $t)}'
+    echo "Error: thread/resume failed: no rollout found for thread id $resume" >&2
+    exit 1
+fi
+
+thread=${resume:-thread-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}
+read -r used cached out < <(cat "$home/codex_usage" 2>/dev/null || echo "10000 4000 300"; echo) || true
+[ -n "$home" ] && echo "$thread" >> "$home/codex_threads" 2>/dev/null || true
+jq -nc --arg t "$thread" '{type: "thread.started", thread_id: $t}'
+echo '{"type": "turn.started"}'
+word=$(grep -o 'run:[a-z0-9]*' "$input" | head -1 | cut -d: -f2 || true)
+if [ -n "$word" ]; then
+    jq -nc --arg c "echo $word" '{type: "item.started", item: {id: "item_0", type: "command_execution", command: $c, aggregated_output: "", exit_code: null, status: "in_progress"}}'
+    if [ "$mode" = hold ]; then
+        for _ in $(seq 300); do [ -e "$home/go" ] && break; sleep 0.1; done
+    fi
+    jq -nc --arg c "echo $word" --arg o "$word" '{type: "item.completed", item: {id: "item_0", type: "command_execution", command: $c, aggregated_output: ($o + "\n"), exit_code: 0, status: "completed"}}'
+fi
+jq -nc '{type: "item.completed", item: {id: "item_1", type: "reasoning", text: "Replying."}}'
+jq -nc --rawfile p "$input" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: ({say: ("You said: " + $p)} | tojson)}}'
+jq -nc --argjson i "$used" --argjson c "$cached" --argjson o "$out" '{type: "turn.completed", usage: {input_tokens: $i, cached_input_tokens: $c, output_tokens: $o}}'

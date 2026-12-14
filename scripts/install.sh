@@ -141,11 +141,25 @@ setup_claude() {
     fi
 }
 
+setup_codex() {
+    step "Codex CLI"
+    if command -v codex &>/dev/null || [ -x "$CODEX_BIN" ]; then
+        echo "found"
+    elif command -v npm &>/dev/null; then
+        npm install -g @openai/codex
+        echo "Log in once: run \`codex login\`"
+    else
+        echo "Install Node.js (npm), then run this again: Codex installs with npm" >&2
+        exit 1
+    fi
+}
+
 case "$HARNESS" in
     builtin) setup_ollama "$BUILTIN_MODEL" ;;
     agy) setup_agy ;;
     claude) setup_claude ;;
-    *) echo "Unknown harness '$HARNESS' (SAAMBHA_HARNESS): use builtin, agy or claude" >&2; exit 1 ;;
+    codex) setup_codex ;;
+    *) echo "Unknown harness '$HARNESS' (SAAMBHA_HARNESS): use builtin, agy, claude or codex" >&2; exit 1 ;;
 esac
 
 service() {  # service <name> <description> <command>: a user service that runs while you're logged in

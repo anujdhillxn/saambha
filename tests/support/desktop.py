@@ -279,6 +279,16 @@ def main(pid, command, *args):
             if node.get_name() == args[0] and node.get_role_name() != "label" and action is not None and action.get_n_actions() > 0:
                 return 0 if action.do_action(0) else 1
         return 1
+    if command == "slider":
+        # The first slider on screen: prints "<min> <max> <value>"; with args[0], sets its value first.
+        for node in everything(root):
+            value = node.get_value_iface() if node.get_role_name() == "slider" else None
+            if value is not None:
+                if args:
+                    value.set_current_value(float(args[0]))
+                print(f"{value.get_minimum_value():g} {value.get_maximum_value():g} {value.get_current_value():g}")
+                return 0
+        return 1
     if command == "click-prefix":
         # Like "click", for the button whose name starts with args[0] (a picker's button, whose name takes
         # in its open popover's text).

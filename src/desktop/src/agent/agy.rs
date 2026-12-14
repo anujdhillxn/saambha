@@ -93,7 +93,7 @@ impl Agy {
         let (mut reply, mut said, mut error, mut succeeded) = (String::new(), String::new(), None::<String>, false);
         let mut context_used = None::<usize>;
         let started = std::time::Instant::now();
-        let run = self.base.run(&cmd, conversation, &input, &mut |event: &Value| match event["event"].as_str() {
+        let run = self.base.run(&cmd, conversation, &input, &[], &mut |event: &Value| match event["event"].as_str() {
             Some("step_update") => {
                 let update = &event["step_update"];
                 if let Some(used) = step_context(update) {

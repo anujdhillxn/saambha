@@ -159,7 +159,7 @@ fn world() -> World {
         ("HISTORY_FILE", path("history.jsonl")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")),
         ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
-        ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), // only the builtin harness to switch to
+        ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
     let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());

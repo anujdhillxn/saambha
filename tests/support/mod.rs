@@ -39,6 +39,11 @@ pub fn fake(name: &str) -> String {
     beside.unwrap_or_else(|| repo().join("src/desktop/tests/fakes").join(name)).to_string_lossy().into_owned()
 }
 
+/// The tests' own fake Codex CLI (support/codex), for SAAMBHA_CODEX_BIN.
+pub fn fake_codex() -> String {
+    repo().join("tests/support/codex").to_string_lossy().into_owned()
+}
+
 pub fn has_desktop() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
 }
@@ -107,6 +112,7 @@ impl App {
             ("SKILLS_DIR", path("skills")),
             ("CLAUDE_BIN", fake("claude")),
             ("AGY_BIN", fake("agy")),
+            ("CODEX_BIN", path("no-codex")), // no Codex CLI unless a test gives one (a real one may be on PATH)
             ("AGY_WORKSPACE", path("agy")),
             ("AGY_SETTINGS", path("agy-settings.json")),
             ("PIPER_BIN", fake("piper")),
