@@ -20,11 +20,13 @@ use crate::ui::saved::Saved;
 use crate::ui::server::{AgentRun, Listing, Server, TaskListing, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
+use faded::Faded;
 pub use toast::{Toast, ToastAction};
 use widgets::{bar, bubble, clear, context_bar, drag_mark, fitted, icon_button, menu_item, set_menu_item_label, working_or_stop, step, taken, watch_row};
 
 mod agents;
 mod drafts;
+mod faded;
 mod toast;
 mod widgets;
 
@@ -1191,7 +1193,7 @@ impl Panel {
                 }
                 let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                 let title = task_title(name);
-                text.append(&fitted(gtk::Label::builder().label(&title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
+                text.append(&Faded::new(&title));
                 let state = match (running, on, last) {
                     (true, ..) => "Running".to_string(),
                     (_, Some(false), _) => "Paused".to_string(),
@@ -1262,7 +1264,7 @@ impl Panel {
                         if let Some(agent) = agent {
                             named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
                         }
-                        named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
+                        named.append(&Faded::new(title));
                         text.append(&named);
                         let meta = gtk::Box::builder().spacing(theme::SPACE_XS).build();
                         meta.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).hexpand(true).valign(gtk::Align::Center).build());
@@ -1298,7 +1300,7 @@ impl Panel {
                         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                         let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
                         named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
-                        named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
+                        named.append(&Faded::new(title));
                         text.append(&named);
                         let state = if *running { "Running" } else { "Finished" };
                         text.append(&gtk::Label::builder()
