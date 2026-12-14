@@ -1,5 +1,5 @@
-//! COST-1, COST-2 (specs/cost.md): the app, left alone, must cost next to nothing, and little more with
-//! its chat open. It runs the release build on its own port and files (a second dot shows meanwhile) and
+//! COST-1, COST-2, COST-3 (specs/cost.md): the app, left alone, must cost next to nothing, little more
+//! with its chat open, and not much while working (a run kept going by the fake claude on hang). It runs the release build on its own port and files (a second dot shows meanwhile) and
 //! measures what it uses while it sits idle. The desktop is in use meanwhile, so it judges the quietest
 //! of a few windows. It needs a desktop session and takes about a minute, so it runs on demand:
 //!     cargo test --test cost -- --ignored
@@ -11,7 +11,7 @@ use std::fs;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::App;
+use support::{App, HERE, eventually};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
 
@@ -21,6 +21,7 @@ const WINDOWS: usize = 3; // to judge the quietest
 /// Budgets, a little lenient: left alone, and with the chat open on a conversation of EXCHANGES.
 const IDLE: Use = Use { cpu: 0.01, wakeups: 20.0, memory: 30.0 };
 const OPEN: Use = Use { cpu: 0.02, wakeups: 40.0, memory: 60.0 }; // a caret blinks, and the conversation is drawn
+const WORKING: Use = Use { cpu: 0.05, wakeups: 80.0, memory: 35.0 };
 const EXCHANGES: usize = 30;
 
 const TICKS_PER_S: f64 = 100.0; // USER_HZ, the unit of /proc/<pid>/stat's CPU times
@@ -40,7 +41,14 @@ struct Use {
 #[tokio::test]
 #[ignore = "takes a minute on a desktop session: see tests/cost.rs"]
 async fn the_app_left_alone_costs_next_to_nothing() {
-    within(measure(&[], &[]).await, IDLE);
+    within("COST-1, left alone with the chat closed", measure(&[], &[], false).await, IDLE);
+}
+
+/// COST-3
+#[tokio::test]
+#[ignore = "takes a minute on a desktop session: see tests/cost.rs"]
+async fn the_app_at_work_costs_little() {
+    within("COST-3, working on a command (its run going throughout) with the chat closed", measure(&[], &[], true).await, WORKING);
 }
 
 /// COST-2
@@ -48,22 +56,34 @@ async fn the_app_left_alone_costs_next_to_nothing() {
 #[ignore = "takes a minute on a desktop session: see tests/cost.rs"]
 async fn the_open_chat_left_alone_costs_little() {
     let session = "bench-conversation";
-    within(measure(&[("OPEN_CONVERSATION", session)], &conversation(session, EXCHANGES)).await, OPEN);
+    let used = measure(&[("OPEN_CONVERSATION", session)], &conversation(session, EXCHANGES), false).await;
+    within(&format!("COST-2, left alone with the chat open on a conversation of {EXCHANGES} exchanges"), used, OPEN);
 }
 
-fn within(used: Use, budget: Use) {
-    println!("{:.1}% of a core, {} wakeups a second, {:.0} MB", used.cpu * 100.0, used.wakeups, used.memory);
-    assert!(used.cpu < budget.cpu, "{:.1}% of a core", used.cpu * 100.0);
-    assert!(used.wakeups < budget.wakeups, "{} wakeups a second", used.wakeups);
-    assert!(used.memory < budget.memory, "{:.0} MB", used.memory);
+fn within(case: &str, used: Use, budget: Use) {
+    println!("{case}: {:.1}% of a core, {} wakeups a second, {:.0} MB", used.cpu * 100.0, used.wakeups, used.memory);
+    let at = "at its quietest of a few 5-second windows";
+    assert!(used.cpu < budget.cpu, "{case}: expected under {:.0}% of a core {at}; it used {:.1}%", budget.cpu * 100.0, used.cpu * 100.0);
+    assert!(used.wakeups < budget.wakeups, "{case}: expected under {} wakeups a second {at}; it had {}", budget.wakeups, used.wakeups);
+    assert!(used.memory < budget.memory, "{case}: expected under {} MB (PSS); it used {:.0} MB", budget.memory, used.memory);
 }
 
 /// Runs the app with [extra] settings and [history] (its chat history), lets it settle, and returns what
-/// it uses at its quietest.
-async fn measure(extra: &[(&str, &str)], history: &[Value]) -> Use {
+/// it uses at its quietest; if [working], while a command from this machine runs throughout.
+async fn measure(extra: &[(&str, &str)], history: &[Value], working: bool) -> Use {
     let _alone = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", extra, history).await;
     let pid = app.pid();
+    let mut run = None;
+    if working {
+        app.write("agent/claude_mode", "hang"); // the run goes on until it's measured
+        // From this machine, which needs no pairing: pairing shows its prompt in the chat, opening it.
+        let phone = app.device(HERE, None);
+        let command = json!({"text": format!("Bench {:x}", rand_word()), "speak": "none"});
+        run = Some(tokio::spawn(async move { phone.post("/command", Some(command)).await }));
+        assert!(eventually(async || !app.agent_calls().is_empty()).await,
+            "COST-3: sent POST /command from this machine to start work; the agent was never run");
+    }
     sleep(SETTLE).await;
     let mut windows = Vec::new();
     for _ in 0..WINDOWS {
@@ -73,6 +93,7 @@ async fn measure(extra: &[(&str, &str)], history: &[Value]) -> Use {
         let seconds = WINDOW.as_secs_f64();
         windows.push((growth(&before.cpu, &after.cpu) / seconds, growth(&before.switches, &after.switches) / seconds));
     }
+    drop(run); // the request's timeout may end it, but not the run: the hung fake agent keeps that going
     Use {
         cpu: windows.iter().map(|w| w.0).fold(f64::INFINITY, f64::min),
         wakeups: windows.iter().map(|w| w.1).fold(f64::INFINITY, f64::min),
@@ -146,4 +167,10 @@ fn conversation(session: &str, exchanges: usize) -> Vec<Value> {
     ]}).to_string();
     (0..exchanges).map(|n| json!({"time": 1_700_000_000 + n * 60, "said": format!("Command {n}"), "reply": format!("Reply {n}."),
         "details": details(n), "session": session, "next": "Carry on"})).collect()
+}
+
+/// A fresh number, so nothing can be special-cased to pass.
+fn rand_word() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(0u8)
 }
