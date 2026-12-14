@@ -23,9 +23,6 @@ const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 /// The context window of a codex model with none advertised (CHAT-3).
 const FALLBACK: f64 = 272_000.0;
 
-/// Held for the whole of each test, so one's clicks can't land on another's app.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn random(seed: u8) -> u64 {
     RandomState::new().hash_one(seed)
 }
@@ -215,7 +212,6 @@ async fn default_harnesses(app: &App, current: &str) -> Vec<String> {
 /// its four efforts, and the picks it runs with; and under Defaults for new conversations.
 #[tokio::test]
 async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (first, second) = (format!("gpt-{}", word()), format!("gpt-{}-mini", word()));
     let models = format!("{first},{second}");
     let effort = EFFORTS[random(3) as usize % 4];
@@ -251,7 +247,6 @@ async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() 
 /// CHAT-18: with no Codex CLI installed, codex isn't offered, unless SAAMBHA_HARNESS is codex; its default models.
 #[tokio::test]
 async fn codex_is_offered_only_when_installed_or_configured_with_its_default_models() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     app.click_dot().await;
     app.click("New conversation").await;
@@ -281,7 +276,6 @@ async fn codex_is_offered_only_when_installed_or_configured_with_its_default_mod
 /// session, and when resuming fails, a new one.
 #[tokio::test]
 async fn codex_runs_in_its_own_home_and_resumes_its_thread() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (prompt, skill, credential) = (format!("Prompt {} {}.", word(), word()), word(), format!("{{\"token\": \"{}\"}}", word()));
     let skill_text = format!("---\nname: {skill}\n---\nSkill {}.\n", word());
     let app = App::start("codex", &[("CODEX_BIN", &fake_codex())], &[]).await;
@@ -336,7 +330,6 @@ async fn codex_runs_in_its_own_home_and_resumes_its_thread() {
 /// CHAT-18, CHAT-5: a command execution shows as a live tool step while it runs, and stays with the reply.
 #[tokio::test]
 async fn codex_command_executions_show_as_live_steps() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let home = tempfile::tempdir().unwrap();
     let app = App::start("codex", &[("CODEX_BIN", &fake_codex()), ("CODEX_HOME", home.path().to_str().unwrap())], &[]).await;
     std::fs::write(home.path().join("codex_mode"), "hold").unwrap();
@@ -358,7 +351,6 @@ async fn codex_command_executions_show_as_live_steps() {
 /// kept across restarts for each conversation.
 #[tokio::test]
 async fn codex_context_bar_shows_272k_for_models_with_no_advertised_window_across_restarts() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (first_model, second_model) = (format!("gpt-{}", word()), format!("gpt-{}-x", word()));
     let home = tempfile::tempdir().unwrap();
     let settings = [("CODEX_BIN", fake_codex()), ("CODEX_HOME", home.path().to_string_lossy().into_owned()),
@@ -423,7 +415,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
 /// their prompt in it (not in the repo), the user's credentials, live steps, and hand back their branch.
 #[tokio::test]
 async fn an_agent_on_codex_runs_in_its_own_codex_home_and_hands_back_its_branch() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (named, unnamed, model, default) = (word(), format!("{}x", word()), format!("gpt-{}", word()), format!("gpt-{}-d", word()));
     let prompts = [(named.clone(), format!("Agent prompt {} {}.", word(), word())), (unnamed.clone(), format!("Agent prompt {} {}.", word(), word()))];
     let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();

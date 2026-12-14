@@ -4,7 +4,7 @@
 //! title. Where a title shows is read from the accessibility tree: the header bar is what sits above the
 //! sidebar's New conversation button, the sidebar what sits below the header and left of that button's
 //! right edge (CHAT-6). The mouse clicks land on whatever is on top, so these tests take turns
-//! (ONE_AT_A_TIME). Needs a desktop session (or xvfb-run) with its accessibility bus.
+//! Each test runs on its own isolated virtual display.
 
 mod support;
 
@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 use support::model::{Answer, Model};
 use support::{App, HERE, desktop, eventually};
 
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
@@ -87,7 +86,6 @@ fn asked(request: &Value) -> String {
 /// CHAT-12, CHAT-13
 #[tokio::test]
 async fn the_first_message_asks_the_builtin_model_for_a_title_which_the_chat_shows() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let title = words(3).join(" ");
     let model = Model::start(Answer::Text(format!("  {title}\n"))).await;
     let (app, name) = start(&model, &[]).await;
@@ -118,7 +116,6 @@ async fn the_first_message_asks_the_builtin_model_for_a_title_which_the_chat_sho
 /// CHAT-12
 #[tokio::test]
 async fn only_the_first_message_asks_for_a_title_and_the_title_stays_out_of_the_conversation() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let title = words(2).join(" ");
     let model = Model::start(Answer::Text(title.clone())).await;
     let (app, _) = start(&model, &[]).await;
@@ -146,7 +143,6 @@ async fn only_the_first_message_asks_for_a_title_and_the_title_stays_out_of_the_
 /// CHAT-12
 #[tokio::test]
 async fn the_reply_never_waits_on_the_title_and_the_first_message_titles_it_until_then() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let title = words(3).join(" ");
     let model = Model::start(Answer::Text(title.clone())).await;
     model.hold();
@@ -172,7 +168,6 @@ async fn the_reply_never_waits_on_the_title_and_the_first_message_titles_it_unti
 /// CHAT-12
 #[tokio::test]
 async fn a_failed_title_leaves_the_first_message_as_title() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let model = Model::start(Answer::Fail).await;
     let (app, _) = start(&model, &[]).await;
     let parts = words(3);
@@ -190,7 +185,6 @@ async fn a_failed_title_leaves_the_first_message_as_title() {
 /// CHAT-12
 #[tokio::test]
 async fn a_title_is_kept_across_restarts() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let title = words(3).join(" ");
     let model = Model::start(Answer::Text(title.clone())).await;
     let (app, name) = start(&model, &[]).await;
@@ -213,7 +207,6 @@ async fn a_title_is_kept_across_restarts() {
 /// CHAT-12, CHAT-14
 #[tokio::test]
 async fn a_branch_keeps_its_conversations_title_and_asks_for_none() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let title = words(3).join(" ");
     let model = Model::start(Answer::Text(title.clone())).await;
     let (app, _) = start(&model, &[]).await;
@@ -306,7 +299,6 @@ fn git(dir: &Path, args: &[&str]) {
 /// CHAT-12
 #[tokio::test]
 async fn an_agents_conversation_is_titled_from_its_task() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let repo = tempfile::tempdir().unwrap();
     for (file, text) in [("src/main.rs", "fn main() {}\n"), ("specs/api.md", "API-1\n"), (".saambha/agents/worker/AGENT.md", WORKER)] {
         std::fs::create_dir_all(repo.path().join(file).parent().unwrap()).unwrap();
@@ -339,7 +331,6 @@ async fn an_agents_conversation_is_titled_from_its_task() {
 /// CHAT-12
 #[tokio::test]
 async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let other = words(3).join(" ");
     let model = Model::start(Answer::Text(other.clone())).await;
     let (app, _) = start(&model, &[]).await;
