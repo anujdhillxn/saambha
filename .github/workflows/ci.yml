@@ -4,7 +4,7 @@
 #
 # The desktop checks run side by side, on a machine with their packages installed (.github/ci/Dockerfile,
 # built by `image` when it changes): lint, unit tests and the release build at once, then the black-box tests
-# on that build, split across runners by suite (the longest ones on their own). `desktop` passes when all of
+# on that build, hash-partitioned across 4 parallel runners with cargo-nextest. `desktop` passes when all of
 # them do, and is the check master's protection asks for.
 name: CI
 
@@ -106,7 +106,7 @@ jobs:
 
   blackbox:
     needs: [image, build]
-    name: blackbox (${{ matrix.name }})
+    name: blackbox (${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
     container:
       image: ${{ needs.image.outputs.name }}
@@ -117,13 +117,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: chat
-            args: --test chat
-          - name: window
-            args: --test window
-          - name: the rest
-            rest: true
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -135,12 +129,8 @@ jobs:
           name: saambha
           path: saambha-build
       - run: chmod +x saambha-build/saambha saambha-build/fakes/*
-      # The rest: every suite the other runners don't take, so a new one runs without being listed here.
-      - if: matrix.rest
-        run: echo "ARGS=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name | select(. != "chat" and . != "window") | "--test \(.)"' | tr '\n' ' ')" >> "$GITHUB_ENV"
-        working-directory: tests
-      # The black-box tests answer the app on its desktop, through the accessibility bus of their own session.
-      - run: SAAMBHA_BIN="$GITHUB_WORKSPACE/saambha-build/saambha" dbus-run-session -- xvfb-run -a support/accessible-session.sh cargo test ${{ matrix.args }} $ARGS
+      # Each test leases its own virtual Xvfb + AT-SPI display, so tests run in parallel across and within shards.
+      - run: SAAMBHA_BIN="$GITHUB_WORKSPACE/saambha-build/saambha" cargo nextest run --partition hash:${{ matrix.shard }}/4 --no-fail-fast
         working-directory: tests
 
   desktop:

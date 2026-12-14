@@ -9,9 +9,6 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{App, HERE, LAN, eventually};
 
-/// Desktop tests share one Xvfb display, so run one app at a time.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn running_count(line: &str) -> Option<u32> {
     line.rsplit_once(" · ")?.1.strip_suffix(" running")?.parse().ok()
 }
@@ -35,7 +32,6 @@ fn last_session(app: &App) -> String {
 /// WATCH-1, WATCH-2, WATCH-3, DOT-1
 #[tokio::test]
 async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     let here = app.device(HERE, None);
 
@@ -84,7 +80,6 @@ async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
 /// WATCH-4, WATCH-5
 #[tokio::test]
 async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local_only() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     let token = app.pair("Watch test phone").await;
     let lan = app.device(LAN, Some(&token));
@@ -182,7 +177,6 @@ fn end_hung_agent(app: &App) -> usize {
 /// hung fake agent, with the chat moved to a new conversation), then starts a watch in that conversation and
 /// checks its sidebar entry shows the same, stays a working indicator under the pointer, and ignores clicks.
 async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     let sent = format!("POST /command {body}");
     app.click_dot().await;
