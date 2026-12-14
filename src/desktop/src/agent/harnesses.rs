@@ -1,6 +1,7 @@
-//! The harnesses the chat can switch between, each with the model it runs, and the effort they all run
-//! at. A switch applies only to the shown conversation (saved immediately when one is open; kept once the
-//! first message runs for a new one), leaving the default picks for new conversations untouched.
+//! The harnesses the chat can switch between, each with the models it runs and the efforts it runs at.
+//! Each conversation runs with its own picks, whichever the chat shows: a switch applies only to the
+//! shown conversation (saved immediately when one is open; kept for the one the next message starts
+//! when *New conversation* is shown), leaving the default picks for new conversations untouched.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -25,8 +26,10 @@ pub enum Models {
 pub struct Agent {
     /// As settings.harness names it.
     pub name: &'static str,
+    /// Runs each conversation with the model and effort it picked.
     pub assistant: Arc<dyn Assistant>,
-    pub model: Arc<Choice>,
+    /// The model it runs unless preferences.json picks another.
+    pub model: String,
     pub models: Models,
     /// The efforts it can run at, least first.
     pub efforts: &'static [&'static str],
@@ -41,34 +44,38 @@ struct Defaults {
 
 pub struct Harnesses {
     agents: Vec<Agent>,
-    current: Choice,
-    effort: Arc<Choice>,
     defaults: Defaults,
-    preferences: Preferences,
-    /// Local models switched from by opening a conversation or switching harness, to unload before the next command.
+    preferences: Arc<Preferences>,
+    /// What the conversation the next message starts runs with, while *New conversation* is shown.
+    new: Mutex<Picks>,
+    /// The builtin harness's model the shown conversation runs (its default, for one in another harness).
+    local: Arc<Choice>,
+    /// Local models the shown conversation switched from, to unload before the next command.
     stale: Mutex<Vec<String>>,
     /// What the CLIs listed, as listing takes them seconds.
     listed: Mutex<HashMap<&'static str, Vec<String>>>,
 }
 
 impl Harnesses {
-    /// [agents], running [current] (one of them) at [effort], unless [preferences] pick others.
-    pub fn new(agents: Vec<Agent>, current: &str, effort: Arc<Choice>, preferences: Preferences) -> Result<Harnesses, String> {
+    /// [agents], new conversations running in [harness] (one of them) at [effort], unless [preferences]
+    /// pick others.
+    pub fn new(agents: Vec<Agent>, harness: &str, effort: &str, preferences: Arc<Preferences>) -> Result<Harnesses, String> {
         let names: Vec<&str> = agents.iter().map(|agent| agent.name).collect();
-        if !names.contains(&current) {
-            return Err(format!("The {current:?} harness isn't there: use {}", names.join(", ")));
+        if !names.contains(&harness) {
+            return Err(format!("The {harness:?} harness isn't there: use {}", names.join(", ")));
         }
-        let mut default_models = HashMap::new();
-        for agent in &agents {
-            let model = preferences.model(agent.name).unwrap_or_else(|| agent.model.get());
-            agent.model.set(&model);
-            default_models.insert(agent.name, model);
-        }
-        let default_harness = preferences.harness().filter(|picked| names.contains(&picked.as_str())).unwrap_or(current.into());
-        let default_effort = preferences.effort().unwrap_or_else(|| effort.get());
-        effort.set(&default_effort);
-        let defaults = Defaults { harness: default_harness.clone(), effort: default_effort, models: default_models };
-        Ok(Harnesses { agents, current: Choice::new(&default_harness), effort, defaults, preferences, stale: Mutex::default(), listed: Mutex::default() })
+        let models = agents.iter().map(|agent| (agent.name, preferences.model(agent.name).unwrap_or_else(|| agent.model.clone()))).collect();
+        let defaults = Defaults {
+            harness: preferences.harness().filter(|picked| names.contains(&picked.as_str())).unwrap_or(harness.into()),
+            effort: preferences.effort().unwrap_or(effort.into()),
+            models,
+        };
+        let mut harnesses = Harnesses {
+            agents, defaults, preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), listed: Mutex::default(),
+        };
+        harnesses.local = Arc::new(Choice::new(&harnesses.default_model("builtin")));
+        harnesses.new = Mutex::new(harnesses.default_picks());
+        Ok(harnesses)
     }
 
     fn default_model(&self, harness: &str) -> String {
@@ -76,74 +83,77 @@ impl Harnesses {
     }
 
     fn default_picks(&self) -> Picks {
-        Picks {
-            harness: self.defaults.harness.clone(),
-            model: self.default_model(&self.defaults.harness),
-            effort: self.defaults.effort.clone(),
+        self.fit(Picks { harness: self.defaults.harness.clone(), model: String::new(), effort: self.defaults.effort.clone() })
+    }
+
+    /// [picks], with the harness's default model for none, and its least effort for one it can't run at.
+    fn fit(&self, mut picks: Picks) -> Picks {
+        let efforts = self.agent(&picks.harness).efforts;
+        if picks.model.is_empty() {
+            picks.model = self.default_model(&picks.harness);
         }
-    }
-
-    /// What the next command runs with.
-    pub fn picks(&self) -> Picks {
-        let agent = self.current();
-        Picks { harness: agent.name.into(), model: agent.model.get(), effort: self.effort() }
-    }
-
-    /// Goes back to what [conversation] runs with, or for a new one ([None]), to the default picks.
-    pub fn open(&self, conversation: Option<&str>) {
-        let picks = conversation.and_then(|conversation| self.preferences.conversation(conversation)).unwrap_or_else(|| self.default_picks());
-        let Some(agent) = self.get(&picks.harness) else { return };
-        self.current.set(agent.name);
-        self.effort.set(&picks.effort);
-        let model = if picks.model.is_empty() { self.default_model(agent.name) } else { picks.model };
-        let old = agent.model.get();
-        if !model.is_empty() && model != old {
-            agent.model.set(&model);
-            if matches!(agent.models, Models::Local(_)) {
-                self.stale.lock().unwrap().push(old);
-            }
+        if !efforts.contains(&picks.effort.as_str()) {
+            picks.effort = efforts[0].into();
         }
+        picks
     }
 
-    /// What [conversation] runs with, as opening it would pick, without opening it: what it saved in
-    /// preferences, or the default picks, each harness with its own model.
+    /// What [conversation] runs with: what it saved in preferences, or the default picks.
     pub fn picks_for(&self, conversation: &str) -> Picks {
-        if let Some(picks) = self.preferences.conversation(conversation).filter(|picks| self.get(&picks.harness).is_some()) {
-            return picks;
-        }
-        let agent = self.get(&self.defaults.harness).unwrap_or(self.current());
-        let effort = &self.defaults.effort;
-        Picks {
-            harness: agent.name.into(),
-            model: self.default_model(agent.name),
-            effort: if agent.efforts.contains(&effort.as_str()) { effort.clone() } else { agent.efforts[0].to_string() },
+        self.preferences.conversation(conversation).filter(|picks| self.get(&picks.harness).is_some())
+            .map_or_else(|| self.default_picks(), |picks| self.fit(picks))
+    }
+
+    /// What the [shown] conversation runs with, or for *New conversation* ([None]), what the next
+    /// message's does.
+    pub fn picks(&self, shown: Option<&str>) -> Picks {
+        match shown {
+            Some(conversation) => self.picks_for(conversation),
+            None => self.new.lock().unwrap().clone(),
         }
     }
 
-    /// [conversation] ran with [picks].
+    /// [conversation] starts from *New conversation*: it runs with what was picked there.
+    pub fn start(&self, conversation: &str) {
+        let picks = self.new.lock().unwrap().clone();
+        self.preferences.ran(conversation, &picks);
+    }
+
+    /// The chat shows [conversation], or *New conversation* ([None]), which starts from the default picks.
+    pub fn open(&self, conversation: Option<&str>) {
+        if conversation.is_none() {
+            *self.new.lock().unwrap() = self.default_picks();
+        }
+        self.shows(&self.picks(conversation));
+    }
+
+    /// [conversation] runs with [picks].
     pub fn ran_with(&self, conversation: &str, picks: &Picks) {
         self.preferences.ran(conversation, picks);
     }
 
-    /// [conversation] ran with what's picked now.
-    pub fn ran(&self, conversation: &str) {
-        self.preferences.ran(conversation, &self.picks());
+    /// What [conversation] runs with, kept as its own so its harness runs it with them, and that harness.
+    pub fn running(&self, conversation: &str) -> (Picks, Arc<dyn Assistant>) {
+        let picks = self.picks_for(conversation);
+        self.preferences.ran(conversation, &picks);
+        let assistant = self.assistant(&picks);
+        (picks, assistant)
     }
 
-    /// The conversation [to], branched from [from], runs with what that does.
-    pub fn branched(&self, from: &str, to: &str) {
-        self.preferences.branch(from, to);
-    }
-
-    /// Unloads the local models opening conversations switched from.
-    pub async fn unload_stale(&self) {
+    /// Unloads the local models the shown conversation switched from, but [running], about to run.
+    pub async fn unload_stale(&self, running: &str) {
         let stale = std::mem::take(&mut *self.stale.lock().unwrap());
         let Some(Models::Local(ollama)) = self.get("builtin").map(|agent| &agent.models) else { return };
-        for model in stale {
+        for model in stale.into_iter().filter(|model| model != running) {
             if let Err(e) = ollama.unload(&model).await {
                 log::warn!("Can't unload {model}: {e}");
             }
         }
+    }
+
+    /// The builtin harness's model the shown conversation runs, as it's switched.
+    pub fn local_model(&self) -> Arc<Choice> {
+        self.local.clone()
     }
 
     pub fn names(&self) -> Vec<&'static str> {
@@ -154,40 +164,48 @@ impl Harnesses {
         self.agents.iter().find(|agent| agent.name == name)
     }
 
-    /// The harness the next command runs in.
-    pub fn current(&self) -> &Agent {
-        self.get(&self.current.get()).expect("the current harness is one of them")
+    /// One of them, by the [name] picks were fitted with.
+    fn agent(&self, name: &str) -> &Agent {
+        self.get(name).or_else(|| self.get(&self.defaults.harness)).expect("the default harness is one of them")
     }
 
-    pub fn assistant(&self) -> Arc<dyn Assistant> {
-        self.current().assistant.clone()
+    /// The harness that runs with [picks].
+    pub fn assistant(&self, picks: &Picks) -> Arc<dyn Assistant> {
+        self.agent(&picks.harness).assistant.clone()
     }
 
-    pub fn switch_harness(&self, name: &str, conversation: Option<&str>) {
-        let Some(agent) = self.get(name) else { return };
-        if name == self.current.get() {
+    /// The [shown] conversation (or *New conversation*, [None]) runs with [picks] from now on.
+    fn pick(&self, shown: Option<&str>, picks: Picks) {
+        match shown {
+            Some(conversation) => self.preferences.ran(conversation, &picks),
+            None => *self.new.lock().unwrap() = picks.clone(),
+        }
+        self.shows(&picks);
+    }
+
+    /// The chat shows a conversation that runs with [picks]: a local model switched from is stale.
+    fn shows(&self, picks: &Picks) {
+        let model = if picks.harness == "builtin" { picks.model.clone() } else { self.default_model("builtin") };
+        let old = self.local.get();
+        if model != old {
+            self.local.set(&model);
+            self.stale.lock().unwrap().push(old);
+        }
+    }
+
+    pub fn switch_harness(&self, name: &str, shown: Option<&str>) {
+        let picks = self.picks(shown);
+        if self.get(name).is_none() || name == picks.harness {
             return;
         }
-        log::info!("Switched the harness from {} to {name}", self.current.get());
-        self.current.set(name);
-        let default_model = self.default_model(name);
-        let old_model = agent.model.get();
-        if !default_model.is_empty() && default_model != old_model {
-            agent.model.set(&default_model);
-            if matches!(agent.models, Models::Local(_)) {
-                self.stale.lock().unwrap().push(old_model);
-            }
-        }
-        // as it runs it, so a switch back runs it there too
-        self.effort.set(&self.effort());
-        if let Some(conversation) = conversation {
-            self.preferences.ran(conversation, &self.picks());
-        }
+        log::info!("Switched the harness from {} to {name}", picks.harness);
+        // keeping the effort where it can, at the new harness's default model
+        self.pick(shown, self.fit(Picks { harness: name.into(), model: String::new(), effort: picks.effort }));
     }
 
-    /// The models the current harness can be switched to.
-    pub async fn models(&self) -> Vec<String> {
-        let agent = self.current();
+    /// The models the [shown] conversation's harness can be switched to.
+    pub async fn models(&self, shown: Option<&str>) -> Vec<String> {
+        let agent = self.agent(&self.picks(shown).harness);
         match &agent.models {
             Models::Listed(models) => models.clone(),
             Models::Local(ollama) => match ollama.installed_models().await {
@@ -210,42 +228,27 @@ impl Harnesses {
         }
     }
 
-    /// Switches the current harness to [model], one of its models.
-    pub async fn switch_model(&self, model: &str, conversation: Option<&str>) {
-        let agent = self.current();
-        let old = agent.model.get();
-        if old == model || !self.models().await.iter().any(|m| m == model) {
+    /// Switches the [shown] conversation's harness to [model], one of its models.
+    pub async fn switch_model(&self, model: &str, shown: Option<&str>) {
+        let picks = self.picks(shown);
+        if picks.model == model || !self.models(shown).await.iter().any(|m| m == model) {
             return;
         }
-        agent.model.set(model);
-        log::info!("Switched {}'s model from {old} to {model}", agent.name);
-        if let Some(conversation) = conversation {
-            self.preferences.ran(conversation, &self.picks());
-        }
-        if let Models::Local(ollama) = &agent.models
-            && let Err(e) = ollama.unload(&old).await {
-            log::warn!("Can't unload {old}: {e}");
-        }
+        log::info!("Switched {}'s model from {} to {model}", picks.harness, picks.model);
+        self.pick(shown, Picks { model: model.into(), ..picks });
+        self.unload_stale(model).await;
     }
 
-    pub fn efforts(&self) -> &'static [&'static str] {
-        self.current().efforts
+    /// The efforts the [shown] conversation's harness can run at.
+    pub fn efforts(&self, shown: Option<&str>) -> &'static [&'static str] {
+        self.agent(&self.picks(shown).harness).efforts
     }
 
-    /// The effort the current harness runs at: its least, for one it can't run at.
-    pub fn effort(&self) -> String {
-        let (effort, efforts) = (self.effort.get(), self.efforts());
-        if efforts.contains(&effort.as_str()) { effort } else { efforts[0].to_string() }
-    }
-
-    pub fn switch_effort(&self, effort: &str, conversation: Option<&str>) {
-        if !self.efforts().contains(&effort) {
+    pub fn switch_effort(&self, effort: &str, shown: Option<&str>) {
+        if !self.efforts(shown).contains(&effort) {
             return;
         }
-        self.effort.set(effort);
-        if let Some(conversation) = conversation {
-            self.preferences.ran(conversation, &self.picks());
-        }
+        self.pick(shown, Picks { effort: effort.into(), ..self.picks(shown) });
     }
 }
 
@@ -281,16 +284,16 @@ mod tests {
             name,
             assistant: Arc::new(crate::agent::claude_code::ClaudeCode::new(crate::agent::tests::harness(fakes, name, model, "off"),
                 crate::agent::tests::fake("claude"), &fakes.workspace.join("skills"), Box::new(crate::agent::sessions::uuid)).unwrap()),
-            model: Arc::new(Choice::new(model)),
+            model: model.into(),
             models,
             efforts,
         };
         let models = |list: &[&str]| Models::Listed(list.iter().map(|m| m.to_string()).collect());
         Harnesses::new(vec![
             agent("claude", "haiku", models(&["haiku", "opus"]), &["low", "medium", "high"]),
-            agent("builtin", "saambha-gemma", models(&["saambha-gemma"]), &["off", "low", "medium", "high"]),
+            agent("builtin", "saambha-gemma", models(&["saambha-gemma", "saambha-big"]), &["off", "low", "medium", "high"]),
             agent("agy", "gemini", Models::Agy(vec![crate::agent::tests::fake("agy"), "models".into()]), &["low", "medium", "high"]),
-        ], "builtin", Arc::new(Choice::new("off")), Preferences::new(preferences.join("preferences.json"))).unwrap()
+        ], "builtin", "off", Arc::new(Preferences::new(preferences.join("preferences.json")))).unwrap()
     }
 
     fn picks(harness: &str, model: &str, effort: &str) -> Picks {
@@ -302,19 +305,18 @@ mod tests {
     async fn switching_the_harness_offers_its_models_and_efforts_and_leaves_defaults_untouched() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        assert_eq!((h.current().name, h.effort()), ("builtin", "off".to_string()));
+        assert_eq!(h.picks(Some("s1")), picks("builtin", "saambha-gemma", "off"));
 
         h.switch_harness("claude", Some("s1"));
         h.switch_harness("codex", Some("s1")); // not one of them
 
-        assert_eq!(h.current().name, "claude");
-        assert_eq!(h.models().await, ["haiku", "opus"]);
-        assert_eq!((h.efforts(), h.effort()), (&["low", "medium", "high"][..], "low".to_string())); // it can't run "off"
+        assert_eq!(h.models(Some("s1")).await, ["haiku", "opus"]);
+        assert_eq!(h.efforts(Some("s1")), &["low", "medium", "high"][..]);
+        assert_eq!(h.picks(Some("s1")), picks("claude", "haiku", "low")); // it can't run "off"
         // Saved for s1 immediately, defaults unchanged
         let restarted = harnesses(&fakes, dir.path());
-        assert_eq!(restarted.picks(), picks("builtin", "saambha-gemma", "off"));
-        restarted.open(Some("s1"));
-        assert_eq!(restarted.picks(), picks("claude", "haiku", "low"));
+        assert_eq!(restarted.picks(None), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(restarted.picks(Some("s1")), picks("claude", "haiku", "low"));
     }
 
     // CHAT-11
@@ -329,60 +331,70 @@ mod tests {
         h.switch_effort("high", Some("s1"));
         h.switch_effort("off", Some("s1"));
 
-        assert_eq!(h.picks(), picks("claude", "opus", "high"));
+        assert_eq!(h.picks(Some("s1")), picks("claude", "opus", "high"));
+        assert_eq!(h.picks(Some("s2")), picks("builtin", "saambha-gemma", "off"));
         let restarted = harnesses(&fakes, dir.path());
-        assert_eq!(restarted.picks(), picks("builtin", "saambha-gemma", "off"));
-        restarted.open(Some("s1"));
-        assert_eq!(restarted.picks(), picks("claude", "opus", "high"));
+        assert_eq!(restarted.picks(None), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(restarted.picks(Some("s1")), picks("claude", "opus", "high"));
     }
 
     // CHAT-11
     #[tokio::test]
-    async fn a_conversation_goes_back_to_its_saved_picks_and_a_new_one_to_defaults() {
+    async fn new_conversations_picks_go_to_the_one_it_starts_and_opening_it_again_goes_back_to_defaults() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        h.switch_harness("claude", Some("s1"));
-        h.switch_model("opus", Some("s1")).await;
-        h.switch_harness("agy", Some("s2"));
-        h.switch_effort("high", Some("s2"));
+        h.switch_harness("claude", None);
+        h.switch_model("opus", None).await;
+        assert_eq!(h.picks_for("s1"), picks("builtin", "saambha-gemma", "off"));
 
-        h.open(Some("s1"));
-        assert_eq!(h.picks(), picks("claude", "opus", "low"));
-        h.open(Some("s2"));
-        assert_eq!(h.picks(), picks("agy", "gemini", "high"));
+        h.start("s1");
+        assert_eq!(h.picks(Some("s1")), picks("claude", "opus", "low"));
         h.open(None);
-        assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
-        h.open(Some("unknown"));
-        assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.picks(None), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.picks(Some("s1")), picks("claude", "opus", "low"));
     }
 
     // CHAT-11
     #[tokio::test]
-    async fn switching_harness_on_a_conversation_starts_at_that_harness_default_model() {
+    async fn switching_harness_starts_at_that_harness_default_model() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
         h.switch_harness("claude", Some("s1"));
         h.switch_model("opus", Some("s1")).await;
 
-        h.open(None);
         h.switch_harness("claude", Some("s2"));
-        assert_eq!(h.picks(), picks("claude", "haiku", "low"));
+        assert_eq!(h.picks(Some("s2")), picks("claude", "haiku", "low"));
     }
 
-    #[tokio::test]
-    async fn a_conversation_runs_with_what_opening_it_would_pick_without_opening_it() {
+    // CHAT-16
+    #[test]
+    fn a_conversation_runs_with_its_own_picks_or_the_defaults() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         std::fs::write(dir.path().join("preferences.json"), r#"{"harness":"claude","effort":"low","models":{"claude":"opus"}}"#).unwrap();
         let h = harnesses(&fakes, dir.path());
         h.ran_with("s1", &picks("builtin", "saambha-gemma", "off"));
-        h.open(Some("s1"));
+        h.ran_with("s2", &picks("agy", "gemini", "high"));
+        h.ran_with("s3", &picks("codex", "gpt", "high")); // not one of them
 
         assert_eq!(h.picks_for("s1"), picks("builtin", "saambha-gemma", "off"));
-        // defaults from preferences.json, unaffected by opening s1
-        assert_eq!(h.picks_for("new"), picks("claude", "opus", "low"));
-        assert_eq!(h.picks(), picks("builtin", "saambha-gemma", "off"));
-        h.ran_with("s2", &picks("agy", "gemini", "high"));
         assert_eq!(h.picks_for("s2"), picks("agy", "gemini", "high"));
+        // the defaults from preferences.json
+        assert_eq!(h.picks_for("new"), picks("claude", "opus", "low"));
+        assert_eq!(h.picks_for("s3"), picks("claude", "opus", "low"));
+    }
+
+    #[tokio::test]
+    async fn the_local_model_follows_what_the_shown_conversation_runs_and_the_one_switched_from_is_stale() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.ran_with("s1", &picks("builtin", "saambha-big", "off"));
+        h.ran_with("s2", &picks("claude", "haiku", "low"));
+
+        h.open(Some("s1"));
+        assert_eq!(h.local_model().get(), "saambha-big");
+        h.open(Some("s2"));
+        assert_eq!(h.local_model().get(), "saambha-gemma");
+        assert_eq!(*h.stale.lock().unwrap(), ["saambha-gemma", "saambha-big"]);
     }
 
     #[tokio::test]
@@ -392,12 +404,12 @@ mod tests {
         let h = harnesses(&fakes, dir.path());
         h.switch_harness("agy", None);
 
-        assert_eq!(h.models().await, ["gemini-4-hydrogen", "gemini-4-neon"]);
+        assert_eq!(h.models(None).await, ["gemini-4-hydrogen", "gemini-4-neon"]);
     }
 
     #[test]
-    fn a_harness_that_isnt_there_cant_be_the_current_one() {
-        let err = Harnesses::new(Vec::new(), "pi", Arc::new(Choice::new("off")), Preferences::new("/nowhere/preferences.json".into())).err();
+    fn new_conversations_harness_must_be_there() {
+        let err = Harnesses::new(Vec::new(), "pi", "off", Arc::new(Preferences::new("/nowhere/preferences.json".into()))).err();
         assert_eq!(err, Some("The \"pi\" harness isn't there: use ".into()));
     }
 }

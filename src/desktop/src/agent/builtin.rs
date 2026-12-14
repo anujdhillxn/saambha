@@ -69,11 +69,11 @@ impl Builtin {
             })
     }
 
-    /// The model's next message, retrying an error that may pass.
-    async fn complete(&self, messages: &[Value], tools: &[Value], effort: &str) -> Result<Value, String> {
+    /// [model]'s next message, retrying an error that may pass.
+    async fn complete(&self, model: &str, messages: &[Value], tools: &[Value], effort: &str) -> Result<Value, String> {
         let mut retries = 0;
         loop {
-            match self.chat.complete(&self.base.model.get(), effort, messages, tools).await {
+            match self.chat.complete(model, effort, messages, tools).await {
                 Ok(message) => return Ok(message),
                 Err(e) if e.transient && retries < RETRIES => {
                     let delay = RETRY_DELAY * 2u32.pow(retries);
@@ -87,15 +87,15 @@ impl Builtin {
     }
 
     /// If [messages] (the system prompt, then the conversation) with [tools] take more than [past] tokens,
-    /// has the model summarize all but the last [keep]'s worth and keeps that summary in their place.
-    async fn compact_past(&self, conversation: &Conversation, messages: &mut Vec<Value>, tools: &[Value], past: usize,
+    /// has [model] summarize all but the last [keep]'s worth and keeps that summary in their place.
+    async fn compact_past(&self, model: &str, conversation: &Conversation, messages: &mut Vec<Value>, tools: &[Value], past: usize,
                           keep: usize) -> Result<(), String> {
         let used = compaction::used(messages, tools);
         if used <= past {
             return Ok(());
         }
         let Some(plan) = compaction::plan(&messages[1..], keep) else { return Ok(()) };
-        let summary = self.complete(&compaction::request(&plan), &[], "off").await
+        let summary = self.complete(model, &compaction::request(&plan), &[], "off").await
             .and_then(|message| message["content"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
                 .ok_or_else(|| "it summarized nothing".to_string()))?;
         let compacted: Vec<Value> = [compaction::summary_message(&summary)].into_iter().chain(plan.keep).collect();
@@ -115,12 +115,13 @@ impl Builtin {
         let mut messages = self.with_prompt(conversation.load());
         let tools = tools::definitions();
         let mut acted = false;
+        let picks = (self.base.picks)(id);
         loop {
             let past = (self.context_window as f64 * self.auto_compact) as usize;
-            if let Err(why) = self.compact_past(conversation, &mut messages, &tools, past, self.context_window / 4).await {
+            if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, past, self.context_window / 4).await {
                 log::warn!("Can't compact the conversation: {why}");
             }
-            let message = match self.complete(&messages, &tools, &self.base.effort.get()).await {
+            let message = match self.complete(&picks.model, &messages, &tools, &picks.effort).await {
                 Ok(message) => message,
                 Err(why) => {
                     log::error!("The model failed: {why}");
@@ -174,12 +175,13 @@ impl Assistant for Builtin {
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(self.base.one_at_a_time(conversation, async move {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
+            let model = (self.base.picks)(conversation).model;
             let conversation = self.conversation(&session);
             let mut messages = self.with_prompt(conversation.load());
             let tools = tools::definitions();
             // Asked for, it keeps a quarter of what's there, however little.
             let keep = compaction::used(&messages, &tools) / 4;
-            self.compact_past(&conversation, &mut messages, &tools, 0, keep).await
+            self.compact_past(&model, &conversation, &mut messages, &tools, 0, keep).await
         }))
     }
 

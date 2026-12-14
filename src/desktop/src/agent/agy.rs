@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::preferences::Picks;
 
 pub struct Agy {
     /// Its workspace is agy's own folder.
@@ -71,11 +72,8 @@ impl Agy {
     /// it's then carried on in), or why it failed.
     async fn run(&self, conversation: &str, text: &str, session: Option<&str>, on_event: EventHandler<'_>)
                  -> Result<Answer, String> {
-        let model = self.base.model.get();
-        let effort = match self.base.effort.get() {
-            off if off == "off" => "low".to_string(), // agy can't turn it off
-            effort => effort,
-        };
+        let Picks { model, effort, .. } = (self.base.picks)(conversation);
+        let effort = if effort == "off" { "low".to_string() } else { effort }; // agy can't turn it off
         let mut cmd: Vec<String> = [
             // The prompt is on its stdin, as a stream-json event: an argument can only be so long. Only an
             // empty, attached -p reads it.

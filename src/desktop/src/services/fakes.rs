@@ -9,7 +9,6 @@ use serde_json::json;
 
 use crate::BoxFuture;
 use crate::agent::harnesses::{Agent, Harnesses, Models};
-use crate::agent::model::Choice;
 use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::Preferences;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler};
@@ -263,7 +262,13 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let restarted_with = restarts.clone();
     let titles = Arc::new(crate::titles::tests::FakeChat::default());
-    let builtin_model = Arc::new(Choice::new("saambha-gemma4:e4b"));
+    let harnesses = Harnesses::new(vec![
+            Agent { name: "builtin", assistant: assistant.clone(), model: "saambha-gemma4:e4b".into(),
+                    models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
+            Agent { name: "claude", assistant: claude.clone(), model: "haiku".into(),
+                    models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
+        ], "builtin", "off", Arc::new(Preferences::new(dir.path().join("preferences.json")))).unwrap();
+    let titler = Arc::new(crate::titles::Titler { chat: titles.clone(), model: harnesses.local_model() });
     let services = Arc::new(Services {
         team,
         skills_dir: std::env::temp_dir().join("saambha-test-skills"),
@@ -271,12 +276,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         on_done_timeout: std::time::Duration::from_secs(5),
         reply_tries: 2,
         auto_compact: 0.75,
-        harnesses: Harnesses::new(vec![
-            Agent { name: "builtin", assistant: assistant.clone(), model: builtin_model.clone(),
-                    models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
-            Agent { name: "claude", assistant: claude.clone(), model: Arc::new(Choice::new("haiku")),
-                    models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
-        ], "builtin", Arc::new(Choice::new("off")), Preferences::new(dir.path().join("preferences.json"))).unwrap(),
+        harnesses,
         devices: devices.clone(),
         pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
         speaker: speaker.clone(),
@@ -284,7 +284,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
         new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
         history: ChatHistory::new(dir.path().join("history.jsonl"), clock.clone()),
-        titler: Arc::new(crate::titles::Titler { chat: titles.clone(), model: builtin_model }),
+        titler,
         log: LogFile::new(dir.path().join("saambha.log"), 1000),
         transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),
         mouse: Box::new(move || {

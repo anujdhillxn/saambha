@@ -35,7 +35,11 @@ impl OpenConversation {
     }
 
     pub fn open(&self, conversation: &str) {
-        let saved = self.path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&self.path, conversation));
+        // Swapped in whole, as the chat reads it any time: written in place, it'd be empty for a moment.
+        let dir = self.path.parent().expect("a file in a folder");
+        let saved = std::fs::create_dir_all(dir).and_then(|_| tempfile::NamedTempFile::new_in(dir))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, conversation.as_bytes()).map(|_| file))
+            .and_then(|file| file.persist(&self.path).map(|_| ()).map_err(|e| e.error));
         if let Err(e) = saved {
             log::error!("Can't keep the open conversation in {}: {e}", self.path.display());
         }
@@ -92,6 +96,19 @@ mod tests {
         assert_eq!(open.get(), None);
         assert_eq!(open.shown().as_deref(), Some("c1"));
         assert_eq!(open.shown().as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn opening_one_again_never_shows_none_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = Arc::new(open(&dir, Arc::new(AtomicU64::new(now()))));
+        open.open("c1");
+        let writer = { let open = open.clone(); std::thread::spawn(move || for _ in 0..2000 { open.open("c1") }) };
+
+        while !writer.is_finished() {
+            assert_eq!(open.shown().as_deref(), Some("c1"));
+        }
+        writer.join().unwrap();
     }
 
     #[test]

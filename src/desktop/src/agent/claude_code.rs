@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::preferences::Picks;
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -62,11 +63,8 @@ impl ClaudeCode {
     /// on in), or why it failed.
     async fn run(&self, conversation: &str, text: &str, session: Option<&str>, on_event: EventHandler<'_>)
                  -> Result<Answer, String> {
-        let effort = match self.base.effort.get() {
-            off if off == "off" => "low".to_string(), // Claude Code can't turn it off
-            effort => effort,
-        };
-        let model = self.base.model.get();
+        let Picks { model, effort, .. } = (self.base.picks)(conversation);
+        let effort = if effort == "off" { "low".to_string() } else { effort }; // Claude Code can't turn it off
         let mut cmd: Vec<String> = [
             &self.binary, "-p", // the prompt is on its stdin: an argument can only be so long
             "--output-format", "stream-json",
