@@ -15,6 +15,7 @@ use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent::harnesses::Overrides;
 use crate::server::auth::{Refused, bearer_token, is_local};
 use crate::server::touchpad;
 use crate::services::{Services, Source, VoiceError};
@@ -37,8 +38,9 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/stop", post(stop))
         .route("/watch", post(watch))
         .route("/mouse", get(touchpad::touchpad))
-        .route("/agents", get(agents).post(delegate))
-        .route("/agents/continue", post(carry_on_task))
+        .route("/agents", get(agents))
+        .route("/subtasks", post(subtask))
+        .route("/subtasks/continue", post(continue_subtask))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
         .layer(middleware::from_fn_with_state(services.clone(), require_paired_device))
         .layer(middleware::from_fn(log_request))
@@ -236,34 +238,44 @@ async fn agents(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>) ->
 }
 
 #[derive(Deserialize)]
-struct DelegateRequest {
-    agent: String,
+struct SubtaskRequest {
     text: String,
-    /// The conversation it's for, told what the agent replies.
+    /// The conversation it's for, told what the subtask replies.
     parent: String,
+    agent: Option<String>,
+    harness: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
-/// Hands a task to an agent (`saambha agent <name> <task>`): its conversation, once its workspace is made.
-async fn delegate(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<DelegateRequest>, JsonRejection>)
-                  -> Result<Json<Value>, Refusal> {
+/// [text], unless it's blank.
+fn filled<'a>(text: &'a str, what: &str) -> Result<&'a str, Refusal> {
+    if text.trim().is_empty() { Err(error(StatusCode::BAD_REQUEST, &format!("{what} is empty"))) } else { Ok(text) }
+}
+
+/// Starts a subtask (`saambha subtask [--agent <name>] ... <task>`): its conversation, once it's made.
+async fn subtask(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<SubtaskRequest>, JsonRejection>)
+                 -> Result<Json<Value>, Refusal> {
     only_here(from)?;
     let request = body(request)?;
-    let conversation = s.delegate(&request.agent, &request.parent, &request.text).await.map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+    let (text, parent) = (filled(&request.text, "text")?, filled(&request.parent, "parent")?);
+    let overrides = Overrides { harness: request.harness, model: request.model, effort: request.effort };
+    let conversation = s.subtask(parent, text, request.agent.as_deref(), &overrides).await.map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
     Ok(Json(json!({ "conversation": conversation })))
 }
 
 #[derive(Deserialize)]
-struct CarryOnRequest {
+struct ContinueRequest {
     conversation: String,
     text: String,
 }
 
-/// Carries an agent's task on (`saambha agent --continue <conversation> <text>`).
-async fn carry_on_task(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<CarryOnRequest>, JsonRejection>)
-                       -> Result<Json<Value>, Refusal> {
+/// Carries a subtask on (`saambha continue <conversation> <text>`).
+async fn continue_subtask(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<ContinueRequest>, JsonRejection>)
+                          -> Result<Json<Value>, Refusal> {
     only_here(from)?;
     let request = body(request)?;
-    s.carry_on_task(&request.conversation, &request.text).map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+    s.continue_subtask(&request.conversation, filled(&request.text, "text")?).map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
     Ok(Json(json!({ "conversation": request.conversation })))
 }
 
@@ -571,35 +583,62 @@ pub mod tests {
         assert_eq!(bad.0, StatusCode::BAD_REQUEST);
     }
 
+    // SUBTASK-1, SUBTASK-3, SUBTASK-4, SUBTASK-6
     #[tokio::test]
-    async fn agents_are_listed_given_tasks_and_carried_on_from_this_machine_only() {
+    async fn agents_are_listed_given_subtasks_and_carried_on_from_this_machine_only() {
         let w = world();
         crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
         let token = paired(&w);
 
         let (status, listed) = call(&w, Method::GET, "/agents", None, local(), None).await;
         assert_eq!((status, &listed[0]["name"], &listed[0]["description"]), (StatusCode::OK, &json!("saambha-code"), &json!("Codes")));
-        let (status, started) = call(&w, Method::POST, "/agents", Some(json!({"agent": "saambha-code", "text": "Code", "parent": "p"})), local(), None).await;
+        let (status, started) = call(&w, Method::POST, "/subtasks", Some(json!({"agent": "saambha-code", "text": "Code", "parent": "p"})), local(), None).await;
         assert_eq!(status, StatusCode::OK);
         let task = started["conversation"].as_str().unwrap();
-        let (status, _) = call(&w, Method::POST, "/agents/continue", Some(json!({"conversation": task, "text": "More"})), local(), None).await;
+        assert!(w.services.team.task(task).is_some());
+        let (status, _) = call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": task, "text": "More"})), local(), None).await;
         assert_eq!(status, StatusCode::OK);
 
         assert_eq!(call(&w, Method::GET, "/agents", None, lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/agents", Some(json!({"agent": "saambha-code", "text": "Code", "parent": "p"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/agents/continue", Some(json!({"conversation": task, "text": "More"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/subtasks", Some(json!({"text": "Code", "parent": "p"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": task, "text": "More"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
     }
 
+    // SUBTASK-2, SUBTASK-4, SUBTASK-6
     #[tokio::test]
-    async fn agent_mistakes_say_what_is_wrong() {
+    async fn plain_subtasks_start_with_their_picks_and_carry_on() {
+        let w = world();
+        let (status, started) = call(&w, Method::POST, "/subtasks", Some(json!({"text": "Look it up", "parent": "p", "harness": "claude"})), local(), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let subtask = started["conversation"].as_str().unwrap();
+        assert_eq!(w.services.harnesses.picks_for(subtask).harness, "claude");
+        assert_eq!(w.services.subtasks.parent(subtask).as_deref(), Some("p"));
+        let (status, _) = call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": subtask, "text": "More"})), local(), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // SUBTASK-3, SUBTASK-6
+    #[tokio::test]
+    async fn subtask_mistakes_say_what_is_wrong() {
         let w = world();
         crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
 
-        let (status, reply) = call(&w, Method::POST, "/agents", Some(json!({"agent": "coder", "text": "Code", "parent": "p"})), local(), None).await;
+        let (status, reply) = call(&w, Method::POST, "/subtasks", Some(json!({"agent": "coder", "text": "Code", "parent": "p"})), local(), None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(reply["detail"].as_str().unwrap().contains("no agent \"coder\""));
-        assert_eq!(call(&w, Method::POST, "/agents", Some(json!({"agent": "saambha-code", "text": "Code"})), local(), None).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(call(&w, Method::POST, "/agents/continue", Some(json!({"conversation": "none", "text": "More"})), local(), None).await.0, StatusCode::BAD_REQUEST);
+        for wrong in [json!({"agent": "saambha-code", "text": "Code", "parent": "p", "harness": "claude"}),
+                      json!({"agent": "saambha-code", "text": "Code", "parent": "p", "effort": "low"}),
+                      json!({"text": "Code", "parent": "p", "harness": "nope"}),
+                      json!({"text": "Code", "parent": "p", "model": "nope"}),
+                      json!({"text": "Code", "parent": "p", "effort": "nope"}),
+                      json!({"text": " ", "parent": "p"}),
+                      json!({"text": "Code", "parent": ""}),
+                      json!({"conversation": "none", "text": "More"})] {
+            let path = if wrong.get("conversation").is_some() { "/subtasks/continue" } else { "/subtasks" };
+            assert_eq!(call(&w, Method::POST, path, Some(wrong.clone()), local(), None).await.0, StatusCode::BAD_REQUEST, "{wrong}");
+        }
+        assert_eq!(call(&w, Method::POST, "/subtasks", Some(json!({"text": "Code"})), local(), None).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(w.services.subtasks.parents().is_empty());
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ use crate::ui::column::Column;
 use crate::ui::dot;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::{AgentRun, Listing, Server, TaskListing, TaskRun, View};
+use crate::ui::server::{Listing, SubtaskRun, Server, TaskListing, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
 pub use toast::{Toast, ToastAction};
@@ -60,7 +60,7 @@ impl Section {
 #[derive(PartialEq)]
 struct ListedTask {
     name: String,
-    /// Its run conversations, oldest first, then the agents' tasks they started.
+    /// Its run conversations, oldest first, then the subtasks they started.
     sessions: Vec<String>,
     /// Those of [sessions] running now.
     running_sessions: Vec<String>,
@@ -76,8 +76,8 @@ struct ListedTask {
 impl ListedTask {
     /// [listing] as the sidebar lists it, running while it or any of its conversations is.
     fn of(listing: TaskListing, activity: &Activity) -> ListedTask {
-        let TaskListing { task, last, agents } = listing;
-        let sessions: Vec<String> = task.runs.into_iter().chain(agents).collect();
+        let TaskListing { task, last, subtasks } = listing;
+        let sessions: Vec<String> = task.runs.into_iter().chain(subtasks).collect();
         let running_sessions: Vec<String> = sessions.iter().filter(|session| activity.running.contains(*session)).cloned().collect();
         let running = task.running || !running_sessions.is_empty();
         let mark = Mark::of_many(activity, &sessions, running);
@@ -101,30 +101,31 @@ struct ListedConversation {
     time: f64,
     mark: Mark,
     pinned: bool,
-    /// Number of nested agent sub-conversations under this parent.
-    agent_count: usize,
-    /// Whether any nested agent sub-conversation under this parent is running.
-    agents_running: bool,
-    /// Whether this parent's agent accordion is expanded.
+    /// Number of subtask conversations nested under this parent.
+    subtask_count: usize,
+    /// Whether any subtask conversation nested under this parent is running.
+    subtasks_running: bool,
+    /// Whether this parent's subtask accordion is expanded.
     expanded: bool,
 }
 
-/// A nested agent conversation listed under its expanded parent in the sidebar.
+/// A subtask conversation listed under its expanded parent in the sidebar.
 #[derive(Debug, PartialEq)]
-struct ListedAgent {
+struct ListedSubtask {
     session: String,
-    agent: String,
+    /// The agent it's handed to, if it's an agent's.
+    agent: Option<String>,
     title: String,
     running: bool,
     mark: Mark,
 }
 
-/// A row in the sidebar's Conversations list: a section heading, a conversation, or a nested agent.
+/// A row in the sidebar's Conversations list: a section heading, a conversation, or a nested subtask.
 #[derive(Debug, PartialEq)]
 enum SidebarRow {
     Heading(&'static str),
     Conversation(ListedConversation),
-    Agent(ListedAgent),
+    Subtask(ListedSubtask),
 }
 
 /// The mark on a sidebar entry: none, a working indicator while only watched commands run in its conversation, or a
@@ -169,7 +170,7 @@ enum Shown {
         name: String,
         about: crate::tasks::About,
         runs: Vec<TaskRun>,
-        /// Those of its runs and their agents' tasks running now.
+        /// Those of its runs and their subtasks running now.
         running: Vec<String>,
     },
 }
@@ -254,12 +255,12 @@ pub struct Panel {
     pinned_file: Saved<HashSet<String>>,
     /// Conversations hidden pending Undo dismissal before permanent history removal.
     pending_deletes: RefCell<HashSet<String>>,
-    /// Parent conversation sessions whose nested agents accordion is expanded in the sidebar.
+    /// Parent conversation sessions whose nested subtasks accordion is expanded in the sidebar.
     expanded_conversations: RefCell<HashSet<String>>,
-    /// Task run sessions whose nested agents accordion is expanded in the task view.
+    /// Task run sessions whose nested subtasks accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
-    /// Sessions of agent conversations nested under a parent in Conversations (neither pinned nor deleted).
-    nested_agents: RefCell<HashSet<String>>,
+    /// Sessions of subtask conversations nested under a parent in Conversations (neither pinned nor deleted).
+    nested_subtasks: RefCell<HashSet<String>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
     /// The command composer at the bottom, hidden while viewing a task's run list.
@@ -553,7 +554,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_agents: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -645,7 +646,7 @@ impl Panel {
         panel.conversations.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
             let session = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
                 SidebarRow::Conversation(listed) => Some(listed.session.clone()),
-                SidebarRow::Agent(listed) => Some(listed.session.clone()),
+                SidebarRow::Subtask(listed) => Some(listed.session.clone()),
                 SidebarRow::Heading(_) => None,
             });
             if let Some(session) = session {
@@ -660,7 +661,7 @@ impl Panel {
             let Some(row) = panel.conversations.row_at_y(y as i32) else { return };
             let target = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
                 SidebarRow::Conversation(c) => Some((c.session.clone(), c.title.clone(), c.pinned)),
-                SidebarRow::Agent(_) | SidebarRow::Heading(_) => None,
+                SidebarRow::Subtask(_) | SidebarRow::Heading(_) => None,
             });
             let Some((session, title, is_pinned)) = target else { return };
             set_menu_item_label(&panel.row_menu_pin, if is_pinned { "Unpin" } else { "Pin" });
@@ -772,7 +773,7 @@ impl Panel {
 
     /// Toggles the pinned state of [session] and persists it across restarts.
     pub fn toggle_pin(self: &Rc<Self>, session: &str) {
-        if of_a_task(&self.tasks_listed.borrow(), session) || self.nested_agents.borrow().contains(session) {
+        if of_a_task(&self.tasks_listed.borrow(), session) || self.nested_subtasks.borrow().contains(session) {
             return;
         }
         {
@@ -788,7 +789,7 @@ impl Panel {
     /// Removes [session] from the list immediately, stopping any active run and switching to
     /// New conversation if open, with an Undo toast that permanently erases history on dismiss.
     pub fn delete_conversation(self: &Rc<Self>, session: String, title: String) {
-        if of_a_task(&self.tasks_listed.borrow(), &session) || self.nested_agents.borrow().contains(&session) {
+        if of_a_task(&self.tasks_listed.borrow(), &session) || self.nested_subtasks.borrow().contains(&session) {
             return;
         }
         self.server.stop(Some(&session));
@@ -1056,8 +1057,8 @@ impl Panel {
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
         *self.current_title.borrow_mut() = title;
-        let nested_agent = current.as_deref().is_some_and(|s| listings.iter().any(|l| l.agents.iter().any(|a| a.session == s)));
-        let regular = conversation.is_some() && task.is_none() && run_task.is_none() && !nested_agent;
+        let nested_subtask = current.as_deref().is_some_and(|s| listings.iter().any(|l| l.subtasks.iter().any(|a| a.session == s)));
+        let regular = conversation.is_some() && task.is_none() && run_task.is_none() && !nested_subtask;
         self.pin_item.set_visible(regular);
         self.delete_item.set_visible(regular);
         if regular {
@@ -1238,7 +1239,7 @@ impl Panel {
 
     /// Lists [conversations], [current] (a session) selected.
     fn show_conversations(self: &Rc<Self>, conversations: &[Listing], current: Option<&str>) {
-        *self.nested_agents.borrow_mut() = conversations.iter().flat_map(|l| l.agents.iter().map(|a| a.session.clone())).collect();
+        *self.nested_subtasks.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
         let activity = self.activity.borrow();
         let pinned = self.pinned_sessions.borrow();
         let pending = self.pending_deletes.borrow();
@@ -1255,7 +1256,7 @@ impl Panel {
                         let row = gtk::ListBoxRow::builder().child(&heading).selectable(false).activatable(false).css_classes(["section-heading"]).build();
                         self.conversations.append(&row);
                     }
-                    SidebarRow::Conversation(ListedConversation { session, title, agent, time, mark, pinned, agent_count, agents_running, expanded }) => {
+                    SidebarRow::Conversation(ListedConversation { session, title, agent, time, mark, pinned, subtask_count, subtasks_running, expanded }) => {
                         let row = gtk::Box::builder().spacing(theme::GAP).build();
                         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                         let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
@@ -1266,8 +1267,8 @@ impl Panel {
                         text.append(&named);
                         let meta = gtk::Box::builder().spacing(theme::SPACE_XS).build();
                         meta.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).hexpand(true).valign(gtk::Align::Center).build());
-                        if *agent_count > 0 {
-                            let (toggle, _) = accordion_toggle(*agent_count, *agents_running, *expanded, true, title);
+                        if *subtask_count > 0 {
+                            let (toggle, _) = accordion_toggle(*subtask_count, *subtasks_running, *expanded, true, title);
                             let parent_session = session.clone();
                             toggle.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| {
                                 {
@@ -1293,11 +1294,13 @@ impl Panel {
                         }
                         self.conversations.append(&row);
                     }
-                    SidebarRow::Agent(ListedAgent { session, agent, title, running, mark }) => {
-                        let row = gtk::Box::builder().spacing(theme::GAP).margin_start(theme::NEST).build();
+                    SidebarRow::Subtask(ListedSubtask { session, agent, title, running, mark }) => {
+                        let row = gtk::Box::builder().spacing(theme::GAP).margin_start(theme::NEST).css_classes(["nested"]).build();
                         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                         let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
-                        named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
+                        if let Some(agent) = agent {
+                            named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
+                        }
                         named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
                         text.append(&named);
                         let state = if *running { "Running" } else { "Finished" };
@@ -1318,7 +1321,7 @@ impl Panel {
         }
         let at = current.and_then(|current| self.listed.borrow().iter().position(|item| match item {
             SidebarRow::Conversation(c) => c.session == current,
-            SidebarRow::Agent(a) => a.session == current,
+            SidebarRow::Subtask(a) => a.session == current,
             SidebarRow::Heading(_) => false,
         }));
         match at.and_then(|at| self.conversations.row_at_index(at as i32)) {
@@ -1382,11 +1385,11 @@ impl Panel {
     }
 
     /// Shows [task]'s details card and its [runs] in chronological order as clickable links, each with
-    /// the agents' tasks it started nested under it.
+    /// the subtasks it started nested under it.
     fn show_task_view(self: &Rc<Self>, task: crate::tasks::Task, runs: Vec<TaskRun>) {
         let running_now: Vec<String> = {
             let activity = self.activity.borrow();
-            runs.iter().flat_map(|run| std::iter::once(&run.session).chain(run.agents.iter().map(|a| &a.session)))
+            runs.iter().flat_map(|run| std::iter::once(&run.session).chain(run.subtasks.iter().map(|a| &a.session)))
                 .filter(|session| activity.running.contains(*session)).cloned().collect()
         };
         let shown = Shown::Task { name: task.name.clone(), about: task.about.clone(), runs: runs.clone(), running: running_now.clone() };
@@ -1463,52 +1466,54 @@ impl Panel {
                 let session = run.session.clone();
                 button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
                 self.chat.append(&button);
-                if !run.agents.is_empty() {
+                if !run.subtasks.is_empty() {
                     let expanded = self.expanded_task_runs.borrow().contains(&run.session);
-                    let any_running = run.agents.iter().any(|a| running_now.contains(&a.session));
-                    let (toggle, chevron) = accordion_toggle(run.agents.len(), any_running, expanded, false, &accessible);
+                    let any_running = run.subtasks.iter().any(|a| running_now.contains(&a.session));
+                    let (toggle, chevron) = accordion_toggle(run.subtasks.len(), any_running, expanded, false, &accessible);
                     toggle.set_margin_start(theme::NEST);
                     toggle.set_halign(gtk::Align::Start);
-                    let agents_box = gtk::Box::builder()
+                    let subtasks_box = gtk::Box::builder()
                         .orientation(gtk::Orientation::Vertical)
                         .spacing(theme::SPACE_XS)
                         .visible(expanded)
                         .build();
-                    for started in &run.agents {
-                        agents_box.append(&self.agent_run(started, running_now.contains(&started.session)));
+                    for started in &run.subtasks {
+                        subtasks_box.append(&self.subtask_run(started, running_now.contains(&started.session)));
                     }
                     let run_session = run.session.clone();
                     toggle.connect_clicked(glib::clone!(
                         #[weak(rename_to = panel)] self,
-                        #[weak] agents_box,
+                        #[weak] subtasks_box,
                         #[weak] chevron,
                         move |button| {
                             let now_expanded = {
                                 let mut expanded = panel.expanded_task_runs.borrow_mut();
                                 if expanded.remove(&run_session) { false } else { expanded.insert(run_session.clone()); true }
                             };
-                            agents_box.set_visible(now_expanded);
+                            subtasks_box.set_visible(now_expanded);
                             chevron.set_label(if now_expanded { "▾" } else { "▸" });
                             button.update_state(&[gtk::accessible::State::Expanded(Some(now_expanded))]);
                         }
                     ));
                     self.chat.append(&toggle);
-                    self.chat.append(&agents_box);
+                    self.chat.append(&subtasks_box);
                 }
             }
         }
         self.scroll_to_end();
     }
 
-    /// The link, nested under its run, to the agent's task [started], [running] or finished.
-    fn agent_run(self: &Rc<Self>, started: &AgentRun, running: bool) -> gtk::Button {
+    /// The link, nested under its run, to the subtask [started], [running] or finished.
+    fn subtask_run(self: &Rc<Self>, started: &SubtaskRun, running: bool) -> gtk::Button {
         let state = if running { "Running" } else { "Finished" };
         let content = gtk::Box::builder().spacing(theme::SPACE_XS).hexpand(true).build();
-        content.append(&gtk::Label::builder().label(&started.agent).css_classes(["agent"]).build());
+        if let Some(agent) = &started.agent {
+            content.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
+        }
         content.append(&fitted(gtk::Label::builder().label(&started.title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
         content.append(&gtk::Label::builder().label(state).css_classes(["task-run-state", if running { "running" } else { "finished" }]).build());
-        let button = gtk::Button::builder().child(&content).css_classes(["task-run", "task-agent"]).margin_start(theme::NEST).hexpand(true).build();
-        button.update_property(&[gtk::accessible::Property::Label(&agent_run_label(started, state))]);
+        let button = gtk::Button::builder().child(&content).css_classes(["task-run", "task-subtask"]).margin_start(theme::NEST).hexpand(true).build();
+        button.update_property(&[gtk::accessible::Property::Label(&subtask_run_label(started, state))]);
         let session = started.session.clone();
         button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
         button
@@ -1829,11 +1834,12 @@ fn running(worker: Option<&Worker>, harness: &str, model: &str, effort: &str) ->
     }
 }
 
-/// What a screen reader says of the link to the agent's task [started], in [state].
-fn agent_run_label(started: &AgentRun, state: &str) -> String {
+/// What a screen reader says of the link to the subtask [started], in [state].
+fn subtask_run_label(started: &SubtaskRun, state: &str) -> String {
+    let whose = started.agent.as_ref().map_or("Subtask".to_string(), |agent| format!("{agent}'s task"));
     match started.title.as_str() {
-        "" => format!("{}'s task · {state}", started.agent),
-        title => format!("{}'s task: {title} · {state}", started.agent),
+        "" => format!("{whose} · {state}"),
+        title => format!("{whose}: {title} · {state}"),
     }
 }
 
@@ -1855,19 +1861,19 @@ fn with_pictures(typed: &str, pictures: &[std::path::PathBuf]) -> String {
     format!("{typed}\n\n[Pasted pictures, read them to see them: {}]", files.join(", ")).trim().to_string()
 }
 
-/// Accessible label for an accordion toggle controlling [count] nested agent conversations.
+/// Accessible label for an accordion toggle controlling [count] nested subtask conversations.
 fn accordion_accessible_label(count: usize, running: bool) -> String {
-    let noun = if count == 1 { "agent" } else { "agents" };
+    let noun = if count == 1 { "subtask" } else { "subtasks" };
     if running { format!("{count} {noun} · Running") } else { format!("{count} {noun}") }
 }
 
-/// A compact disclosure toggle button for nested agent conversations, returning the button and its chevron label.
+/// A compact disclosure toggle button for nested subtask conversations, returning the button and its chevron label.
 fn accordion_toggle(count: usize, running: bool, expanded: bool, compact: bool, parent_label: &str) -> (gtk::Button, gtk::Label) {
     let chevron = gtk::Label::new(Some(if expanded { "▾" } else { "▸" }));
     let text = if compact {
         count.to_string()
     } else {
-        format!("{count} {}", if count == 1 { "agent" } else { "agents" })
+        format!("{count} {}", if count == 1 { "subtask" } else { "subtasks" })
     };
     let content = gtk::Box::builder().spacing(theme::SPACE_XS).build();
     content.append(&chevron);
@@ -1887,7 +1893,7 @@ fn accordion_toggle(count: usize, running: bool, expanded: bool, compact: bool, 
 
 /// Builds the sidebar's Conversations rows: pinned conversations newest-first under "Pinned",
 /// followed by unpinned conversations under "Recent" when any are pinned, hiding pending deletes
-/// and expanding nested agent conversations only for parents in [expanded].
+/// and expanding nested subtask conversations only for parents in [expanded].
 fn order_conversations(
     conversations: &[Listing],
     pinned: &HashSet<String>,
@@ -1902,8 +1908,8 @@ fn order_conversations(
             continue;
         }
         let is_pinned = pinned.contains(&l.session);
-        let is_expanded = !l.agents.is_empty() && expanded.contains(&l.session);
-        let agents_running = l.agents.iter().any(|a| activity.running.contains(&a.session));
+        let is_expanded = !l.subtasks.is_empty() && expanded.contains(&l.session);
+        let subtasks_running = l.subtasks.iter().any(|a| activity.running.contains(&a.session));
         let target = if is_pinned { &mut pinned_items } else { &mut recent_items };
         target.push(SidebarRow::Conversation(ListedConversation {
             session: l.session.clone(),
@@ -1912,14 +1918,14 @@ fn order_conversations(
             time: l.time,
             mark: Mark::of(activity, Some(&l.session), activity.running.contains(&l.session)),
             pinned: is_pinned,
-            agent_count: l.agents.len(),
-            agents_running,
+            subtask_count: l.subtasks.len(),
+            subtasks_running,
             expanded: is_expanded,
         }));
         if is_expanded {
-            for a in &l.agents {
+            for a in &l.subtasks {
                 let running = activity.running.contains(&a.session);
-                target.push(SidebarRow::Agent(ListedAgent {
+                target.push(SidebarRow::Subtask(ListedSubtask {
                     session: a.session.clone(),
                     agent: a.agent.clone(),
                     title: a.title.clone(),
@@ -1990,14 +1996,14 @@ mod tests {
         assert_eq!(running(Some(&worker(None)), "claude", "opus", "high").0, "saambha-code");
     }
 
-    fn news(agents: &[&str]) -> TaskListing {
+    fn news(subtasks: &[&str]) -> TaskListing {
         let task = crate::tasks::Task { name: "news".into(), on: Some(true), runs: vec!["news-1".into()], running: false, about: Default::default() };
-        TaskListing { task, last: Some(1.0), agents: agents.iter().map(|a| (*a).into()).collect() }
+        TaskListing { task, last: Some(1.0), subtasks: subtasks.iter().map(|a| (*a).into()).collect() }
     }
 
     // TASK-4
     #[test]
-    fn a_task_runs_while_an_agents_task_its_run_started_does() {
+    fn a_task_runs_while_a_subtask_its_run_started_does() {
         let activity = Activity { running: vec!["apply".into()], ..Activity::default() };
 
         let listed = ListedTask::of(news(&["apply"]), &activity);
@@ -2009,7 +2015,7 @@ mod tests {
 
     // TASK-5
     #[test]
-    fn an_agents_task_a_run_started_is_neither_pinned_nor_deleted() {
+    fn a_subtask_a_run_started_is_neither_pinned_nor_deleted() {
         let tasks = [ListedTask::of(news(&["apply"]), &Activity::default())];
 
         assert!(of_a_task(&tasks, "news-1"));
@@ -2017,11 +2023,13 @@ mod tests {
         assert!(!of_a_task(&tasks, "chat"));
     }
 
+    // TASK-5
     #[test]
-    fn an_agents_task_under_a_run_is_named_by_agent_title_and_state() {
-        let started = AgentRun { session: "apply".into(), agent: "saambha-code".into(), title: "Apply to Acme".into(), time: 1.0 };
-        assert_eq!(agent_run_label(&started, "Running"), "saambha-code's task: Apply to Acme · Running");
-        assert_eq!(agent_run_label(&AgentRun { title: String::new(), ..started }, "Finished"), "saambha-code's task · Finished");
+    fn a_subtask_under_a_run_is_named_by_its_agent_if_any_title_and_state() {
+        let started = SubtaskRun { session: "apply".into(), agent: Some("saambha-code".into()), title: "Apply to Acme".into(), time: 1.0 };
+        assert_eq!(subtask_run_label(&started, "Running"), "saambha-code's task: Apply to Acme · Running");
+        assert_eq!(subtask_run_label(&SubtaskRun { title: String::new(), ..started.clone() }, "Finished"), "saambha-code's task · Finished");
+        assert_eq!(subtask_run_label(&SubtaskRun { agent: None, ..started }, "Finished"), "Subtask: Apply to Acme · Finished");
     }
 
     fn watching(conversation: &str) -> Activity {
@@ -2079,8 +2087,8 @@ mod tests {
         assert!(working_rows(None).is_empty());
     }
 
-    fn listing(session: &str, time: f64, agents: Vec<AgentRun>) -> Listing {
-        Listing { session: session.into(), title: session.into(), time, agent: None, agents }
+    fn listing(session: &str, time: f64, subtasks: Vec<SubtaskRun>) -> Listing {
+        Listing { session: session.into(), title: session.into(), time, agent: None, subtasks }
     }
 
     #[test]
@@ -2094,7 +2102,7 @@ mod tests {
         let flat_sessions: Vec<_> = flat.iter().map(|r| match r {
             SidebarRow::Heading(h) => format!("#{h}"),
             SidebarRow::Conversation(c) => c.session.clone(),
-            SidebarRow::Agent(a) => format!(">{}", a.session),
+            SidebarRow::Subtask(a) => format!(">{}", a.session),
         }).collect();
         assert_eq!(flat_sessions, ["c3", "c2", "c1"]);
 
@@ -2104,7 +2112,7 @@ mod tests {
         let grouped_rows: Vec<_> = grouped.iter().map(|r| match r {
             SidebarRow::Heading(h) => format!("#{h}"),
             SidebarRow::Conversation(c) => format!("{}:{}", c.session, c.pinned),
-            SidebarRow::Agent(a) => format!(">{}", a.session),
+            SidebarRow::Subtask(a) => format!(">{}", a.session),
         }).collect();
         assert_eq!(grouped_rows, ["#Pinned", "c3:true", "c1:true", "#Recent", "c2:false"]);
 
@@ -2114,37 +2122,37 @@ mod tests {
         let hidden_rows: Vec<_> = hidden.iter().map(|r| match r {
             SidebarRow::Heading(h) => format!("#{h}"),
             SidebarRow::Conversation(c) => c.session.clone(),
-            SidebarRow::Agent(a) => format!(">{}", a.session),
+            SidebarRow::Subtask(a) => format!(">{}", a.session),
         }).collect();
         assert_eq!(hidden_rows, ["#Pinned", "c3", "c1"]);
     }
 
     // CHAT-19
     #[test]
-    fn order_conversations_collapses_nested_agents_by_default_and_expands_on_toggle() {
-        let agents = vec![
-            AgentRun { session: "a1".into(), agent: "saambha-code".into(), title: "Fix".into(), time: 11.0 },
-            AgentRun { session: "a2".into(), agent: "saambha-test".into(), title: "Test".into(), time: 12.0 },
+    fn order_conversations_collapses_nested_subtasks_by_default_and_expands_on_toggle() {
+        let subtasks = vec![
+            SubtaskRun { session: "a1".into(), agent: Some("saambha-code".into()), title: "Fix".into(), time: 11.0 },
+            SubtaskRun { session: "a2".into(), agent: None, title: "Look up".into(), time: 12.0 },
         ];
-        let listings = vec![listing("c2", 20.0, vec![]), listing("c1", 10.0, agents)];
+        let listings = vec![listing("c2", 20.0, vec![]), listing("c1", 10.0, subtasks)];
         let empty = HashSet::new();
         let activity = Activity { running: vec!["a2".into()], ..Activity::default() };
 
-        // Collapsed by default: nested agents are hidden, parent carries count and running flag.
+        // Collapsed by default: nested subtasks are hidden, parent carries count and running flag.
         let collapsed = order_conversations(&listings, &empty, &empty, &empty, &activity);
         assert_eq!(collapsed.len(), 2);
         let SidebarRow::Conversation(parent) = &collapsed[1] else { panic!("expected parent row") };
-        assert_eq!((parent.agent_count, parent.agents_running, parent.expanded), (2, true, false));
+        assert_eq!((parent.subtask_count, parent.subtasks_running, parent.expanded), (2, true, false));
 
-        // Expanded: nested agents appear right under their parent in chronological order.
+        // Expanded: nested subtasks appear right under their parent in chronological order.
         let expanded: HashSet<String> = ["c1".into()].into();
         let open = order_conversations(&listings, &empty, &empty, &expanded, &activity);
         let summary: Vec<String> = open.iter().map(|r| match r {
             SidebarRow::Heading(h) => format!("#{h}"),
-            SidebarRow::Conversation(c) => format!("{}:{}({})", c.session, c.agent_count, c.expanded),
-            SidebarRow::Agent(a) => format!(">{}:{}:{}", a.session, a.agent, a.running),
+            SidebarRow::Conversation(c) => format!("{}:{}({})", c.session, c.subtask_count, c.expanded),
+            SidebarRow::Subtask(a) => format!(">{}:{}:{}", a.session, a.agent.as_deref().unwrap_or("-"), a.running),
         }).collect();
-        assert_eq!(summary, ["c2:0(false)", "c1:2(true)", ">a1:saambha-code:false", ">a2:saambha-test:true"]);
+        assert_eq!(summary, ["c2:0(false)", "c1:2(true)", ">a1:saambha-code:false", ">a2:-:true"]);
     }
 
     #[test]
