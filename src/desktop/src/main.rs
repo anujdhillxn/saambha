@@ -156,6 +156,7 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| style());
     let desktop = Rc::new(RefCell::new(None)); // held while the app runs
     let (open_conversation, prompt) = (settings.open_conversation.clone(), settings.prompt.clone());
+    let dot_frame = std::time::Duration::from_millis(settings.dot_frame_ms);
     let signals = runtime.handle().clone();
     app.connect_activate(move |app| {
         let (dot, conversations, window) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")),
@@ -165,7 +166,7 @@ fn main() -> glib::ExitCode {
         if open {
             server.resume(&open_conversation);
         }
-        let started = Desktop::start(app, server.clone(), dot, conversations, window, open);
+        let started = Desktop::start(app, server.clone(), dot, conversations, window, open, dot_frame);
         if !prompt.is_empty() {
             let (server, prompt, conversation) = (server.clone(), prompt.clone(), open.then(|| open_conversation.clone()));
             glib::spawn_future_local(async move { server.send_command(conversation.as_deref(), &prompt, Source::Saambha).await });

@@ -262,6 +262,8 @@ settings! {
     heavy_min_free_ram_mb: u64 = |_, _| 1500,
     /// A load average above this per core is heavy.
     heavy_cpu_load: f64 = |_, _| 0.75,
+    /// Milliseconds between the dot's frames while it moves.
+    dot_frame_ms: u64 = |_, _| 100,
     /// "error", "warn", "info" or "debug".
     log_level: String = |_, _| "info".to_string(),
     log_file: PathBuf = |root: &Path, _| root.join("saambha.log"),
