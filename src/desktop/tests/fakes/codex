@@ -7,9 +7,56 @@
 #   hang         never answers
 #   fail         fails every time, as when not logged in
 #   fail-resume  when asked to `exec resume`, fails as the real CLI does when the thread is gone
-# and, if there, replies with codex_reply (a reply JSON document) instead.
+#   compact-fail      the compacting turn fails
+#   compact-no-usage  the compacting turn reports no new token usage
+#   compact-input     the compacting turn reports its input (900), not only its total
+# and, if there, replies with codex_reply (a reply JSON document) instead, and appends codex_turn_rollout (the
+# turn's rollout lines) to the thread's rollout under $CODEX_HOME/sessions.
+#
+# As `codex app-server`, it answers JSON-RPC on stdin, logging each message to codex_rpc.jsonl: it resumes
+# the thread (unless fail-resume), replaying an earlier turn's usage and completion, and compacts it in a
+# turn of its own, as the real one does: 0 input tokens but 1200 in all, of a 2000 token window, after a
+# usage report for another thread (hang: never finishing).
 set -euo pipefail
 mode=$(cat codex_mode 2>/dev/null || true)
+
+if [ "${1:-}" = app-server ]; then
+    jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --arg home "${CODEX_HOME:-}" \
+        '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, codex_home: $home, input: ""}' --args -- "$@" >> codex_calls.jsonl
+    while IFS= read -r line; do
+        echo "$line" >> codex_rpc.jsonl
+        id=$(jq '.id // null' <<< "$line")
+        thread=$(jq -r '.params.threadId // ""' <<< "$line")
+        case $(jq -r .method <<< "$line") in
+            initialize) jq -nc --argjson id "$id" '{id: $id, result: {userAgent: "fake"}}' ;;
+            thread/resume)
+                if [ "$mode" = fail-resume ]; then
+                    jq -nc --argjson id "$id" --arg t "$thread" '{id: $id, error: {code: -32600, message: ("no rollout found for thread id " + $t)}}'
+                else
+                    jq -nc --argjson id "$id" --arg t "$thread" '{id: $id, result: {thread: {id: $t}}}'
+                fi ;;
+            thread/compact/start)
+                jq -nc --argjson id "$id" '{id: $id, result: {}}'
+                [ "$mode" = hang ] && exec sleep 300
+                usage() { jq -nc --arg t "$1" --arg turn "$2" --argjson input "$3" --argjson total "$4" '{method: "thread/tokenUsage/updated",
+                    params: {threadId: $t, turnId: $turn, tokenUsage: {last: {inputTokens: $input, totalTokens: $total},
+                    total: {inputTokens: 99999, totalTokens: 99999}, modelContextWindow: 2000}}}'; }
+                completed() { jq -nc --arg t "$1" --arg turn "$2" --arg status "$3" '{method: "turn/completed",
+                    params: {threadId: $t, turn: ({id: $turn, status: $status} + if $status == "failed" then {error: {message: "compaction failed"}} else {} end)}}'; }
+                usage "$thread" turn-old 1800 1900
+                completed "$thread" turn-old completed
+                jq -nc --arg t "$thread" '{method: "turn/started", params: {threadId: $t, turn: {id: "turn-c", status: "inProgress"}}}'
+                usage other-thread turn-c 5 5
+                case $mode in
+                    compact-no-usage) ;;
+                    compact-input) usage "$thread" turn-c 900 1500 ;;
+                    *) usage "$thread" turn-c 0 1200 ;;
+                esac
+                completed "$thread" turn-c "$([ "$mode" = compact-fail ] && echo failed || echo completed)" ;;
+        esac
+    done
+    exit 0
+fi
 input=$(mktemp)
 trap 'rm -f "$input"' EXIT
 cat > "$input"
@@ -48,4 +95,7 @@ echo '{"type": "item.started", "item": {"id": "item_0", "type": "command_executi
 echo '{"type": "item.completed", "item": {"id": "item_0", "type": "command_execution", "command": "ls skills", "exit_code": 0, "status": "completed"}}'
 echo '{"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "Looking at the skills.", "phase": "commentary"}}'
 jq -nc --slurpfile r "$reply" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: $r[0], phase: "final_answer"}}'
+if [ -f codex_turn_rollout ]; then
+    find "$CODEX_HOME/sessions" -name "*-$thread.jsonl" -exec sh -c 'cat codex_turn_rollout >> "$1"' _ {} \;
+fi
 echo '{"type": "turn.completed", "usage": {"input_tokens": 3010, "cached_input_tokens": 3000, "cache_write_input_tokens": 5, "output_tokens": 20}}'
