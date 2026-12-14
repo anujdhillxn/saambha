@@ -140,6 +140,8 @@ fn world() -> World {
             {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
         // an agent's task, started from the current conversation, with a long title, listed under it
         said(1_796_100_180.0, "Turn strangers away with a 401, and log every attempt they make", "done: it's in.", "", "agent-task"),
+        // a plain subtask, started from the current conversation, listed under it too
+        said(1_796_100_190.0, "Look up the opening hours", "Nine to five.", "", "plain-subtask"),
         // two runs of a scheduled task: kept out of the Conversations list and linked from the task's view
         json!({"time": 1_796_050_000.0, "said": "check openings", "reply": "Two new roles found in London and Zurich with long details to ellipsize cleanly.", "session": "task-run-1", "automatic": true}).to_string(),
         json!({"time": 1_796_090_000.0, "said": "check openings", "reply": "", "session": "task-run-2", "automatic": true}).to_string(),
@@ -155,10 +157,11 @@ fn world() -> World {
     std::fs::create_dir_all(dir.path().join("agents")).unwrap();
     std::fs::write(dir.path().join("agents/tasks.json"), json!({"agent-task": {"agent": "saambha-code", "parent": "current", "repo": "/repo",
         "rev": "abc", "workspace": {"dir": "/agents/saambha-code/tasks/agent-task", "base": "abc", "writes": [":(top)desktop"]}}}).to_string()).unwrap();
+    std::fs::write(dir.path().join("subtasks.json"), json!({"plain-subtask": "current"}).to_string()).unwrap();
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
         ("HISTORY_FILE", path("history.jsonl")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
-        ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")),
+        ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")), ("SUBTASKS_FILE", path("subtasks.json")),
         ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
@@ -323,8 +326,8 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
         let mut row = names.first_child();
         while let Some(this) = row {
             let label = first_of::<gtk::Label>(&this).unwrap();
-            // an agent's task nested under the conversation that started it
-            let nest = if find(&this, "agent").is_some() { theme::NEST as f32 } else { 0.0 };
+            // a subtask nested under the conversation that started it
+            let nest = if find(&this, "nested").is_some() { theme::NEST as f32 } else { 0.0 };
             on(&format!("the conversation {:?}", label.label()), bounds(&label, &world.card).x(), side.x() + edge + nest);
             row = this.next_sibling();
         }

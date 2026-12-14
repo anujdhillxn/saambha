@@ -16,6 +16,7 @@ pub mod server;
 pub mod services;
 pub mod settings;
 pub mod status;
+pub mod subtasks;
 pub mod tasks;
 pub mod titles;
 pub mod ui;
