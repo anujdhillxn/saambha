@@ -35,10 +35,13 @@ one download to a typed reply without opening a terminal. Only one working AI co
   Each screen is usable by keyboard, shows the current step and lets the user go back without losing
   completed work. Closing stops outstanding setup work. Reopening resumes at the first unfinished
   step. Until the user finishes setup, automatic startup and remote commands stay disabled.
-- **SETUP-2** *Choose AI* offers the four paths below. Each shows what runs locally, what leaves the
-  machine, any account or usage charges that may apply, and whether the tool is installed and ready.
-  Detection uses the configured executable when supplied and finds existing user installations even
-  when launched outside a shell. Only the selected path may install software or initiate sign-in.
+- **SETUP-2** *Choose AI* shows four independent checkboxes on one screen, labelled *Codex CLI*,
+  *Claude Code*, *Antigravity CLI* and *Local model (Ollama)*. Users can select any combination, including
+  Local alone or alongside hosted harnesses. Each option shows its installation and connection
+  status, what runs locally, what leaves the machine and any account requirements or usage charges.
+  Detection honours configured executables and finds user installations outside a shell. Only
+  selected harnesses may start installation or sign-in. Selecting or clearing one leaves the other
+  selections and their progress intact.
 - **SETUP-3** Before a download, show its source, size and required free space, flagging unknown
   estimates. Ask before downloading. Show progress and *Cancel*. On insufficient space, network
   failure or failed integrity verification, identify the affected item and offer *Retry* or a way
@@ -46,11 +49,14 @@ one download to a typed reply without opening a terminal. Only one working AI co
 - **SETUP-4** For a hosted harness, offer *Install* if missing and *Sign in* if needed. Guide the
   provider's own login flow, detect its completion and offer *Check again* after cancellation or
   expiry. Saambha never asks users to paste credentials into chat or includes secrets in diagnostics.
-- **SETUP-5** The user picks a model and supported effort using the same choices as *Defaults for new
-  conversations* (AGENT-4). *Test connection* shows the short sample prompt before sending it through
-  the selected harness with desktop tools disabled. It sends no conversation history or user files.
-  Show the reply or an actionable error. A missing login, inaccessible model or exhausted quota lets
-  the user retry or switch. Continue only after a successful reply for the current selection.
+- **SETUP-5** Each selected harness has its own model, supported effort (AGENT-4) and *Test connection*
+  action. Show the sample prompt before sending it to that harness alone with desktop tools disabled.
+  Send no conversation history or user files. Show the reply or an actionable error beside that
+  harness. A successful reply marks the tested settings *Ready*. Changing them requires a new test.
+- **SETUP-11** On *Choose AI*, the user picks one ready harness as the default for new conversations.
+  If only one is ready, it is the default. Adding another never changes that choice automatically.
+  *Continue* requires a ready default. For each unfinished harness, offer *Retry* or *Set up later*
+  so one failed login or download need not block the others.
 
 ### Choose AI
 
@@ -62,7 +68,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   Claude's sign-in flow. A signed-in user can test immediately.
 - **AISET-3** *Antigravity CLI* (`agy`) recognises an existing login or guides sign-in and offers
   models available to that account. If listing models fails, offer to retry or change harness.
-- **AISET-4** *Local model* (`builtin`) offers a compatible running local Ollama instance or a
+- **AISET-4** *Local model (Ollama)* (`builtin`) offers a compatible running local Ollama instance or a
   private runtime for this account. Show installed models first and offer compatible open-weight
   models with download size, estimated memory needs and licence links. Prepare the selected model
   with Saambha's context size without changing the user's original. The private runtime accepts only
@@ -77,9 +83,11 @@ one download to a typed reply without opening a terminal. Only one working AI co
 - **SETUP-7** *Desktop* shows *Start on login* (off by default for new users) and, when voice is
   enabled, instructions for binding the voice shortcut on this desktop. The shortcut uses the
   installed app. If login startup cannot be enabled, explain why and allow manual launch.
-- **SETUP-8** *Review* shows the harness, model, effort, voice and login choices with an edit action
-  for each section. *Finish* saves the defaults, applies login startup and opens the dot with a new
-  chat ready to type. A failed save keeps the choices available to retry. The next launch skips setup.
+- **SETUP-8** *Review* lists each selected harness with its model, effort and status, marks the
+  default and shows voice and login choices. Each section offers *Edit*. *Finish* saves the choices,
+  applies login startup and opens a new chat using the default. All ready harnesses are available
+  in the chat picker (CHAT-11). Deferred harnesses can resume setup later. A failed save keeps the
+  choices available to retry. The next launch skips setup.
 - **SETUP-9** *Agents → Set up Saambha* reopens the wizard with current choices. A missing harness
   or expired login in chat links directly to the affected step. Cancelling preserves the last working
   settings. Changing defaults leaves existing conversations' selections intact. Repeating setup
@@ -94,6 +102,8 @@ one download to a typed reply without opening a terminal. Only one working AI co
 | Starting point | Check |
 | --- | --- |
 | Clean supported desktop, standard account, no developer tools | Repeat for each harness. Install, test, skip voice, finish, remove the download, launch from the menu and get a typed reply. |
+| Codex and Local selected together | Test both on the same screen, choose Local as default and finish. Switch to Codex in chat. After relaunch, verify a new conversation starts with Local and both remain available. |
+| Local ready and hosted login cancelled | Defer the hosted harness and finish with Local. Reopen setup and complete sign-in without losing the local selection or changing the default. |
 | Existing Codex login and custom profile | Complete setup without another login. Verify personal configuration is unchanged and personal integrations are absent in chat. |
 | Offline desktop with a compatible Ollama model | Reach a typed reply without network access, then relaunch and repeat. |
 | Interrupted model download, bad checksum or full disk | Retry or change harness. No partial model is offered as ready. |
