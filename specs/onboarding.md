@@ -92,10 +92,10 @@ one download to a typed reply without opening a terminal. Only one working AI co
   applies login startup and opens a new chat using the default. All ready harnesses are available
   in the chat picker (CHAT-11). Deferred harnesses can resume setup later. A failed save keeps the
   choices available to retry. The next launch skips setup.
-- **SETUP-9** *Settings → Setup* shows the wizard again, in place, with current choices. A missing harness
-  or expired login in chat links directly to the affected step. Cancelling preserves the last working
-  settings. Changing defaults leaves existing conversations' selections intact. Repeating setup
-  creates no duplicate launchers, services or downloads.
+- **SETUP-9** Setup runs only on the first launch, and nothing reopens it. Everything it sets can be
+  changed afterwards in Settings (CHAT-21, CHAT-22). A missing harness or expired login in chat links to
+  Settings → *Harnesses*. Changing settings leaves existing conversations' selections intact, and creates
+  no duplicate launchers, services or downloads.
 - **SETUP-10** Phone and watch pairing remains available after setup under PAIR-1 through PAIR-7.
   The app creates its HTTPS identity per installation without administrator access. Only enabling
   touchpad control checks for input access. If unavailable, explain the limitation and leave touchpad
@@ -116,4 +116,4 @@ one download to a typed reply without opening a terminal. Only one working AI co
 | Two agents with sandboxing available | Run one in each mode. Verify path and network restrictions for the sandboxed agent and separate worktrees and histories for both. Re-enable protection and verify it on follow-up. |
 | Login startup enabled, then disabled | Log in after each change. See one running instance, then none until manual launch. |
 | Card and pop-out window with the sidebar closed | Open the Settings gear by keyboard. Copy the running version offline. Change the default model and verify the open conversation and draft stay intact. Restart and verify the new default in a fresh chat. |
-| Existing user with paired phone and saved chats | Upgrade, reopen setup, cancel a change and verify the phone and previous conversations still work. |
+| Existing user with paired phone and saved chats | Upgrade, change a setting in Settings and verify the phone and previous conversations still work. |

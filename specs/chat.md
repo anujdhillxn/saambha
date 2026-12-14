@@ -133,7 +133,7 @@
 ## Settings
 
 - **CHAT-21** The *Settings* sidebar lists its pages as rows, like conversations, never as buttons:
-  *Defaults*, *AI*, *Voice*, *Desktop*, *Setup* and *About*. Picking one shows it in place of the
+  *Defaults*, *Harnesses*, *Voice*, *Desktop* and *About*. Picking one shows it in place of the
   conversation, highlighted in the list; Settings opens on the page last picked, *Defaults* at first, and
   leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
   *Defaults* holds *Defaults for new conversations* (AGENT-4); *About* shows the running Saambha version
@@ -148,13 +148,16 @@
   model kept for that harness, and saves that harness's model under it. Conversations already started keep
   what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
   from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
+- **CHAT-22** Settings pages show what is set now and change it in place, each change saved as it's
+  made: no steps, *Continue*, *Skip*, *Save* or tests, and nothing from setup (SETUP-1 to SETUP-8)
+  repeated. *Harnesses* has a row for each harness (*Codex CLI*, *Claude Code*, *Antigravity CLI*,
+  *Local model (Ollama)*) showing whether it's installed and signed in, with *Install* or *Sign in* when
+  it isn't, and an on/off switch for offering it in the chat. *Voice* has an on/off switch for voice, the
+  microphone and speaker to use, and the speaking voice. *Desktop* has the *Start on login* switch and
+  the *Voice shortcut* (SETUP-7's picker, bound as soon as it's picked). No page opens a window of its
+  own. Per-agent sandbox switches stay in the rail's *Agents* section (AGENT-11).
 - **CHAT-23** A Settings page lays out like the conversation it stands in for: its content keeps the
-  conversation's readable width and inset from the edges, and its headings, labels, rows, pickers and
-  buttons all start on one left edge, with the theme's spacing between them and none touching the
-  sidebar or the card's edge. The wizard's screens shown in place (CHAT-22) share that edge and inset, with
-  their *Save* footer spanning the page. The Settings list's rows are inset and spaced like the
-  conversation list's.
-- **CHAT-22** *AI* is *Choose AI* (SETUP-2) in place, to add or reconnect harnesses, resume deferred
-  setup or configure Local. *Voice* and *Desktop* are their setup screens (SETUP-6, SETUP-7) in place,
-  with current choices. Each saves its own changes with *Save*, staying on the page, without repeating
-  unrelated steps. *Setup* is the full wizard (SETUP-9) in place; no page opens a window of its own. Per-agent sandbox switches stay in *Agents* (AGENT-11).
+  conversation's readable width and inset from the edges, and its headings, labels, rows, switches,
+  pickers and buttons all start on one left edge, with the theme's spacing between them and none touching
+  the sidebar or the card's edge. The Settings list's rows are inset and spaced like the conversation
+  list's.
