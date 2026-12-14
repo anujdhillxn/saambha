@@ -28,6 +28,7 @@ use widgets::{bar, clear, context_bar, drag_mark, fitted, icon_button, menu_item
 mod agents;
 mod chat_view;
 mod drafts;
+mod faded;
 mod sidebar;
 mod toast;
 mod widgets;

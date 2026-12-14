@@ -114,3 +114,7 @@
   each showing the agent's name, title, and state). Clicking a nested agent opens it. Nested agent
   conversations are not offered *Pin* or *Delete* (in the sidebar right-click menu or header menu). An agent
   conversation whose parent is not listed stands on its own.
+- **CHAT-20** In the sidebar's *Conversations* and *Tasks* lists, conversation titles, nested agent titles,
+  and task titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
+  row width, its right edge clips and fades smoothly into the row's background (matching its normal, hovered,
+  and selected states).

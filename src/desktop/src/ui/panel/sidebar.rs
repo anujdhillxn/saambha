@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{glib, pango};
+use gtk::glib;
 
 use crate::status::{Activity, Step, Watching, Work};
 use crate::ui::chat;
@@ -11,7 +11,8 @@ use crate::ui::server::{Listing, TaskListing};
 use crate::ui::theme;
 
 use super::Panel;
-use super::widgets::{clear, fitted, step, watch_row, working_or_stop};
+use super::faded::Faded;
+use super::widgets::{clear, step, watch_row, working_or_stop};
 
 /// What the sidebar shows, picked on the rail left of it.
 #[derive(Clone, Copy, PartialEq)]
@@ -167,7 +168,7 @@ impl Panel {
                 }
                 let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                 let title = task_title(name);
-                text.append(&fitted(gtk::Label::builder().label(&title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build()));
+                text.append(&Faded::new(&title));
                 let state = match (running, on, last) {
                     (true, ..) => "Running".to_string(),
                     (_, Some(false), _) => "Paused".to_string(),
@@ -238,7 +239,7 @@ impl Panel {
                         if let Some(agent) = agent {
                             named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
                         }
-                        named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
+                        named.append(&Faded::new(title));
                         text.append(&named);
                         let meta = gtk::Box::builder().spacing(theme::SPACE_XS).build();
                         meta.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).hexpand(true).valign(gtk::Align::Center).build());
@@ -274,7 +275,7 @@ impl Panel {
                         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                         let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
                         named.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
-                        named.append(&fitted(gtk::Label::builder().label(title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
+                        named.append(&Faded::new(title));
                         text.append(&named);
                         let state = if *running { "Running" } else { "Finished" };
                         text.append(&gtk::Label::builder()
