@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Fake `codex exec --json`: reads the prompt on stdin (`-`) and replies "You said: <prompt>" as JSONL events,
+# as the real CLI would: a thread, a command it runs, a commentary message, the final answer and the usage.
+#
+# Runs in the agent's workspace, where it logs each call to codex_calls.jsonl (with its CODEX_HOME) and
+# reads codex_mode:
+#   hang         never answers
+#   fail         fails every time, as when not logged in
+#   fail-resume  when asked to `exec resume`, fails as the real CLI does when the thread is gone
+# and, if there, replies with codex_reply (a reply JSON document) instead.
+set -euo pipefail
+mode=$(cat codex_mode 2>/dev/null || true)
+input=$(mktemp)
+trap 'rm -f "$input"' EXIT
+cat > "$input"
+jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --arg home "${CODEX_HOME:-}" --rawfile input "$input" \
+    '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, codex_home: $home, input: $input}' --args -- "$@" >> codex_calls.jsonl
+
+[ "$mode" = hang ] && exec sleep 300
+
+args=("$@")
+thread=""
+if [ "${args[1]:-}" = resume ]; then
+    thread=${args[${#args[@]} - 2]} # the thread, before the `-` for stdin
+fi
+
+if [ "$mode" = fail ]; then
+    echo '{"type": "error", "message": "Not logged in: run codex login"}'
+    echo '{"type": "turn.failed", "error": {"message": "Not logged in: run codex login"}}'
+    exit 1
+fi
+if [ -n "$thread" ] && [ "$mode" = fail-resume ]; then
+    echo "Error: no rollout found for thread id $thread" >&2
+    exit 1
+fi
+[ -n "$thread" ] || thread="thread-$(wc -l < codex_calls.jsonl | tr -d ' ')"
+
+reply=$(mktemp)
+trap 'rm -f "$input" "$reply"' EXIT
+if [ -f codex_reply ]; then
+    jq -c 'tojson' codex_reply > "$reply"
+else
+    jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson' > "$reply" # a reply as the system prompt asks: JSON
+fi
+jq -nc --arg t "$thread" '{type: "thread.started", thread_id: $t}'
+echo '{"type": "turn.started"}'
+echo '{"type": "item.started", "item": {"id": "item_0", "type": "command_execution", "command": "ls skills", "status": "in_progress"}}'
+echo '{"type": "item.completed", "item": {"id": "item_0", "type": "command_execution", "command": "ls skills", "exit_code": 0, "status": "completed"}}'
+echo '{"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "Looking at the skills.", "phase": "commentary"}}'
+jq -nc --slurpfile r "$reply" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: $r[0], phase: "final_answer"}}'
+echo '{"type": "turn.completed", "usage": {"input_tokens": 3010, "cached_input_tokens": 3000, "cache_write_input_tokens": 5, "output_tokens": 20}}'

@@ -1,5 +1,5 @@
 //! The sandbox an agent works in, from its definition: its workspace (the paths it only reads mounted
-//! read-only on top), its own state (Claude Code's files, Cargo's), the toolchains it runs, the logins
+//! read-only on top), its own state (Claude Code's or Codex's files, Cargo's), the toolchains it runs, the logins
 //! it's given, and nothing else of the home folder.
 
 use std::path::{Path, PathBuf};
@@ -37,6 +37,7 @@ pub fn sandbox(definition: &Definition, workspace: &Path, state: &Path, places: 
         ("LANG", "C.UTF-8".into()),
         ("TERM", "dumb".into()),
         ("CLAUDE_CONFIG_DIR", claude_config(state).to_string_lossy().into_owned()),
+        ("CODEX_HOME", codex_home(state).to_string_lossy().into_owned()),
         ("CARGO_HOME", state.join("cargo").to_string_lossy().into_owned()),
         ("RUSTUP_HOME", home.join(".rustup").to_string_lossy().into_owned()),
     ];
@@ -55,11 +56,17 @@ pub fn claude_config(state: &Path) -> PathBuf {
     state.join("claude")
 }
 
+/// Codex's home (its CODEX_HOME), in an agent's [state].
+pub fn codex_home(state: &Path) -> PathBuf {
+    state.join("codex")
+}
+
 /// The file that holds the login [name].
 pub fn credentials(name: &str, home: &Path) -> Result<PathBuf, String> {
     match name {
         "claude" => Ok(home.join(".claude/.credentials.json")),
-        other => Err(format!("there's no login {other:?} to give: only \"claude\"")),
+        "codex" => Ok(home.join(".codex/auth.json")),
+        other => Err(format!("there's no login {other:?} to give: only \"claude\" or \"codex\"")),
     }
 }
 
@@ -106,6 +113,18 @@ mod tests {
         let sandbox = sandbox(&code, Path::new("/w"), Path::new("/s"), &places()).unwrap();
 
         assert!(!sandbox.paths.iter().any(|(p, _)| p.ends_with(".credentials.json")));
+    }
+
+    // AGENT-9
+    #[test]
+    fn a_codex_agent_has_its_codex_home_and_the_users_codex_login() {
+        let code = definition::parse(&definition::tests::CODE.replace("harness: claude", "harness: codex").replace("credentials: claude", "credentials: codex")).unwrap();
+
+        let sandbox = sandbox(&code, Path::new("/agents/code/tasks/c1"), Path::new("/agents/code"), &places()).unwrap();
+
+        assert!(sandbox.paths.contains(&("/home/me/.codex/auth.json".into(), Access::Write))); // refreshed as it's used
+        assert!(!sandbox.paths.iter().any(|(p, _)| p == Path::new("/home/me/.codex")));
+        assert!(sandbox.env.contains(&("CODEX_HOME".into(), "/agents/code/codex".into())));
     }
 
     #[test]
