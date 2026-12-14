@@ -11,8 +11,8 @@
 - **CHAT-3** Once a conversation has run in any harness (`claude`, `agy`, `codex`, or `builtin`), the chat shows its
   context bar with the tokens the conversation's last model request used out of the model's context window,
   kept across restarts. For `agy`, Gemini models use a 1M token window and other models use 200K (1M once
-  usage exceeds 200K). For `codex`, the context window is read from `models_cache.json` (in `$CODEX_HOME` or
-  `~/.codex`) for the model, falling back to 272K when not listed.
+  usage exceeds 200K). For `codex`, each model uses its advertised context window, or 272K when none is
+  advertised.
 - **CHAT-4** Clicking the context bar (or crossing the auto-compact threshold before a command) compacts the
   conversation in `agy` by sending `/compact` to its session, and the context bar reflects the compacted
   size.
@@ -97,12 +97,9 @@
 - **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, offered in the chat and under
   *Defaults for new conversations* whenever `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as
   `SAAMBHA_HARNESS`, with models from `SAAMBHA_CODEX_MODELS` (default `gpt-6-luna,gpt-5.6-luna`), default
-  model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`. It
-  runs `codex exec --json` (and `codex exec resume --json <thread_id>` on follow-up turns, retrying in a
-  fresh session if resume fails) with `--skip-git-repo-check`, `--ignore-user-config`,
-  `--dangerously-bypass-approvals-and-sandbox`, `-m <model>`, `-c model_reasoning_effort=<effort>`, and the
-  prompt on stdin (`-`), in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default
-  `~/.local/share/saambha/codex`) holding the rendered system prompt as `AGENTS.md`, copied skills under
-  `skills/`, and `auth.json` symlinked from `~/.codex/auth.json`. Command executions stream as live tool
-  steps (CHAT-5), final `agent_message` items give the reply, and `turn.completed` usage updates token usage
-  and the context bar (CHAT-3).
+  model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
+  Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
+  in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
+  Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
+  session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
+  token usage and the context bar (CHAT-3).
