@@ -361,7 +361,6 @@ fn woken(app: &App, parent: &str, text: &str) -> bool {
 /// TASK-4, TASK-5
 #[tokio::test]
 async fn plain_subtasks_started_by_a_task_run_nest_under_their_run() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     let task = format!("task-{}", word());
     let prompt = format!("delta {}", word());
@@ -406,7 +405,6 @@ async fn plain_subtasks_started_by_a_task_run_nest_under_their_run() {
 /// TASK-4, TASK-5
 #[tokio::test]
 async fn a_task_is_running_while_a_plain_subtask_its_run_started_is_running() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     let task = format!("task-{}", word());
     let prompt = format!("epsilon {}", word());

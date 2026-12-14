@@ -353,7 +353,6 @@ async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
 /// CHAT-12, SUBTASK-5
 #[tokio::test]
 async fn a_plain_subtasks_conversation_is_titled_from_its_task() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let model = Model::start(Answer::Text(words(3).join(" "))).await;
     let (app, name) = start(&model, &[]).await;
     let first = words(3).join(" ");
