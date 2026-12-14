@@ -75,8 +75,11 @@ pub const ON_ACCENT: Rgba = Rgba::hex(0x111111);
 pub const SAID: Rgba = Rgba::hex(0x233b3f);
 pub const SHADOW: Rgba = Rgba::hex_alpha(0x000000, 0.45);
 
-pub const SETUP_WIDTH: i32 = 620;
-pub const SETUP_HEIGHT: i32 = 620;
+pub const SETUP_WIDTH: i32 = 680;
+pub const SETUP_HEIGHT: i32 = 646;
+const SETUP_INSET: i32 = 26;
+const SETUP_TITLE: i32 = 26;
+const SETUP_BODY: i32 = 15;
 
 // Spacing: every gap, inset and margin is one of these steps.
 pub const SPACE_XXS: i32 = 2;
@@ -160,13 +163,14 @@ pub const TEXT_SMALL: i32 = 12;
 pub const TEXT_TINY: i32 = 11;
 
 /// The lengths, by the names the stylesheet uses them by.
-const LENGTHS: [(&str, i32); 30] = [
+const LENGTHS: [(&str, i32); 33] = [
     ("space-xxs", SPACE_XXS), ("space-xs", SPACE_XS), ("space-s", SPACE_S), ("space-m", SPACE_M), ("space-l", SPACE_L),
     ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("icon-pad", ICON_PAD), ("bar", BAR),
     ("bar-inset", BAR_INSET), ("list-inset", LIST_INSET), ("row-inset", ROW_INSET), ("field-x", FIELD_X), ("field-y", FIELD_Y),
     ("sidebar-width", SIDEBAR_WIDTH), ("conversation-width", CONVERSATION_WIDTH), ("panel-tallest", PANEL_TALLEST),
     ("radius-card", RADIUS_CARD), ("radius-bubble", RADIUS_BUBBLE), ("radius-field", RADIUS_FIELD),
     ("radius-control", RADIUS_CONTROL), ("radius-tail", RADIUS_TAIL),
+    ("setup-inset", SETUP_INSET), ("setup-title", SETUP_TITLE), ("setup-body", SETUP_BODY),
     ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
     ("hairline", HAIRLINE), ("rail-pad", RAIL_PAD), ("mark", MARK),
 ];

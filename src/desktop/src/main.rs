@@ -151,6 +151,7 @@ fn main() -> glib::ExitCode {
         && std::env::var_os("SAAMBHA_HARNESS").is_none() && settings.open_conversation.is_empty();
     if first_run {
         gtk::init().expect("a display");
+        style();
         if !saambha::ui::setup::first_run(&server) {
             return glib::ExitCode::SUCCESS;
         }
@@ -169,7 +170,7 @@ fn main() -> glib::ExitCode {
         .application_id("dev.saambha.desktop")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_startup(|_| style());
+    if !first_run { app.connect_startup(|_| style()); }
     let desktop = Rc::new(RefCell::new(None)); // held while the app runs
     let (open_conversation, prompt) = (settings.open_conversation.clone(), settings.prompt.clone());
     let dot_frame = std::time::Duration::from_millis(settings.dot_frame_ms);

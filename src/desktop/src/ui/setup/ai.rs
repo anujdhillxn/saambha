@@ -3,29 +3,46 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use super::{Picks, Wizard, column, label, probe, row, theme};
+use super::{Picks, Wizard, column, label, note, probe, row, theme};
+
+const PROVIDERS: [(&str, &str, &str); 4] = [
+    ("codex", "Codex CLI", "OpenAI account · Prompts go to OpenAI. Charges may apply."),
+    ("claude", "Claude Code", "Anthropic account · Prompts go to Anthropic. Charges may apply."),
+    ("agy", "Antigravity CLI", "Google account · Prompts go to Google. Usage limits apply."),
+    ("builtin", "Local model (Ollama)", "Uses your Ollama server. No hosted account required."),
+];
+
+pub(super) fn title(name: &str) -> &str {
+    PROVIDERS.iter().find(|p| p.0 == name).map_or(name, |p| p.1)
+}
 
 impl Wizard {
     pub(super) fn ai(self: &Rc<Self>) {
-        self.body.append(&label(&format!("Select one or more. Each test sends “{}”", probe::PROMPT)));
-        for (name, title, description) in [
-            ("codex", "Codex CLI", "OpenAI account · prompts sent to OpenAI · usage may be billed"),
-            ("claude", "Claude Code", "Anthropic account · prompts sent to Anthropic · usage may be billed"),
-            ("agy", "Antigravity CLI", "Google account · prompts sent to Google · usage limits apply"),
-            ("builtin", "Local model (Ollama)", "Uses your configured Ollama server · no hosted account required"),
-        ] {
+        self.body.append(&label("Select one or more providers. You can mix cloud and local models."));
+        for (name, title, description) in PROVIDERS {
             let check = gtk::CheckButton::with_label(title);
             check.add_css_class("heading");
             let item = column();
+            item.add_css_class("setup-card");
             item.set_spacing(theme::SPACE_XS);
-            item.append(&check);
-            let hint = label(description);
-            hint.add_css_class("dim-label");
-            item.append(&hint);
+            let header = row();
+            check.set_hexpand(true);
+            header.append(&check);
+            let badge = note("Installed");
+            badge.add_css_class("setup-badge");
+            header.append(&badge);
+            item.append(&header);
+            item.append(&note(description));
             let details = column();
+            details.set_margin_top(theme::SPACE_M);
             item.append(&details);
             self.body.append(&item);
-            self.body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            check.connect_toggled(glib::clone!(#[weak] item, #[weak] details, move |check| {
+                details.set_visible(check.is_active());
+                if check.is_active() { item.add_css_class("selected"); }
+                else { item.remove_css_class("selected"); }
+            }));
+            details.set_visible(false);
             check.set_active(self.draft.borrow().selected.iter().any(|p| p.harness == name));
             let Some(agent) = self.server.services.harnesses.get(name).filter(|_| probe::installed(&self.server.settings, name)) else {
                 check.set_sensitive(check.is_active());
@@ -37,7 +54,8 @@ impl Wizard {
                     drop(draft);
                     wizard.refresh();
                 }));
-                item.append(&label("CLI not found. Install it and restart Saambha."));
+                badge.set_text("Not installed");
+                badge.set_tooltip_text(Some("Install the CLI and restart Saambha."));
                 continue;
             };
             let initial = Picks { harness: name.into(), model: agent.model.clone(), effort: agent.efforts[0].into() };
@@ -49,10 +67,10 @@ impl Wizard {
                     d.update(name);
                 }
                 while let Some(child) = details.first_child() { details.remove(&child); }
-                if check.is_active() { wizard.options(name, &details); }
+                if check.is_active() { wizard.options(name, &details, true); }
                 wizard.refresh();
             }));
-            if check.is_active() { self.options(name, &details); }
+            if check.is_active() { self.options(name, &details, false); }
         }
         self.refresh();
     }
@@ -70,8 +88,8 @@ impl Wizard {
         }
     }
 
-    fn options(self: &Rc<Self>, name: &'static str, details: &gtk::Box) {
-        let status = label("Loading models…");
+    fn options(self: &Rc<Self>, name: &'static str, details: &gtk::Box, reveal: bool) {
+        let status = note("Loading models…");
         let fields = row();
         let actions = row();
         let test = gtk::Button::with_label("Test connection");
@@ -87,6 +105,8 @@ impl Wizard {
         actions.append(&later);
         actions.append(&default);
         details.append(&fields);
+        details.append(&note(&format!("Testing sends “{}”", probe::PROMPT)));
+        test.add_css_class("setup-test");
         details.append(&actions);
         details.append(&status);
         default.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| {
@@ -112,14 +132,33 @@ impl Wizard {
         let container = details.downgrade();
         glib::spawn_future_local(async move {
             let Ok((mut models, efforts)) = task.await else { return };
-            let (Some(wizard), Some(_details)) = (weak.upgrade(), container.upgrade()) else { return };
+            let (Some(wizard), Some(details)) = (weak.upgrade(), container.upgrade()) else { return };
             let Some(p) = wizard.pick(name) else { return };
             if models.is_empty() { models.push(p.model.clone()); }
             let model = picker("Model", &models.iter().map(String::as_str).collect::<Vec<_>>(), &p.model);
             model.set_hexpand(true);
             let effort = picker("Effort", efforts, &p.effort);
-            fields.append(&model);
-            fields.append(&effort);
+            for (name, picker) in [("Model", &model), ("Effort", &effort)] {
+                let field = column();
+                field.set_spacing(theme::SPACE_XS);
+                field.append(&note(name));
+                field.append(picker);
+                fields.append(&field);
+            }
+            if reveal && let Some(card) = details.parent() {
+                // Scroll after GTK has allocated the expanded card, including the model pickers.
+                let first_frame = std::cell::Cell::new(true);
+                card.add_tick_callback(move |card, _| {
+                    if first_frame.take() { return glib::ControlFlow::Continue; }
+                    if let Some(body) = card.parent()
+                        && let Some(view) = body.parent().and_downcast::<gtk::Viewport>()
+                        && let Some(bounds) = card.compute_bounds(&body)
+                    {
+                        view.vadjustment().unwrap().clamp_page(bounds.y().into(), (bounds.y() + bounds.height()).into());
+                    }
+                    glib::ControlFlow::Break
+                });
+            }
             let current = Picks { harness: name.into(), model: value(&model), effort: value(&effort) };
             if current != p { wizard.change(current); }
             status.set_text(if wizard.draft.borrow().ready(name).is_some() { "Ready" }

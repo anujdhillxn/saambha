@@ -51,6 +51,7 @@ struct Wizard {
     draft: RefCell<Draft>,
     file: Option<Saved<Draft>>,
     start: Page,
+    steps: gtk::Box,
     title: gtk::Label,
     body: gtk::Box,
     error: gtk::Label,
@@ -64,6 +65,30 @@ struct Wizard {
 
 fn label(text: &str) -> gtk::Label {
     gtk::Label::builder().label(text).wrap(true).xalign(0.).build()
+}
+
+fn note(text: &str) -> gtk::Label {
+    let note = label(text);
+    note.add_css_class("setup-note");
+    note
+}
+
+fn card_row(icon: &str, title: &str, detail: &str) -> gtk::Box {
+    let line = row();
+    line.add_css_class("setup-card");
+    line.set_spacing(theme::SPACE_XL);
+    let image = gtk::Image::from_icon_name(icon);
+    image.add_css_class("setup-icon");
+    line.append(&image);
+    let text = column();
+    text.set_hexpand(true);
+    text.set_spacing(theme::SPACE_XS);
+    let heading = label(title);
+    heading.add_css_class("heading");
+    text.append(&heading);
+    text.append(&note(detail));
+    line.append(&text);
+    line
 }
 
 fn column() -> gtk::Box {
@@ -95,23 +120,29 @@ impl Wizard {
             .default_height(theme::SETUP_HEIGHT).modal(true).build();
         window.set_transient_for(parent);
         let content = column();
-        content.set_margin_top(theme::EDGE);
-        content.set_margin_bottom(theme::EDGE);
-        content.set_margin_start(theme::EDGE);
-        content.set_margin_end(theme::EDGE);
+        window.add_css_class("setup");
         window.set_child(Some(&content));
+        let header = column();
+        header.add_css_class("setup-header");
+        let steps = row();
+        steps.set_homogeneous(true);
+        header.append(&steps);
         let title = label("");
-        title.add_css_class("title-1");
-        content.append(&title);
+        title.add_css_class("setup-title");
+        header.append(&title);
+        content.append(&header);
         let body = column();
+        body.add_css_class("setup-body");
         content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&body).build());
         let error = label("");
-        error.add_css_class("dim-label");
-        content.append(&error);
+        error.add_css_class("setup-note");
+        error.set_hexpand(true);
         let buttons = row();
         let back = gtk::Button::with_label("Back");
-        let next = gtk::Button::builder().hexpand(true).halign(gtk::Align::End).css_classes(["suggested-action"]).build();
+        let next = gtk::Button::builder().css_classes(["suggested-action"]).build();
+        buttons.add_css_class("setup-footer");
         buttons.append(&back);
+        buttons.append(&error);
         buttons.append(&next);
         content.append(&buttons);
         let file = first.then(|| Saved::<Draft>::new(server.settings.preferences_file.with_file_name("setup-draft.json")));
@@ -126,7 +157,7 @@ impl Wizard {
             draft.page = Page::Ai;
         }
         let wizard = Rc::new(Self { window, server: server.clone(), draft: RefCell::new(draft), file, start,
-            title, body, error, back, next, defaults: RefCell::default(), running: RefCell::default(), finished: Cell::default(), login: Cell::default() });
+            steps, title, body, error, back, next, defaults: RefCell::default(), running: RefCell::default(), finished: Cell::default(), login: Cell::default() });
         wizard.next.connect_clicked(glib::clone!(#[weak] wizard, move |_| wizard.advance()));
         wizard.back.connect_clicked(glib::clone!(#[weak] wizard, move |_| {
             let page = wizard.draft.borrow().page;
@@ -164,24 +195,41 @@ impl Wizard {
         self.back.set_label(if page == self.start { if self.file.is_some() { "Quit" } else { "Cancel" } } else { "Back" });
         self.next.set_sensitive(true);
         self.next.set_label(if self.start != Page::Welcome { "Save" } else { match page {
-            Page::Welcome => "Set up Saambha", Page::Review => "Finish", _ => "Continue"
+            Page::Welcome => "Set up Saambha", Page::Voice => "Skip voice", Page::Review => "Finish", _ => "Continue"
         }});
-        let title = match page {
-            Page::Welcome => "Welcome to Saambha", Page::Ai => "Choose AI", Page::Voice => "Voice",
-            Page::Desktop => "Desktop", Page::Review => "Review",
-        };
-        self.title.set_text(title);
-        if self.start == Page::Welcome && page != Page::Welcome {
-            let steps = label("");
-            let names = ["Choose AI", "Voice", "Desktop", "Review"];
-            steps.set_markup(&names.map(|name| if name == title { format!("<b>{name}</b>") } else { name.into() }).join("   →   "));
-            self.body.append(&steps);
+        let guided = self.start == Page::Welcome;
+        self.steps.set_visible(guided && page != Page::Welcome);
+        if let Some(view) = self.body.parent().and_downcast::<gtk::Viewport>() {
+            view.vadjustment().unwrap().set_value(0.);
         }
+        while let Some(child) = self.steps.first_child() { self.steps.remove(&child); }
+        if self.steps.get_visible() {
+            for (index, (step, name)) in [(Page::Ai, "Choose AI"), (Page::Voice, "Voice"),
+                (Page::Desktop, "Desktop"), (Page::Review, "Review")].into_iter().enumerate() {
+                let tab = label(&format!("{}   {name}", index + 1));
+                tab.add_css_class("setup-step");
+                if step == page { tab.add_css_class("current"); }
+                self.steps.append(&tab);
+            }
+        }
+        self.title.set_text(match page {
+            Page::Welcome => "Welcome to Saambha", Page::Ai => "Connect your AI",
+            Page::Voice => "Try voice chat", Page::Desktop => "Desktop preferences",
+            Page::Review => "Review your setup",
+        });
         match page {
             Page::Welcome => {
-                self.body.append(&label("Saambha can run commands, open apps and change files with your account’s permissions."));
-                self.body.append(&label("Choose AI   →   Voice   →   Desktop   →   Review"));
-                self.body.append(&label("You’ll need one working AI connection. Voice and starting at login are optional."));
+                self.body.append(&label("Connect an AI to start chatting. You can change these choices in Settings."));
+                for (icon, title, detail) in [
+                    ("network-server-symbolic", "Choose AI", "Use one or more accounts, a local model, or both."),
+                    ("audio-input-microphone-symbolic", "Voice", "Try the microphone and speaker, or stick with typing."),
+                    ("computer-symbolic", "Desktop", "Choose whether Saambha starts when you log in."),
+                    ("object-select-symbolic", "Review", "Check your default model and save your choices."),
+                ] {
+                    let line = card_row(icon, title, detail);
+                    self.body.append(&line);
+                }
+                self.body.append(&note("Saambha can run commands, open apps and change files with your account’s permissions."));
             }
             Page::Ai => self.ai(),
             Page::Voice => self.voice(),
@@ -230,15 +278,18 @@ impl Wizard {
     }
 
     fn voice(self: &Rc<Self>) {
-        self.body.append(&label("Optional · Try local speech recognition and playback, or continue with typed chat. The microphone test never runs the transcript."));
+        self.body.append(&label("Voice is optional. You can always type your messages."));
         let s = &self.server.settings;
         let mic = gtk::Button::with_label("Test microphone");
         let speaker = gtk::Button::with_label("Test speaker");
         let status = label("");
-        let buttons = row();
-        buttons.append(&mic);
-        buttons.append(&speaker);
-        self.body.append(&buttons);
+        let input = card_row("audio-input-microphone-symbolic", "Microphone", "Record three seconds and preview the transcript. No command will run.");
+        let output = card_row("audio-volume-high-symbolic", "Speaker", "Listen to a sample reply.");
+        for (line, button) in [(input, &mic), (output, &speaker)] {
+            button.set_valign(gtk::Align::Center);
+            line.append(button);
+            self.body.append(&line);
+        }
         self.body.append(&status);
         mic.set_sensitive(s.whisper_bin.is_file() && s.whisper_model.is_file());
         speaker.set_sensitive(s.piper_bin.is_file() && s.piper_voice.is_file());
@@ -270,14 +321,15 @@ impl Wizard {
             });
         }));
         if self.start == Page::Welcome {
-            let skip = gtk::Button::with_label("Skip voice");
-            skip.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.show(Page::Desktop)));
-            self.body.append(&skip);
+            for button in [mic, speaker] {
+                button.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.next.set_label("Continue")));
+            }
         }
     }
 
     fn desktop(self: &Rc<Self>) {
         let login = gtk::CheckButton::with_label("Start on login");
+        login.add_css_class("setup-card");
         self.body.append(&login);
         if self.login.get().is_none() {
             let result = std::process::Command::new("systemctl").args(["--user", "is-enabled", "saambha.service"]).output();
@@ -300,8 +352,10 @@ impl Wizard {
         }));
         let shortcut = crate::settings::repo(&crate::settings::root()).join("scripts/saambha-trigger.sh");
         if shortcut.is_file() {
-            self.body.append(&label("To use voice, add this command as a custom shortcut in your desktop’s keyboard settings. Press once to record and again to send."));
+            self.body.append(&card_row("input-keyboard-symbolic", "Voice shortcut", "Add the command below as a custom keyboard shortcut. Press once to record and again to send."));
             let command = label(&shortcut.display().to_string());
+            command.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            command.add_css_class("monospace");
             command.set_selectable(true);
             self.body.append(&command);
         }
@@ -311,13 +365,17 @@ impl Wizard {
         let d = self.draft.borrow();
         for p in &d.selected {
             let state = if d.default == p.harness { "Default" } else if d.ready.contains(p) { "Ready" } else { "Deferred" };
-            self.body.append(&label(&format!("{}  ·  {}  ·  {}  ·  {state}", p.harness, p.model, p.effort)));
+            let line = card_row("network-server-symbolic", ai::title(&p.harness), &format!("{}  ·  {}", p.model, p.effort));
+            line.append(&note(state));
+            self.body.append(&line);
         }
         self.body.append(&label(if d.login.unwrap_or(false) { "Start on login" } else { "Launch manually" }));
+        let edits = row();
+        self.body.append(&edits);
         for (name, page) in [("Edit AI", Page::Ai), ("Edit voice", Page::Voice), ("Edit desktop", Page::Desktop)] {
             let button = gtk::Button::with_label(name);
             button.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.show(page)));
-            self.body.append(&button);
+            edits.append(&button);
         }
     }
 }

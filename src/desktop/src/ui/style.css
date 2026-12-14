@@ -390,3 +390,53 @@ scrollbar > range > trough > slider:hover:active { background-color: @accent; }
 popover.models *:focus:focus-visible, popover.models scale:focus:focus-visible > trough {
   outline-color: alpha(@accent, 0.7);
 }
+
+/* Setup shares the chat palette, including on the first launch before the panel exists. */
+window.setup {
+  background: @surface_deep;
+  color: @text;
+  font-size: var(--setup-body);
+}
+.setup-header { padding: var(--setup-inset) var(--setup-inset) 0; }
+.setup-title { font-size: var(--setup-title); font-weight: 700; }
+.setup-step {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: @text_muted;
+  padding-bottom: var(--space-m);
+  border-bottom: var(--space-xxs) solid @border;
+}
+.setup-step.current { color: @accent; border-color: @accent; }
+.setup-body { padding: 0 var(--setup-inset) var(--space-s); }
+.setup-card {
+  background: @surface;
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+  padding: var(--space-l) var(--space-xl);
+}
+.setup-card.selected { border-color: @accent; }
+.setup-card .heading { font-weight: 600; }
+.setup-icon { color: @accent; }
+.setup-note { color: @text_muted; font-size: var(--text-body); }
+.setup-note.error { color: @stop; }
+.setup-badge { font-size: var(--text-small); }
+.setup-footer {
+  padding: var(--space-xl) var(--setup-inset);
+  background: @surface;
+  border-top: var(--hairline) solid @border;
+}
+.setup button {
+  background: @control;
+  color: @text;
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-control);
+  box-shadow: none;
+  text-shadow: none;
+  padding: var(--space-s) var(--space-l);
+  font-size: var(--text-body);
+}
+.setup button:hover { background: @control_hover; }
+.setup button.setup-test { color: @accent; }
+.setup button.suggested-action { background: @accent; color: @on_accent; font-weight: 700; }
+.setup button.suggested-action:hover { background: @accent_hover; }
+.setup button:disabled { opacity: 0.5; }

@@ -217,13 +217,19 @@ fn check_first_run(server: &Server, dir: &Path) {
             let button = |name: &str| control(&window, &|b: &gtk::Button| b.label().as_deref() == Some(name)).unwrap();
             if !resume {
                 button("Set up Saambha").emit_clicked();
+                assert_eq!(all(&window, "setup-card").len(), 4);
+                assert_eq!(all(&window, "setup-step").len(), 4);
                 assert!(!button("Continue").is_sensitive());
                 for name in ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"] {
                     let pick = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some(name)).unwrap();
                     if name.starts_with("Local") { pick.set_active(true); }
                 }
                 wait_for(|| button("Test connection").is_sensitive(), "model listing");
-                button("Test connection").emit_clicked();
+                let test = button("Test connection");
+                let view = test.ancestor(gtk::Viewport::static_type()).unwrap();
+                wait_for(|| test.compute_bounds(&view).is_some_and(|b| b.height() > 0. && b.y() >= 0.
+                    && b.y() + b.height() <= view.height() as f32), "local test button in view");
+                test.emit_clicked();
                 wait_for(|| button("Continue").is_sensitive(), "successful connection");
                 let hosted = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some("Claude Code")).unwrap();
                 hosted.set_active(true);
@@ -238,6 +244,8 @@ fn check_first_run(server: &Server, dir: &Path) {
                 button("Continue").emit_clicked();
                 window.downcast::<gtk::Window>().unwrap().close();
             } else {
+                assert_eq!(all(&window, "setup-step").len(), 4);
+                assert!(all(&window, "setup-step")[1].has_css_class("current"));
                 button("Skip voice").emit_clicked();
                 button("Continue").emit_clicked();
                 button("Finish").emit_clicked();
