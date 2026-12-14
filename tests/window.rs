@@ -10,17 +10,11 @@ mod support;
 
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::{App, HERE, desktop, eventually};
-use tokio::sync::Mutex;
 
-/// One test at a time: they focus windows and press keys on a shared display.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
-/// The stand-in window manager's log of windows that came on screen; None if a real one runs.
-static WM_LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
 /// The dot's size, at most.
 const DOT: i64 = 128;
 
@@ -38,26 +32,12 @@ fn support(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("support").join(name)
 }
 
-/// Starts support/wm.py, unless a window manager already runs.
-fn window_manager() -> Option<PathBuf> {
-    WM_LOG.get_or_init(|| {
-        let log = std::env::temp_dir().join(format!("saambha-wm-{}.jsonl", word()));
-        let mut wm = std::process::Command::new("python3").arg(support("wm.py")).arg(&log)
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::inherit()).spawn().unwrap();
-        let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(wm.stdout.take().unwrap()), &mut line).unwrap();
-        if line.trim() != "ready" {
-            let _ = wm.wait();
-            return None; // a real window manager runs
-        }
-        std::mem::forget(wm); // runs as long as the display
-        Some(log)
-    }).clone()
-}
-
 /// The windows the X display shows of [app].
 fn x(app: &App, args: &[&str]) -> std::process::Output {
-    std::process::Command::new("python3").arg(support("windows.py")).arg(app.pid().to_string()).args(args).output().unwrap()
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg(support("windows.py")).arg(app.pid().to_string()).args(args);
+    app.apply_display_env(&mut cmd);
+    cmd.output().unwrap()
 }
 
 fn windows(app: &App) -> Vec<Value> {
@@ -95,8 +75,11 @@ fn place(window: &Value) -> [i64; 4] {
     ["x", "y", "width", "height"].map(|k| window[k].as_i64().unwrap())
 }
 
-fn screen() -> [i64; 2] {
-    let out = std::process::Command::new("xwininfo").arg("-root").output().unwrap();
+fn screen(app: &App) -> [i64; 2] {
+    let mut cmd = std::process::Command::new("xwininfo");
+    cmd.arg("-root");
+    app.apply_display_env(&mut cmd);
+    let out = cmd.output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let field = |name: &str| text.lines().find_map(|l| l.trim().strip_prefix(name)).unwrap().trim().parse().unwrap();
     [field("Width:"), field("Height:")]
@@ -130,7 +113,7 @@ fn conversation(session: &str, n: usize) -> (Vec<Value>, String) {
 async fn open(exchanges: usize) -> (App, String) {
     let session = format!("conversation-{}", word());
     let (history, last) = conversation(&session, exchanges);
-    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
+    let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
     if !eventually(async || shows(&app, "Pop out").await).await {
         panic!("WIN-1: opened the chat in its card on a conversation; expected a Pop out button in its header; on screen: {:?}", app.on_screen().await);
     }
@@ -145,8 +128,6 @@ async fn pop_out(app: &App) -> Value {
 /// WIN-1
 #[tokio::test]
 async fn pop_out_moves_the_chat_into_an_ordinary_window() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, last) = open(30).await;
 
     let header = ask(&app, &["buttons", "Pop out"]).await;
@@ -192,7 +173,7 @@ async fn pop_out_moves_the_chat_into_an_ordinary_window() {
         fraction(&before) * 100.0, before["at"], before["max"], fraction(&after) * 100.0, after["at"], after["max"]);
 
     x(&app, &["maximize", &id(&window)]);
-    let [width, height] = screen();
+    let [width, height] = screen(&app);
     assert!(eventually(async || chat_window(&app).is_some_and(|w| w["maximized"] == true && place(&w)[2..] == [width, height])).await,
         "WIN-1: asked the window manager to maximize the chat's window, as its title bar's button does; expected it to fill the {width}x{height} screen; it's {}", json!(chat_window(&app)));
 }
@@ -200,8 +181,6 @@ async fn pop_out_moves_the_chat_into_an_ordinary_window() {
 /// WIN-2, WIN-3
 #[tokio::test]
 async fn back_to_the_card_or_closing_the_window_brings_the_dot_back() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, _) = open(3).await;
     let was = dot(&app).unwrap_or_else(|| panic!("WIN-2: expected the dot on screen before popping the chat out; the app's windows: {}", json!(windows(&app))));
     assert_eq!(count(&app, "Close").await, 1, "WIN-2: expected the card's Close button on screen before popping out; on screen: {:?}", app.on_screen().await);
@@ -237,11 +216,10 @@ async fn back_to_the_card_or_closing_the_window_brings_the_dot_back() {
 /// WIN-4
 #[tokio::test]
 async fn the_window_keeps_its_place_and_the_chat_stays_in_it() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    let log = window_manager();
     let (app, _) = open(3).await;
+    let log = app.wm_log();
     let window = pop_out(&app).await;
-    let [across, down] = screen(); // a place on any screen, fully on it, smaller than it
+    let [across, down] = screen(&app); // a place on any screen, fully on it, smaller than it
     let (width, height) = (number(across / 2, across * 3 / 4), number(down / 2, down * 3 / 4));
     let wanted = [number(0, across - width), number(0, down - height), width, height];
     let wanted_args = wanted.map(|n| n.to_string());
@@ -291,11 +269,9 @@ async fn the_window_keeps_its_place_and_the_chat_stays_in_it() {
 /// WIN-5
 #[tokio::test]
 async fn in_a_wide_window_the_conversation_stays_readable_and_works() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, _) = open(12).await;
     let window = pop_out(&app).await;
-    let [width, height] = screen();
+    let [width, height] = screen(&app);
     let wide = [0, 0, width - number(0, 20), height - number(40, 100)];
     let wide_args = wide.map(|n| n.to_string());
     let window_id = id(&window);
@@ -329,8 +305,6 @@ async fn in_a_wide_window_the_conversation_stays_readable_and_works() {
 /// WIN-6
 #[tokio::test]
 async fn the_window_header_shows_what_the_dot_would() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, _) = open(3).await;
     pop_out(&app).await;
     let hotkey = app.device(HERE, None);
@@ -384,8 +358,6 @@ async fn the_window_header_shows_what_the_dot_would() {
 /// WIN-7
 #[tokio::test]
 async fn f11_makes_the_window_fullscreen_and_back() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, _) = open(3).await;
 
     let card: Vec<Value> = windows(&app);
@@ -399,7 +371,7 @@ async fn f11_makes_the_window_fullscreen_and_back() {
 
     let window = pop_out(&app).await;
     let was = place(&window);
-    let [width, height] = screen();
+    let [width, height] = screen(&app);
     let window_id = id(&window);
     let full = async || chat_window(&app).is_some_and(|w| w["fullscreen"] == true && place(&w)[2..] == [width, height]);
     let back = async || chat_window(&app).is_some_and(|w| w["fullscreen"] == false && place(&w)[2..] == was[2..]);
@@ -470,8 +442,6 @@ async fn header_spans_sidebar_and_conversation(app: &App, where_: &str) {
 /// CHAT-6
 #[tokio::test]
 async fn the_header_bar_spans_the_sidebar_and_the_conversation() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, _) = open(3).await;
     header_spans_sidebar_and_conversation(&app, "card").await;
     pop_out(&app).await;
@@ -498,8 +468,6 @@ fn button_starting(tree: &str, starts: &[&str]) -> Option<(String, [i64; 4])> {
 /// WIN-1
 #[tokio::test]
 async fn the_windows_title_bar_is_the_chats_header() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, _) = open(3).await;
     let window = pop_out(&app).await;
     assert!(eventually(async || shows(&app, "Back to the card").await).await,
@@ -560,7 +528,7 @@ async fn the_windows_title_bar_is_the_chats_header() {
     // Its maximize control maximizes it.
     let (maximize, _) = button_starting(&tree, CONTROLS[1].1).unwrap();
     app.click(&maximize).await;
-    let [sw, sh] = screen();
+    let [sw, sh] = screen(&app);
     assert!(eventually(async || chat_window(&app).is_some_and(|w| w["maximized"] == true && place(&w)[2..] == [sw, sh])).await,
         "WIN-1: clicked the maximize control ({maximize}) in the window's header; expected the window maximized, filling the {sw}x{sh} screen; it's {}", json!(chat_window(&app)));
 
@@ -764,11 +732,9 @@ async fn run_task(app: &App, task: &str) -> String {
 /// CHAT-10
 #[tokio::test]
 async fn the_rail_picks_the_sidebars_section_in_the_card_and_the_window() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let session = format!("conversation-{}", word());
     let (history, _) = conversation(&session, 3);
-    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
+    let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
     assert!(eventually(async || shows(&app, "Pop out").await).await, "WIN-1: opened the chat in its card; expected its Pop out; on screen: {:?}", app.on_screen().await);
     let task = format!("task-{}", word());
     run_task(&app, &task).await;
@@ -809,8 +775,6 @@ async fn tasks_dot(app: &App, where_: &str) {
 /// CHAT-10
 #[tokio::test]
 async fn the_tasks_button_carries_a_dot_while_a_task_has_something_unread() {
-    let _one = ONE_AT_A_TIME.lock().await;
-    window_manager();
     let (app, _) = open(3).await;
     tasks_dot(&app, "card").await;
     pop_out(&app).await;

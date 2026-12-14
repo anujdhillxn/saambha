@@ -16,9 +16,6 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{App, HERE, desktop, eventually};
 
-/// Held for the whole of each test, so one's clicks can't land on another's app.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
     let mut n = RandomState::new().hash_one(0u8);
@@ -142,7 +139,6 @@ async fn open_task(app: &App, task: &str) {
 /// TASK-4, TASK-5
 #[tokio::test]
 async fn agents_started_by_task_runs_nest_under_their_run_and_open_as_part_of_the_task() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let name = format!("ag{}", word());
     let repo = repo(&name, false);
     let repos = repo.path().to_string_lossy().into_owned();
@@ -239,7 +235,6 @@ async fn agents_started_by_task_runs_nest_under_their_run_and_open_as_part_of_th
 /// TASK-4, TASK-5
 #[tokio::test]
 async fn a_task_is_running_while_an_agent_its_run_started_is_running() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let name = format!("ag{}", word());
     let repo = repo(&name, true);
     let repos = repo.path().to_string_lossy().into_owned();
