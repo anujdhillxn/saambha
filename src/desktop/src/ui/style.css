@@ -284,7 +284,13 @@ popover.models > contents, popover.menu > contents {
 .card .models button.choice:hover, .card .menu button.item:hover { background: @control; }
 .card .menu button.item.danger { color: @stop; }
 .card .menu button.item.danger:hover { background: alpha(@stop, 0.15); }
-.card .models button.choice.current { color: @accent; font-weight: 600; }
+dropdown popover listview, dropdown popover listview > row { background: @surface_deep; color: @text; }
+dropdown popover listview > row:hover { background: @control; }
+dropdown popover listview > row:selected, .card .models button.choice.current {
+  background: @control_hover;
+  color: @text;
+  font-weight: 600;
+}
 
 .toast {
   padding: var(--space-s) var(--space-s) var(--space-s) var(--field-x);

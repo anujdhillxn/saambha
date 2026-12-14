@@ -162,3 +162,5 @@
   button, its text inside its own padding), with the theme's spacing between them and none touching
   the sidebar or the card's edge. The Settings list's rows are inset and spaced like the conversation
   list's.
+- **CHAT-24** In dropdown lists and the chat’s harness and model picker, the selected row has a
+  gray background. Other rows use the darker menu background, with a lighter shade on hover.

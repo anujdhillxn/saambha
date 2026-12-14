@@ -49,6 +49,7 @@ const LONG: u32 = 40;
 fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
+    dropdown_selection_is_gray();
     let world = world();
     let checks: [(&str, Check); 28] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
@@ -480,6 +481,32 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
         }
     }
     report(problems)
+}
+
+/// CHAT-24: sample the empty space at the centre of each row, away from the label and check.
+fn dropdown_selection_is_gray() {
+    use gtk::cairo::{Context, Format, ImageSurface};
+    let picker = gtk::DropDown::from_strings(&["low", "high"]);
+    let window = gtk::Window::builder().child(&picker).default_width(theme::CONVERSATION_WIDTH).build();
+    window.present();
+    let popover = first_of::<gtk::Popover>(picker.upcast_ref()).unwrap();
+    popover.popup();
+    let list = first_of::<gtk::ListView>(popover.upcast_ref()).unwrap();
+    wait_for(|| shown_children(list.upcast_ref()).len() == 2, "two dropdown rows");
+    let rows = shown_children(list.upcast_ref());
+    for (row, expected) in rows.iter().zip([theme::CONTROL_HOVER, theme::SURFACE_DEEP]) {
+        let (width, height) = (row.width() as f64, row.height() as f64);
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(row)).snapshot(&snapshot, width, height);
+        let mut pixel = ImageSurface::create(Format::ARgb32, 1, 1).unwrap();
+        let cr = Context::new(&pixel).unwrap();
+        cr.translate(-width / 2., -height / 2.);
+        snapshot.to_node().unwrap().draw(&cr);
+        drop(cr);
+        let gray = (expected.red * 255.).round() as u8;
+        assert_eq!(&pixel.data().unwrap()[..3], &[gray; 3]);
+    }
+    window.close();
 }
 
 /// The harnesses and models on the left under centred headings, then the efforts on a slider.
