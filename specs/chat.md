@@ -22,7 +22,9 @@
   or after every step finishes), an active row with that three-dot working indicator labelled with the
   current task (such as `Thinking` or `Compacting`, or `Thinking` once prior steps have finished). The live
   activity clears once the reply arrives or the run stops, and only appears in the conversation that is
-  running.
+  running. When switching conversations, live activity and watched-command rows switch together with the
+  conversation's messages and never appear under the previous conversation's messages before its messages
+  are replaced.
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, menu, pop-out and
   close buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
