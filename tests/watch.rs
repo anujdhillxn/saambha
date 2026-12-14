@@ -180,7 +180,7 @@ fn end_hung_agent(app: &App) -> usize {
 
 /// Learns what the sidebar shows for a conversation with a run going on (sent [body], kept going by the
 /// hung fake agent, with the chat moved to a new conversation), then starts a watch in that conversation and
-/// checks its sidebar entry shows the same, stays a spinner under the pointer, and ignores clicks.
+/// checks its sidebar entry shows the same, stays a working indicator under the pointer, and ignores clicks.
 async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
     let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
@@ -210,41 +210,41 @@ async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
     let _ = tokio::time::timeout(Duration::from_secs(10), asking).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     let idle = listed(&app).await;
-    let spinner = beyond(&running, &idle);
-    assert!(!spinner.is_empty(),
-        "WATCH-6: sent {sent} ({kind}) and, its run going on, chose New conversation; expected the sidebar entry of its conversation to show the running spinner, something it doesn't show once the run is over; the sidebar's entries showed the same during the run as after: {idle:?}");
+    let indicator = beyond(&running, &idle);
+    assert!(!indicator.is_empty(),
+        "WATCH-6: sent {sent} ({kind}) and, its run going on, chose New conversation; expected the sidebar entry of its conversation to show the running three-dot working indicator, something it doesn't show once the run is over; the sidebar's entries showed the same during the run as after: {idle:?}");
 
-    // A watch in that conversation, with no run going on: its entry shows the same spinner.
+    // A watch in that conversation, with no run going on: its entry shows the same working indicator.
     let gate = app.work.path().join(format!("release-{}", word()));
     let pid_file = app.work.path().join(format!("watched-{}.pid", word()));
     let cmd = format!("echo $$ > {}; while [ ! -f {} ]; do sleep 0.05; done", pid_file.display(), gate.display());
     let calls = app.agent_calls().len();
     let started = app.cli(&["watch", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
     assert!(started.status.success(), "WATCH-1: saambha watch {cmd:?} in conversation {conversation} failed: {started:?}");
-    // The spinner is what the run's mark shows besides its text ("Running", say) and its Stop button, which a
+    // The working indicator is what the run's mark shows besides its text ("Running", say) and its Stop button, which a
     // watch's must not be (WATCH-6): so only what has no name.
-    let spinner: Vec<String> = spinner.into_iter().filter(|l| l.split('\t').nth(1).is_some_and(str::is_empty)).collect();
-    assert!(!spinner.is_empty(),
-        "WATCH-6: sent {sent} ({kind}); during its run its sidebar entry showed nothing but text and a Stop button beyond what it shows once the run is over: no spinner apart from those");
-    assert!(eventually(async || { let now = listed(&app).await; beyond(&spinner, &now).is_empty() && !beyond(&now, &idle).is_empty() }).await,
-        "WATCH-6: ran saambha watch {cmd:?} in the conversation of {sent} ({kind}), which has no run going on and isn't the one shown; expected its sidebar entry to show the spinner a run going on shows there, not counting its text and Stop button ({spinner:?}), beyond what the entries show with nothing going on ({idle:?}); the sidebar's entries show {:?}", listed(&app).await);
+    let indicator: Vec<String> = indicator.into_iter().filter(|l| l.split('\t').nth(1).is_some_and(str::is_empty)).collect();
+    assert!(!indicator.is_empty(),
+        "WATCH-6: sent {sent} ({kind}); during its run its sidebar entry showed nothing but text and a Stop button beyond what it shows once the run is over: no working indicator apart from those");
+    assert!(eventually(async || { let now = listed(&app).await; beyond(&indicator, &now).is_empty() && !beyond(&now, &idle).is_empty() }).await,
+        "WATCH-6: ran saambha watch {cmd:?} in the conversation of {sent} ({kind}), which has no run going on and isn't the one shown; expected its sidebar entry to show the working indicator a run going on shows there, not counting its text and Stop button ({indicator:?}), beyond what the entries show with nothing going on ({idle:?}); the sidebar's entries show {:?}", listed(&app).await);
     assert!(eventually(async || pid_file.exists()).await, "WATCH-1: watched command {cmd:?} never started");
     let watched: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
 
-    // Under the pointer it stays a spinner; clicking it does nothing.
-    let poked = support::desktop(app.pid(), &["poke", &spinner[0]]).await;
-    assert!(poked.status.success(), "WATCH-6: couldn't point at the spinner ({:?}) in the sidebar; {}", spinner[0], String::from_utf8_lossy(&poked.stderr));
+    // Under the pointer it stays a working indicator; clicking it does nothing.
+    let poked = support::desktop(app.pid(), &["poke", &indicator[0]]).await;
+    assert!(poked.status.success(), "WATCH-6: couldn't point at the working indicator ({:?}) in the sidebar; {}", indicator[0], String::from_utf8_lossy(&poked.stderr));
     let hovering: Vec<String> = String::from_utf8_lossy(&poked.stdout).lines().map(String::from).collect();
     let appeared = beyond(&hovering, &listed(&app).await);
-    assert!(beyond(&spinner, &hovering).is_empty() && !appeared.iter().any(|l| l.to_lowercase().contains("stop")),
-        "WATCH-6: with the pointer over the sidebar spinner of a conversation with only a watch going on, expected it to stay a spinner ({spinner:?}), not turn into a Stop button; under the pointer the sidebar's entries showed {hovering:?}");
+    assert!(beyond(&indicator, &hovering).is_empty() && !appeared.iter().any(|l| l.to_lowercase().contains("stop")),
+        "WATCH-6: with the pointer over the sidebar working indicator of a conversation with only a watch going on, expected it to stay a working indicator ({indicator:?}), not turn into a Stop button; under the pointer the sidebar's entries showed {hovering:?}");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(support::running(watched),
-        "WATCH-6: clicked the sidebar spinner of a conversation with only a watch going on; expected nothing to happen, but the watched command {cmd:?} was ended");
+        "WATCH-6: clicked the sidebar working indicator of a conversation with only a watch going on; expected nothing to happen, but the watched command {cmd:?} was ended");
     assert_eq!(app.agent_calls().len(), calls,
-        "WATCH-6: clicked the sidebar spinner of a conversation with only a watch going on; expected nothing to happen, but Saambha was run");
-    assert!(beyond(&spinner, &listed(&app).await).is_empty(),
-        "WATCH-6: clicked the sidebar spinner of a conversation with its watch still running; expected it still shown ({spinner:?}); the sidebar's entries show {:?}", listed(&app).await);
+        "WATCH-6: clicked the sidebar working indicator of a conversation with only a watch going on; expected nothing to happen, but Saambha was run");
+    assert!(beyond(&indicator, &listed(&app).await).is_empty(),
+        "WATCH-6: clicked the sidebar working indicator of a conversation with its watch still running; expected it still shown ({indicator:?}); the sidebar's entries show {:?}", listed(&app).await);
 
     std::fs::write(&gate, "go").unwrap();
     assert!(eventually(async || !support::running(watched) && dot(&app).await.as_deref() == Some("Ready")).await,

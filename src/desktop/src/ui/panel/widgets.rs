@@ -12,6 +12,7 @@ use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::theme;
 use crate::ui::tooltip;
+use crate::ui::working;
 
 /// A bubble's widest, roughly, in characters.
 const BUBBLE_CHARS: i32 = 40;
@@ -138,11 +139,11 @@ pub(super) fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button 
     gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
 }
 
-/// A spinner that, if [stoppable], fades into a stop button under the pointer, and stays one once it's
+/// A working indicator that, if [stoppable], fades into a stop button under the pointer, and stays one once it's
 /// clicked; otherwise the pointer passes through it.
-pub(super) fn spinner_or_stop(stoppable: bool) -> gtk::Button {
+pub(super) fn working_or_stop(stoppable: bool) -> gtk::Button {
     let marks = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(theme::FADE_MS).build();
-    marks.add_named(&gtk::Spinner::builder().spinning(true).build(), Some("running"));
+    marks.add_named(&working::indicator(), Some("running"));
     marks.add_named(&icon::new(icon::STOP), Some("stop"));
     let button = gtk::Button::builder().child(&marks).css_classes(["icon", "running"]).valign(gtk::Align::Center).build();
     if !stoppable {
@@ -178,12 +179,12 @@ pub(super) fn taken(steps: &[String], usage: Option<&Usage>) -> gtk::Expander {
     gtk::Expander::builder().label_widget(&label).child(&list).css_classes(["steps"]).build()
 }
 
-/// A step: a check once it's done, a spinner while it runs. The marks share one width, so the steps'
+/// A step: a check once it's done, the working indicator while it runs. The marks share one width, so the steps'
 /// text lines up.
 pub(super) fn step(what: &str, done: bool) -> gtk::Box {
     let mark: gtk::Widget = match done {
-        true => gtk::DrawingArea::upcast(icon::new(icon::DONE)),
-        false => gtk::Spinner::builder().spinning(true).build().upcast(),
+        true => icon::new(icon::DONE).upcast(),
+        false => working::indicator().upcast(),
     };
     if done {
         mark.add_css_class("done");
@@ -197,10 +198,10 @@ pub(super) fn step(what: &str, done: bool) -> gtk::Box {
     row
 }
 
-/// A background command being watched: a spinner that turns into a stop button on hover, beside the
+/// A background command being watched: a working indicator that turns into a stop button on hover, beside the
 /// command text.
 pub(super) fn watch_row(command: &str, stop: impl Fn() + 'static) -> gtk::Box {
-    let button = spinner_or_stop(true);
+    let button = working_or_stop(true);
     button.set_tooltip_text(Some("Stop watching"));
     button.update_property(&[gtk::accessible::Property::Label(&format!("Stop watching {command}"))]);
     button.connect_clicked(move |button| {

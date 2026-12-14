@@ -14,6 +14,7 @@ use crate::status::State;
 use crate::ui::motion::{Ease, Tween};
 use crate::ui::pose;
 use crate::ui::theme::{self, Rgba};
+use crate::ui::working;
 
 /// The dot's box: the disc in its middle, the rest for its glow and rings.
 pub const BOX: i32 = 72;
@@ -144,6 +145,10 @@ fn clock() -> i64 {
     glib::monotonic_time()
 }
 
+fn elapsed(since: i64, now: i64) -> Duration {
+    Duration::from_micros((now - since).max(0) as u64)
+}
+
 struct Dot {
     look: Look,
     since: i64, // when the state began, for its looping animation
@@ -209,14 +214,23 @@ impl Dot {
         }
     }
 
-    fn moving(&self, now: i64) -> bool {
-        (self.looping() && self.opacity.target() > 0.0)
-            || [self.color, self.hover, self.scale, self.opacity].iter().any(|t| !t.done(now))
+    fn tweening(&self, now: i64) -> bool {
+        [self.color, self.hover, self.scale, self.opacity].iter().any(|t| !t.done(now))
     }
 
-    /// How long until the next frame, if there's one to draw.
+    fn moving(&self, now: i64) -> bool {
+        (self.looping() && self.opacity.target() > 0.0) || self.tweening(now)
+    }
+
+    /// How long until the next frame, if there's one to draw: working alone, only its next step.
     fn next_frame(&self, now: i64) -> Option<Duration> {
-        self.moving(now).then_some(self.frame)
+        if !self.moving(now) {
+            return None;
+        }
+        Some(match self.look.state {
+            State::Working if !self.tweening(now) => working::until_next(elapsed(self.since, now)),
+            _ => self.frame,
+        })
     }
 
     fn draw(&self, cr: &cairo::Context, cx: f64, cy: f64, now: i64) {
@@ -228,7 +242,7 @@ impl Dot {
         let hover = self.hover.value(now);
         let scale = self.scale.value(now);
         let r = RADIUS * scale;
-        let elapsed = (now - self.since) as f64 / 1e6;
+        let seconds = (now - self.since) as f64 / 1e6;
 
         cr.push_group();
         soft_disc(cr, cx, cy + 3.0 + hover, r, 10.0 + 4.0 * hover, theme::SHADOW);
@@ -258,9 +272,9 @@ impl Dot {
         }
 
         match self.look.state {
-            State::Listening => ripples(cr, cx, cy, scale, color, elapsed),
-            State::Working if !self.stopping() => spinner(cr, cx, cy, scale, color, elapsed),
-            State::Asking => pulse(cr, cx, cy, scale, color, elapsed),
+            State::Listening => ripples(cr, cx, cy, scale, color, seconds),
+            State::Working if !self.stopping() => working_dots(cr, cx, cy, scale, color, elapsed(self.since, now)),
+            State::Asking => pulse(cr, cx, cy, scale, color, seconds),
             _ => {}
         }
         if let Some(count) = badge_text(self.look.running) {
@@ -356,18 +370,15 @@ fn ripples(cr: &cairo::Context, cx: f64, cy: f64, scale: f64, color: Rgba, elaps
     }
 }
 
-/// Working: an arc going round the disc.
-fn spinner(cr: &cairo::Context, cx: f64, cy: f64, scale: f64, color: Rgba, elapsed: f64) {
-    const PERIOD: f64 = 1.1;
-    let turn = TAU * (elapsed / PERIOD).fract();
-    let r = 23.75 * scale;
-    cr.set_line_width(2.5 * scale);
+/// Working: dots along the bottom rim, below the mascot, appearing one after another from the left.
+fn working_dots(cr: &cairo::Context, cx: f64, cy: f64, scale: f64, color: Rgba, elapsed: Duration) {
+    let r = theme::DOT_WORKING_REACH * scale;
     set_color(cr, color);
-    cr.arc(cx, cy, r, turn - 3.0 * FRAC_PI_4, turn - FRAC_PI_4);
-    let _ = cr.stroke();
-    set_color(cr, color.fade(0.4));
-    cr.arc(cx, cy, r, turn - FRAC_PI_4, turn + FRAC_PI_4);
-    let _ = cr.stroke();
+    for i in 0..working::shown(elapsed) {
+        let angle = FRAC_PI_2 + theme::DOT_WORKING_APART * (1.0 - i as f64);
+        cr.arc(cx + r * angle.cos(), cy + r * angle.sin(), theme::DOT_WORKING_RADIUS * scale, 0.0, TAU);
+        let _ = cr.fill();
+    }
 }
 
 /// Asking: a ring pulsing around the disc.
@@ -414,14 +425,43 @@ mod tests {
     }
 
     #[test]
-    fn a_working_dot_keeps_drawing_at_the_interval_and_a_still_one_draws_nothing() {
+    fn a_working_dot_draws_only_its_steps_and_a_still_one_draws_nothing() {
         let now = clock();
-        let step = FRAME.as_micros() as i64;
-        let working = frames(&Dot::new(look(State::Working), false, FRAME), now, 50);
+        let mut dot = Dot::new(look(State::Working), false, FRAME);
+        dot.since = now;
+        let step = working::STEP.as_micros() as i64;
+        let working = frames(&dot, now, 50);
         assert_eq!(working.len(), 50);
-        assert!(working.windows(2).all(|pair| pair[1] - pair[0] == step));
+        assert!(working.iter().enumerate().all(|(i, &at)| at == now + (i as i64 + 1) * step));
         assert!(frames(&Dot::new(look(State::Ready), false, FRAME), now, 50).is_empty());
         assert!(frames(&Dot::new(look(State::Working), true, FRAME), now, 50).is_empty());
+    }
+
+    #[test]
+    fn a_working_dot_draws_every_frame_while_a_transition_runs() {
+        let now = clock();
+        let mut dot = Dot::new(look(State::Working), false, FRAME);
+        dot.hovered = true;
+        dot.retarget(now);
+        assert_eq!(dot.next_frame(now), Some(FRAME));
+    }
+
+    #[test]
+    fn the_working_dots_stay_below_the_mascot_off_the_badge_and_in_the_box() {
+        let mut surface = cairo::ImageSurface::create(cairo::Format::A8, BOX, BOX).unwrap();
+        let centre = f64::from(BOX) / 2.0;
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            working_dots(&cr, centre, centre, HOVERED, theme::WORKING, 2 * working::STEP);
+        }
+        let stride = surface.stride() as usize;
+        let data = surface.data().unwrap();
+        let covered: Vec<(f64, f64)> = data.iter().enumerate().filter(|&(_, &alpha)| alpha > 0)
+            .map(|(i, _)| ((i % stride) as f64 + 0.5 - centre, (i / stride) as f64 + 0.5 - centre)).collect();
+        assert!(!covered.is_empty());
+        for (x, y) in covered {
+            assert!(y > 0.0 && x.hypot(y) > RADIUS - 1.0, "a dot at {x}, {y}");
+        }
     }
 
     #[test]
