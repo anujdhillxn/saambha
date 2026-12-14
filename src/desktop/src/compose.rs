@@ -14,6 +14,7 @@ use crate::agent::builtin::chat::OpenAiChat;
 use crate::agent::builtin::tools::Tools;
 use crate::agent::builtin::Builtin;
 use crate::agent::claude_code::ClaudeCode;
+use crate::agent::codex::Codex;
 use crate::agent::sessions::{self, Sessions};
 use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::preferences::{AutoCompact, Picks, Preferences};
@@ -43,6 +44,7 @@ fn picks(settings: &Settings, name: &str) -> Picks {
     let model = match name {
         "builtin" => &settings.builtin_model,
         "agy" => &settings.agy_model,
+        "codex" => &settings.codex_model,
         _ => &settings.claude_model,
     };
     Picks { harness: name.into(), model: model.clone(), effort: settings.effort.clone() }
@@ -81,8 +83,21 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
         "agy" => Ok(Arc::new(Agy::new(Harness { workspace: settings.agy_workspace.clone(), ..base("agy") }, settings.agy_bin.clone(),
                                       settings.skills_dir.clone(), settings.agy_guard(), &settings.agy_settings)?)),
         "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir, Box::new(sessions::uuid))?)),
-        other => Err(format!("Unknown harness {other:?}: use \"builtin\", \"agy\" or \"claude\"")),
+        "codex" => Ok(Arc::new(Codex {
+            base: base("codex"),
+            binary: settings.codex_bin.clone(),
+            home: settings.codex_home.clone(),
+            user_home: user_codex(),
+            skills_dir: Some(settings.skills_dir.clone()),
+            auth: Some(user_codex().join("auth.json")),
+        })),
+        other => Err(format!("Unknown harness {other:?}: use \"builtin\", \"agy\", \"claude\" or \"codex\"")),
     }
+}
+
+/// The user's own Codex folder, with their login.
+fn user_codex() -> PathBuf {
+    glib::home_dir().join(".codex")
 }
 
 /// The agents of Saambha's repo and settings.agent_repos, working as settings say.
@@ -91,7 +106,7 @@ fn team(settings: &Settings) -> crate::agents::team::Team {
     let mut repos = vec![crate::settings::repo(&crate::settings::root())];
     repos.extend(settings.agent_repos.split(',').map(str::trim).filter(|r| !r.is_empty())
         .map(|r| r.strip_prefix("~/").map_or_else(|| PathBuf::from(r), |rest| home.join(rest))));
-    let models = ["builtin", "agy", "claude"].into_iter().map(|name| (name.to_string(), picks(settings, name).model)).collect();
+    let models = ["builtin", "agy", "claude", "codex"].into_iter().map(|name| (name.to_string(), picks(settings, name).model)).collect();
     let settings = settings.clone();
     crate::agents::team::Team::new(repos, settings.agents_dir.clone(), Box::new(move |agent, workspace, prompt, state| {
         agent_assistant(&settings, agent, workspace, prompt, state)
@@ -101,38 +116,45 @@ fn team(settings: &Settings) -> crate::agents::team::Team {
 /// [agent]'s assistant for a task in [workspace], told [prompt], in its sandbox, its state in [state].
 fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace: &Path, prompt: &str, state: &Path)
                    -> Result<Arc<dyn Assistant>, String> {
-    use crate::agents::sandbox::{Places, claude_config, credentials, sandbox};
+    use crate::agents::sandbox::{Places, claude_config, codex_home, credentials, sandbox};
     let definition = &agent.definition;
-    if definition.harness != "claude" {
-        return Err(format!("{} runs in {:?}: agents run in \"claude\" for now", definition.name, definition.harness));
-    }
     let home = glib::home_dir();
     let runtime_dir = glib::user_runtime_dir();
     let sandbox = sandbox(definition, workspace, state, &Places { home: home.clone(), runtime_dir })?;
-    let config = claude_config(state);
     let task = workspace.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let prompt_file = state.join("prompts").join(format!("{task}.md"));
-    let made = std::fs::create_dir_all(&config).and_then(|_| std::fs::create_dir_all(prompt_file.parent().expect("its folder")))
-        .and_then(|_| std::fs::write(&prompt_file, prompt));
+    let made = std::fs::create_dir_all(prompt_file.parent().expect("its folder")).and_then(|_| std::fs::write(&prompt_file, prompt));
     made.map_err(|e| format!("can't set {} up in {}: {e}", definition.name, state.display()))?;
-    for login in &definition.credentials {
+    let harness = match definition.harness.as_str() {
+        "claude" => "claude",
+        "codex" => "codex",
+        other => return Err(format!("{} runs in {other:?}: agents run in \"claude\" or \"codex\"", definition.name)),
+    };
+    let base = Harness {
+        name: harness,
+        workspace: workspace.to_path_buf(),
+        system_prompt_file: prompt_file,
+        prompt_vars: Vec::new(),
+        picks: fixed(Picks { model: definition.model.clone().unwrap_or_else(|| picks(settings, harness).model), ..picks(settings, harness) }),
+        sessions: Sessions::new(state.join("sessions")),
+        timeout: definition.time.unwrap_or(Duration::from_secs(settings.agent_timeout)),
+        sandbox: Some(Arc::new(sandbox)),
+        locks: Default::default(),
+    };
+    if harness == "codex" {
+        // Codex finds its login in its home: the user's own, shared, when it's given.
+        let auth = definition.credentials.iter().any(|login| login == "codex").then(|| credentials("codex", &home)).transpose()?;
+        return Ok(Arc::new(Codex { base, binary: settings.codex_bin.clone(), home: codex_home(state), user_home: user_codex(), skills_dir: None, auth }));
+    }
+    let config = claude_config(state);
+    std::fs::create_dir_all(&config).map_err(|e| format!("can't set {} up in {}: {e}", definition.name, state.display()))?;
+    for login in definition.credentials.iter().filter(|login| *login == "claude") {
         // Claude Code finds its login in its config folder: the user's own, shared.
         let link = config.join(".credentials.json");
         if std::fs::symlink_metadata(&link).is_err() {
             std::os::unix::fs::symlink(credentials(login, &home)?, &link).map_err(|e| format!("can't give {} its login: {e}", definition.name))?;
         }
     }
-    let base = Harness {
-        name: "claude",
-        workspace: workspace.to_path_buf(),
-        system_prompt_file: prompt_file,
-        prompt_vars: Vec::new(),
-        picks: fixed(Picks { model: definition.model.clone().unwrap_or_else(|| settings.claude_model.clone()), ..picks(settings, "claude") }),
-        sessions: Sessions::new(state.join("sessions")),
-        timeout: definition.time.unwrap_or(Duration::from_secs(settings.agent_timeout)),
-        sandbox: Some(Arc::new(sandbox)),
-        locks: Default::default(),
-    };
     Ok(Arc::new(ClaudeCode::agent(base, settings.claude_bin.clone(), &definition.tools, &config, Box::new(sessions::uuid))))
 }
 
@@ -147,20 +169,26 @@ fn harnesses(settings: &Settings, preferences: Arc<Preferences>, auto_compact: &
     let installed = |name: &str| match name {
         "claude" => Path::new(&settings.claude_bin).is_file(),
         "agy" => Path::new(&settings.agy_bin).is_file(),
+        "codex" => Path::new(&settings.codex_bin).is_file(),
         _ => true,
     };
     let mut agents = Vec::new();
-    for name in ["builtin", "agy", "claude"].into_iter().filter(|name| installed(name) || *name == settings.harness) {
+    for name in ["builtin", "agy", "claude", "codex"].into_iter().filter(|name| installed(name) || *name == settings.harness) {
         let (models, efforts): (Models, &'static [&'static str]) = match name {
             "builtin" => (Models::Local(Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10)))), &["off", "low", "medium", "high"]),
             "agy" => (Models::Agy(vec![settings.agy_bin.clone(), "models".into()]), &["low", "medium", "high"]),
-            _ => (Models::Listed(settings.claude_models.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect()),
-                  &["low", "medium", "high"]),
+            "codex" => (Models::Listed(list(&settings.codex_models)), &["low", "medium", "high", "xhigh"]),
+            _ => (Models::Listed(list(&settings.claude_models)), &["low", "medium", "high"]),
         };
         let picks = picks(settings, name);
         agents.push(Agent { name, assistant: harness(settings, name, preferences.picked(picks.clone()), auto_compact)?, model: picks.model, models, efforts });
     }
     Harnesses::new(agents, &settings.harness, &settings.effort, preferences)
+}
+
+/// The names in a comma-separated [list].
+fn list(list: &str) -> Vec<String> {
+    list.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect()
 }
 
 /// For the builtin harness's local model: keeps it loaded except while something heavy runs, or another
@@ -274,6 +302,7 @@ mod tests {
         vars.insert("SAAMBHA_WORKSPACE".into(), dir.path().to_string_lossy().into());
         vars.insert("SAAMBHA_AGY_WORKSPACE".into(), dir.path().join("agy").to_string_lossy().into());
         vars.insert("SAAMBHA_AGY_SETTINGS".into(), dir.path().join("agy-settings.json").to_string_lossy().into());
+        vars.insert("SAAMBHA_CODEX_HOME".into(), dir.path().join("codex").to_string_lossy().into());
         vars.entry("SAAMBHA_SKILLS_DIR".into()).or_insert(dir.path().join("skills").to_string_lossy().into());
         Settings::new(dir.path(), dir.path(), |name| vars.get(name).cloned()).unwrap()
     }
@@ -283,16 +312,35 @@ mod tests {
     }
 
     #[test]
-    fn the_three_harnesses_are_there_and_no_others() {
+    fn the_four_harnesses_are_there_and_no_others() {
         let dir = tempfile::tempdir().unwrap();
 
         let settings = settings(&dir, &[]);
 
-        for name in ["builtin", "agy", "claude"] {
+        for name in ["builtin", "agy", "claude", "codex"] {
             assert!(harness(&settings, name, fixed(picks(&settings, name)), &auto_compact(&settings)).is_ok(), "{name}");
         }
-        assert_eq!(harness(&settings, "codex", fixed(picks(&settings, "codex")), &auto_compact(&settings)).err(),
-                   Some("Unknown harness \"codex\": use \"builtin\", \"agy\" or \"claude\"".into()));
+        assert_eq!(harness(&settings, "pi", fixed(picks(&settings, "pi")), &auto_compact(&settings)).err(),
+                   Some("Unknown harness \"pi\": use \"builtin\", \"agy\", \"claude\" or \"codex\"".into()));
+    }
+
+    // AGENT-9
+    #[test]
+    fn agents_run_in_claude_or_codex_their_prompt_kept_in_their_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir, &[]);
+        let agent = |harness: &str| crate::agents::Agent {
+            repo: dir.path().into(),
+            definition: crate::agents::definition::parse(&crate::agents::definition::tests::CODE.replace("harness: claude", &format!("harness: {harness}"))
+                .replace("credentials: claude\n", "")).unwrap(),
+        };
+        let (workspace, state) = (dir.path().join("state/tasks/t1"), dir.path().join("state"));
+
+        for harness in ["claude", "codex"] {
+            assert!(agent_assistant(&settings, &agent(harness), &workspace, "You code.", &state).is_ok(), "{harness}");
+        }
+        assert_eq!(std::fs::read_to_string(state.join("prompts/t1.md")).unwrap(), "You code.");
+        assert!(agent_assistant(&settings, &agent("agy"), &workspace, "You code.", &state).err().unwrap().contains("agents run in \"claude\" or \"codex\""));
     }
 
     #[test]
@@ -309,14 +357,17 @@ mod tests {
     #[test]
     fn the_harnesses_to_switch_between_are_those_installed_and_the_one_set() {
         let dir = tempfile::tempdir().unwrap();
-        let (missing, agy) = (dir.path().join("missing").to_string_lossy().into_owned(), crate::agent::tests::fake("agy"));
+        let (missing, agy, codex) = (dir.path().join("missing").to_string_lossy().into_owned(), crate::agent::tests::fake("agy"), crate::agent::tests::fake("codex"));
         let names = |overrides: &[(&str, &str)]| {
             let settings = settings(&dir, &[[("CLAUDE_BIN", missing.as_str())].as_slice(), overrides].concat());
             services(&settings).unwrap().harnesses.names()
         };
 
-        assert_eq!(names(&[("HARNESS", "builtin"), ("AGY_BIN", &missing)]), ["builtin"]);
-        assert_eq!(names(&[("HARNESS", "claude"), ("AGY_BIN", &agy)]), ["builtin", "agy", "claude"]);
+        assert_eq!(names(&[("HARNESS", "builtin"), ("AGY_BIN", &missing), ("CODEX_BIN", &missing)]), ["builtin"]);
+        assert_eq!(names(&[("HARNESS", "claude"), ("AGY_BIN", &agy), ("CODEX_BIN", &missing)]), ["builtin", "agy", "claude"]);
+        // CHAT-18
+        assert_eq!(names(&[("HARNESS", "builtin"), ("AGY_BIN", &missing), ("CODEX_BIN", &codex)]), ["builtin", "codex"]);
+        assert_eq!(names(&[("HARNESS", "codex"), ("AGY_BIN", &missing), ("CODEX_BIN", &missing)]), ["builtin", "codex"]);
     }
 
     #[test]

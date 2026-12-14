@@ -7,17 +7,17 @@ reporting back to that conversation when they finish.
   in the caller's working directory and returns immediately. Outside a conversation it fails without
   starting anything.
 - **WATCH-2** While a watched command runs, the conversation it was started from stays usable for new
-  messages, shows a row for each running watch with a spinner and the command, and the dot and window
-  header show Saambha at work with the running count including it.
+  messages, shows a row for each running watch with a three-dot working indicator and the command, and the
+  dot and window header show Saambha at work with the running count including it.
 - **WATCH-3** When a watched command finishes, its exit status and combined output (trimmed to the tail
   if large) are delivered to the conversation that started it, waking Saambha to reply there.
 - **WATCH-4** The chat's main Stop button and `/stop` leave watched commands running. Hovering over a
-  watch's spinner turns it into a Stop button; clicking it kills that watched command and its child
+  watch's working indicator turns it into a Stop button; clicking it kills that watched command and its child
   processes without waking Saambha.
 - **WATCH-5** `POST /watch` is accepted only from this machine (403 otherwise) and refuses an empty
   command or missing conversation (400/422).
 - **WATCH-6** While a watched command runs, the conversation it was started from shows the running
-  spinner on its entry in the sidebar (in the conversations list, and in the Tasks list for a task's
-  conversation), as a conversation with a run going on does. While the conversation has no run going
-  on, that spinner stays a spinner under the pointer and clicking it does nothing: watches are stopped
-  from their own rows (WATCH-4).
+  three-dot working indicator on its entry in the sidebar (in the conversations list, and in the Tasks list
+  for a task's conversation), as a conversation with a run going on does. While the conversation has no run
+  going on, that indicator stays a working indicator under the pointer and clicking it does nothing: watches
+  are stopped from their own rows (WATCH-4).

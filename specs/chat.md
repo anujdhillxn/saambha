@@ -8,16 +8,18 @@
 - **CHAT-2** The chat keeps showing its conversation, however long it goes unused and however often the
   chat is hidden and shown again, until another is picked, *New conversation* is clicked, or a spoken
   command starts one.
-- **CHAT-3** Once a conversation has run in any harness (`claude`, `agy`, or `builtin`), the chat shows its
+- **CHAT-3** Once a conversation has run in any harness (`claude`, `agy`, `codex`, or `builtin`), the chat shows its
   context bar with the tokens the conversation's last model request used out of the model's context window,
   kept across restarts. For `agy`, Gemini models use a 1M token window and other models use 200K (1M once
-  usage exceeds 200K).
+  usage exceeds 200K). For `codex`, each model uses its advertised context window, or 272K when none is
+  advertised.
 - **CHAT-4** Clicking the context bar (or crossing the auto-compact threshold before a command) compacts the
   conversation in `agy` by sending `/compact` to its session, and the context bar reflects the compacted
   size.
 - **CHAT-5** While a command runs in the shown conversation, the chat shows live activity below the messages:
-  each tool step taken (checked once done, spinning while running), and when no tool step is running (before
-  the first tool call, during compaction, or after every step finishes), a spinner row labelled with the
+  each tool step taken (checked once done, with a three-dot working indicator—dots appearing one after
+  another—while running), and when no tool step is running (before the first tool call, during compaction,
+  or after every step finishes), an active row with that three-dot working indicator labelled with the
   current task (such as `Thinking` or `Compacting`, or `Thinking` once prior steps have finished). The live
   activity clears once the reply arrives or the run stops, and only appears in the conversation that is
   running.
@@ -93,3 +95,12 @@
   belong to the shown conversation. Switching to another conversation shows that one's unsent text and
   pictures (none if it has none), and switching back shows the first one's again, for as long as Saambha
   runs. *New conversation* has its own. Sending clears only the shown conversation's.
+- **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, offered in the chat and under
+  *Defaults for new conversations* whenever `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as
+  `SAAMBHA_HARNESS`, with models from `SAAMBHA_CODEX_MODELS` (default `gpt-6-luna,gpt-5.6-luna`), default
+  model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
+  Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
+  in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
+  Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
+  session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
+  token usage and the context bar (CHAT-3).

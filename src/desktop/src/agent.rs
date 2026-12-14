@@ -1,10 +1,11 @@
-//! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code or agy), in
+//! The agent harness that runs commands: Saambha's own (builtin), or an agent CLI (Claude Code, agy or Codex), in
 //! the workspace, one command at a time in each conversation, each in a conversation of Saambha's, which it carries on in a
 //! session of its own; the model it runs; and its reply, read into what's spoken and what's only shown.
 
 pub mod agy;
 pub mod builtin;
 pub mod claude_code;
+pub mod codex;
 pub mod harnesses;
 pub mod model;
 pub mod preferences;
@@ -163,10 +164,11 @@ impl Harness {
         Ok(())
     }
 
-    /// Runs the agent CLI [cmd] in the workspace, for [conversation], with [input] on its stdin, passing
-    /// each JSON event to [handle]. A CLI that can't be run fails as one that exits saying why.
-    pub async fn run(&self, cmd: &[String], conversation: &str, input: &str, handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
-        let env = [(CONVERSATION_VAR, conversation)];
+    /// Runs the agent CLI [cmd] in the workspace, for [conversation], with [input] on its stdin and [env]
+    /// added to its environment, passing each JSON event to [handle]. A CLI that can't be run fails as one
+    /// that exits saying why.
+    pub async fn run(&self, cmd: &[String], conversation: &str, input: &str, env: &[(&str, &str)], handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
+        let env: Vec<(&str, &str)> = [(CONVERSATION_VAR, conversation)].into_iter().chain(env.iter().copied()).collect();
         let wrapped = self.sandbox.as_ref().map(|sandbox| sandbox.wrap(cmd, &self.workspace, &env));
         let run = process::run_json_events(wrapped.as_deref().unwrap_or(cmd), &self.workspace, &env, input, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
             code: None,
@@ -296,6 +298,9 @@ pub mod tests {
         pub conversation: String,
         /// What it read on its stdin.
         pub input: String,
+        /// The CODEX_HOME it ran with (the fake codex logs it).
+        #[serde(default)]
+        pub codex_home: String,
     }
 
     impl Call {
@@ -405,7 +410,7 @@ pub mod tests {
         let script = format!(r#"printf '{{"secret": "%s", "conversation": "%s"}}\n' "$(cat {} 2>/dev/null)" "${CONVERSATION_VAR}""#, w.path("home/secret").display());
 
         let mut events = Vec::new();
-        let run = base.run(&["sh".into(), "-c".into(), script], "c1", "", &mut |e| events.push(e.clone())).await;
+        let run = base.run(&["sh".into(), "-c".into(), script], "c1", "", &[], &mut |e| events.push(e.clone())).await;
 
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(events, [serde_json::json!({"secret": "", "conversation": "c1"})]);

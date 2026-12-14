@@ -185,7 +185,7 @@ settings! {
     /// conversation last ran with.
     preferences_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/preferences.json"),
     /// The agent harness that runs commands until one is picked in the chat: "builtin" (Saambha's own, with a local model), "agy"
-    /// (the Antigravity CLI) or "claude" (Claude Code).
+    /// (the Antigravity CLI), "claude" (Claude Code) or "codex" (the Codex CLI).
     harness: String = |_, _| "claude".to_string(),
     /// The agent's working folder: system-prompt.md, Claude Code's .claude/ and agy's guard (.agy/) live here.
     workspace: PathBuf = |root: &Path, _| repo(root).join("agent"),
@@ -218,7 +218,8 @@ settings! {
     agy_workspace: PathBuf = |_, home: &Path| home.join(".local/share/saambha/agy"),
     /// agy's settings, where it's told to trust agy_workspace.
     agy_settings: PathBuf = |_, home: &Path| home.join(".gemini/antigravity-cli/settings.json"),
-    /// How hard the model thinks before it acts: "off", "low", "medium" or "high" (Claude Code's and agy's least is "low").
+    /// How hard the model thinks before it acts: "off", "low", "medium" or "high" (Claude Code's, agy's and Codex's least
+    /// is "low"; Codex also runs "xhigh").
     effort: String = |_, _| "off".to_string(),
     claude_bin: String = |_, home: &Path| which("claude", home),
     claude_model: String = |_, _| "claude-haiku-5-5".to_string(),
@@ -230,6 +231,12 @@ settings! {
     prompt: String = |_, _| String::new(),
     /// The Claude models the chat panel can switch to, comma-separated (aliases like "sonnet" work too).
     claude_models: String = |_, _| "claude-haiku-5-5,sonnet,opus".to_string(),
+    codex_bin: String = |_, home: &Path| which("codex", home),
+    codex_model: String = |_, _| "gpt-6-luna".to_string(),
+    /// The Codex models the chat panel can switch to, comma-separated.
+    codex_models: String = |_, _| "gpt-6-luna,gpt-5.6-luna".to_string(),
+    /// Codex's own CODEX_HOME, apart from the user's ~/.codex (see agent/codex.rs).
+    codex_home: PathBuf = |_, home: &Path| home.join(".local/share/saambha/codex"),
     /// Speech, and the voice it speaks in (scripts/speech.sh installs both).
     piper_bin: PathBuf = |_, home: &Path| home.join(".local/share/saambha/piper/piper"),
     piper_voice: PathBuf = |_, home: &Path| home.join(".local/share/piper-voices/en_US-lessac-medium.onnx"),

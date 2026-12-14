@@ -20,4 +20,5 @@ pub mod server;
 
 pub mod theme;
 pub mod tooltip;
+pub mod working;
 pub mod x11;

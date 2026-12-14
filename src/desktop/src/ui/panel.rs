@@ -21,7 +21,7 @@ use crate::ui::server::{AgentRun, Listing, Server, TaskListing, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
 pub use toast::{Toast, ToastAction};
-use widgets::{bar, bubble, clear, context_bar, drag_mark, fitted, icon_button, menu_item, set_menu_item_label, spinner_or_stop, step, taken, watch_row};
+use widgets::{bar, bubble, clear, context_bar, drag_mark, fitted, icon_button, menu_item, set_menu_item_label, working_or_stop, step, taken, watch_row};
 
 mod agents;
 mod drafts;
@@ -111,8 +111,8 @@ enum SidebarRow {
     Conversation(ListedConversation),
 }
 
-/// The mark on a sidebar entry: none, a spinner while only watched commands run in its conversation, or a
-/// spinner that stops the run under the pointer while one goes on.
+/// The mark on a sidebar entry: none, a working indicator while only watched commands run in its conversation, or a
+/// working indicator that stops the run under the pointer while one goes on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
     Idle,
@@ -1241,14 +1241,14 @@ impl Panel {
     fn mark(&self, mark: Mark, sessions: Vec<String>) -> Option<gtk::Widget> {
         match mark {
             Mark::Idle => None,
-            Mark::Watched => Some(spinner_or_stop(false).upcast()),
+            Mark::Watched => Some(working_or_stop(false).upcast()),
             Mark::Running => Some(self.running_mark(sessions).upcast()),
         }
     }
 
-    /// The mark on a sidebar entry while a run goes on in [sessions]: a spinner, a stop button under the pointer.
+    /// The mark on a sidebar entry while a run goes on in [sessions]: a working indicator, a stop button under the pointer.
     fn running_mark(&self, sessions: Vec<String>) -> gtk::Button {
-        let button = spinner_or_stop(true);
+        let button = working_or_stop(true);
         let server = self.server.clone();
         button.connect_clicked(move |button| {
             if !sessions.is_empty() {
@@ -1262,7 +1262,7 @@ impl Panel {
         button
     }
 
-    /// Lists live activity under the command: tool steps as the agent takes them, plus a spinner
+    /// Lists live activity under the command: tool steps as the agent takes them, plus a working indicator
     /// row for the current task (e.g. "Thinking" or "Compacting") when no tool step is active.
     fn show_working(&self, work: Option<&Work>) {
         let rows = working_rows(work);
@@ -1277,7 +1277,7 @@ impl Panel {
         *self.working_on.borrow_mut() = rows;
     }
 
-    /// Lists [watches] running in this conversation, each with a hover-to-stop spinner; none, and nothing's shown.
+    /// Lists [watches] running in this conversation, each with a hover-to-stop working indicator; none, and nothing's shown.
     fn show_watching(&self, watches: &[Watching]) {
         if *self.watching_on.borrow() == watches {
             return;
@@ -1867,7 +1867,7 @@ mod tests {
     }
 
     #[test]
-    fn mark_is_a_plain_spinner_while_only_a_watch_runs() {
+    fn mark_is_a_plain_working_indicator_while_only_a_watch_runs() {
         assert_eq!(Mark::of(&watching("a"), Some("a"), false), Mark::Watched);
     }
 
@@ -1884,7 +1884,7 @@ mod tests {
     }
 
     #[test]
-    fn working_rows_shows_task_spinner_when_no_steps_yet() {
+    fn working_rows_shows_task_indicator_when_no_steps_yet() {
         let work = Work { conversation: "c1".into(), task: "Thinking".into(), steps: Vec::new() };
         assert_eq!(working_rows(Some(&work)), vec![Step { what: "Thinking".into(), done: false }]);
 
@@ -1893,7 +1893,7 @@ mod tests {
     }
 
     #[test]
-    fn working_rows_does_not_duplicate_spinner_while_a_tool_step_runs() {
+    fn working_rows_does_not_duplicate_indicator_while_a_tool_step_runs() {
         let steps = vec![
             Step { what: "skill spotify".into(), done: true },
             Step { what: "bash: playerctl play".into(), done: false },
@@ -1903,7 +1903,7 @@ mod tests {
     }
 
     #[test]
-    fn working_rows_appends_thinking_spinner_once_all_steps_finish() {
+    fn working_rows_appends_thinking_indicator_once_all_steps_finish() {
         let steps = vec![Step { what: "skill spotify".into(), done: true }];
         let work = Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps };
         assert_eq!(working_rows(Some(&work)), vec![

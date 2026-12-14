@@ -87,7 +87,7 @@ impl ClaudeCode {
 
         let mut reply = String::new();
         let mut succeeded = false;
-        let run = self.base.run(&cmd, conversation, text, &mut |event: &Value| match event["type"].as_str() {
+        let run = self.base.run(&cmd, conversation, text, &[], &mut |event: &Value| match event["type"].as_str() {
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {

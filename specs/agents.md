@@ -41,3 +41,7 @@ What the sidebar's *Agents* section (CHAT-10) shows and lets the user change.
   the button is insensitive, and main Saambha's harness, model, and effort picker does not open. If the
   agent's `AGENT.md` is missing, the label shows the agent's name instead and offers no switcher. When the
   chat shows a regular conversation or *New conversation*, main Saambha's picker is offered as usual.
+- **AGENT-9** An agent's `AGENT.md` can set `harness: codex` and `credentials: codex`. The agent runs inside
+  its sandbox with its own `CODEX_HOME` holding its prompt (leaving the repo's working tree untouched) and
+  its `codex` login when granted, using the agent's model (or `SAAMBHA_CODEX_MODEL` if omitted), streaming
+  live steps (AGENT-1) and handing back its changes on `agents/<name>/<task>` (AGENT-2, AGENT-3).

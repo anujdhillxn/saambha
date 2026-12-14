@@ -159,7 +159,7 @@ fn world() -> World {
         ("HISTORY_FILE", path("history.jsonl")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")),
         ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
-        ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), // only the builtin harness to switch to
+        ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
     let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());
@@ -573,7 +573,7 @@ fn stop_shows_only_in_the_commands_conversation(world: &World) -> Result<(), Str
     }
 }
 
-/// Active watches show a row with a per-watch hover-to-stop spinner and leave the main Stop hidden.
+/// Active watches show a row with a per-watch hover-to-stop working indicator and leave the main Stop hidden.
 fn watched_commands_show_with_per_watch_stop_without_main_stop(world: &World) -> Result<(), String> {
     let watching = Activity {
         watching: vec![Watching { id: 1, conversation: "current".into(), command: "gh pr checks 91 --watch".into() }],
@@ -609,7 +609,7 @@ fn send_stop_and_pause_are_one_size(world: &World) -> Result<(), String> {
     }
 }
 
-/// The running command's steps are listed, the last with a spinner, the others checked, each's text
+/// The running command's steps are listed, the last with the working indicator, the others checked, each's text
 /// a gap after its mark; a reply's steps are folded into one line, how long the run took on its right end, that opens without anything
 /// overlapping or poking out.
 fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
@@ -637,9 +637,9 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
         _ => problems.push(format!("the reply's steps aren't folded into one line: {} folded", folded.len())),
     }
     let running = steps.iter().find(|s| !s.is::<gtk::Expander>()).map(shown_children).unwrap_or_default();
-    let marks: Vec<(bool, bool)> = running.iter().map(|row| (find(row, "done").is_some(), first_of::<gtk::Spinner>(row).is_some())).collect();
+    let marks: Vec<(bool, bool)> = running.iter().map(|row| (find(row, "done").is_some(), find(row, "working").is_some())).collect();
     if marks != [(true, false), (false, true)] {
-        problems.push(format!("the running command's steps aren't one checked, then one spinning (checked, spinning): {marks:?}"));
+        problems.push(format!("the running command's steps aren't one checked, then one working (checked, working): {marks:?}"));
     }
     let lines_up = |rows: &[gtk::Widget], problems: &mut Vec<String>| {
         for row in rows {
@@ -664,7 +664,7 @@ fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String
 }
 
 /// CHAT-5: When a command is working in the shown conversation with no active tool step (before the
-/// first tool call, during compaction, or after every step finishes), a spinner row shows the task
+/// first tool call, during compaction, or after every step finishes), a working-indicator row shows the task
 /// label; when idle or running in another conversation, no live activity shows.
 fn thinking_indicator_shows_while_working_without_active_step(world: &World) -> Result<(), String> {
     let mut problems = Vec::new();
@@ -674,9 +674,9 @@ fn thinking_indicator_shows_while_working_without_active_step(world: &World) -> 
             .flat_map(|s| shown_children(&s))
             .map(|row| {
                 let checked = find(&row, "done").is_some();
-                let spinning = first_of::<gtk::Spinner>(&row).is_some();
+                let working = find(&row, "working").is_some();
                 let label = first_of::<gtk::Label>(&row).map(|l| l.label().to_string()).unwrap_or_default();
-                (checked, spinning, label)
+                (checked, working, label)
             })
             .collect()
     };
@@ -715,7 +715,7 @@ fn thinking_indicator_shows_while_working_without_active_step(world: &World) -> 
     });
     let after_steps = live_rows();
     if after_steps != [(true, false, "skill spotify".into()), (false, true, "Thinking".into())] {
-        problems.push(format!("  after all steps done: expected checked step + Thinking spinner, got {after_steps:?}"));
+        problems.push(format!("  after all steps done: expected checked step + Thinking working indicator, got {after_steps:?}"));
     }
 
     show(&Activity {

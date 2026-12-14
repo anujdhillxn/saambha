@@ -25,6 +25,7 @@ Switch the harness, its model and the effort from the chat (under the model's na
 - `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `start.sh` sets it up; switch models from the chat.
 - `claude` (the default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
 - `agy`: the [Antigravity CLI](https://antigravity.google/docs/cli), with `SAAMBHA_AGY_MODEL` (one of `agy models`, without its effort). Sign in once: run `agy`.
+- `codex`: the [Codex CLI](https://developers.openai.com/codex/cli), with `SAAMBHA_CODEX_MODEL` (one of `SAAMBHA_CODEX_MODELS`). Log in once: run `codex login`; Saambha runs it in a home of its own (`SAAMBHA_CODEX_HOME`), sharing only that login.
 
 ### How they compare
 
