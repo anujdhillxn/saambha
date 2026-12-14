@@ -113,8 +113,9 @@
   token usage and the context bar (CHAT-3). For compaction, the configured Codex binary's app server
   uses the same isolated home and workspace, resumes the conversation's thread with its selected model
   and starts `thread/compact/start`. Acceptance alone does not indicate success. The compacting turn must
-  complete successfully. Use the updated context size reported for that thread, excluding cumulative
-  usage. If no updated size is available, retain the last known reading until the next measurement.
+  complete successfully. Use only the compacting turn's updated context size, excluding older
+  readings replayed on resume and cumulative usage. When Codex reports zero input and a positive
+  total in the latest measurement, that per-turn total gives the compacted size. If no updated size is available, retain the last known reading until the next measurement.
 - **CHAT-19** Subtask conversations (plain or agent) started from a conversation in **Conversations** are
   grouped under their parent conversation in a collapsible accordion, collapsed by default (not shown as
   top-level items). A parent conversation with subtasks shows a toggle button with the number of nested
