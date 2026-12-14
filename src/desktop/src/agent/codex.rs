@@ -4,6 +4,11 @@
 //! own: before each command it writes there the system prompt as AGENTS.md and each skill's SKILL.md (copies,
 //! so a removed skill goes too), and links the user's login (auth.json) into it. It's told to ignore the
 //! user's config.toml, so none of their own setup (MCP servers, profiles) comes along.
+//!
+//! Compacting a conversation resumes its thread in `codex app-server`, with the same home and workspace,
+//! and runs Codex's own compaction there.
+
+mod app_server;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -13,6 +18,7 @@ use serde_json::{Value, json};
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
 use crate::agent::preferences::Picks;
+use app_server::AppServer;
 
 /// The context window of a model models_cache.json doesn't list.
 const DEFAULT_WINDOW: usize = 272_000;
@@ -98,6 +104,8 @@ impl Codex {
 
         let (mut reply, mut said, mut error, mut used, mut succeeded) = (None::<String>, None::<String>, None::<String>, None::<usize>, false);
         let mut shown = HashSet::new();
+        let before = thread.and_then(|thread| self.rollout(thread))
+            .and_then(|path| Some((path.clone(), std::fs::metadata(path).ok()?.len())));
         let started = std::time::Instant::now();
         let home = self.home.to_string_lossy().into_owned();
         let run = self.base.run(&cmd, conversation, text, &[("CODEX_HOME", &home)], &mut |event: &Value| {
@@ -138,39 +146,98 @@ impl Codex {
             return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
         }
         if succeeded && run.code == Some(0) {
-            if let Some(used) = used {
-                let context = self.last_request(conversation, &model)
-                    .unwrap_or_else(|| Context { used, window: self.context_window(&model) });
-                self.save_context(conversation, context);
+            if let Some(used) = used && let Some(thread) = self.base.sessions.get(conversation) {
+                self.save_context(conversation, self.turn_context(&thread, before.as_ref(), used, &model));
             }
             return Ok(Answer::Agent(reply.or(said).unwrap_or_default()));
         }
         Err(error.unwrap_or_else(|| why_it_failed("codex", &run))) // e.g. not logged in
     }
 
-    /// turn.completed adds up every model call, including repeated input after each tool.
-    /// Only the thread's rollout reports the size of the last request.
-    fn last_request(&self, conversation: &str, model: &str) -> Option<Context> {
+    /// Compacts [thread], [conversation]'s, with [model] through Codex's app server, and keeps the context
+    /// it reports after (else the last known one). Fails unless the compacting turn completes.
+    async fn compact_thread(&self, conversation: &str, thread: &str, model: &str) -> Result<(), String> {
+        self.prepare()?;
+        let home = self.home.to_string_lossy().into_owned();
+        let cmd = [self.binary.clone(), "app-server".into()];
+        let child = self.base.spawn(&cmd, conversation, &[("CODEX_HOME", &home)]).map_err(|e| format!("can't run {}: {e}", self.binary))?;
+        let mut server = AppServer::start(child).await?;
+        log::info!("Compacting thread {thread}");
+        server.request("thread/resume", json!({
+            "threadId": thread,
+            "model": model,
+            "cwd": self.base.workspace,
+            "approvalPolicy": "never",
+            "sandbox": "danger-full-access", // as exec runs: an agent's own sandbox holds it
+        })).await?;
+        server.request("thread/compact/start", json!({"threadId": thread})).await?;
+        // Resuming replays earlier turns' usage: only the compacting turn's counts.
+        let (mut turn, mut context) = (None::<String>, None);
+        loop {
+            let (method, params) = server.notification().await?;
+            if params["threadId"] != thread {
+                continue;
+            }
+            let id = params["turn"]["id"].as_str().or(params["turnId"].as_str()).map(String::from);
+            match method.as_str() {
+                "turn/started" => turn = turn.or(id),
+                "thread/tokenUsage/updated" if turn.is_some() && id == turn => {
+                    let usage = &params["tokenUsage"];
+                    if let Some(used) = last_request_size(&usage["last"]) {
+                        let window = usage["modelContextWindow"].as_u64().filter(|&n| n > 0)
+                            .map_or_else(|| self.context_window(model), |n| n as usize);
+                        context = Some(Context { used, window });
+                    }
+                }
+                "turn/completed" if turn.is_some() && id == turn => {
+                    let turn = &params["turn"];
+                    if turn["status"] != "completed" {
+                        return Err(turn["error"]["message"].as_str().map_or_else(|| format!("compaction ended {}", turn["status"]), String::from));
+                    }
+                    if let Some(context) = context {
+                        self.save_context(conversation, context);
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The rollout Codex keeps [thread] in, if it has one yet.
+    fn rollout(&self, thread: &str) -> Option<PathBuf> {
         fn entries(dir: PathBuf) -> impl Iterator<Item = PathBuf> {
             std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path())
         }
 
-        let suffix = format!("-{}.jsonl", self.base.sessions.get(conversation)?);
+        let suffix = format!("-{thread}.jsonl");
         let days = entries(self.home.join("sessions")).flat_map(entries).flat_map(entries);
-        let path = days.flat_map(entries).find(|path| path.file_name().is_some_and(|name| name.as_encoded_bytes().ends_with(suffix.as_bytes())))?;
-        let rollout = std::fs::read_to_string(path).ok()?;
-        rollout.lines().rev().find_map(|line| {
-            let event: Value = serde_json::from_str(line).ok()?;
-            let payload = &event["payload"];
-            if event["type"] != "event_msg" || payload["type"] != "token_count" {
-                return None;
+        days.flat_map(entries).find(|path| path.file_name().is_some_and(|name| name.as_encoded_bytes().ends_with(suffix.as_bytes())))
+    }
+
+    /// The context [thread]'s current turn left, which used [combined] input tokens in all: its last
+    /// request's input, which only the rollout reports, read from past [before] (where the rollout ended
+    /// before the turn), so an earlier turn's is never taken for it; else, [combined], however far past
+    /// the window.
+    fn turn_context(&self, thread: &str, before: Option<&(PathBuf, u64)>, combined: usize, model: &str) -> Context {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut turn = String::new();
+        if let Some(path) = self.rollout(thread) && let Ok(mut file) = std::fs::File::open(&path) {
+            let from = before.filter(|(before, _)| *before == path).map_or(0, |(_, len)| *len);
+            if file.seek(SeekFrom::Start(from)).and_then(|_| file.read_to_string(&mut turn)).is_err() {
+                turn.clear();
             }
-            let info = &payload["info"];
-            let used = info["last_token_usage"]["input_tokens"].as_u64()? as usize;
-            let window = info["model_context_window"].as_u64().filter(|&n| n > 0)
-                .map_or_else(|| self.context_window(model), |n| n as usize);
-            Some(Context { used, window })
-        })
+        }
+        let counts: Vec<Value> = turn.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["type"] == "event_msg" && event["payload"]["type"] == "token_count")
+            .map(|event| event["payload"]["info"].clone()).collect();
+        let used = counts.iter().rev().find_map(|info| info["last_token_usage"]["input_tokens"].as_u64().filter(|&n| n > 0));
+        let window = counts.iter().rev().find_map(|info| info["model_context_window"].as_u64().filter(|&n| n > 0));
+        Context {
+            used: used.map_or(combined, |n| n as usize),
+            window: window.map_or_else(|| self.context_window(model), |n| n as usize),
+        }
     }
 
     /// [model]'s context window, as models_cache.json in its home, else the user's, lists it.
@@ -207,6 +274,15 @@ impl Assistant for Codex {
         Err("codex can't copy a conversation".to_string())
     }
 
+    fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(self.base.one_at_a_time(conversation, async move {
+            let thread = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
+            let model = (self.base.picks)(conversation).model;
+            tokio::time::timeout(self.base.timeout, self.compact_thread(conversation, &thread, &model)).await
+                .unwrap_or_else(|_| Err(format!("compaction took over {}s", self.base.timeout.as_secs())))
+        }))
+    }
+
     fn context(&self, conversation: &str) -> Option<Context> {
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(self.context_path(conversation)?).ok()?).ok()?;
         Some(Context { used: saved["used"].as_u64()? as usize, window: saved["window"].as_u64()? as usize })
@@ -215,6 +291,12 @@ impl Assistant for Codex {
     fn busy(&self) -> bool {
         self.base.busy()
     }
+}
+
+/// The size of a turn's [last] request: its input, or once compacted (which reports none), its total.
+fn last_request_size(last: &Value) -> Option<usize> {
+    let positive = |name: &str| last[name].as_u64().filter(|&n| n > 0);
+    positive("inputTokens").or_else(|| positive("totalTokens")).map(|n| n as usize)
 }
 
 /// What a turn took, from its [usage]; [seconds] is this run's own elapsed time.
@@ -370,25 +452,50 @@ mod tests {
         assert_eq!(reply, Answer::Saambha(TIMEOUT_REPLY.into()));
     }
 
+    fn token_count(used: Option<u64>) -> String {
+        let info = used.map(|used| json!({"total_token_usage": {"input_tokens": 99_999}, "last_token_usage": {"input_tokens": used},
+                                          "model_context_window": 2000}));
+        format!("{}\n", json!({"type": "event_msg", "payload": {"type": "token_count", "info": info}}))
+    }
+
+    /// [codex] with c1 resumed in thread-1, whose rollout so far is [earlier].
+    fn with_rollout(codex: &Codex, earlier: &str) {
+        let day = codex.home.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-2026-12-14T17-11-55-thread-1.jsonl"), earlier).unwrap();
+        std::fs::write(day.join("rollout-other-thread-2.jsonl"), token_count(Some(30))).unwrap();
+        codex.base.sessions.set("c1", "thread-1");
+    }
+
     // CHAT-3
     #[tokio::test]
-    async fn context_tracks_the_latest_request_even_when_total_usage_exceeds_the_window() {
+    async fn context_is_the_turns_last_request_even_when_its_combined_input_exceeds_the_window() {
         let fakes = Fakes::default();
         let agent = codex(&fakes);
-        let day = agent.home.join("sessions/2026/12/14");
-        std::fs::create_dir_all(&day).unwrap();
-        let count = |used| json!({"type":"event_msg","payload":{"type":"token_count","info":{
-            "total_token_usage":{"input_tokens":3010}, "last_token_usage":{"input_tokens":used},
-            "model_context_window":2000
-        }}});
-        std::fs::write(day.join("rollout-2026-12-14T17-11-55-thread-1.jsonl"),
-            format!("{}\n{}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":null}}}}\n", count(1800), count(700))).unwrap();
-        std::fs::write(day.join("rollout-other-thread-2.jsonl"), count(30).to_string()).unwrap();
+        with_rollout(&agent, &token_count(Some(400)));
+        std::fs::write(fakes.workspace.join("codex_turn_rollout"), [Some(1800), Some(700), None].map(token_count).concat()).unwrap();
 
         let (_, events) = ask(&agent, "c1", "hi").await;
 
         assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 3010, .. }))));
         assert_eq!(codex(&fakes).context("c1"), Some(Context { used: 700, window: 2000 }));
+    }
+
+    // CHAT-3
+    #[tokio::test]
+    async fn a_turn_with_no_request_size_shows_its_combined_input_never_an_earlier_turns_size() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        let cache = json!({"models": [{"slug": "gpt-test", "context_window": 2000}]}).to_string();
+        std::fs::write(agent.user_home.join("models_cache.json"), cache).unwrap();
+        for (turn, what) in [("", "nothing"), (&token_count(None) as &str, "no info"), (&token_count(Some(0)), "zero input")] {
+            with_rollout(&agent, &token_count(Some(700)));
+            std::fs::write(fakes.workspace.join("codex_turn_rollout"), turn).unwrap();
+
+            ask(&agent, "c1", "hi").await;
+
+            assert_eq!(agent.context("c1"), Some(Context { used: 3010, window: 2000 }), "the turn's rollout has {what}");
+        }
     }
 
     // CHAT-3
@@ -408,6 +515,92 @@ mod tests {
 
         std::fs::write(codex.home.join("models_cache.json"), cache.replace("400000", "300000")).unwrap(); // its own home's first
         assert_eq!(codex.context_window("gpt-test"), 300_000);
+    }
+
+    fn rpc(fakes: &Fakes) -> Vec<Value> {
+        let log = std::fs::read_to_string(fakes.workspace.join("codex_rpc.jsonl")).unwrap_or_default();
+        log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    /// [codex] after a turn in c1 (thread-1, 3010 tokens of the default window), compacted with the fake in [mode].
+    async fn compacted(fakes: &Fakes, mode: &str) -> (Codex, Result<(), String>) {
+        let codex = codex(fakes);
+        ask(&codex, "c1", "hi").await;
+        fakes.set_mode("codex", mode);
+        let compacted = codex.compact("c1").await;
+        (codex, compacted)
+    }
+
+    // CHAT-4, CHAT-18
+    #[tokio::test]
+    async fn compacting_resumes_the_same_thread_in_the_app_server() {
+        let fakes = Fakes::default();
+        assert!(codex(&fakes).compact("c1").await.is_err(), "nothing to compact yet");
+
+        let (codex, compacted) = compacted(&fakes, "").await;
+
+        compacted.unwrap();
+        let call = fakes.calls("codex").pop().unwrap();
+        assert_eq!((call.args, call.cwd, call.conversation.as_str()), (vec!["app-server".to_string()], fakes.workspace.clone(), "c1"));
+        assert_eq!(PathBuf::from(&call.codex_home), codex.home);
+        let rpc = rpc(&fakes);
+        let methods: Vec<_> = rpc.iter().map(|m| m["method"].as_str().unwrap()).collect();
+        assert_eq!(methods, ["initialize", "initialized", "thread/resume", "thread/compact/start"]);
+        assert_eq!((&rpc[2]["params"]["threadId"], &rpc[2]["params"]["model"]), (&json!("thread-1"), &json!("gpt-test")));
+        assert_eq!(rpc[3]["params"], json!({"threadId": "thread-1"}));
+        assert_eq!(codex.base.sessions.get("c1").as_deref(), Some("thread-1"));
+    }
+
+    // CHAT-4, CHAT-18
+    #[tokio::test]
+    async fn a_compacted_thread_is_sized_by_its_compacting_turn_alone_kept_across_restarts() {
+        // The fake replays an earlier turn's 1800 and another thread's 5 first, and reports 99999 in all.
+        for (mode, size, why) in [("", 1200, "no input: the turn's own total"), ("compact-input", 900, "its input"),
+                                  ("compact-no-usage", 3010, "no fresh size: the last known")] {
+            let fakes = Fakes::default();
+            let (_, compacted) = compacted(&fakes, mode).await;
+
+            compacted.unwrap();
+            let window = if mode == "compact-no-usage" { DEFAULT_WINDOW } else { 2000 };
+            assert_eq!(codex(&fakes).context("c1"), Some(Context { used: size, window }), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_requests_size_is_its_input_else_its_own_total_never_none() {
+        assert_eq!(last_request_size(&json!({"inputTokens": 900, "totalTokens": 1500})), Some(900));
+        assert_eq!(last_request_size(&json!({"inputTokens": 0, "totalTokens": 14544})), Some(14544));
+        assert_eq!(last_request_size(&json!({"totalTokens": 14544})), Some(14544));
+        assert_eq!(last_request_size(&json!({"inputTokens": 0, "totalTokens": 0})), None);
+    }
+
+    // CHAT-4
+    #[tokio::test]
+    async fn a_failed_compaction_fails_and_leaves_the_thread_and_context_alone() {
+        for mode in ["compact-fail", "fail-resume"] {
+            let fakes = Fakes::default();
+            let (codex, compacted) = compacted(&fakes, mode).await;
+
+            assert!(compacted.is_err(), "{mode}");
+            assert_eq!(codex.base.sessions.get("c1").as_deref(), Some("thread-1"), "{mode}");
+            assert_eq!(codex.context("c1"), Some(Context { used: 3010, window: DEFAULT_WINDOW }), "{mode}");
+        }
+    }
+
+    // CHAT-4
+    #[tokio::test]
+    async fn a_hung_compaction_times_out() {
+        let fakes = Fakes::default();
+        let mut base = harness(&fakes, "codex", "gpt-test", "off");
+        base.timeout = Duration::from_secs(1);
+        let codex = codex_with(&fakes, base);
+        ask(&codex, "c1", "hi").await;
+        fakes.set_mode("codex", "hang");
+
+        let compacted = tokio::time::timeout(Duration::from_secs(5), codex.compact("c1")).await.unwrap();
+
+        assert!(compacted.is_err());
+        assert_eq!(codex.context("c1"), Some(Context { used: 3010, window: DEFAULT_WINDOW }));
     }
 
     #[test]
