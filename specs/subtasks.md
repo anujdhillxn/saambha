@@ -16,7 +16,8 @@ itself or by a named agent, reporting their replies back to the parent conversat
   model from another harness. The subtask's picks are saved to its own entry in `preferences.json` and do not
   affect the parent conversation's or the chat's active picks.
 - **SUBTASK-3** With `--agent <name>`, a subtask delegates to that named agent (as listed by `saambha agents`),
-  running in its sandboxed worktree with its `AGENT.md` settings, live tool steps (AGENT-1), task inbox
+  running in its own worktree with its `AGENT.md` settings and the sandbox mode chosen for that agent
+  (AGENT-11 through AGENT-14). Both modes provide live tool steps (AGENT-1), a task inbox
   (AGENT-10), and branch hand-back (AGENT-2, AGENT-3). Combining `--agent` with `--harness`, `--model`, or
   `--effort` is rejected (400 / non-zero exit).
 - **SUBTASK-4** `saambha continue <conversation> <text>` sends a follow-up message to any subtask conversation

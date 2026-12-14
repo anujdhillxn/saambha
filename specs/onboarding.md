@@ -17,8 +17,9 @@ one download to a typed reply without opening a terminal. Only one working AI co
   if the original download is deleted. Launching again brings the existing wizard or chat forward.
 - **DIST-3** A release includes the default instructions and everything needed to start setup offline.
   With a working local model already present, the user can complete text setup and chat offline.
-  A missing optional tool disables only the feature that needs it. If sandboxing is unavailable,
-  tasks requiring it explain why they cannot run and never run with weaker isolation.
+  Bubblewrap is optional. Its absence never blocks setup or ordinary chat. Named agents default to
+  sandboxed and cannot run without isolation unless the user explicitly disables it for that agent
+  in *Agents* (AGENT-11 through AGENT-14).
 - **DIST-4** Reinstalling or upgrading preserves conversations, preferences, skills, sign-ins, voice
   assets, models, certificates and pairings. An interrupted upgrade leaves the previous app runnable.
   A working installation opens normally after an upgrade. If a source installation owns the launcher
@@ -97,5 +98,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
 | Offline desktop with a compatible Ollama model | Reach a typed reply without network access, then relaunch and repeat. |
 | Interrupted model download, bad checksum or full disk | Retry or change harness. No partial model is offered as ready. |
 | Microphone denied, no virtual input access | Skip voice, pair a device and send a typed command. Touchpad explains its limitation. |
+| Bubblewrap unavailable | Finish setup and chat. Verify a named task stops before running. Cancel the warning, then confirm for one agent only. Relaunch and verify only that agent can run. |
+| Two agents with sandboxing available | Run one in each mode. Verify path and network restrictions for the sandboxed agent and separate worktrees and histories for both. Re-enable protection and verify it on follow-up. |
 | Login startup enabled, then disabled | Log in after each change. See one running instance, then none until manual launch. |
 | Existing user with paired phone and saved chats | Upgrade, reopen setup, cancel a change and verify the phone and previous conversations still work. |
