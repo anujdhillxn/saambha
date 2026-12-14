@@ -1211,11 +1211,18 @@ impl Panel {
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         type Switch = fn(&Rc<Panel>, &str);
         let sections: [(&str, Vec<String>, String, Switch); 2] = [
+            // Picking what's already picked changes nothing, so the open popup isn't rebuilt under the pointer.
             ("Harness", harnesses.iter().map(|h| h.to_string()).collect(), harness.to_string(), |panel, harness| {
+                if harness == panel.server.harness().0 {
+                    return;
+                }
                 panel.server.switch_harness(harness);
                 panel.refresh_choices(); // offering its models and efforts
             }),
             ("Model", models, model, |panel, model| {
+                if model == panel.server.model() {
+                    return;
+                }
                 let (panel, model) = (panel.clone(), model.to_string());
                 glib::spawn_future_local(async move {
                     panel.server.switch_model(&model).await;
