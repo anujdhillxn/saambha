@@ -12,11 +12,13 @@ use crate::agents::Agent;
 use crate::ui::panel::widgets::{clear, fitted};
 use crate::ui::server::Server;
 use crate::ui::theme;
+use crate::ui::setup::Page;
 
 pub(super) struct AgentsSection {
     server: Server,
     /// Scrolled in the sidebar under its header.
     pub(super) root: gtk::ScrolledWindow,
+    pub(super) settings: gtk::ScrolledWindow,
     defaults: gtk::Box,
     agents: gtk::Box,
 }
@@ -26,18 +28,35 @@ impl AgentsSection {
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["agents-section"]).spacing(theme::SPACE_M).build();
         let defaults = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).build();
         let agents = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
-        content.append(&heading("Defaults for new conversations"));
-        content.append(&defaults);
+        let menu = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["agents-section"]).spacing(theme::SPACE_M).build();
+        menu.append(&heading("Defaults for new conversations"));
+        menu.append(&defaults);
+        let settings = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).child(&menu).build();
         content.append(&heading("Agents"));
         content.append(&agents);
-        // External: what it holds never widens the sidebar, whatever the agents' files say.
         let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).child(&content).build();
-        Rc::new(AgentsSection { server, root, defaults, agents })
+        let section = Rc::new(AgentsSection { server, root, settings, defaults, agents });
+        for (name, page) in [("Manage AI", Page::Ai), ("Voice", Page::Voice), ("Desktop", Page::Desktop), ("Set up Saambha", Page::Welcome)] {
+            let button = gtk::Button::with_label(name);
+            button.connect_clicked(glib::clone!(#[weak] section, move |button| {
+                let parent = button.root().and_downcast::<gtk::Window>();
+                let window = crate::ui::setup::present(&section.server, parent.as_ref(), page);
+                window.connect_close_request(glib::clone!(#[weak] section, #[upgrade_or] glib::Propagation::Proceed, move |_| {
+                    section.show_defaults();
+                    glib::Propagation::Proceed
+                }));
+            }));
+            menu.append(&button);
+        }
+        menu.append(&heading("About"));
+        menu.append(&wrapped(concat!("Saambha ", env!("CARGO_PKG_VERSION")), "agent-key"));
+        let copy = gtk::Button::with_label("Copy version");
+        copy.connect_clicked(|button| button.clipboard().set_text(env!("CARGO_PKG_VERSION")));
+        menu.append(&copy);
+        section
     }
 
-    /// Shows the defaults and the agents as they are now.
     pub(super) fn show(self: &Rc<Self>) {
-        self.show_defaults();
         let section = self.clone();
         glib::spawn_future_local(async move {
             let agents = section.server.agents().await;
@@ -55,7 +74,7 @@ impl AgentsSection {
     }
 
     /// A picker each for the default harness, its model and its effort.
-    fn show_defaults(self: &Rc<Self>) {
+    pub(super) fn show_defaults(self: &Rc<Self>) {
         let section = self.clone();
         glib::spawn_future_local(async move {
             let (defaults, models, efforts) = section.server.defaults().await;

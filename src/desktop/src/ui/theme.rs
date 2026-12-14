@@ -75,6 +75,9 @@ pub const ON_ACCENT: Rgba = Rgba::hex(0x111111);
 pub const SAID: Rgba = Rgba::hex(0x233b3f);
 pub const SHADOW: Rgba = Rgba::hex_alpha(0x000000, 0.45);
 
+pub const SETUP_WIDTH: i32 = 620;
+pub const SETUP_HEIGHT: i32 = 620;
+
 // Spacing: every gap, inset and margin is one of these steps.
 pub const SPACE_XXS: i32 = 2;
 pub const SPACE_XS: i32 = 4;

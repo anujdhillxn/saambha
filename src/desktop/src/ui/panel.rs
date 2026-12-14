@@ -67,7 +67,7 @@ pub struct Panel {
     /// The sidebar's sections, one shown at a time; the rail's buttons for them, in [Section::ALL]'s
     /// order; and the one shown, or last shown while the sidebar is put away.
     sections: gtk::Stack,
-    rail: [gtk::Button; 3],
+    rail: [gtk::Button; 4],
     agents: Rc<AgentsSection>,
     section: std::cell::Cell<Section>,
     /// On the Tasks button while a task has something unread.
@@ -217,7 +217,8 @@ impl Panel {
         let agents = AgentsSection::new(server.clone());
         let scrolled = |list: &gtk::ListBox| gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build();
         for (section, content, extra) in [(Section::Conversations, scrolled(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None)] {
+                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None),
+                                          (Section::Settings, agents.settings.clone(), None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
             page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
@@ -233,7 +234,9 @@ impl Panel {
         });
         let tasks_mark = gtk::Box::builder().css_classes(["mark"]).width_request(theme::MARK).height_request(theme::MARK)
             .halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
-        let [_, tasks_button, _] = &rail;
+        let [_, tasks_button, _, settings_button] = &rail;
+        settings_button.set_vexpand(true);
+        settings_button.set_valign(gtk::Align::End);
         let marked = gtk::Overlay::builder().child(&icon::new(icon::TASKS)).can_target(false).build();
         marked.add_overlay(&tasks_mark);
         tasks_button.set_child(Some(&marked));
@@ -765,6 +768,8 @@ impl Panel {
         let resized = self.sidebar.get_visible() != listed;
         if listed && self.section.get() == Section::Agents {
             self.agents.show();
+        } else if listed && self.section.get() == Section::Settings {
+            self.agents.show_defaults();
         }
         self.sidebar.set_visible(listed);
         self.listing.save(&listed);

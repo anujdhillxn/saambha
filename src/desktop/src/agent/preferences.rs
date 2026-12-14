@@ -17,7 +17,7 @@ pub struct Picks {
     pub effort: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Kept {
     harness: Option<String>,
     effort: Option<String>,
@@ -25,6 +25,8 @@ struct Kept {
     /// Each harness's model.
     #[serde(default)]
     models: BTreeMap<String, String>,
+    #[serde(default)]
+    setup: Vec<Picks>,
     /// By conversation.
     #[serde(default)]
     conversations: BTreeMap<String, Picks>,
@@ -46,6 +48,28 @@ impl Preferences {
             Err(_) => Kept::default(),
         };
         Preferences { path, kept: Mutex::new(kept) }
+    }
+
+    pub(super) fn setup(&self) -> Vec<Picks> {
+        self.kept.lock().unwrap().setup.clone()
+    }
+
+    pub(super) fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks]) -> std::io::Result<()> {
+        let mut kept = self.kept.lock().unwrap();
+        let mut next = kept.clone();
+        next.harness = Some(picks.harness.clone());
+        next.effort = Some(picks.effort.clone());
+        next.setup = selected.to_vec();
+        for pick in ready {
+            next.models.insert(pick.harness.clone(), pick.model.clone());
+        }
+        let dir = self.path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&file, &next)?;
+        file.persist(&self.path)?;
+        *kept = next;
+        Ok(())
     }
 
     pub fn harness(&self) -> Option<String> {

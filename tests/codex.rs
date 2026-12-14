@@ -18,7 +18,6 @@ use support::{App, HERE, desktop, eventually, fake_codex};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 const DEFAULTS: &str = "Defaults for new conversations";
-const AGENTS: &str = "Agents";
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 /// The context window of a codex model with none advertised (CHAT-3).
 const FALLBACK: f64 = 272_000.0;
@@ -197,12 +196,12 @@ fn offered(text: &str) -> (Vec<String>, Vec<String>) {
     (models, efforts)
 }
 
-/// The harnesses the Agents section's Defaults harness picker (showing [current]) offers, then closes it.
+/// The harnesses the Settings section's Defaults harness picker (showing [current]) offers, then closes it.
 async fn default_harnesses(app: &App, current: &str) -> Vec<String> {
-    app.click("Agents").await;
+    app.click("Settings").await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s == DEFAULTS)).await,
-        "AGENT-4, CHAT-10: clicked the rail's Agents; expected {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
-    let opened = eventually(async || desktop(app.pid(), &["press-under", DEFAULTS, AGENTS, current, "\u{2400}"]).await.status.success()).await;
+        "AGENT-4, CHAT-10: clicked the rail's Settings; expected {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
+    let opened = eventually(async || desktop(app.pid(), &["press-under", DEFAULTS, "About", current, "\u{2400}"]).await.status.success()).await;
     assert!(opened, "AGENT-4: expected a harness picker showing {current:?} under {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
     eventually(async || app.on_screen().await.iter().any(|s| s == "agy")).await;
     app.on_screen().await

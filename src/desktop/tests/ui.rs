@@ -104,6 +104,10 @@ fn world() -> World {
     let ollama = runtime.block_on(async {
         let app = axum::Router::new().route("/api/tags", axum::routing::get(|| async {
             Json(json!({"models": [{"name": "saambha-gemma4:e4b"}, {"name": "saambha-gemma4:12b-it-qat"}]}))
+        })).route("/v1/chat/completions", axum::routing::post(|Json(request): Json<serde_json::Value>| async move {
+            assert_eq!(request["messages"], json!([{"role":"user","content":"Reply with just the word Ready."}]));
+            assert!(request.get("tools").is_none());
+            Json(json!({"choices":[{"message":{"content":"Ready"}}]}))
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -166,8 +170,12 @@ fn world() -> World {
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
-    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());
+    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone(), &settings);
 
+    let mut setup_settings = settings.clone();
+    setup_settings.claude_bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/setup-cli").to_string_lossy().into_owned();
+    let setup = Server::new(compose::services(&setup_settings).unwrap(), runtime.handle().clone(), &setup_settings);
+    check_first_run(&setup, dir.path());
     let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
     let card: gtk::Widget = panel.widget().clone().upcast();
     let window = gtk::Window::builder().child(&card).build();
@@ -190,6 +198,62 @@ fn world() -> World {
     wait_for(|| all(&card, "choice").len() == 3, "the harness and models to switch to");
     wait_for(|| panel.settled(), "the conversation to show");
     World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
+}
+
+fn check_first_run(server: &Server, dir: &Path) {
+    fn control<W: IsA<gtk::Widget>>(root: &gtk::Widget, named: &impl Fn(&W) -> bool) -> Option<W> {
+        if let Ok(item) = root.clone().downcast::<W>() && named(&item) { return Some(item); }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = control(&widget, named) { return Some(found); }
+            child = widget.next_sibling();
+        }
+        None
+    }
+    let run = |resume: bool| {
+        glib::idle_add_local_once(move || {
+            let window = gtk::Window::list_toplevels().into_iter().find(|w| w.downcast_ref::<gtk::Window>()
+                .is_some_and(|w| w.title().as_deref() == Some("Set up Saambha"))).unwrap();
+            let button = |name: &str| control(&window, &|b: &gtk::Button| b.label().as_deref() == Some(name)).unwrap();
+            if !resume {
+                button("Set up Saambha").emit_clicked();
+                assert!(!button("Continue").is_sensitive());
+                for name in ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"] {
+                    let pick = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some(name)).unwrap();
+                    if name.starts_with("Local") { pick.set_active(true); }
+                }
+                wait_for(|| button("Test connection").is_sensitive(), "model listing");
+                button("Test connection").emit_clicked();
+                wait_for(|| button("Continue").is_sensitive(), "successful connection");
+                let hosted = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some("Claude Code")).unwrap();
+                hosted.set_active(true);
+                assert!(!button("Continue").is_sensitive());
+                wait_for(|| button("Test connection").is_sensitive(), "hosted model listing");
+                button("Sign in").emit_clicked();
+                wait_for(|| button("Test connection").is_sensitive(), "provider login");
+                assert!(!button("Continue").is_sensitive());
+                button("Test connection").emit_clicked();
+                wait_for(|| button("Continue").is_sensitive(), "both connections ready");
+                button("Make default").emit_clicked();
+                button("Continue").emit_clicked();
+                window.downcast::<gtk::Window>().unwrap().close();
+            } else {
+                button("Skip voice").emit_clicked();
+                button("Continue").emit_clicked();
+                button("Finish").emit_clicked();
+            }
+        });
+        saambha::ui::setup::first_run(server)
+    };
+    assert!(!run(false));
+    assert!(dir.join("setup-draft.json").is_file());
+    assert!(!dir.join("preferences.json").exists());
+    assert!(run(true));
+    assert!(!dir.join("setup-draft.json").exists());
+    let saved = std::fs::read_to_string(dir.join("preferences.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["harness"], "claude");
+    assert_eq!(saved["setup"].as_array().unwrap().len(), 2);
 }
 
 /// Runs the main loop until [done], at most a few seconds.
@@ -386,7 +450,7 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
     if (toggle_gap - theme::RAIL_GAP as f32).abs() > EPSILON {
         problems.push(format!("gap from sidebar toggle to Conversations is {toggle_gap}, not {}", theme::RAIL_GAP));
     }
-    for (i, pair) in rail_buttons.windows(2).enumerate() {
+    for (i, pair) in rail_buttons[..3].windows(2).enumerate() {
         let gap = pair[1].y() - (pair[0].y() + pair[0].height());
         if (gap - toggle_gap).abs() > EPSILON {
             problems.push(format!("gap between rail buttons {i} and {} is {gap}, not {toggle_gap}", i + 1));
@@ -454,7 +518,7 @@ fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
     let rail = find(&world.card, "rail").unwrap();
     let buttons = shown_children(&rail);
     let names: Vec<String> = buttons.iter().filter_map(|b| b.tooltip_text()).map(|t| t.split(':').next().unwrap().to_string()).collect();
-    if names != ["Conversations", "Tasks", "Agents"] {
+    if names != ["Conversations", "Tasks", "Agents", "Settings"] {
         problems.push(format!("the rail has {names:?}"));
     }
     let tops: Vec<f32> = buttons.iter().map(|b| bounds(b, &world.card).y()).collect();
@@ -485,6 +549,7 @@ fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
         ("Agents again", &buttons[2], (false, None, vec![])),
         ("the header's toggle", &header_toggle, section(2, "Agents")),
         ("the header's toggle again", &header_toggle, (false, None, vec![])),
+        ("Settings", &buttons[3], section(3, "Settings")),
         ("Conversations", &buttons[0], section(0, "Conversations")),
     ] {
         click(clicked);

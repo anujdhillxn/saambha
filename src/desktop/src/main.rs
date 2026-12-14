@@ -142,11 +142,24 @@ fn main() -> glib::ExitCode {
         .enable_all()
         .build()
         .expect("a runtime for the server");
-    let services = runtime.block_on(compose::start(&settings)).unwrap_or_else(|e| {
+    let services = compose::services(&settings).unwrap_or_else(|e| {
         log::error!("{e}");
         std::process::exit(1);
     });
-    let server = Server::new(services, runtime.handle().clone());
+    let server = Server::new(services.clone(), runtime.handle().clone(), &settings);
+    let first_run = !settings.preferences_file.exists() && !settings.history_file.exists()
+        && std::env::var_os("SAAMBHA_HARNESS").is_none() && settings.open_conversation.is_empty();
+    if first_run {
+        gtk::init().expect("a display");
+        if !saambha::ui::setup::first_run(&server) {
+            return glib::ExitCode::SUCCESS;
+        }
+        server.new_conversation();
+    }
+    runtime.block_on(compose::start(&settings, services)).unwrap_or_else(|e| {
+        log::error!("{e}");
+        std::process::exit(1);
+    });
     let state_dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| glib::home_dir().join(".local/state"));
@@ -169,7 +182,7 @@ fn main() -> glib::ExitCode {
         if open {
             server.resume(&open_conversation);
         }
-        let started = Desktop::start(app, server.clone(), dot, conversations, window, open, dot_frame);
+        let started = Desktop::start(app, server.clone(), dot, conversations, window, open || first_run, dot_frame);
         if !prompt.is_empty() {
             let (server, prompt, conversation) = (server.clone(), prompt.clone(), open.then(|| open_conversation.clone()));
             glib::spawn_future_local(async move { server.send_command(conversation.as_deref(), &prompt, Source::Saambha).await });

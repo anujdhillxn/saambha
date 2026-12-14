@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The provider's browser sign-in or a single connection check, without a real account.
+set -euo pipefail
+case "$1" in
+    auth) [[ "$*" == 'auth login' && "$BROWSER" == google-chrome ]] && exit 0; exit 1 ;;
+    login) [[ "$#" == 1 && "$BROWSER" == google-chrome ]] && exit 0; exit 1 ;;
+    exec) [[ "$*" == *"--ephemeral"* && "$*" == *"--sandbox read-only"* && "$*" == *"features.shell_tool=false"* ]] ;;
+    --sandbox) [[ "$*" == *"--mode plan"* ]] ;;
+    --no-session-persistence) [[ "$3" == --tools && -z "$4" ]] ;;
+    *) exit 1 ;;
+esac
+[[ "${!#}" == "Reply with just the word Ready." && "$*" != *"--dangerously"* ]]
+echo Ready

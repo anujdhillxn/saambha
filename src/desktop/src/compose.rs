@@ -276,8 +276,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
 }
 
 /// Starts serving on the current runtime: the services, which the dot shows and asks things of too.
-pub async fn start(settings: &Settings) -> Result<Arc<Services>, String> {
-    let services = services(settings)?;
+pub async fn start(settings: &Settings, services: Arc<Services>) -> Result<(), String> {
     let tls = https::tls(&settings.cert_file, &settings.key_file)?;
     let address = SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, settings.port));
     let listener = TcpListener::bind(address).await.map_err(|e| format!("Can't serve on port {}: {e}", settings.port))?;
@@ -286,7 +285,7 @@ pub async fn start(settings: &Settings) -> Result<Arc<Services>, String> {
     if let Some(warden) = model_warden(settings, &services) {
         warden.start(Duration::from_secs(settings.heavy_check_interval));
     }
-    Ok(services)
+    Ok(())
 }
 
 #[cfg(test)]

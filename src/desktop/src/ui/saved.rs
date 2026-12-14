@@ -27,6 +27,10 @@ impl<T: Serialize + DeserializeOwned> Saved<T> {
         serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()
     }
 
+    pub(super) fn remove(&self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+
     /// Keeps [value]; if that fails, next time starts as if nothing was kept.
     pub fn save(&self, value: &T) {
         let saved = self.path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {

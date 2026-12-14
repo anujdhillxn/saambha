@@ -18,8 +18,9 @@ use crate::tasks::Task;
 
 #[derive(Clone)]
 pub struct Server {
-    services: Arc<Services>,
-    runtime: Handle,
+    pub(super) services: Arc<Services>,
+    pub(super) runtime: Handle,
+    pub(super) settings: Arc<crate::settings::Settings>,
 }
 
 /// A conversation as the sidebar lists it.
@@ -225,8 +226,8 @@ fn gather(conversations: &[Conversation], tasks: Vec<Task>, subtasks: &Subtasks,
 }
 
 impl Server {
-    pub fn new(services: Arc<Services>, runtime: Handle) -> Server {
-        Server { services, runtime }
+    pub fn new(services: Arc<Services>, runtime: Handle, settings: &crate::settings::Settings) -> Server {
+        Server { services, runtime, settings: Arc::new(settings.clone()) }
     }
 
     /// What Saambha is doing, told of each change.

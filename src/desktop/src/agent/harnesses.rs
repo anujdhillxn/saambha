@@ -109,6 +109,28 @@ impl Harnesses {
         self.default_picks()
     }
 
+    pub fn setup(&self) -> Vec<Picks> {
+        let mut selected = self.preferences.setup();
+        let defaults = self.defaults();
+        selected.retain(|p| p.harness != defaults.harness);
+        selected.insert(0, defaults);
+        selected
+    }
+
+    pub fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks]) -> Result<(), String> {
+        if !ready.contains(picks) || ready.iter().any(|p| !selected.contains(p) || self.get(&p.harness).is_none()) {
+            return Err("Choose a tested default first.".into());
+        }
+        let mut defaults = self.defaults.lock().unwrap();
+        self.preferences.finish_setup(picks, selected, ready).map_err(|e| format!("Could not save preferences: {e}"))?;
+        defaults.harness.clone_from(&picks.harness);
+        defaults.effort.clone_from(&picks.effort);
+        for p in ready {
+            defaults.models.insert(self.agent(&p.harness).name, p.model.clone());
+        }
+        Ok(())
+    }
+
     /// New conversations start in [name], with the model kept for it; kept across restarts.
     pub fn set_default_harness(&self, name: &str) {
         let Some(agent) = self.get(name) else { return };
@@ -382,6 +404,38 @@ mod tests {
 
     fn picks(harness: &str, model: &str, effort: &str) -> Picks {
         Picks { harness: harness.into(), model: model.into(), effort: effort.into() }
+    }
+
+    #[test]
+    fn setup_requires_a_ready_default_and_keeps_existing_conversations() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        let old = h.defaults();
+        h.ran_with("old", &old);
+        let local = picks("builtin", "saambha-big", "medium");
+        let hosted = picks("claude", "opus", "high");
+        let both = [hosted.clone(), local.clone()];
+        assert!(h.finish_setup(&hosted, &both, std::slice::from_ref(&local)).is_err());
+        assert_eq!(h.defaults(), old);
+        h.finish_setup(&hosted, &both, &both).unwrap();
+        assert_eq!(h.defaults(), hosted);
+        assert_eq!(h.picks(None), old);
+        let restarted = harnesses(&fakes, dir.path());
+        assert_eq!(restarted.setup(), both);
+        assert_eq!(restarted.picks_for("old"), old);
+        assert_eq!(restarted.default_model("builtin"), local.model);
+    }
+
+    #[test]
+    fn failed_setup_save_keeps_the_previous_defaults() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        let old = h.defaults();
+        let p = picks("claude", "opus", "high");
+        let ready = std::slice::from_ref(&p);
+        std::fs::create_dir(dir.path().join("preferences.json")).unwrap();
+        assert!(h.finish_setup(&p, ready, ready).is_err());
+        assert_eq!(h.defaults(), old);
     }
 
     // SUBTASK-2

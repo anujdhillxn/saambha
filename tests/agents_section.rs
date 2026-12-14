@@ -1,4 +1,4 @@
-//! The sidebar's Agents section (specs/agents.md AGENT-4 to AGENT-7, opened from the rail, CHAT-10), from
+//! The sidebar's Settings and Agents sections (AGENT-4 to AGENT-7, opened from the rail, CHAT-10), from
 //! the desktop: its Defaults for new conversations pickers, read and clicked through the accessibility
 //! tree, checked against preferences.json, the chat's own pickers and a restart; and its agents, from
 //! AGENT.md files written to fresh repos (SAAMBHA_AGENT_REPOS) with random names and settings.
@@ -16,7 +16,6 @@ use support::{App, desktop, eventually};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 const DEFAULTS: &str = "Defaults for new conversations";
-/// The heading of the section's agents (AGENT-6), below the defaults.
 const AGENTS: &str = "Agents";
 /// Model ids the fake `agy models` lists, for an agent's AGENT.md to name.
 const AGY_IDS: [&str; 3] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-neon-medium"];
@@ -35,9 +34,9 @@ fn preferences(app: &App) -> Value {
     serde_json::from_str(&app.file(PREFERENCES)).unwrap_or(Value::Null)
 }
 
-/// What the section's defaults show: everything between its Defaults heading and its Agents heading.
+/// What the section's defaults show: between the Defaults and About headings.
 async fn defaults(app: &App) -> String {
-    let out = desktop(app.pid(), &["under", DEFAULTS, AGENTS]).await;
+    let out = desktop(app.pid(), &["under", DEFAULTS, "About"]).await;
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -47,18 +46,21 @@ async fn agents(app: &App) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Opens the sidebar's Agents section from the rail, once its Defaults heading shows.
 async fn open_agents(app: &App) {
     app.click("Agents").await;
+}
+
+async fn open_settings(app: &App) {
+    app.click("Settings").await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s == DEFAULTS)).await,
-        "AGENT-4, CHAT-10: clicked the rail's Agents; expected the section to start with {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
+        "AGENT-4, CHAT-10: clicked the rail's Settings; expected the section to start with {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
 }
 
 /// Under the defaults, opens the picker showing [current] and picks [choice] from what it offers.
 async fn pick_default(app: &App, what: &str, current: &str, choice: &str) -> Vec<String> {
     // An effort picker's pick ("low") is also in agy's model names: skip those when looking for it.
     let skip = if what == "effort" { "gemini" } else { "\u{2400}" };
-    let opened = eventually(async || desktop(app.pid(), &["press-under", DEFAULTS, AGENTS, current, skip]).await.status.success()).await;
+    let opened = eventually(async || desktop(app.pid(), &["press-under", DEFAULTS, "About", current, skip]).await.status.success()).await;
     assert!(opened, "AGENT-4: expected a {what} picker showing {current:?} under {DEFAULTS:?}; it shows:\n{}", defaults(app).await);
     // Its choices show a moment after it opens.
     eventually(async || app.on_screen().await.iter().any(|s| s == choice)).await;
@@ -114,7 +116,7 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
         (read.remove(0), read.remove(0))
     };
 
-    open_agents(&app).await;
+    open_settings(&app).await;
     let shown = defaults(&app).await;
     for (what, value) in [("harness", "claude"), ("model", claude_model.as_str())] {
         assert!(shown.contains(value),
@@ -180,7 +182,7 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
     // They hold across restarts.
     let app = app.restart(&[]).await;
     app.click_dot().await;
-    open_agents(&app).await;
+    open_settings(&app).await;
     assert!(eventually(async || { let s = defaults(&app).await; s.contains("agy") && s.contains(model) && s.contains(effort) }).await,
         "AGENT-5: picked agy · {model}, {effort} effort under {DEFAULTS:?}, then restarted; expected them still shown there; it shows:\n{}", defaults(&app).await);
 }
