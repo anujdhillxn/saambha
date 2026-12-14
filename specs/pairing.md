@@ -14,3 +14,5 @@ How a device other than this machine gets to use the API (specs/api.yaml).
 - **PAIR-5** While one device is waiting for an answer, another asking gets 429.
 - **PAIR-6** Nobody answering within SAAMBHA_APPROVAL_TIMEOUT seconds (a minute by default) counts as
   **Deny**.
+- **PAIR-7** If the waiting device disconnects before anyone answers, its prompt closes, it does not
+  count as **Deny**, and a later `POST /pair` from that or another device is asked as usual.
