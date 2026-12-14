@@ -31,6 +31,13 @@ pub struct HandedBack {
     pub files: Vec<String>,
 }
 
+/// Who works on a task: its agent, and the harness and model its AGENT.md gives it, unless that's gone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worker {
+    pub agent: String,
+    pub runs: Option<(String, String)>,
+}
+
 /// Makes [agent]'s assistant for a task in [workspace], telling it [prompt], keeping its own state
 /// (sessions, logins, caches) in [state].
 pub type MakeAssistant = Box<dyn Fn(&Agent, &Path, &str, &Path) -> Result<Arc<dyn Assistant>, String> + Send + Sync>;
@@ -88,6 +95,18 @@ impl Team {
     /// The task in [conversation], if it's an agent's.
     pub fn task(&self, conversation: &str) -> Option<Task> {
         self.tasks.lock().unwrap().get(conversation).cloned()
+    }
+
+    /// Who works on the task in [conversation], if it's an agent's, as its AGENT.md says.
+    pub fn worker(&self, conversation: &str) -> Option<Worker> {
+        let task = self.task(conversation)?;
+        let file = crate::agents::folder(&task.repo).join(&task.agent).join("AGENT.md");
+        let definition = std::fs::read_to_string(file).ok().and_then(|text| crate::agents::definition::parse(&text).ok());
+        let runs = definition.map(|definition| {
+            let model = definition.model.clone().or_else(|| self.models.get(&definition.harness).cloned()).unwrap_or_default();
+            (definition.harness, model)
+        });
+        Some(Worker { agent: task.agent, runs })
     }
 
     /// The assistant that works on the task in [conversation].
@@ -176,6 +195,20 @@ pub mod tests {
 
     fn no_assistant() -> MakeAssistant {
         Box::new(|_, _, _, _| Err("none".into()))
+    }
+
+    #[test]
+    fn a_tasks_worker_runs_what_its_agent_md_says_or_is_only_named_once_that_is_gone() {
+        let w = world(no_assistant());
+        w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        let file = w.repo.join(".saambha/agents/saambha-code/AGENT.md");
+
+        assert_eq!(w.team.worker("parent"), None);
+        assert_eq!(w.team.worker("conv-1"), Some(Worker { agent: "saambha-code".into(), runs: Some(("claude".into(), "sonnet".into())) }));
+        std::fs::write(&file, AGENT.replace("harness: claude\n", "harness: claude\nmodel: opus\n")).unwrap();
+        assert_eq!(w.team.worker("conv-1").unwrap().runs, Some(("claude".into(), "opus".into())));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(w.team.worker("conv-1"), Some(Worker { agent: "saambha-code".into(), runs: None }));
     }
 
     #[test]

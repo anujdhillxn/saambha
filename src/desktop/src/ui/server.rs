@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use crate::agent::Context;
 use crate::agent::preferences::Picks;
 use crate::agents::Agent;
+use crate::agents::team::Worker;
 use crate::history::Conversation;
 use crate::services::Services;
 use crate::status::Activity;
@@ -110,6 +111,8 @@ pub struct View {
     pub run_task: Option<String>,
     /// How much of the model's context the open conversation fills, where the harness knows.
     pub context: Option<Context>,
+    /// Who works on the open conversation, if it's an agent's task.
+    pub worker: Option<Worker>,
 }
 
 /// Whether [conversation]'s initial exchange has a reply.
@@ -119,7 +122,7 @@ fn run_finished(conversation: &Conversation) -> bool {
 
 /// The [View] of [conversations] and [tasks], [current] open, [viewing] the task opened in the sidebar.
 fn gather(conversations: Vec<Conversation>, tasks: Vec<Task>, agents: &std::collections::HashMap<String, (String, String)>,
-          current: Option<String>, viewing: Option<&str>, context: Option<Context>) -> View {
+          current: Option<String>, viewing: Option<&str>, context: Option<Context>, worker: Option<Worker>) -> View {
     let conversation = current.as_deref().and_then(|current| conversations.iter().find(|c| c.session == current)).cloned();
     let run_task = current.as_deref()
         .and_then(|current| tasks.iter().find(|task| task.runs.iter().any(|run| run == current)))
@@ -156,7 +159,7 @@ fn gather(conversations: Vec<Conversation>, tasks: Vec<Task>, agents: &std::coll
         let now = gtk::glib::DateTime::now_local().expect("the time now");
         crate::ui::chat::rows(&c.entries, &now)
     }).unwrap_or_default();
-    View { current, listings: nest(own, agents), tasks, conversation, rows, task, task_runs, run_task, context }
+    View { current, listings: nest(own, agents), tasks, conversation, rows, task, task_runs, run_task, context, worker }
 }
 
 impl Server {
@@ -177,7 +180,8 @@ impl Server {
             let current = services.open.shown();
             let context = current.as_deref().and_then(|current| services.harnesses.assistant(&services.harnesses.picks_for(current)).context(current));
             let agents = services.team.tasks().into_iter().map(|(conversation, task)| (conversation, (task.agent, task.parent))).collect();
-            gather(services.history.conversations(), services.tasks.list(), &agents, current, viewing.as_deref(), context)
+            let worker = current.as_deref().and_then(|current| services.team.worker(current));
+            gather(services.history.conversations(), services.tasks.list(), &agents, current, viewing.as_deref(), context, worker)
         }).await.expect("gathering what the panel shows")
     }
 
@@ -415,7 +419,7 @@ mod tests {
         ];
         let tasks = vec![task("news", &["news-1", "news-2"]), task("idle", &[])];
 
-        let view = gather(conversations, tasks, &Default::default(), None, Some("news"), None);
+        let view = gather(conversations, tasks, &Default::default(), None, Some("news"), None, None);
 
         let listed: Vec<&str> = view.listings.iter().map(|l| l.session.as_str()).collect();
         assert_eq!(listed, ["chat"]);
@@ -436,7 +440,7 @@ mod tests {
 
         assert_eq!(run_preview(&conversations[0]), "Found 3 roles.");
 
-        let view = gather(conversations, tasks, &Default::default(), Some("jobs-1".into()), None, None);
+        let view = gather(conversations, tasks, &Default::default(), Some("jobs-1".into()), None, None, None);
 
         assert!(view.listings.is_empty());
         assert!(view.task.is_none());
@@ -448,8 +452,8 @@ mod tests {
     fn a_task_viewed_shows_only_while_no_conversation_is_open() {
         let tasks = || vec![task("idle", &[])];
 
-        let viewed = gather(Vec::new(), tasks(), &Default::default(), None, Some("idle"), None);
-        let sent = gather(vec![replied_at("chat", 1.0, "hi", "")], tasks(), &Default::default(), Some("chat".into()), Some("idle"), None);
+        let viewed = gather(Vec::new(), tasks(), &Default::default(), None, Some("idle"), None, None);
+        let sent = gather(vec![replied_at("chat", 1.0, "hi", "")], tasks(), &Default::default(), Some("chat".into()), Some("idle"), None, None);
 
         assert_eq!(viewed.task.map(|t| t.name).as_deref(), Some("idle"));
         assert!(sent.task.is_none());
