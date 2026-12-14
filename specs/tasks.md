@@ -13,7 +13,13 @@ How scheduled tasks (`saambha task <name> ...`) run and appear in the chat.
   appears as a clickable link showing its timestamp, state (running or finished), and a short preview of its
   reply. Clicking a run opens that run's full conversation, where the user can read the full exchange and
   send follow-up messages.
-- **TASK-4** Task run conversations are kept out of the sidebar's main **Conversations** list and are reached
-  through their task's view. A task's row in the **Tasks** section shows its name, state (running, paused,
-  when its latest run finished, or *Not run yet*), an unread dot when a run has finished since the task was
-  last opened, and its timer on/off switch.
+- **TASK-4** Task run conversations and agent conversations started by a task run are kept out of the
+  sidebar's main **Conversations** list and are reached through their task's view. A task's row in the
+  **Tasks** section shows its name, state (running, paused, when its latest run finished, or *Not run yet*),
+  an unread dot when a run has finished since the task was last opened, and its timer on/off switch. A
+  task's running state includes any agent conversation started by its runs.
+- **TASK-5** Agent conversations started by a scheduled task run appear nested (indented) under their
+  parent run in the task's view, in chronological order. Each nested agent entry is clickable and shows its
+  agent's name, its title, and its state (running or finished). Clicking it opens that agent conversation
+  with a back link to the task, keeps the task selected in the **Tasks** section, and offers no *Pin* or
+  *Delete* in the header menu.

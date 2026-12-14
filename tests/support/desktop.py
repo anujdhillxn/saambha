@@ -324,6 +324,28 @@ def main(pid, command, *args):
             if name == args[0] and node.get_role_name() not in BUTTONS:
                 inside = True
         return 1
+    if command == "item":
+        # For each list item on screen holding something named args[0]: "state: <nick>" for each of the
+        # item's states, then every name and description inside it, then a "--" line.
+        found = False
+        for i in range(root.get_child_count()):
+            for node in showing(root.get_child_at_index(i)):
+                if node.get_role_name() != "list":
+                    continue
+                for j in range(node.get_child_count()):
+                    item = node.get_child_at_index(j)
+                    inside = list(showing(item))
+                    if not any(inner.get_name() == args[0] for inner in inside):
+                        continue
+                    found = True
+                    for state in item.get_state_set().get_states():
+                        print(f"state: {state.value_nick}")
+                    for inner in inside:
+                        for text in (inner.get_name(), inner.get_description()):
+                            if text:
+                                print(text.replace("\n", " "))
+                    print("--")
+        return 0 if found else 1
     if command == "listed":
         for _, node in in_list_items(root):
             print(line_of(node))

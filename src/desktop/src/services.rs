@@ -465,9 +465,12 @@ impl Services {
     }
 
     /// Erases [conversation] from Saambha's history without touching the underlying harness session,
-    /// stopping any active run in it and closing it if open. Scheduled-task conversations are refused.
+    /// stopping any active run in it and closing it if open. Scheduled tasks' runs, and the agents' tasks
+    /// they started, are refused.
     pub fn delete_conversation(&self, conversation: &str) -> bool {
-        if self.tasks.list().iter().any(|task| task.runs.iter().any(|run| run == conversation)) {
+        let runs: Vec<String> = self.tasks.list().into_iter().flat_map(|task| task.runs).collect();
+        let parents = self.team.tasks().into_iter().map(|(task, started)| (task, started.parent)).collect();
+        if runs.iter().any(|run| run == conversation) || crate::agents::team::started_from(&runs, &parents).iter().any(|c| c == conversation) {
             return false;
         }
         self.stop_in(conversation);
@@ -736,6 +739,39 @@ mod tests {
         let exchange = w.services.history.conversations().into_iter().find(|c| c.session == task).unwrap().entries.remove(0);
         assert_eq!((exchange.said.as_str(), exchange.reply.as_str()), ("Turn strangers away", "done: nothing needed changing"));
         assert_eq!(w.services.open.get(), None); // what's open in the chat is left as it was
+    }
+
+    // TASK-5
+    #[tokio::test]
+    async fn an_agents_task_started_by_a_task_run_cannot_be_deleted() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        w.services.run_task("job-search", "find jobs").await.unwrap();
+        let run = w.services.tasks.runs("job-search").remove(0);
+
+        let task = w.services.delegate("saambha-code", &run, "Apply").await.unwrap();
+        let own = w.services.delegate("saambha-code", "chat", "Apply").await.unwrap();
+
+        let kept = |session: &str| w.services.history.conversations().iter().any(|c| c.session == session);
+        soon(|| kept(&task) && kept(&own)).await;
+        assert!(!w.services.delete_conversation(&task));
+        assert!(kept(&task));
+        assert!(w.services.delete_conversation(&own));
+    }
+
+    // TASK-4, TASK-5
+    #[tokio::test]
+    async fn an_agents_task_started_by_a_finished_task_run_runs_until_it_answers() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        w.services.run_task("job-search", "find jobs").await.unwrap();
+        let run = w.services.tasks.runs("job-search").remove(0);
+        w.agent.holding.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let task = w.services.delegate("saambha-code", &run, "Apply").await.unwrap();
+
+        soon(|| !w.agent.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(w.services.status.activity().running, [task]);
     }
 
     #[tokio::test]
