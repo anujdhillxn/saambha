@@ -68,6 +68,15 @@ fn main() -> glib::ExitCode {
             println!("Saambha restarts once it's idle.");
             return glib::ExitCode::SUCCESS;
         }
+        Some("listen") => {
+            // What the voice shortcut runs: starts recording, or stops and sends it.
+            let dir = glib::user_runtime_dir();
+            if let Err(why) = saambha::listen::Recording::in_dir(&dir).toggle(&ca, settings.port) {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+            return glib::ExitCode::SUCCESS;
+        }
         Some("ask") if args.len() > 1 => {
             // A typed command to the running Saambha, its answer printed here.
             let body = serde_json::json!({ "text": args[1..].join(" "), "speak": "none", "typed": true });
@@ -121,7 +130,7 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::SUCCESS;
         }
         Some(_) => {
-            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | task <name> <command> | agents | \
+            eprintln!("Usage: saambha [--setting-name value ...] [settings | listen | ask <command> | task <name> <command> | agents | \
                        subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task> | continue <subtask's conversation> <text> | watch <command> | restart [--setting-name value ...]]");
             std::process::exit(2);
         }

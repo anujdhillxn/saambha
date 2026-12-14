@@ -80,9 +80,13 @@ one download to a typed reply without opening a terminal. Only one working AI co
   chat usable. Enabling voice prepares local transcription and speech playback from prebuilt tools
   and models. *Test microphone* records only on request, shows when recording and displays the
   transcript without executing it. *Test speaker* plays a sample. A failed test offers retry or skip.
-- **SETUP-7** *Desktop* shows *Start on login* (off by default for new users) and, when voice is
-  enabled, instructions for binding the voice shortcut on this desktop. The shortcut uses the
-  installed app. If login startup cannot be enabled, explain why and allow manual launch.
+- **SETUP-7** *Desktop* shows *Start on login* (off by default for new users) and the *Voice
+  shortcut*: a button showing the combination (Super+C on a fresh setup, else the one bound now) that
+  records a new one when clicked (Escape keeps the old). Finishing binds it on GNOME and COSMIC
+  itself, replacing any earlier Saambha binding, to run the installed app's `saambha listen` (press
+  once to record, again to send). The user never runs or binds a script; only on a desktop Saambha
+  can't bind does it show the command to add in that desktop's keyboard settings. If login startup
+  cannot be enabled, explain why and allow manual launch.
 - **SETUP-8** *Review* lists each selected harness with its model, effort and status, marks the
   default and shows voice and login choices. Each section offers *Edit*. *Finish* saves the choices,
   applies login startup and opens a new chat using the default. All ready harnesses are available

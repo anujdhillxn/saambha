@@ -11,6 +11,7 @@ use gtk::glib;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::preferences::Picks;
+use crate::shortcut::{self, Desktop};
 use crate::ui::{saved::Saved, server::Server, theme};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -24,6 +25,9 @@ struct Draft {
     ready: Vec<Picks>,
     deferred: Vec<String>,
     login: Option<bool>,
+    /// The voice shortcut to bind, as a GTK accelerator.
+    #[serde(default)]
+    shortcut: Option<String>,
 }
 
 impl Draft {
@@ -61,6 +65,9 @@ struct Wizard {
     running: RefCell<Vec<tokio::task::AbortHandle>>,
     finished: Cell<bool>,
     login: Cell<Option<bool>>,
+    /// This desktop, if Saambha can bind its shortcuts, and the voice shortcut bound there now.
+    desktop: Option<Desktop>,
+    bound: RefCell<Option<String>>,
 }
 
 fn label(text: &str) -> gtk::Label {
@@ -149,15 +156,21 @@ impl Wizard {
         let mut draft = file.as_ref().and_then(Saved::load).unwrap_or_else(|| {
             let selected = if first { Vec::new() } else { server.services.harnesses.setup() };
             Draft { page: start, selected, default: server.services.harnesses.defaults().harness,
-                    ready: Vec::new(), deferred: Vec::new(), login: None }
+                    ready: Vec::new(), deferred: Vec::new(), login: None, shortcut: None }
         });
         draft.ready.retain(|p| draft.selected.contains(p) && probe::installed(&server.settings, &p.harness)
             && server.services.harnesses.get(&p.harness).is_some());
         if first && !matches!(draft.page, Page::Welcome | Page::Ai) && draft.validated().is_none() {
             draft.page = Page::Ai;
         }
+        let desktop = Desktop::here();
+        let bound = desktop.as_ref().and_then(Desktop::current);
+        if draft.shortcut.is_none() {
+            draft.shortcut = Some(bound.clone().unwrap_or_else(|| shortcut::DEFAULT.into()));
+        }
         let wizard = Rc::new(Self { window, server: server.clone(), draft: RefCell::new(draft), file, start,
-            steps, title, body, error, back, next, defaults: RefCell::default(), running: RefCell::default(), finished: Cell::default(), login: Cell::default() });
+            steps, title, body, error, back, next, defaults: RefCell::default(), running: RefCell::default(), finished: Cell::default(), login: Cell::default(),
+            desktop, bound: RefCell::new(bound) });
         wizard.next.connect_clicked(glib::clone!(#[weak] wizard, move |_| wizard.advance()));
         wizard.back.connect_clicked(glib::clone!(#[weak] wizard, move |_| {
             let page = wizard.draft.borrow().page;
@@ -265,6 +278,10 @@ impl Wizard {
         if login.is_some_and(|(enabled, _)| !self.set_login(enabled)) {
             return Err("Could not change login startup. Keep the existing setting and retry.".into());
         }
+        if let (Some(desktop), Some(accel)) = (&self.desktop, &d.shortcut) && self.bound.borrow().as_ref() != Some(accel) {
+            desktop.bind(accel, &listen_command())?;
+            self.bound.replace(Some(accel.clone()));
+        }
         if matches!(self.start, Page::Welcome | Page::Ai) {
             let default = d.validated().ok_or("Choose a tested default.")?;
             if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.selected, &d.ready) {
@@ -350,15 +367,46 @@ impl Wizard {
         login.connect_toggled(glib::clone!(#[weak(rename_to = wizard)] self, move |button| {
             wizard.draft.borrow_mut().login = Some(button.is_active());
         }));
-        let shortcut = crate::settings::repo(&crate::settings::root()).join("scripts/saambha-trigger.sh");
-        if shortcut.is_file() {
-            self.body.append(&card_row("input-keyboard-symbolic", "Voice shortcut", "Add the command below as a custom keyboard shortcut. Press once to record and again to send."));
-            let command = label(&shortcut.display().to_string());
+        let line = card_row("input-keyboard-symbolic", "Voice shortcut", "Press it once to talk to Saambha, and again to send.");
+        self.body.append(&line);
+        if self.desktop.is_none() {
+            self.body.append(&label("Saambha can't set shortcuts on this desktop. In its keyboard settings, add a shortcut that runs:"));
+            let command = label(&listen_command());
             command.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             command.add_css_class("monospace");
             command.set_selectable(true);
             self.body.append(&command);
+            return;
         }
+        let accel = self.draft.borrow().shortcut.clone().unwrap_or_else(|| shortcut::DEFAULT.into());
+        let pick = gtk::Button::with_label(&shortcut::label(&accel));
+        pick.set_valign(gtk::Align::Center);
+        pick.set_tooltip_text(Some("Change the shortcut"));
+        line.append(&pick);
+        pick.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |pick| wizard.record_shortcut(pick)));
+    }
+
+    /// Takes the next key combination pressed as the voice shortcut, shown on [pick]; Escape keeps the old one.
+    fn record_shortcut(self: &Rc<Self>, pick: &gtk::Button) {
+        pick.set_label("Press a shortcut…");
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        keys.connect_key_pressed(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] pick, #[upgrade_or] glib::Propagation::Proceed,
+            move |keys, key, _, state| {
+                let mods = state & gtk::accelerator_get_default_mod_mask();
+                use gtk::gdk::Key;
+                if matches!(key, Key::Super_L | Key::Super_R | Key::Control_L | Key::Control_R | Key::Alt_L | Key::Alt_R
+                    | Key::Shift_L | Key::Shift_R | Key::Meta_L | Key::Meta_R | Key::ISO_Level3_Shift) {
+                    return glib::Propagation::Stop;
+                }
+                if key != Key::Escape && !mods.is_empty() {
+                    wizard.draft.borrow_mut().shortcut = Some(gtk::accelerator_name(key, mods).to_string());
+                }
+                let accel = wizard.draft.borrow().shortcut.clone().unwrap_or_else(|| shortcut::DEFAULT.into());
+                pick.set_label(&shortcut::label(&accel));
+                wizard.window.remove_controller(keys);
+                glib::Propagation::Stop
+            }));
+        self.window.add_controller(keys);
     }
 
     fn review(self: &Rc<Self>) {
@@ -370,6 +418,9 @@ impl Wizard {
             self.body.append(&line);
         }
         self.body.append(&label(if d.login.unwrap_or(false) { "Start on login" } else { "Launch manually" }));
+        if let (Some(_), Some(accel)) = (&self.desktop, &d.shortcut) {
+            self.body.append(&label(&format!("Voice shortcut {}", shortcut::label(accel))));
+        }
         let edits = row();
         self.body.append(&edits);
         for (name, page) in [("Edit AI", Page::Ai), ("Edit voice", Page::Voice), ("Edit desktop", Page::Desktop)] {
@@ -378,6 +429,13 @@ impl Wizard {
             edits.append(&button);
         }
     }
+}
+
+/// What the voice shortcut runs: this app (its AppImage, when it's one) with `listen`.
+fn listen_command() -> String {
+    let app = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| "saambha".into());
+    format!("{} listen", app.display())
 }
 
 #[cfg(test)]
@@ -389,7 +447,7 @@ mod tests {
         let local = Picks { harness: "builtin".into(), model: "local".into(), effort: "off".into() };
         let hosted = Picks { harness: "codex".into(), model: "cloud".into(), effort: "high".into() };
         let mut d = Draft { page: Page::Ai, selected: vec![local.clone(), hosted.clone()], default: String::new(),
-            ready: vec![local.clone()], deferred: vec![], login: None };
+            ready: vec![local.clone()], deferred: vec![], login: None, shortcut: None };
         d.update("builtin");
         assert!(d.validated().is_none());
         d.deferred.push("codex".into());
