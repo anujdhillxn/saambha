@@ -18,16 +18,7 @@ and what comes back from them.
 
 What the sidebar's *Agents* section (CHAT-10) shows and lets the user change.
 
-- **AGENT-4** The section starts with *Defaults for new conversations*: the harness, model and effort that
-  *New conversation* starts from (CHAT-11), each as a picker offering the same choices as the chat's own
-  harness, model and effort pickers for that harness. The model picker offers the models of the harness
-  picked here, and the effort picker that harness's efforts.
-- **AGENT-5** Picking a harness, model or effort under *Defaults for new conversations* saves it to the
-  defaults in `preferences.json` at once, so it holds across restarts. Picking a harness shows the default
-  model kept for that harness, and saves that harness's model under it. Conversations already started keep
-  what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
-  from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
-- **AGENT-6** Below the defaults, under *Agents*, the section lists every agent main Saambha can hand tasks
+- **AGENT-6** The *Agents* section lists every agent main Saambha can hand tasks
   to (as `saambha agents` lists them: those in Saambha's repo and in `agent_repos`), each as its own entry
   showing its name, its description, and the repo it belongs to. With no agents, it reads *No agents*.
 - **AGENT-7** Each agent's entry shows the settings its `AGENT.md` gives it: its harness and model (the

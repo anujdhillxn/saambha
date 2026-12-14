@@ -88,7 +88,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   applies login startup and opens a new chat using the default. All ready harnesses are available
   in the chat picker (CHAT-11). Deferred harnesses can resume setup later. A failed save keeps the
   choices available to retry. The next launch skips setup.
-- **SETUP-9** *Agents → Set up Saambha* reopens the wizard with current choices. A missing harness
+- **SETUP-9** *Settings → Set up Saambha* reopens the wizard with current choices. A missing harness
   or expired login in chat links directly to the affected step. Cancelling preserves the last working
   settings. Changing defaults leaves existing conversations' selections intact. Repeating setup
   creates no duplicate launchers, services or downloads.
@@ -111,4 +111,5 @@ one download to a typed reply without opening a terminal. Only one working AI co
 | Bubblewrap unavailable | Finish setup and chat. Verify a named task stops before running. Cancel the warning, then confirm for one agent only. Relaunch and verify only that agent can run. |
 | Two agents with sandboxing available | Run one in each mode. Verify path and network restrictions for the sandboxed agent and separate worktrees and histories for both. Re-enable protection and verify it on follow-up. |
 | Login startup enabled, then disabled | Log in after each change. See one running instance, then none until manual launch. |
+| Card and pop-out window with the sidebar closed | Open the Settings gear by keyboard. Copy the running version offline. Change the default model and verify the open conversation and draft stay intact. Restart and verify the new default in a fresh chat. |
 | Existing user with paired phone and saved chats | Upgrade, reopen setup, cancel a change and verify the phone and previous conversations still work. |

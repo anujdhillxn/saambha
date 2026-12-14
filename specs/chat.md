@@ -34,7 +34,7 @@
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, menu, pop-out and
   close buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
-  rail's icon buttons below it so all four icons share one vertical centre line. The sidebar sits below the
+  rail's icon buttons below it so all five icons share one vertical centre line. The sidebar sits below the
   header bar on the left, separated from the header by a hairline border and from the conversation by a
   vertical hairline border.
 - **CHAT-7** The chat has a generic floating toast overlay at the bottom of the conversation pane (above
@@ -54,14 +54,14 @@
   toast dismisses (timeout, close button, replaced by another toast, or Saambha exiting), the conversation
   is permanently erased from Saambha's history without touching the underlying harness session.
   Scheduled-task conversations are not offered *Pin* or *Delete* and cannot be deleted this way.
-- **CHAT-10** Below the header bar, a narrow rail of three icon buttons (*Conversations*, *Tasks* and
-  *Agents*, top to bottom) sits on the far left of the card and window, left of the sidebar, whether or
-  not the sidebar is open. The vertical gap between consecutive rail buttons matches the vertical gap
-  between the header's sidebar toggle button and the *Conversations* rail button across the hairline border
-  (9 pixels between buttons). The sidebar shows one section at a time: *Conversations* the
-  conversation list and *New conversation*, *Tasks* the scheduled tasks, *Agents* the defaults for new conversations and the agents
-  main Saambha can hand tasks to (AGENT-4 to AGENT-7). The
-  rail's button for the section shown is marked as active while the sidebar is open. Clicking a button
+- **CHAT-10** The left rail stays visible in both the card and the pop-out window, even with the
+  sidebar closed. *Conversations*, *Tasks* and *Agents* sit at the top, with 9 pixels between buttons
+  and the same gap from the header toggle to *Conversations*. A gear button labelled *Settings* sits
+  at the bottom of the rail, with a tooltip and accessible name. All four buttons support keyboard
+  activation. The sidebar shows one section at a time. *Conversations* shows the conversation list
+  and *New conversation*, *Tasks* shows scheduled tasks, *Agents* lists named agents (AGENT-6) and
+  *Settings* opens the settings menu (CHAT-21). Switching sections keeps the current chat and draft.
+  The active section's button is highlighted while the sidebar is open. Clicking a button
   opens the sidebar on its section; clicking the active one closes the sidebar, as does the header's
   sidebar toggle, which opens it again on the section last shown. The *Tasks* button carries a dot while a
   task has something unread. The chat opens on *Conversations*.
@@ -129,3 +129,24 @@
   and task titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
   row width, its right edge clips and fades smoothly into the row's background (matching its normal, hovered,
   and selected states).
+
+## Settings
+
+- **CHAT-21** The *Settings* menu shows *Defaults for new conversations*, *Manage AI*, *Voice*,
+  *Desktop* and *Set up Saambha*. Below them, *About* shows the running Saambha version with a
+  *Copy version* action. The version is available offline. All entries remain reachable by scrolling
+  in the compact card.
+- **AGENT-4** *Defaults for new conversations* shows the harness, model and effort that
+  *New conversation* starts from (CHAT-11), each as a picker offering the same choices as the chat's own
+  harness, model and effort pickers for that harness. The model picker offers the models of the harness
+  picked here, and the effort picker that harness's efforts.
+- **AGENT-5** Picking a harness, model or effort under *Defaults for new conversations* saves it to the
+  defaults in `preferences.json` at once, so it holds across restarts. Picking a harness shows the default
+  model kept for that harness, and saves that harness's model under it. Conversations already started keep
+  what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
+  from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
+- **CHAT-22** *Manage AI* shows each harness's status and opens *Choose AI* (SETUP-2) to add or
+  reconnect harnesses, resume deferred setup or configure Local. *Voice* and *Desktop* show current
+  choices and open their respective setup screens (SETUP-6, SETUP-7). Users can save that screen's
+  changes or cancel and return to Settings without repeating unrelated steps. *Set up Saambha*
+  opens the full wizard (SETUP-9). Per-agent sandbox switches stay in *Agents* (AGENT-11).
