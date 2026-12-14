@@ -11,8 +11,9 @@
 - **CHAT-3** Once a conversation has run in any harness (`claude`, `agy`, `codex`, or `builtin`), the chat shows its
   context bar with the tokens the conversation's last model request used out of the model's context window,
   kept across restarts. For `agy`, Gemini models use a 1M token window and other models use 200K (1M once
-  usage exceeds 200K). For `codex`, each model uses its advertised context window, or 272K when none is
-  advertised.
+  usage exceeds 200K). For `codex`, the bar uses the latest request's input and effective window,
+  including after tool calls. If unavailable, it falls back to the CLI's reported input and the model's
+  advertised window (272K if unknown). Usage totals still include all calls.
 - **CHAT-4** Clicking the context bar (or crossing the auto-compact threshold before a command) compacts the
   conversation in `agy` by sending `/compact` to its session, and the context bar reflects the compacted
   size.

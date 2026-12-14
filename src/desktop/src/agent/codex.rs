@@ -139,11 +139,38 @@ impl Codex {
         }
         if succeeded && run.code == Some(0) {
             if let Some(used) = used {
-                self.save_context(conversation, Context { used, window: self.context_window(&model) });
+                let context = self.last_request(conversation, &model)
+                    .unwrap_or_else(|| Context { used, window: self.context_window(&model) });
+                self.save_context(conversation, context);
             }
             return Ok(Answer::Agent(reply.or(said).unwrap_or_default()));
         }
         Err(error.unwrap_or_else(|| why_it_failed("codex", &run))) // e.g. not logged in
+    }
+
+    /// turn.completed adds up every model call, including repeated input after each tool.
+    /// Only the thread's rollout reports the size of the last request.
+    fn last_request(&self, conversation: &str, model: &str) -> Option<Context> {
+        fn entries(dir: PathBuf) -> impl Iterator<Item = PathBuf> {
+            std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path())
+        }
+
+        let suffix = format!("-{}.jsonl", self.base.sessions.get(conversation)?);
+        let days = entries(self.home.join("sessions")).flat_map(entries).flat_map(entries);
+        let path = days.flat_map(entries).find(|path| path.file_name().is_some_and(|name| name.as_encoded_bytes().ends_with(suffix.as_bytes())))?;
+        let rollout = std::fs::read_to_string(path).ok()?;
+        rollout.lines().rev().find_map(|line| {
+            let event: Value = serde_json::from_str(line).ok()?;
+            let payload = &event["payload"];
+            if event["type"] != "event_msg" || payload["type"] != "token_count" {
+                return None;
+            }
+            let info = &payload["info"];
+            let used = info["last_token_usage"]["input_tokens"].as_u64()? as usize;
+            let window = info["model_context_window"].as_u64().filter(|&n| n > 0)
+                .map_or_else(|| self.context_window(model), |n| n as usize);
+            Some(Context { used, window })
+        })
     }
 
     /// [model]'s context window, as models_cache.json in its home, else the user's, lists it.
@@ -341,6 +368,27 @@ mod tests {
         let reply = tokio::time::timeout(Duration::from_secs(5), ask(&codex, "c1", "hello")).await.unwrap().0;
 
         assert_eq!(reply, Answer::Saambha(TIMEOUT_REPLY.into()));
+    }
+
+    // CHAT-3
+    #[tokio::test]
+    async fn context_tracks_the_latest_request_even_when_total_usage_exceeds_the_window() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        let day = agent.home.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        let count = |used| json!({"type":"event_msg","payload":{"type":"token_count","info":{
+            "total_token_usage":{"input_tokens":3010}, "last_token_usage":{"input_tokens":used},
+            "model_context_window":2000
+        }}});
+        std::fs::write(day.join("rollout-2026-12-14T17-11-55-thread-1.jsonl"),
+            format!("{}\n{}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":null}}}}\n", count(1800), count(700))).unwrap();
+        std::fs::write(day.join("rollout-other-thread-2.jsonl"), count(30).to_string()).unwrap();
+
+        let (_, events) = ask(&agent, "c1", "hi").await;
+
+        assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 3010, .. }))));
+        assert_eq!(codex(&fakes).context("c1"), Some(Context { used: 700, window: 2000 }));
     }
 
     // CHAT-3
