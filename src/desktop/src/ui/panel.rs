@@ -24,7 +24,7 @@ use settings::SettingsSection;
 use chat_view::{end, rows};
 use sidebar::{ListedTask, Section, SidebarRow, accordion_toggle, mark_on, of_a_task, task_title};
 pub use toast::{Toast, ToastAction};
-use widgets::{bar, clear, context_bar, drag_mark, fitted, icon_button, menu_item, set_menu_item_label};
+use widgets::{bar, clear, context_bar, drag_mark, effort_slider, fitted, icon_button, menu_item, set_menu_item_label};
 
 mod agents;
 mod chat_view;
@@ -1267,18 +1267,8 @@ impl Panel {
         }
         if efforts.len() > 1 {
             self.models.append(&heading("Effort"));
-            let last = (efforts.len() - 1) as f64;
-            let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, last, 1.0);
-            slider.set_draw_value(false);
-            slider.set_round_digits(0);
-            slider.add_css_class("effort");
-            for (at, name) in efforts.iter().enumerate() {
-                slider.add_mark(at as f64, gtk::PositionType::Bottom, Some(name));
-            }
-            slider.set_value(efforts.iter().position(|e| *e == effort).unwrap_or(0) as f64);
-            // Left as it is while it's dragged, so only what's named on the button follows.
-            slider.connect_value_changed(glib::clone!(#[weak(rename_to = panel)] self, move |slider| {
-                let picked = efforts[slider.value().round() as usize];
+            // Keep the slider in place while dragging. Only the button's label follows.
+            let slider = effort_slider(efforts, &effort, glib::clone!(#[weak(rename_to = panel)] self, move |picked| {
                 if picked != panel.server.effort().0 {
                     panel.server.switch_effort(picked);
                     panel.show_running();

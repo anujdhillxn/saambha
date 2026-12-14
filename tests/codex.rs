@@ -196,14 +196,13 @@ fn offered(text: &str) -> (Vec<String>, Vec<String>) {
     (models, efforts)
 }
 
-/// The harnesses the Settings section's Defaults harness picker (showing [current]) offers, then closes it.
-async fn default_harnesses(app: &App, current: &str) -> Vec<String> {
+/// Available harnesses are visible together on Defaults.
+async fn default_harnesses(app: &App) -> Vec<String> {
     app.click("Settings").await;
-    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == DEFAULTS)).await,
-        "AGENT-4, CHAT-10: clicked the rail's Settings; expected {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
-    let opened = eventually(async || desktop(app.pid(), &["press-under", DEFAULTS, "About", current, "\u{2400}"]).await.status.success()).await;
-    assert!(opened, "AGENT-4: expected a harness picker showing {current:?} under {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
-    eventually(async || app.on_screen().await.iter().any(|s| s == "agy")).await;
+    assert!(eventually(async || {
+        let shown = app.on_screen().await;
+        shown.iter().any(|s| s == DEFAULTS) && shown.iter().any(|s| s == "agy")
+    }).await, "AGENT-4: expected harness segments on Defaults, saw {:?}", app.on_screen().await);
     app.on_screen().await
 }
 
@@ -239,8 +238,8 @@ async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() 
     assert!(!carries_any(&ran), "CHAT-18: {when}, the conversation's first message; expected a new session, not one carried on; args: {ran:?}");
     assert!(replied(&app, &typed).await, "CHAT-18: {when}; expected the final agent_message as the reply (\"You said: …{typed}\"); on screen: {:?}", app.on_screen().await);
 
-    let harnesses = default_harnesses(&app, "claude").await;
-    assert!(harnesses.iter().any(|s| s == "codex"), "CHAT-18, AGENT-4: {given}; opened the Defaults harness picker; expected codex offered; on screen: {harnesses:?}");
+    let harnesses = default_harnesses(&app).await;
+    assert!(harnesses.iter().any(|s| s == "codex"), "CHAT-18, AGENT-4: {given}; opened Defaults; expected codex offered; on screen: {harnesses:?}");
 }
 
 /// CHAT-18: with no Codex CLI installed, codex isn't offered, unless SAAMBHA_HARNESS is codex; its default models.
@@ -256,8 +255,8 @@ async fn codex_is_offered_only_when_installed_or_configured_with_its_default_mod
     assert!(!shown.iter().any(|s| s == "codex"), "CHAT-18: SAAMBHA_CODEX_BIN not installed, SAAMBHA_HARNESS=claude; opened the chat's picker; expected no codex; on screen: {shown:?}");
     let app = app.restart(&[]).await;
     show_chat(&app).await;
-    let harnesses = default_harnesses(&app, "claude").await;
-    assert!(!harnesses.iter().any(|s| s == "codex"), "CHAT-18: SAAMBHA_CODEX_BIN not installed; opened the Defaults harness picker; expected no codex; on screen: {harnesses:?}");
+    let harnesses = default_harnesses(&app).await;
+    assert!(!harnesses.iter().any(|s| s == "codex"), "CHAT-18: SAAMBHA_CODEX_BIN not installed; opened Defaults; expected no codex; on screen: {harnesses:?}");
     drop(app);
 
     // Configured as SAAMBHA_HARNESS: offered, with the default models.

@@ -140,9 +140,10 @@
   with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
   compact card.
 - **AGENT-4** *Defaults for new conversations* shows the harness, model and effort that
-  *New conversation* starts from (CHAT-11), each as a picker offering the same choices as the chat's own
-  harness, model and effort pickers for that harness. The model picker offers the models of the harness
-  picked here, and the effort picker that harness's efforts.
+  *New conversation* starts from (CHAT-11). The harness is a segmented control with one active
+  segment. Model stays a dropdown. Effort uses the same labelled slider as the conversation menu,
+  with one stop per supported effort. The choices match the chat’s, and changing the harness
+  updates the models and effort stops for that harness.
 - **AGENT-5** Picking a harness, model or effort under *Defaults for new conversations* saves it to the
   defaults in `preferences.json` at once, so it holds across restarts. Picking a harness shows the default
   model kept for that harness, and saves that harness's model under it. Conversations already started keep

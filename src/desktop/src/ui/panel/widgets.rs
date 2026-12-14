@@ -35,6 +35,26 @@ pub(super) fn fitted(label: gtk::Label) -> gtk::Label {
     label
 }
 
+pub(super) fn effort_slider(efforts: &'static [&'static str], current: &str, pick: impl Fn(&str) + 'static) -> gtk::Scale {
+    let last = (efforts.len() - 1) as f64;
+    let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, last, 1.0);
+    slider.set_draw_value(false);
+    slider.set_round_digits(0);
+    slider.add_css_class("effort");
+    for (at, name) in efforts.iter().enumerate() {
+        slider.add_mark(at as f64, gtk::PositionType::Bottom, Some(name));
+    }
+    let selected = efforts.iter().position(|e| *e == current).unwrap_or(0);
+    slider.set_value(selected as f64);
+    slider.update_property(&[gtk::accessible::Property::ValueText(efforts[selected])]);
+    slider.connect_value_changed(move |slider| {
+        let value = efforts[slider.value().round() as usize];
+        slider.update_property(&[gtk::accessible::Property::ValueText(value)]);
+        pick(value);
+    });
+    slider
+}
+
 /// The bar of how full the context is ([fill]: the share used and its colour), with a mark where it's
 /// compacted ([mark], a share of the bar).
 pub(super) fn context_bar(fill: Rc<Cell<(f64, theme::Rgba)>>, mark: Rc<Cell<f64>>) -> gtk::DrawingArea {

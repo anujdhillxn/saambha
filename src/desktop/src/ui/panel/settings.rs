@@ -9,7 +9,7 @@ use gtk::prelude::*;
 
 use crate::shortcut::Desktop;
 use crate::ui::column::Column;
-use crate::ui::panel::widgets::fitted;
+use crate::ui::panel::widgets::{clear, effort_slider, fitted};
 use crate::ui::server::Server;
 use crate::ui::{setup, theme};
 
@@ -146,28 +146,52 @@ fn account(server: &Server, name: &'static str, status: &gtk::Label, login: &gtk
 }
 
 fn defaults(server: &Server, body: &gtk::Box) {
+    let harness = group(body);
+    harness.append(&label("Harness", "setting-name"));
+    let segments = gtk::Box::builder().homogeneous(true).css_classes(["harness-segments"]).build();
+    harness.append(&segments);
     let fields = group(body);
+    let current = server.services.harnesses.defaults();
+    let names = server.harness().1;
+    let mut first = None;
+    for name in names.iter().copied() {
+        let segment = gtk::ToggleButton::with_label(name);
+        segment.set_group(first.as_ref());
+        first.get_or_insert_with(|| segment.clone());
+        segment.set_active(name == current.harness);
+        segment.set_sensitive(names.len() > 1);
+        segment.connect_toggled(glib::clone!(#[strong] server, #[weak] fields, move |segment| {
+            if segment.is_active() {
+                server.set_default_harness(name);
+                model_and_effort(&server, &fields);
+            }
+        }));
+        segments.append(&segment);
+    }
+    model_and_effort(server, &fields);
+}
+
+fn model_and_effort(server: &Server, fields: &gtk::Box) {
+    clear(fields);
+    let loading = label("Loading models…", "setting-note");
+    fields.append(&loading);
+    let loading = loading.downgrade();
     let server = server.clone();
     glib::spawn_future_local(async move {
         let (current, models, efforts) = server.defaults().await;
-        let harnesses = server.harness().1.into_iter().map(String::from).collect();
-        let harness = picker(&fields, "Harness", harnesses, &current.harness);
-        harness.connect_selected_notify(glib::clone!(#[strong] server, #[weak] fields, move |pick| {
-            server.set_default_harness(&value(pick));
-            if let Some(body) = fields.parent().and_downcast::<gtk::Box>() {
-                body.remove(&fields);
-                defaults(&server, &body);
-            }
-        }));
+        // The user may have selected a different harness while its models were loading.
+        let Some(fields) = loading.upgrade().and_then(|w| w.parent()).and_downcast::<gtk::Box>() else { return };
+        clear(&fields);
         let model = picker(&fields, "Model", models, &current.model);
         model.connect_selected_notify(glib::clone!(#[strong] server, move |pick| {
             let model = value(pick);
             let server = server.clone();
             glib::spawn_future_local(async move { server.set_default_model(&model).await });
         }));
-        let efforts = efforts.iter().map(|e| e.to_string()).collect();
-        let effort = picker(&fields, "Effort", efforts, &current.effort);
-        effort.connect_selected_notify(move |pick| server.set_default_effort(&value(pick)));
+        fields.append(&label("Effort", "setting-name"));
+        let effort = effort_slider(efforts, &current.effort, move |value| server.set_default_effort(value));
+        effort.update_property(&[gtk::accessible::Property::Label("Effort")]);
+        fields.append(&effort);
     });
 }
 
