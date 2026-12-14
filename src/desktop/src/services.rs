@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use crate::agent::{Answer, Assistant, Event, EventHandler, Usage};
+use crate::agent::{Answer, Assistant, EventHandler};
 use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
@@ -14,15 +14,15 @@ use crate::agent::preferences::Picks;
 use crate::server::mouse::{Mouse, Pacer};
 use crate::agent::reply::{self, Reply};
 use crate::runs::{Run, Runs};
-use crate::status::{Status, Step};
+use crate::status::Status;
 use crate::voice_output::narrator::Speaker;
 use crate::voice_input::whisper::Transcriber;
 use crate::watches::{Watch, Watches};
+use output::{drain_output, kill_group, OutputTail};
+use steps::StepTracker;
 
 /// Of a conversation carried on in another harness, the most of its chat the new one is given.
 const HANDOFF_CHARS: usize = 24_000;
-/// Most combined output kept from a watched command, trimmed to the tail.
-const WATCH_OUTPUT_BYTES: usize = 16_384;
 
 pub struct Services {
     /// The agents main Saambha hands tasks to, and their tasks.
@@ -585,103 +585,16 @@ impl Services {
     }
 }
 
-#[derive(Default)]
-struct OutputTail {
-    bytes: std::collections::VecDeque<u8>,
-    trimmed: bool,
-}
-
-impl OutputTail {
-    fn push(&mut self, chunk: &[u8]) {
-        if chunk.len() >= WATCH_OUTPUT_BYTES {
-            self.bytes.clear();
-            self.bytes.extend(&chunk[chunk.len() - WATCH_OUTPUT_BYTES..]);
-            self.trimmed = true;
-            return;
-        }
-        let overflow = (self.bytes.len() + chunk.len()).saturating_sub(WATCH_OUTPUT_BYTES);
-        if overflow > 0 {
-            self.bytes.drain(..overflow);
-            self.trimmed = true;
-        }
-        self.bytes.extend(chunk);
-    }
-
-    fn finish(self) -> String {
-        let bytes: Vec<u8> = self.bytes.into_iter().collect();
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text.trim();
-        if text.is_empty() {
-            "(no output)".into()
-        } else if self.trimmed {
-            format!("...(trimmed to last {WATCH_OUTPUT_BYTES} bytes)\n{text}")
-        } else {
-            text.into()
-        }
-    }
-}
-
-async fn drain_output(mut reader: impl tokio::io::AsyncRead + Unpin, tail: Arc<Mutex<OutputTail>>) {
-    use tokio::io::AsyncReadExt;
-    let mut buf = [0u8; 4096];
-    while let Ok(n) = reader.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        tail.lock().unwrap().push(&buf[..n]);
-    }
-}
-
-fn kill_group(pid: u32) {
-    // SAFETY: pid is a positive child PID whose process group was set to its own PID via process_group(0).
-    unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
-}
-
-/// The steps an agent takes in a conversation as it works, shown as it takes them and kept with its reply.
-struct StepTracker {
-    status: Arc<Status>,
-    conversation: String,
-    steps: Mutex<Vec<Step>>,
-    usage: Mutex<Option<Usage>>,
-}
-
-impl StepTracker {
-    fn new(status: Arc<Status>, conversation: &str) -> Self {
-        StepTracker { status, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default() }
-    }
-
-    fn on_event(&self, event: Event) {
-        let mut steps = self.steps.lock().unwrap();
-        // A step is done once the agent moves on: to its next step, or to saying something.
-        let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
-        match event {
-            Event::Usage(usage) => *self.usage.lock().unwrap() = Some(usage),
-            Event::Text(text) => {
-                log::info!("STREAM text: {text:?}");
-                move_on();
-                self.status.set_task(&self.conversation, "Thinking");
-            }
-            Event::ToolUse(tool) => {
-                log::info!("STREAM tool: {tool}");
-                move_on();
-                self.status.set_task(&self.conversation, &format!("Running {tool}"));
-                steps.push(Step { what: tool, done: false });
-            }
-        }
-        self.status.set_steps(&self.conversation, steps.clone());
-    }
-
-    /// The steps taken, to keep with the reply, and what they used.
-    fn taken(self) -> (Vec<String>, Option<Usage>) {
-        (self.steps.into_inner().unwrap().into_iter().map(|step| step.what).collect(), self.usage.into_inner().unwrap())
-    }
-}
+mod output;
+mod steps;
 
 #[cfg(test)]
 pub mod fakes;
 
 #[cfg(test)]
 mod tests {
+    use super::output::WATCH_OUTPUT_BYTES;
+    use crate::status::Step;
     use std::sync::atomic::Ordering;
 
     use serde_json::json;

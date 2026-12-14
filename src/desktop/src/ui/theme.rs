@@ -90,6 +90,8 @@ pub const EDGE: i32 = SPACE_XL;
 pub const GAP: i32 = SPACE_M;
 /// How far in an agent's task is listed from the conversation that started it.
 pub const NEST: i32 = SPACE_L;
+/// How far from its right edge a sidebar title too long for its row fades out.
+pub const TITLE_FADE: i32 = 2 * SPACE_XL;
 pub const ICON: i32 = 16;
 /// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
 /// nothing more between them: any two side by side are twice this apart.

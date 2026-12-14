@@ -18,4 +18,5 @@ RUN HOME=/tmp/layer-shell /tmp/gtk4-layer-shell.sh \
     && rm -rf /tmp/layer-shell /tmp/gtk4-layer-shell.sh
 
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
-RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy --no-modify-path
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy --no-modify-path \
+    && curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C /usr/local/cargo/bin

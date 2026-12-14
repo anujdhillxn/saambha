@@ -21,9 +21,6 @@ const AGENTS: &str = "Agents";
 /// Model ids the fake `agy models` lists, for an agent's AGENT.md to name.
 const AGY_IDS: [&str; 3] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-neon-medium"];
 
-/// Held for the whole of each test, so one's clicks can't land on another's app.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn random(seed: u8) -> u64 {
     RandomState::new().hash_one(seed)
 }
@@ -99,7 +96,6 @@ async fn chat_pick(app: &App) -> Option<String> {
 /// AGENT-4, AGENT-5, CHAT-10
 #[tokio::test]
 async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     app.click_dot().await;
     assert!(eventually(async || chat_pick(&app).await.is_some()).await,
@@ -312,7 +308,6 @@ fn network_shown(shown: &str, agent: &Agent, others: &[&Agent]) -> Vec<String> {
 /// AGENT-6, AGENT-7, CHAT-10
 #[tokio::test]
 async fn the_section_lists_every_agent_with_its_settings_as_they_are() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (a, b) = (Agent::random("claude", None, random(7).is_multiple_of(2)), Agent::random("agy", Some(AGY_IDS[random(8) as usize % 3]), random(9).is_multiple_of(2)));
     let c = Agent::random("claude", Some("claude-opus-5-5"), false);
     let (one, two) = (repo(&[&a, &b]), repo(&[&c]));
@@ -361,7 +356,6 @@ async fn the_section_lists_every_agent_with_its_settings_as_they_are() {
 /// reads "No agents" just when there are none.
 #[tokio::test]
 async fn an_agent_repo_with_none_adds_none_and_no_agents_shows_only_when_none_are_listed() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let empty = repo(&[]);
     let app = App::start("claude", &[("AGENT_REPOS", &empty.path().to_string_lossy())], &[]).await;
     let out = app.cli(&["agents"], &[], None);

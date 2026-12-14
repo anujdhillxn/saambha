@@ -31,6 +31,8 @@
                                      prints its extents {"x", "y", "width", "height"} JSON; exits 1 if there's none
     desktop.py <pid> send <text>     puts <text> in the command field and clicks Send; exits 1 if there's no field
 """
+import contextlib
+import io
 import json
 import re
 import subprocess
@@ -370,5 +372,39 @@ def main(pid, command, *args):
     raise SystemExit(f"unknown command {command}")
 
 
+def serve():
+    for _ in range(100):
+        desktop = Atspi.get_desktop(0)
+        if desktop.get_child_count() >= 0:
+            break
+        time.sleep(0.02)
+    desktop.set_cache_mask(Atspi.Cache.NONE)
+    real_out = sys.stdout
+    real_out.write("ready\n")
+    real_out.flush()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        req = json.loads(line)
+        desktop.clear_cache()
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(int(req["pid"]), *req["args"])
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+            if isinstance(exc.code, str):
+                err.write(exc.code + "\n")
+        except Exception as exc:
+            code = 1
+            err.write(f"{exc}\n")
+        real_out.write(json.dumps({"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}) + "\n")
+        real_out.flush()
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "--serve":
+        sys.exit(serve())
     sys.exit(main(int(sys.argv[1]), *sys.argv[2:]))

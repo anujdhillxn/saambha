@@ -85,7 +85,7 @@ fn within(case: &str, used: Use, budget: Use) {
 /// any more each a scheduled task's run, which has a conversation of its own.
 async fn measure(extra: &[(&str, &str)], history: &[Value], working: usize) -> Use {
     let _alone = ONE_AT_A_TIME.lock().await;
-    let app = App::start("claude", extra, history).await;
+    let app = App::start_on_host("claude", extra, history).await;
     let pid = app.pid();
     let mut runs = Vec::new();
     if working > 0 {

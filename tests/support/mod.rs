@@ -6,11 +6,13 @@
 
 #![allow(dead_code)] // each test program uses part of it
 
+pub mod display;
 pub mod model;
 
 use std::net::{IpAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -54,33 +56,73 @@ pub struct App {
     pub work: tempfile::TempDir,
     pub harness: &'static str,
     ca: reqwest::Certificate,
+    lease: Option<display::DisplayLease>,
 }
 
 impl Drop for App {
     fn drop(&mut self) {
+        display::unregister_pid(self.process.id());
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
 }
 
+/// Generates the test CA and server certs once per test binary and returns their folder.
+fn cached_certs() -> &'static Path {
+    static CERTS: OnceLock<tempfile::TempDir> = OnceLock::new();
+    CERTS
+        .get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let made = Command::new(repo().join("scripts/gen_certs.sh")).arg(dir.path()).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+            dir
+        })
+        .path()
+}
+
+fn prepare_work(history: &[Value]) -> tempfile::TempDir {
+    let work = tempfile::tempdir().unwrap();
+    let dir = work.path();
+    let certs = cached_certs();
+    for file in ["ca.pem", "cert.pem", "key.pem"] {
+        std::fs::copy(certs.join(file), dir.join(file)).unwrap();
+    }
+    for folder in ["agent/.agy", "skills", "voice", "whisper", "state"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    std::fs::write(dir.join("agent/system-prompt.md"), "Reply to the user.").unwrap();
+    std::fs::write(dir.join("agent/.agy/hooks.json"), "{}").unwrap();
+    std::fs::write(dir.join("history.jsonl"), history.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+    work
+}
+
 impl App {
-    /// The app with [harness] and [extra] settings, [history] its chat history (JSON lines), once it answers.
+    /// The app with [harness] and [extra] settings, [history] its chat history (JSON lines), on its own
+    /// isolated virtual display, once it answers.
     pub async fn start(harness: &'static str, extra: &[(&str, &str)], history: &[Value]) -> App {
-        assert!(has_desktop(), "a desktop session (or xvfb-run)");
-        let work = tempfile::tempdir().unwrap();
-        let dir = work.path();
-        let made = Command::new(repo().join("scripts/gen_certs.sh")).arg(dir).output().unwrap();
-        assert!(made.status.success(), "{made:?}");
-        for folder in ["agent/.agy", "skills", "voice", "whisper", "state"] {
-            std::fs::create_dir_all(dir.join(folder)).unwrap();
-        }
-        std::fs::write(dir.join("agent/system-prompt.md"), "Reply to the user.").unwrap();
-        std::fs::write(dir.join("agent/.agy/hooks.json"), "{}").unwrap();
-        std::fs::write(dir.join("history.jsonl"), history.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
-        App::start_in(work, harness, extra).await
+        let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
+        App::start_in(prepare_work(history), harness, extra, Some(lease)).await
     }
 
-    /// Quits it as a session's end does (SIGTERM), and starts it again on the same files and home.
+    /// Like [start], with `support/wm.py` managing the virtual display before the app starts.
+    pub async fn start_with_wm(harness: &'static str, extra: &[(&str, &str)], history: &[Value]) -> App {
+        let lease = tokio::task::spawn_blocking(|| {
+            let lease = display::acquire();
+            lease.slot().ensure_wm();
+            lease
+        })
+        .await
+        .unwrap();
+        App::start_in(prepare_work(history), harness, extra, Some(lease)).await
+    }
+
+    /// Like [start], but on the host's desktop session (for `cost.rs`, which measures real-session cost).
+    pub async fn start_on_host(harness: &'static str, extra: &[(&str, &str)], history: &[Value]) -> App {
+        assert!(has_desktop(), "a desktop session (or xvfb-run)");
+        App::start_in(prepare_work(history), harness, extra, None).await
+    }
+
+    /// Quits it as a session's end does (SIGTERM), and starts it again on the same files, home and display.
     pub async fn restart(self, extra: &[(&str, &str)]) -> App {
         self.restart_with(extra, |_| {}).await
     }
@@ -90,13 +132,17 @@ impl App {
         let _ = Command::new("kill").arg(self.pid().to_string()).status();
         let pid = self.pid() as i32;
         eventually(async || !running(pid)).await; // saves what it keeps on the way out
-        let (work, harness) = (std::mem::replace(&mut self.work, tempfile::tempdir().unwrap()), self.harness);
+        let (work, harness, lease) = (
+            std::mem::replace(&mut self.work, tempfile::tempdir().unwrap()),
+            self.harness,
+            self.lease.take(),
+        );
         drop(self);
         change(work.path());
-        App::start_in(work, harness, extra).await
+        App::start_in(work, harness, extra, lease).await
     }
 
-    async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> App {
+    async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> App {
         let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let port = free_port();
@@ -128,6 +174,9 @@ impl App {
         for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("SAAMBHA_")) {
             command.env_remove(name);
         }
+        if let Some(ref lease) = lease {
+            lease.slot().apply_env(&mut command);
+        }
         let process = command
             .envs(settings.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value.as_str())))
             .envs(extra.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), *value)))
@@ -135,12 +184,27 @@ impl App {
             .env("XDG_STATE_HOME", dir.join("state"))
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .spawn().unwrap();
+        if let Some(ref lease) = lease {
+            display::register_pid(process.id(), lease.slot().clone());
+        }
         let ca = reqwest::Certificate::from_pem(&std::fs::read(dir.join("ca.pem")).unwrap()).unwrap();
-        let app = App { process, url: format!("https://127.0.0.1:{port}"), work, harness, ca };
+        let app = App { process, url: format!("https://127.0.0.1:{port}"), work, harness, ca, lease };
         let probe = app.device(HERE, None);
         let answers = async || probe.http.get(format!("{}/discover", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK);
         assert!(eventually(answers).await, "it never answered");
         app
+    }
+
+    /// Applies this app's display environment (DISPLAY, AT_SPI_BUS_ADDRESS) to [cmd].
+    pub fn apply_display_env(&self, cmd: &mut Command) {
+        if let Some(ref lease) = self.lease {
+            lease.slot().apply_env(cmd);
+        }
+    }
+
+    /// Starts `support/wm.py` on this app's display (if not already running) and returns its log path.
+    pub fn wm_log(&self) -> Option<PathBuf> {
+        self.lease.as_ref().map(|lease| lease.slot().ensure_wm())
     }
 
     pub fn pid(&self) -> u32 {
@@ -274,6 +338,15 @@ impl App {
 }
 
 pub async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {
+    if let Some(slot) = display::slot_for_pid(pid) {
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        return tokio::task::spawn_blocking(move || {
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            slot.desktop(pid, &refs)
+        })
+        .await
+        .unwrap();
+    }
     tokio::process::Command::new("python3").arg(repo().join("tests/support/desktop.py")).arg(pid.to_string()).args(args)
         .output().await.unwrap()
 }

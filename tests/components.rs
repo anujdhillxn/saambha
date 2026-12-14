@@ -37,8 +37,11 @@ async fn a_table_reads_as_a_grid() {
     let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/comp-1.png");
     std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     let shot = || {
-        let out = std::process::Command::new("python3").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("support/screen.py"))
-            .arg(app.pid().to_string()).arg("table").arg(&png).args(&columns).output().unwrap();
+        let mut cmd = std::process::Command::new("python3");
+        cmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("support/screen.py"))
+            .arg(app.pid().to_string()).arg("table").arg(&png).args(&columns);
+        app.apply_display_env(&mut cmd);
+        let out = cmd.output().unwrap();
         assert!(matches!(out.status.code(), Some(0 | 2)), "support/screen.py failed: {}", String::from_utf8_lossy(&out.stderr));
         (out.status.code() == Some(0)).then(|| serde_json::from_slice::<Value>(&out.stdout).unwrap())
     };

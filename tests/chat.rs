@@ -6,8 +6,7 @@
 //! fake Claude Code's runs (resuming its session, or given its chat so far, carries one on); what the chat shows, from the screen.
 //! CHAT-2: which conversation the chat keeps showing as it is hidden (its Close button) and shown again
 //! (clicking the dot), and with a conversation picked by clicking it in the Conversations list, told by the conversation's earlier reply, which shows only in the conversation itself.
-//! The mouse clicks land on whatever is on top there, and every app's dot sits in the same place, so these
-//! tests take turns (ONE_AT_A_TIME). CHAT-15: the context bar's auto-compact mark is dragged with the mouse along
+//! The mouse clicks land on each test's own isolated virtual display. CHAT-15: the context bar's auto-compact mark is dragged with the mouse along
 //! the bar (as a fraction of its width), and what it set read back from preferences.json and from what it compacts.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus.
 
@@ -54,9 +53,6 @@ fn resumed(args: &[String]) -> Option<String> {
     args.iter().position(|a| a == "--resume").map(|at| args[at + 1].clone())
 }
 
-/// Held for the whole of each test, so one's mouse clicks can't land on another's app.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 const TWO_HOURS: u64 = 2 * 60 * 60;
 
 /// The hour without use (SAAMBHA_CONVERSATION_TTL) in these tests, in seconds: short, so it can go by.
@@ -77,7 +73,6 @@ async fn showing_an_old_conversation() -> (App, String, String) {
 /// CHAT-1
 #[tokio::test]
 async fn a_typed_message_goes_to_the_conversation_shown_after_an_hour_unused() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     let typed = format!("{} {}", word(), word());
     app.type_in_chat(&typed).await;
@@ -99,7 +94,6 @@ async fn a_typed_message_goes_to_the_conversation_shown_after_an_hour_unused() {
 /// CHAT-1
 #[tokio::test]
 async fn a_typed_message_in_a_new_conversation_starts_one() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     app.click("New conversation").await;
     assert!(eventually(async || !app.on_screen().await.contains(&earlier)).await,
@@ -120,7 +114,6 @@ async fn a_typed_message_in_a_new_conversation_starts_one() {
 /// CHAT-1
 #[tokio::test]
 async fn a_spoken_command_after_an_hour_unused_starts_a_new_conversation_and_the_chat_shows_it() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     let phone = app.device(LAN, Some(&app.pair(&format!("Phone {}", word())).await));
     let spoken = format!("{} {}", word(), word());
@@ -144,7 +137,6 @@ async fn a_spoken_command_after_an_hour_unused_starts_a_new_conversation_and_the
 /// CHAT-1
 #[tokio::test]
 async fn a_spoken_command_within_the_hour_goes_to_the_conversation_last_used() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     // Its last exchange long ago, but opened just now, so used then; the TTL long enough not to pass.
     let ttl = 120 + RandomState::new().hash_one(1u8) % 600;
     let (session, earlier, history) = conversation(TWO_HOURS);
@@ -192,7 +184,6 @@ async fn shows(app: &App, reply: &str, not: Option<&str>) -> bool {
 /// CHAT-2
 #[tokio::test]
 async fn the_chat_keeps_its_conversation_unused_and_hidden_and_shown_again() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     let times = a_few();
     hide_and_show(&app, times).await;
@@ -203,7 +194,6 @@ async fn the_chat_keeps_its_conversation_unused_and_hidden_and_shown_again() {
 /// CHAT-2
 #[tokio::test]
 async fn the_chat_keeps_a_conversation_typed_in_when_hidden_and_shown_again() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     let typed = format!("{} {}", word(), word());
     app.type_in_chat(&typed).await;
@@ -221,7 +211,6 @@ async fn the_chat_keeps_a_conversation_typed_in_when_hidden_and_shown_again() {
 /// CHAT-2
 #[tokio::test]
 async fn the_chat_shows_a_conversation_picked_and_keeps_it() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let [(first, first_reply), (other, other_reply)] = [(), ()].map(|_| (format!("conversation-{}", word()), format!("Noted {}.", word())));
     let other_said = format!("{} {}", word(), word());
@@ -245,7 +234,6 @@ async fn the_chat_shows_a_conversation_picked_and_keeps_it() {
 /// CHAT-2
 #[tokio::test]
 async fn the_chat_keeps_a_new_conversation_when_hidden_and_shown_again() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     app.click("New conversation").await;
     assert!(eventually(async || !app.on_screen().await.contains(&earlier)).await,
@@ -268,7 +256,6 @@ async fn the_chat_keeps_a_new_conversation_when_hidden_and_shown_again() {
 /// CHAT-2
 #[tokio::test]
 async fn the_chat_keeps_the_conversation_a_spoken_command_starts() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     let phone = app.device(LAN, Some(&app.pair(&format!("Phone {}", word())).await));
     let spoken = format!("{} {}", word(), word());
@@ -290,7 +277,6 @@ async fn the_chat_keeps_the_conversation_a_spoken_command_starts() {
 /// CHAT-3, CHAT-4
 #[tokio::test]
 async fn agy_shows_the_context_bar_across_restarts_and_compacts_on_click() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("agy", &[], &[]).await;
     app.click_dot().await;
     let typed = format!("{} {}", word(), word());
@@ -318,7 +304,6 @@ async fn agy_shows_the_context_bar_across_restarts_and_compacts_on_click() {
 /// CHAT-5
 #[tokio::test]
 async fn the_chat_shows_a_thinking_indicator_while_a_command_runs_and_clears_it_on_stop() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     // A failing titles model, so the conversation is titled with its first message (CHAT-12) and found by it.
     let titles = Model::start(Answer::Fail).await;
     let app = App::start("claude", &[("OLLAMA_URL", titles.url.as_str())], &[]).await;
@@ -349,7 +334,6 @@ async fn the_chat_shows_a_thinking_indicator_while_a_command_runs_and_clears_it_
 /// CHAT-11
 #[tokio::test]
 async fn switching_harness_and_model_applies_only_to_the_shown_conversation() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[], &[]).await;
     app.click_dot().await;
 
@@ -442,7 +426,6 @@ async fn type_unsent(app: &App, text: &str) {
 /// CHAT-16
 #[tokio::test]
 async fn a_watch_finishing_in_a_conversation_not_shown_runs_with_its_own_picks() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (session, earlier, history) = conversation(60);
     let app = App::start("claude", &[("OPEN_CONVERSATION", &session), ("CONVERSATION_TTL", &TWO_HOURS.to_string())], &history).await;
     assert!(shows(&app, &earlier, None).await,
@@ -489,7 +472,6 @@ async fn a_watch_finishing_in_a_conversation_not_shown_runs_with_its_own_picks()
 /// CHAT-17
 #[tokio::test]
 async fn unsent_text_is_kept_per_conversation_and_sending_clears_only_the_shown_ones() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let [(first, first_reply, first_said), (other, other_reply, other_said)] =
         [(), ()].map(|_| (format!("conversation-{}", word()), format!("Noted {}.", word()), format!("{} {}", word(), word())));
@@ -579,7 +561,6 @@ async fn drag_sets(app: &App, from: f64, to: f64, expected: f64, bar: &str) {
 /// CHAT-15, CHAT-4
 #[tokio::test]
 async fn dragging_the_auto_compact_mark_sets_a_clamped_saved_threshold_and_a_click_still_compacts() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("agy", &[], &[]).await;
     app.click_dot().await;
     let typed = format!("{} {}", word(), word());
@@ -615,7 +596,6 @@ async fn dragging_the_auto_compact_mark_sets_a_clamped_saved_threshold_and_a_cli
 /// CHAT-15
 #[tokio::test]
 async fn a_threshold_dragged_below_the_context_used_compacts_builtin_before_the_next_command() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let model = Model::start(Answer::Text(json!({"say": word()}).to_string())).await;
     let name = format!("model-{}", word());
     // SAAMBHA_AUTO_COMPACT at its top, so only the dragged threshold can compact.

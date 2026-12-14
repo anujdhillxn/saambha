@@ -16,9 +16,6 @@ use support::{App, HERE, eventually};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 
-/// Held by UI tests that click on screen, so mouse events don't cross between apps.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
     let mut n = RandomState::new().hash_one(0u8);
@@ -167,7 +164,6 @@ async fn a_tasks_model_belongs_to_its_harness() {
 /// TASK-3, TASK-4
 #[tokio::test]
 async fn task_view_links_each_run_and_clicking_one_opens_its_conversation() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let chat_session = format!("chat-{}", word());
     let chat_said = format!("regular {}", word());

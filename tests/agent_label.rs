@@ -20,9 +20,6 @@ use support::{App, HERE, desktop, eventually};
 const AGY_IDS: [&str; 3] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-neon-medium"];
 const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
 
-/// Held for the whole of each test, so one's clicks can't land on another's app.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn random(seed: u8) -> u64 {
     RandomState::new().hash_one(seed)
 }
@@ -150,7 +147,6 @@ async fn check_switcher(app: &App, when: &str) {
 /// AGENT-8: an agent naming its model shows it; with its AGENT.md gone, its name.
 #[tokio::test]
 async fn an_agents_task_conversation_shows_its_own_harness_and_model_without_a_switcher() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let (name, model) = (word(), AGY_IDS[random(1) as usize % 3]);
     let (repo, agent_md) = repo(&name, "agy", Some(model));
     let repos = repo.path().to_string_lossy().into_owned();
@@ -180,7 +176,6 @@ async fn an_agents_task_conversation_shows_its_own_harness_and_model_without_a_s
 /// AGENT-8: an agent naming no model shows its harness's default; a regular conversation offers the picker.
 #[tokio::test]
 async fn an_agent_naming_no_model_shows_its_harnesses_default_and_regular_conversations_keep_the_picker() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let name = word();
     let (repo, _) = repo(&name, "claude", None);
     let repos = repo.path().to_string_lossy().into_owned();
