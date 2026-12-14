@@ -109,15 +109,10 @@ impl Pairing {
         if self.denied_until.lock().unwrap().get(ip).is_some_and(|until| *until > (self.clock)()) {
             return Err(Refused::Denied);
         }
-        {
-            let mut asking = self.asking.lock().unwrap();
-            if *asking {
-                return Err(Refused::Busy);
-            }
-            *asking = true;
-        }
-        let allowed = (self.ask)(ip.to_string(), name.clone()).await;
-        *self.asking.lock().unwrap() = false;
+        let allowed = {
+            let _asking = Asking::start(&self.asking)?;
+            (self.ask)(ip.to_string(), name.clone()).await
+        };
 
         log::info!("AUTH: {} {ip} ({})", if allowed { "approved" } else { "denied" }, name.chars().take(60).collect::<String>());
         if !allowed {
@@ -128,6 +123,27 @@ impl Pairing {
             log::error!("Can't save the approved device: {e}");
             Refused::Denied
         })
+    }
+}
+
+/// The one device being asked about, released however the asking ends, even when the device goes
+/// away mid-question (which doesn't count as denied).
+struct Asking<'a>(&'a Mutex<bool>);
+
+impl<'a> Asking<'a> {
+    fn start(asking: &'a Mutex<bool>) -> Result<Asking<'a>, Refused> {
+        let mut busy = asking.lock().unwrap();
+        if *busy {
+            return Err(Refused::Busy);
+        }
+        *busy = true;
+        Ok(Asking(asking))
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = false;
     }
 }
 
@@ -249,6 +265,25 @@ mod tests {
         assert_eq!(pairing.request("192.168.0.11", "Watch").await, Err(Refused::Busy));
         answer.send(true).unwrap();
         assert!(first.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_device_that_goes_away_while_asked_about_isnt_denied_nor_blocks_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked: Asked = Arc::default();
+        let questions = asked.clone();
+        let ask: Ask = Box::new(move |ip, name| {
+            let first = questions.lock().unwrap().is_empty();
+            questions.lock().unwrap().push((ip, name));
+            Box::pin(async move { if first { std::future::pending().await } else { true } })
+        });
+        let pairing = Pairing::new(registry(&dir), ask, 300.0, || 0.0);
+
+        let gone = tokio::time::timeout(std::time::Duration::from_millis(10), pairing.request("192.168.0.12", "Phone")).await;
+
+        assert!(gone.is_err());
+        assert!(pairing.request("192.168.0.12", "Phone").await.is_ok());
+        assert_eq!(asked.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
