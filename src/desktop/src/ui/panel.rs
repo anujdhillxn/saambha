@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{glib, pango};
 
+use crate::agents::team::Worker;
 use crate::history::Entry;
 use crate::status::{Activity, State, Step, Watching, Work};
 use crate::ui::chat::{self, Row};
@@ -248,6 +249,10 @@ pub struct Panel {
     model_arrow: gtk::Label,
     models: gtk::Box,
     models_popup: gtk::Popover,
+    /// Whether main Saambha has harnesses, models or efforts to switch between.
+    switchable: std::cell::Cell<bool>,
+    /// Who works on the conversation shown, if it's an agent's task.
+    worker: RefCell<Option<Worker>>,
     /// The tasks' list, the tasks listed, and when each was last looked at (kept in [seen_file]), for
     /// the dot on those with something new.
     tasks: gtk::ListBox,
@@ -504,7 +509,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
+            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
@@ -688,7 +693,9 @@ impl Panel {
         panel.text.add_controller(paste);
         send_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.send()));
         panel.model.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            panel.models_popup.popup();
+            if panel.worker.borrow().is_none() {
+                panel.models_popup.popup();
+            }
         }));
         panel
     }
@@ -955,7 +962,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context } = view;
+        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker } = view;
         self.current.replace(current.clone());
         if current.is_some() {
             self.viewing.replace(None); // a conversation opened: leave the task view
@@ -996,7 +1003,8 @@ impl Panel {
         }
         self.shown_context.set(context);
         self.show_context();
-        self.model_name.set_label(&self.running());
+        self.worker.replace(worker);
+        self.show_running();
     }
 
     /// How full the shown context is, against the mark.
@@ -1016,11 +1024,6 @@ impl Panel {
             }
         }
         self.context.set_visible(context.is_some());
-    }
-
-    /// The harness and model the next command runs in.
-    fn running(&self) -> String {
-        format!("{} · {}", self.server.harness().0, self.server.model())
     }
 
     /// Keeps a pasted picture in a file, to send with the command, and shows it above the entry.
@@ -1538,11 +1541,19 @@ impl Panel {
         });
     }
 
-    /// Names the harness, model and effort the next command runs with on the button that offers them.
+    /// Names the harness, model and effort the next command runs with on the button, which offers
+    /// them to switch unless an agent's task is shown: that runs as its AGENT.md says.
     fn show_running(&self) {
         let ((harness, _), model, (effort, _)) = (self.server.harness(), self.server.model(), self.server.effort());
-        self.model_name.set_label(&self.running());
-        self.model.set_tooltip_text(Some(&format!("{harness}, {model}, {effort} effort")));
+        let (label, tip) = running(self.worker.borrow().as_ref(), harness, &model, &effort);
+        self.model_name.set_label(&label);
+        self.model.set_tooltip_text(Some(&tip));
+        let switchable = self.switchable.get() && self.worker.borrow().is_none();
+        self.model_arrow.set_visible(switchable);
+        self.model.set_sensitive(switchable);
+        if !switchable {
+            self.models_popup.popdown();
+        }
     }
 
     /// Offers the harnesses and [models] (the current harness's) to switch to, and a slider for its
@@ -1550,10 +1561,8 @@ impl Panel {
     /// The popup stays open on a switch, so several can be made in a row.
     fn show_choices(self: &Rc<Self>, models: Vec<String>) {
         let ((harness, harnesses), model, (effort, efforts)) = (self.server.harness(), self.server.model(), self.server.effort());
+        self.switchable.set(harnesses.len() > 1 || !models.is_empty() || efforts.len() > 1);
         self.show_running();
-        let switchable = harnesses.len() > 1 || !models.is_empty() || efforts.len() > 1;
-        self.model_arrow.set_visible(switchable);
-        self.model.set_sensitive(switchable);
         clear(&self.models);
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         type Switch = fn(&Rc<Panel>, &str);
@@ -1646,6 +1655,16 @@ fn rows(chat: &gtk::Box) -> Vec<(f64, f64)> {
         child = row.next_sibling();
     }
     rows
+}
+
+/// The footer's label and tooltip for what the next command runs with: [worker]'s harness and model on
+/// its task (its name, once its AGENT.md is gone), else main Saambha's [harness], [model] and [effort].
+fn running(worker: Option<&Worker>, harness: &str, model: &str, effort: &str) -> (String, String) {
+    match worker {
+        Some(Worker { runs: Some((harness, model)), agent }) => (format!("{harness} · {model}"), format!("{agent} runs {harness}, {model}")),
+        Some(Worker { agent, runs: None }) => (agent.clone(), format!("{agent}: its AGENT.md is missing")),
+        None => (format!("{harness} · {model}"), format!("{harness}, {model}, {effort} effort")),
+    }
 }
 
 /// A task's name as a title: "job-search" is "Job search".
@@ -1749,6 +1768,14 @@ fn mark_on(button: &gtk::Button, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_footer_names_an_agents_harness_and_model_on_its_task_and_main_saambhas_elsewhere() {
+        let worker = |runs: Option<(&str, &str)>| Worker { agent: "saambha-code".into(), runs: runs.map(|(h, m)| (h.into(), m.into())) };
+        assert_eq!(running(None, "claude", "opus", "high"), ("claude · opus".into(), "claude, opus, high effort".into()));
+        assert_eq!(running(Some(&worker(Some(("agy", "gemini")))), "claude", "opus", "high"), ("agy · gemini".into(), "saambha-code runs agy, gemini".into()));
+        assert_eq!(running(Some(&worker(None)), "claude", "opus", "high").0, "saambha-code");
+    }
 
     fn watching(conversation: &str) -> Activity {
         Activity { watching: vec![Watching { id: 1, conversation: conversation.into(), command: "make".into() }], ..Activity::default() }
