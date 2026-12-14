@@ -35,3 +35,9 @@ What the sidebar's *Agents* section (CHAT-10) shows and lets the user change.
   limited to, its tools, the credentials it is given, and the paths it writes and reads. These are shown,
   not changed: an agent's settings change in its `AGENT.md`. The section shows them as they are each time
   it opens.
+- **AGENT-8** When the chat shows an agent's task conversation, the footer's harness and model label shows
+  that agent's own harness and model from its `AGENT.md` (using the harness's default when it names no
+  model, as in AGENT-7), with a tooltip naming them, and offers no switcher: the dropdown arrow is hidden,
+  the button is insensitive, and main Saambha's harness, model, and effort picker does not open. If the
+  agent's `AGENT.md` is missing, the label shows the agent's name instead and offers no switcher. When the
+  chat shows a regular conversation or *New conversation*, main Saambha's picker is offered as usual.
