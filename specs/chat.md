@@ -70,10 +70,10 @@
   request. The reply never waits on it, and the request for it is not part of the conversation or its
   context. Until the title comes, or if the model fails, the conversation is titled with its first message
   (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is kept across
-  restarts. An agent's conversation (started by `saambha agent`) is titled the same way from the task it
-  is given. A branched conversation keeps the title of the conversation it is branched from, and asks for
-  none of its own. A task's conversation is titled with the task's name as words: its dashes as spaces,
-  its first letter capitalised (`job-search` is *Job search*).
+  restarts. A subtask conversation (started by `saambha subtask`, plain or agent) is titled the same way from
+  the task it is given. A branched conversation keeps the title of the conversation it is branched from, and
+  asks for none of its own. A task's conversation is titled with the task's name as words: its dashes as
+  spaces, its first letter capitalised (`job-search` is *Job search*).
 - **CHAT-13** The `builtin` harness's model is the OpenAI-compatible chat completions API at
   `SAAMBHA_OLLAMA_URL` (`POST /v1/chat/completions`), asked for the model `SAAMBHA_BUILTIN_MODEL`. A title
   (CHAT-12) is asked for there in a request of its own, whichever harness answers the conversation; the title
@@ -90,7 +90,7 @@
   0.75).
 - **CHAT-16** Every message that runs in a conversation runs with that conversation's own harness, model
   and effort (its entry in `preferences.json`, or the default picks if it has none), whichever conversation
-  the chat shows: typed and spoken commands, an agent's reply coming back to the conversation that started
+  the chat shows: typed and spoken commands, a subtask's reply coming back to the conversation that started
   it, a watched command finishing (WATCH-3), and `saambha continue`. Running it never changes another
   conversation's picks, nor what the chat's pickers show for the shown conversation.
 - **CHAT-17** Text typed in the chat's input and not yet sent, and pictures attached and not yet sent,
@@ -106,11 +106,11 @@
   Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
   session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
   token usage and the context bar (CHAT-3).
-- **CHAT-19** Agent conversations started from a conversation in **Conversations** are grouped under their
-  parent conversation in a collapsible accordion, collapsed by default (not shown as top-level items). A
-  parent conversation with agent sub-conversations shows a toggle button with the number of nested agents
-  (and a running indicator while any nested agent is running). Clicking the conversation opens the parent;
-  clicking the toggle expands or collapses its nested agent conversations (indented, in chronological order,
-  each showing the agent's name, title, and state). Clicking a nested agent opens it. Nested agent
-  conversations are not offered *Pin* or *Delete* (in the sidebar right-click menu or header menu). An agent
-  conversation whose parent is not listed stands on its own.
+- **CHAT-19** Subtask conversations (plain or agent) started from a conversation in **Conversations** are
+  grouped under their parent conversation in a collapsible accordion, collapsed by default (not shown as
+  top-level items). A parent conversation with subtasks shows a toggle button with the number of nested
+  subtasks (and a running indicator while any nested subtask is running). Clicking the conversation opens the
+  parent; clicking the toggle expands or collapses its nested subtask conversations (indented, in
+  chronological order, each showing its title, its state, and—for an agent subtask—the agent's name). Clicking
+  a nested subtask opens it. Nested subtask conversations are not offered *Pin* or *Delete* (in the sidebar
+  right-click menu or header menu). A subtask conversation whose parent is not listed stands on its own.
