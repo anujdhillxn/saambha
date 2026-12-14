@@ -16,7 +16,13 @@ This installs whatever is missing and starts Saambha. It keeps running in the ba
 
 On a fresh account without an explicitly configured harness, Saambha opens setup before accepting remote commands. Choose one or more installed harnesses, test a connection and choose the default for new conversations. A hosted test sends a short sample prompt to the provider and may count toward usage. You can defer other connections, try the installed voice tools and choose whether to start at login.
 
-From an existing chat, open the gear at the bottom left: its sidebar lists **Defaults**, **AI**, **Voice**, **Desktop**, **Setup** (the whole wizard) and **About**, each shown in place of the conversation. The wizard currently uses installed CLIs, existing Ollama models prepared for Saambha and the user service installed by `dev-setup.sh`.
+After first launch, open the gear at the bottom left. Settings replaces the chat until you close the sidebar or choose another section. Changes apply as you make them.
+
+- **Defaults** sets the harness, model and effort for new conversations.
+- **Harnesses** shows sign-in status and controls which harnesses appear in chat. Change the default before turning it off. **Install** opens the provider’s instructions. Restart Saambha after installing a CLI.
+- **Voice** controls desktop recording and playback. Pick system devices or select a microphone and speaker for Saambha. Speaking voices come from the configured Piper model’s folder.
+- **Desktop** controls login startup and the voice shortcut.
+- **About** shows the running version and lets you copy it.
 
 ## Using it
 

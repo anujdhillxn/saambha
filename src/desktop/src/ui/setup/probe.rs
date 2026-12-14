@@ -21,7 +21,20 @@ fn binary<'a>(s: &'a Settings, name: &str) -> Option<&'a str> {
     }
 }
 
-pub(super) async fn sign_in(s: &Settings, name: &str) -> Result<(), String> {
+pub(in crate::ui) async fn signed_in(s: &Settings, name: &str) -> Option<bool> {
+    let args: &[&str] = match name {
+        "claude" => &["auth", "status"],
+        "codex" => &["login", "status"],
+        "agy" => &["login", "--status"],
+        _ => return None,
+    };
+    let mut cmd = Command::new(binary(s, name)?);
+    let job = cmd.args(args).kill_on_drop(true).output();
+    let status = tokio::time::timeout(Duration::from_secs(s.agent_timeout), job).await.ok()?.ok()?.status;
+    match status.code() { Some(0) => Some(true), Some(1) => Some(false), _ => None }
+}
+
+pub(in crate::ui) async fn sign_in(s: &Settings, name: &str) -> Result<(), String> {
     let args: &[&str] = match name {
         "claude" => &["auth", "login"],
         "codex" | "agy" => &["login"],
@@ -82,7 +95,7 @@ async fn reply(s: &Settings, p: &Picks) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub(super) fn installed(s: &Settings, name: &str) -> bool {
+pub(in crate::ui) fn installed(s: &Settings, name: &str) -> bool {
     binary(s, name).is_none_or(|bin| Path::new(bin).is_file())
 }
 
@@ -99,6 +112,7 @@ mod tests {
             _ => None,
         }).unwrap();
         for harness in ["codex", "claude", "agy"] {
+            assert_eq!(signed_in(&s, harness).await, Some(true));
             sign_in(&s, harness).await.unwrap();
             let p = Picks { harness: harness.into(), model: "example".into(), effort: "low".into() };
             check(&s, &p).await.unwrap();

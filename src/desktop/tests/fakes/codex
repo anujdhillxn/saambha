@@ -19,6 +19,7 @@
 # usage report for another thread (hang: never finishing).
 set -euo pipefail
 mode=$(cat codex_mode 2>/dev/null || true)
+if [[ "$*" == "login status" ]]; then [[ "$mode" != fail ]]; exit; fi
 
 if [ "${1:-}" = app-server ]; then
     jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --arg home "${CODEX_HOME:-}" \

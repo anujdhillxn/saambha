@@ -17,7 +17,7 @@ impl Recording {
     }
 
     /// Starts recording, or stops it and sends it, to the Saambha at [port], trusting [ca].
-    pub fn toggle(&self, ca: &Path, port: u16) -> Result<(), String> {
+    pub fn toggle(&self, ca: &Path, port: u16, voice: &crate::agent::preferences::Voice) -> Result<(), String> {
         let server = |method: &str, path: &str, form: Option<String>| {
             let mut curl = Command::new("curl");
             curl.args(["-sS", "-o", "/dev/null", "--max-time", if form.is_some() { "130" } else { "2" }, "--cacert"]).arg(ca)
@@ -32,7 +32,7 @@ impl Recording {
             wait_gone(pid.trim());
             mute(false);
             let said = std::fs::metadata(&self.audio).is_ok_and(|m| m.len() > 44);
-            let sent = if said {
+            let sent = if said && !voice.disabled {
                 server("POST", "voice", Some(format!("audio=@{};type=audio/wav", self.audio.display())))
             } else {
                 server("DELETE", "listen", None)
@@ -40,12 +40,20 @@ impl Recording {
             let _ = std::fs::remove_file(&self.audio);
             return if sent { Ok(()) } else { Err("Couldn't reach Saambha: is it running?".into()) };
         }
+        if voice.disabled { return Err("Voice is off in Settings.".into()); }
         if !server("POST", "listen", None) {
             return Err("Couldn't reach Saambha: is it running?".into());
         }
         mute(true);
-        let recorder = recorder(which("pw-record"));
-        let child = Command::new(recorder[0]).args(&recorder[1..]).arg(&self.audio)
+        let pipewire = which("pw-record");
+        let recorder = recorder(pipewire);
+        let mut command = Command::new(recorder[0]);
+        command.args(&recorder[1..]);
+        if !voice.microphone.is_empty() {
+            if pipewire { command.args(["--target", &voice.microphone]); }
+            else { command.env("PULSE_SOURCE", &voice.microphone); }
+        }
+        let child = command.arg(&self.audio)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         match child {
             Ok(child) => std::fs::write(&self.pid_file, child.id().to_string()).map_err(|e| e.to_string()),

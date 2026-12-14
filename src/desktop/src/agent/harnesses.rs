@@ -122,7 +122,8 @@ impl Harnesses {
             return Err("Choose a tested default first.".into());
         }
         let mut defaults = self.defaults.lock().unwrap();
-        self.preferences.finish_setup(picks, selected, ready).map_err(|e| format!("Could not save preferences: {e}"))?;
+        let hidden = self.agents.iter().filter(|a| !ready.iter().any(|p| p.harness == a.name)).map(|a| a.name.to_string()).collect();
+        self.preferences.finish_setup(picks, selected, ready, hidden).map_err(|e| format!("Could not save preferences: {e}"))?;
         defaults.harness.clone_from(&picks.harness);
         defaults.effort.clone_from(&picks.effort);
         for p in ready {
@@ -256,7 +257,15 @@ impl Harnesses {
     }
 
     pub fn names(&self) -> Vec<&'static str> {
-        self.agents.iter().map(|agent| agent.name).collect()
+        let defaults = self.defaults.lock().unwrap();
+        self.agents.iter().filter(|agent| agent.name == defaults.harness || self.preferences.offered(agent.name))
+            .map(|agent| agent.name).collect()
+    }
+
+    pub fn offer(&self, name: &str, enabled: bool) {
+        if self.get(name).is_some() && self.defaults.lock().unwrap().harness != name {
+            self.preferences.offer(name, enabled);
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<&Agent> {
@@ -424,6 +433,24 @@ mod tests {
         assert_eq!(restarted.setup(), both);
         assert_eq!(restarted.picks_for("old"), old);
         assert_eq!(restarted.default_model("builtin"), local.model);
+    }
+
+    #[test]
+    fn hiding_a_harness_preserves_conversations_and_always_offers_the_default() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        let old = h.defaults();
+        h.ran_with("old", &old);
+        h.offer(&old.harness, false);
+        assert!(h.names().contains(&old.harness.as_str()));
+        let other = if old.harness == "builtin" { "claude" } else { "builtin" };
+        h.set_default_harness(other);
+        h.offer(&old.harness, false);
+        let h = harnesses(&fakes, dir.path());
+        assert!(!h.names().contains(&old.harness.as_str()));
+        assert_eq!(h.picks_for("old"), old);
+        h.offer(&old.harness, true);
+        assert!(h.names().contains(&old.harness.as_str()));
     }
 
     #[test]

@@ -71,7 +71,8 @@ fn main() -> glib::ExitCode {
         Some("listen") => {
             // What the voice shortcut runs: starts recording, or stops and sends it.
             let dir = glib::user_runtime_dir();
-            if let Err(why) = saambha::listen::Recording::in_dir(&dir).toggle(&ca, settings.port) {
+            let voice = saambha::agent::preferences::Preferences::new(settings.preferences_file.clone()).voice();
+            if let Err(why) = saambha::listen::Recording::in_dir(&dir).toggle(&ca, settings.port, &voice) {
                 eprintln!("{why}");
                 std::process::exit(1);
             }

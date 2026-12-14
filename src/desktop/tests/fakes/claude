@@ -8,6 +8,7 @@
 # and, if there, replies with claude_reply (a reply JSON document) instead.
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
+if [[ "$*" == "auth status" ]]; then [[ "$mode" != fail ]]; exit; fi
 input=$(mktemp)
 trap 'rm -f "$input"' EXIT
 cat > "$input"

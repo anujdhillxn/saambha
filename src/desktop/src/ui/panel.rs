@@ -772,13 +772,15 @@ impl Panel {
     }
 
     /// Opens the sidebar ([listed]) on its section, or puts it away, and keeps that for next time.
-    fn set_listed(&self, listed: bool) {
+    fn set_listed(self: &Rc<Self>, listed: bool) {
         let resized = self.sidebar.get_visible() != listed;
+        if self.views.visible_child_name().as_deref() == Some("settings") && (!listed || self.section.get() != Section::Settings) {
+            self.refresh_choices();
+        }
         if listed && self.section.get() == Section::Agents {
             self.agents.show();
         } else if listed && self.section.get() == Section::Settings
-            && (self.views.visible_child_name().as_deref() != Some("settings") || self.settings.view.first_child().is_none()) {
-            // Afresh when coming to it, but not over a page being filled in.
+            && self.views.visible_child_name().as_deref() != Some("settings") {
             self.settings.reopen();
         }
         self.sidebar.set_visible(listed);

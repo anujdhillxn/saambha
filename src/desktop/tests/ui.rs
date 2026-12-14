@@ -570,8 +570,7 @@ fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
     report(problems)
 }
 
-/// CHAT-21: the Settings sidebar lists its pages as rows, not buttons, and the one picked shows in place of
-/// the conversation, the wizard's pages among them.
+/// CHAT-21 through CHAT-23: the pages replace the conversation, with their controls on its left edge.
 fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<(), String> {
     fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
         if let Some(label) = widget.downcast_ref::<gtk::Label>() && widget.get_visible() { found.push(label.label().to_string()); }
@@ -598,7 +597,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         rows
     };
     let names: Vec<String> = rows.iter().map(|r| { let mut l = Vec::new(); labels(r.upcast_ref(), &mut l); l.join("") }).collect();
-    if names != ["Defaults", "AI", "Voice", "Desktop", "Setup", "About"] {
+    if names != ["Defaults", "Harnesses", "Voice", "Desktop", "About"] {
         problems.push(format!("the Settings sidebar lists {names:?}"));
     }
     if buttons(&list) > 0 {
@@ -609,17 +608,48 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
     if !shown_in(&view, &world.card) || shown().is_empty() {
         problems.push(format!("opening Settings shows {:?} in place of the conversation", shown()));
     }
-    rows[0].emit_activate();
-    if !shown().iter().any(|l| l == "Defaults for new conversations") {
-        problems.push(format!("picking Defaults shows {:?}, not the defaults for new conversations", shown()));
+    for (row, expected) in rows.iter().zip([
+        &["Defaults for new conversations", "Harness", "Model", "Effort"][..],
+        &["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"],
+        &["Voice", "Microphone", "Speaker", "Speaking voice"],
+        &["Start on login", "Voice shortcut"],
+        &["About", "Copy version", concat!("Saambha ", env!("CARGO_PKG_VERSION"))],
+    ]) {
+        if row.index() == 2 {
+            list.downcast_ref::<gtk::ListBox>().unwrap().select_row(Some(row));
+        } else {
+            row.emit_activate();
+        }
+        wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
+        if !row.is_selected() || !all(&view, "setup").is_empty() || shown().iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Skip voice" | "Test connection")) {
+            problems.push(format!("unexpected page for {expected:?}: {:?}", shown()));
+        }
+        for width in [theme::CONVERSATION_WIDTH, theme::CONVERSATION_WIDEST + theme::SIDEBAR_WIDTH] {
+            view.size_allocate(&gtk::Allocation::new(0, 0, width, theme::PANEL_TALLEST), -1);
+            let (offset, span) = saambha::ui::column::span(width);
+            let left = (offset + theme::EDGE) as f32;
+            let right = (offset + span - theme::EDGE) as f32;
+            let page = find(&view, "settings-page").unwrap();
+            let controls: Vec<_> = shown_children(&page).into_iter().flat_map(|group| shown_children(&group)).collect();
+            if controls.len() < expected.len() { problems.push(format!("missing controls on {expected:?}")); }
+            let mut bottom = 0.;
+            for item in controls {
+                let rect = bounds(&item, &view);
+                if rect.y() < bottom + theme::SPACE_M as f32 {
+                    problems.push(format!("{} on {expected:?} crowds the previous item", name(&item)));
+                }
+                bottom = rect.y() + rect.height();
+                if (rect.x() - left).abs() > EPSILON || rect.x() + rect.width() > right + EPSILON {
+                    problems.push(format!("{} on {expected:?} at {} outside {left}..{right}", name(&item), show(&rect)));
+                }
+            }
+        }
     }
-    rows[3].emit_activate();
-    if !shown().iter().any(|l| l == "Voice shortcut") {
-        problems.push(format!("picking Desktop shows {:?}, not its Voice shortcut", shown()));
-    }
-    rows[5].emit_activate();
-    if !shown().iter().any(|l| l.starts_with("Saambha ")) {
-        problems.push(format!("picking About shows {:?}, not the version", shown()));
+    show_listing(world, false);
+    if shown_in(&view, &world.card) { problems.push("closing the sidebar left Settings open".into()); }
+    show_listing(world, true);
+    if !rows[4].is_selected() || !shown().iter().any(|s| s == "Copy version") {
+        problems.push("reopening Settings lost the last page".into());
     }
     rail[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
     if shown_in(&view, &world.card) {

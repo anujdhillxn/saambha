@@ -1,7 +1,8 @@
-//! First launch runs before the HTTPS listener. Settings opens the same pages over a running chat.
+//! First launch runs before the HTTPS listener.
 
 mod ai;
-mod probe;
+pub(super) mod probe;
+pub(super) use ai::PROVIDERS;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,7 +16,7 @@ use crate::shortcut::{self, Desktop};
 use crate::ui::{saved::Saved, server::Server, theme};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub(super) enum Page { Welcome, Ai, Voice, Desktop, Review }
+enum Page { Welcome, Ai, Voice, Desktop, Review }
 
 #[derive(Serialize, Deserialize)]
 struct Draft {
@@ -50,13 +51,10 @@ impl Draft {
 }
 
 struct Wizard {
-    /// Its own window, or none when it's a page of the Settings view.
-    window: Option<gtk::Window>,
-    content: gtk::Box,
+    window: gtk::Window,
     server: Server,
     draft: RefCell<Draft>,
-    file: Option<Saved<Draft>>,
-    start: Page,
+    file: Saved<Draft>,
     steps: gtk::Box,
     title: gtk::Label,
     body: gtk::Box,
@@ -110,47 +108,22 @@ fn row() -> gtk::Box {
 
 pub fn first_run(server: &Server) -> bool {
     let main = glib::MainLoop::new(None, false);
-    let wizard = Wizard::new(server, None, Page::Welcome, true);
-    let window = wizard.window.clone().expect("its window");
-    window.connect_close_request(glib::clone!(#[strong] main, move |_| { main.quit(); glib::Propagation::Proceed }));
-    window.present();
+    let wizard = Wizard::new(server);
+    wizard.window.connect_close_request(glib::clone!(#[strong] main, move |_| { main.quit(); glib::Propagation::Proceed }));
+    wizard.window.present();
     main.run();
+    wizard.cancel_jobs();
+    if wizard.finished.get() { wizard.file.remove(); } else { wizard.file.save(&wizard.draft.borrow()); }
     wizard.finished.get()
 }
 
-/// A page of the wizard shown in the Settings view, saving in place; its jobs stop when it's dropped.
-pub(super) struct Embedded(Rc<Wizard>);
-
-impl Embedded {
-    pub(super) fn new(server: &Server, page: Page) -> Embedded {
-        Embedded(Wizard::new(server, None, page, false))
-    }
-
-    pub(super) fn widget(&self) -> &gtk::Box {
-        &self.0.content
-    }
-}
-
-impl Drop for Embedded {
-    fn drop(&mut self) {
-        self.0.cancel_jobs();
-    }
-}
-
 impl Wizard {
-    /// The wizard on [start]: in a window of its own on the first run, else embedded in Settings.
-    fn new(server: &Server, parent: Option<&gtk::Window>, start: Page, first: bool) -> Rc<Self> {
+    fn new(server: &Server) -> Rc<Self> {
         let content = column();
-        content.add_css_class("setup");
-        content.set_vexpand(true);
-        let window = first.then(|| {
-            let window = gtk::Window::builder().title("Set up Saambha").default_width(theme::SETUP_WIDTH)
-                .default_height(theme::SETUP_HEIGHT).modal(true).build();
-            window.set_transient_for(parent);
-            window.add_css_class("setup");
-            window.set_child(Some(&content));
-            window
-        });
+        let window = gtk::Window::builder().title("Set up Saambha").default_width(theme::SETUP_WIDTH)
+            .default_height(theme::SETUP_HEIGHT).modal(true).build();
+        window.add_css_class("setup");
+        window.set_child(Some(&content));
         let header = column();
         header.add_css_class("setup-header");
         let steps = row();
@@ -174,15 +147,14 @@ impl Wizard {
         buttons.append(&error);
         buttons.append(&next);
         content.append(&buttons);
-        let file = first.then(|| Saved::<Draft>::new(server.settings.preferences_file.with_file_name("setup-draft.json")));
-        let mut draft = file.as_ref().and_then(Saved::load).unwrap_or_else(|| {
-            let selected = if first { Vec::new() } else { server.services.harnesses.setup() };
-            Draft { page: start, selected, default: server.services.harnesses.defaults().harness,
-                    ready: Vec::new(), deferred: Vec::new(), login: None, shortcut: None }
+        let file = Saved::<Draft>::new(server.settings.preferences_file.with_file_name("setup-draft.json"));
+        let mut draft = file.load().unwrap_or_else(|| Draft {
+            page: Page::Welcome, selected: Vec::new(), default: server.services.harnesses.defaults().harness,
+            ready: Vec::new(), deferred: Vec::new(), login: None, shortcut: None,
         });
         draft.ready.retain(|p| draft.selected.contains(p) && probe::installed(&server.settings, &p.harness)
             && server.services.harnesses.get(&p.harness).is_some());
-        if first && !matches!(draft.page, Page::Welcome | Page::Ai) && draft.validated().is_none() {
+        if !matches!(draft.page, Page::Welcome | Page::Ai) && draft.validated().is_none() {
             draft.page = Page::Ai;
         }
         let desktop = Desktop::here();
@@ -190,31 +162,20 @@ impl Wizard {
         if draft.shortcut.is_none() {
             draft.shortcut = Some(bound.clone().unwrap_or_else(|| shortcut::DEFAULT.into()));
         }
-        let wizard = Rc::new(Self { window, content, server: server.clone(), draft: RefCell::new(draft), file, start,
+        let wizard = Rc::new(Self { window, server: server.clone(), draft: RefCell::new(draft), file,
             steps, title, body, error, back, next, defaults: RefCell::default(), running: RefCell::default(), finished: Cell::default(), login: Cell::default(),
             desktop, bound: RefCell::new(bound) });
         wizard.next.connect_clicked(glib::clone!(#[weak] wizard, move |_| wizard.advance()));
         wizard.back.connect_clicked(glib::clone!(#[weak] wizard, move |_| {
             let page = wizard.draft.borrow().page;
-            if page == wizard.start {
-                if let Some(window) = &wizard.window { window.close(); }
+            if page == Page::Welcome {
+                wizard.window.close();
                 return;
             }
             wizard.show(match page {
                 Page::Review => Page::Desktop, Page::Desktop => Page::Voice, Page::Voice => Page::Ai, _ => Page::Welcome
             });
         }));
-        // Its window owns the controller until closed; embedded, its Embedded does.
-        let owner = RefCell::new(Some(wizard.clone()));
-        if let Some(window) = &wizard.window { window.connect_close_request(move |window| {
-            let Some(wizard) = owner.take() else { return glib::Propagation::Proceed };
-            wizard.cancel_jobs();
-            if let Some(file) = &wizard.file {
-                if wizard.finished.get() { file.remove(); } else { file.save(&wizard.draft.borrow()); }
-            }
-            window.set_child(gtk::Widget::NONE);
-            glib::Propagation::Proceed
-        }); }
         let page = wizard.draft.borrow().page;
         wizard.show(page);
         wizard
@@ -230,14 +191,12 @@ impl Wizard {
         self.error.remove_css_class("error");
         self.error.set_text("");
         while let Some(child) = self.body.first_child() { self.body.remove(&child); }
-        self.back.set_label(if page == self.start { "Quit" } else { "Back" });
-        self.back.set_visible(page != self.start || self.window.is_some());
+        self.back.set_label(if page == Page::Welcome { "Quit" } else { "Back" });
         self.next.set_sensitive(true);
-        self.next.set_label(if self.start != Page::Welcome { "Save" } else { match page {
+        self.next.set_label(match page {
             Page::Welcome => "Set up Saambha", Page::Voice => "Skip voice", Page::Review => "Finish", _ => "Continue"
-        }});
-        let guided = self.start == Page::Welcome;
-        self.steps.set_visible(guided && page != Page::Welcome);
+        });
+        self.steps.set_visible(page != Page::Welcome);
         if let Some(view) = self.body.parent().and_downcast::<gtk::Viewport>() {
             view.vadjustment().unwrap().set_value(0.);
         }
@@ -279,7 +238,7 @@ impl Wizard {
 
     fn advance(self: &Rc<Self>) {
         let page = self.draft.borrow().page;
-        if self.start == Page::Welcome && page != Page::Review {
+        if page != Page::Review {
             self.show(match page {
                 Page::Welcome => Page::Ai, Page::Ai => Page::Voice, Page::Voice => Page::Desktop, _ => Page::Review
             });
@@ -287,41 +246,25 @@ impl Wizard {
         }
         if let Err(why) = self.save() { self.error.add_css_class("error"); self.error.set_text(&why); return; }
         self.finished.set(true);
-        match &self.window {
-            Some(window) => window.close(),
-            None => {
-                self.show(self.start);
-                self.error.set_text("Saved.");
-            }
-        }
-    }
-
-    fn set_login(&self, enabled: bool) -> bool {
-        let action = if enabled { "enable" } else { "disable" };
-        let changed = std::process::Command::new("systemctl").args(["--user", action, "saambha.service"])
-            .status().is_ok_and(|s| s.success());
-        if changed { self.login.set(Some(enabled)); }
-        changed
+        self.window.close();
     }
 
     fn save(&self) -> Result<(), String> {
         let d = self.draft.borrow();
         let login = d.login.zip(self.login.get()).filter(|(new, old)| new != old);
-        if login.is_some_and(|(enabled, _)| !self.set_login(enabled)) {
+        if login.is_some_and(|(enabled, _)| !set_login(enabled)) {
             return Err("Could not change login startup. Keep the existing setting and retry.".into());
         }
         if let (Some(desktop), Some(accel)) = (&self.desktop, &d.shortcut) && self.bound.borrow().as_ref() != Some(accel) {
             desktop.bind(accel, &listen_command())?;
             self.bound.replace(Some(accel.clone()));
         }
-        if matches!(self.start, Page::Welcome | Page::Ai) {
-            let default = d.validated().ok_or("Choose a tested default.")?;
-            if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.selected, &d.ready) {
-                if login.is_some_and(|(_, old)| !self.set_login(old)) {
-                    return Err(format!("{why}. Could not restore login startup."));
-                }
-                return Err(why);
+        let default = d.validated().ok_or("Choose a tested default.")?;
+        if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.selected, &d.ready) {
+            if login.is_some_and(|(_, old)| !set_login(old)) {
+                return Err(format!("{why}. Could not restore login startup."));
             }
+            return Err(why);
         }
         Ok(())
     }
@@ -369,10 +312,8 @@ impl Wizard {
                 }
             });
         }));
-        if self.start == Page::Welcome {
-            for button in [mic, speaker] {
-                button.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.next.set_label("Continue")));
-            }
+        for button in [mic, speaker] {
+            button.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.next.set_label("Continue")));
         }
     }
 
@@ -380,16 +321,9 @@ impl Wizard {
         let login = gtk::CheckButton::with_label("Start on login");
         login.add_css_class("setup-card");
         self.body.append(&login);
-        if self.login.get().is_none() {
-            let result = std::process::Command::new("systemctl").args(["--user", "is-enabled", "saambha.service"]).output();
-            if let Ok(out) = result {
-                let state = String::from_utf8_lossy(&out.stdout);
-                if matches!(state.trim(), "enabled" | "disabled") {
-                    let enabled = state.trim() == "enabled";
-                    self.login.set(Some(enabled));
-                    self.draft.borrow_mut().login.get_or_insert(enabled);
-                }
-            }
+        if self.login.get().is_none() && let Some(enabled) = login_enabled() {
+            self.login.set(Some(enabled));
+            self.draft.borrow_mut().login.get_or_insert(enabled);
         }
         login.set_sensitive(self.login.get().is_some());
         if self.login.get().is_none() {
@@ -411,34 +345,12 @@ impl Wizard {
             return;
         }
         let accel = self.draft.borrow().shortcut.clone().unwrap_or_else(|| shortcut::DEFAULT.into());
-        let pick = gtk::Button::with_label(&shortcut::label(&accel));
+        let pick = shortcut_button(Some(&accel), glib::clone!(#[weak(rename_to = wizard)] self, #[upgrade_or] false, move |accel| {
+            wizard.draft.borrow_mut().shortcut = Some(accel.into());
+            true
+        }));
         pick.set_valign(gtk::Align::Center);
-        pick.set_tooltip_text(Some("Change the shortcut"));
         line.append(&pick);
-        pick.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |pick| wizard.record_shortcut(pick)));
-    }
-
-    /// Takes the next key combination pressed as the voice shortcut, shown on [pick]; Escape keeps the old one.
-    fn record_shortcut(self: &Rc<Self>, pick: &gtk::Button) {
-        pick.set_label("Press a shortcut…");
-        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-        keys.connect_key_pressed(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] pick, #[upgrade_or] glib::Propagation::Proceed,
-            move |keys, key, _, state| {
-                let mods = state & gtk::accelerator_get_default_mod_mask();
-                use gtk::gdk::Key;
-                if matches!(key, Key::Super_L | Key::Super_R | Key::Control_L | Key::Control_R | Key::Alt_L | Key::Alt_R
-                    | Key::Shift_L | Key::Shift_R | Key::Meta_L | Key::Meta_R | Key::ISO_Level3_Shift) {
-                    return glib::Propagation::Stop;
-                }
-                if key != Key::Escape && !mods.is_empty() {
-                    wizard.draft.borrow_mut().shortcut = Some(gtk::accelerator_name(key, mods).to_string());
-                }
-                let accel = wizard.draft.borrow().shortcut.clone().unwrap_or_else(|| shortcut::DEFAULT.into());
-                pick.set_label(&shortcut::label(&accel));
-                if let Some(window) = keys.widget() { window.remove_controller(keys); }
-                glib::Propagation::Stop
-            }));
-        if let Some(window) = self.content.root() { window.add_controller(keys); }
     }
 
     fn review(self: &Rc<Self>) {
@@ -463,8 +375,58 @@ impl Wizard {
     }
 }
 
+pub(super) fn login_enabled() -> Option<bool> {
+    let out = std::process::Command::new("systemctl").args(["--user", "is-enabled", "saambha.service"]).output().ok()?;
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "enabled" => Some(true), "disabled" => Some(false), _ => None,
+    }
+}
+
+pub(super) fn set_login(enabled: bool) -> bool {
+    let action = if enabled { "enable" } else { "disable" };
+    std::process::Command::new("systemctl").args(["--user", action, "saambha.service"])
+        .status().is_ok_and(|s| s.success())
+}
+
+/// Capture only while this button has focus, so leaving the page cancels recording.
+pub(super) fn shortcut_button(current: Option<&str>, accept: impl Fn(&str) -> bool + 'static) -> gtk::Button {
+    let pick = gtk::Button::with_label(&current.map(shortcut::label).unwrap_or_else(|| "Set shortcut".into()));
+    pick.set_tooltip_text(Some("Change the shortcut"));
+    let previous = Rc::new(RefCell::new(None));
+    pick.connect_clicked(glib::clone!(#[strong] previous, move |pick| {
+        pick.grab_focus();
+        if previous.borrow().is_none() {
+            previous.replace(pick.label());
+            pick.set_label("Press a shortcut…");
+        }
+    }));
+    pick.connect_has_focus_notify(glib::clone!(#[strong] previous, move |pick| {
+        if !pick.has_focus() && let Some(old) = previous.take() { pick.set_label(&old); }
+    }));
+    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    keys.connect_key_pressed(glib::clone!(#[weak] pick, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, state| {
+        use gtk::gdk::Key;
+        if previous.borrow().is_none() { return glib::Propagation::Proceed; }
+        if matches!(key, Key::Super_L | Key::Super_R | Key::Control_L | Key::Control_R | Key::Alt_L | Key::Alt_R
+            | Key::Shift_L | Key::Shift_R | Key::Meta_L | Key::Meta_R | Key::ISO_Level3_Shift) {
+            return glib::Propagation::Stop;
+        }
+        let mods = state & gtk::accelerator_get_default_mod_mask();
+        let old = previous.take().unwrap();
+        let accel = gtk::accelerator_name(key, mods);
+        if key != Key::Escape && !mods.is_empty() && accept(&accel) {
+            pick.set_label(&shortcut::label(&accel));
+        } else {
+            pick.set_label(&old);
+        }
+        glib::Propagation::Stop
+    }));
+    pick.add_controller(keys);
+    pick
+}
+
 /// What the voice shortcut runs: this app (its AppImage, when it's one) with `listen`.
-fn listen_command() -> String {
+pub(super) fn listen_command() -> String {
     let app = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from)
         .or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| "saambha".into());
     format!("{} listen", app.display())

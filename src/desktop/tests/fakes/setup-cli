@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # The provider's browser sign-in or a single connection check, without a real account.
 set -euo pipefail
+case "$*" in
+    'auth status'|'login status'|'login --status') exit 0 ;;
+esac
 case "$1" in
     auth) [[ "$*" == 'auth login' && "$BROWSER" == google-chrome ]] && exit 0; exit 1 ;;
     login) [[ "$#" == 1 && "$BROWSER" == google-chrome ]] && exit 0; exit 1 ;;

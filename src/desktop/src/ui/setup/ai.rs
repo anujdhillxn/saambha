@@ -5,7 +5,7 @@ use gtk::prelude::*;
 
 use super::{Picks, Wizard, column, label, note, probe, row, theme};
 
-const PROVIDERS: [(&str, &str, &str); 4] = [
+pub(in crate::ui) const PROVIDERS: [(&str, &str, &str); 4] = [
     ("codex", "Codex CLI", "OpenAI account · Prompts go to OpenAI. Charges may apply."),
     ("claude", "Claude Code", "Anthropic account · Prompts go to Anthropic. Charges may apply."),
     ("agy", "Antigravity CLI", "Google account · Prompts go to Google. Usage limits apply."),
@@ -119,7 +119,7 @@ impl Wizard {
             d.update(name);
             d.deferred.push(name.into());
             drop(d);
-            status.set_text("Deferred · return in Settings → Manage AI");
+            status.set_text("Deferred · return in Settings → Harnesses");
             wizard.refresh();
         }));
         let services = self.server.services.clone();

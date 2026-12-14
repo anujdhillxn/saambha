@@ -269,7 +269,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
                     models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
             Agent { name: "claude", assistant: claude.clone(), model: "haiku".into(),
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
-        ], "builtin", "off", preferences).unwrap();
+        ], "builtin", "off", preferences.clone()).unwrap();
     let titler = Arc::new(crate::titles::Titler { chat: titles.clone(), model: harnesses.local_model() });
     let services = Arc::new(Services {
         team,
@@ -279,6 +279,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         on_done_timeout: std::time::Duration::from_secs(5),
         reply_tries: 2,
         auto_compact,
+        preferences,
         harnesses,
         devices: devices.clone(),
         pairing: Pairing::new(devices, ask, 300.0, clock.clone()),

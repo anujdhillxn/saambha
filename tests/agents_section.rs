@@ -95,6 +95,31 @@ async fn chat_pick(app: &App) -> Option<String> {
     app.on_screen().await.into_iter().find(|s| s.contains(" · ") && !s.contains('▾') && ["claude", "agy", "builtin"].iter().any(|h| s.starts_with(h)))
 }
 
+/// CHAT-21, CHAT-22: settings replace the conversation and return to the last page without losing a draft.
+#[tokio::test]
+async fn settings_keep_the_selected_page_and_the_chat_draft() {
+    let app = App::start("claude", &[], &[]).await;
+    app.click_dot().await;
+    let draft = word();
+    assert!(eventually(async || desktop(app.pid(), &["type", &draft]).await.status.success()).await);
+    open_settings(&app).await;
+    for (page, field) in [("Harnesses", "Codex CLI"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("About", "Copy version")] {
+        app.pick(page).await;
+        assert!(eventually(async || app.on_screen().await.iter().any(|s| s == field)).await,
+            "CHAT-21: expected {field} on {page}, saw {:?}", app.on_screen().await);
+        let shown = app.on_screen().await;
+        assert!(!shown.iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Test connection" | "Test speaker" | "Skip voice")));
+    }
+    app.click("Conversations").await;
+    assert!(eventually(async || {
+        let field = desktop(app.pid(), &["field"]).await;
+        field.status.success() && String::from_utf8_lossy(&field.stdout).trim() == draft
+    }).await, "CHAT-21: the conversation lost its draft");
+    app.click("Settings").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Copy version")).await,
+        "CHAT-21: Settings did not return to About");
+}
+
 /// AGENT-4, AGENT-5, CHAT-10
 #[tokio::test]
 async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
@@ -163,7 +188,7 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
 
     // The conversation the chat shows keeps what it runs with; the next New conversation starts from the defaults.
     app.click("Conversations").await;
-    assert_eq!(chat_pick(&app).await.as_deref(), Some(shown_before.as_str()),
+    assert!(eventually(async || chat_pick(&app).await.as_deref() == Some(shown_before.as_str())).await,
         "AGENT-5: the chat showed New conversation as {shown_before:?}, then agy · {model} was picked under {DEFAULTS:?}; expected the conversation shown to keep {shown_before:?}");
     app.click("New conversation").await;
     let wanted = format!("agy · {model}");

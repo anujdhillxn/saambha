@@ -231,7 +231,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
     let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
     let auto_compact = Arc::new(AutoCompact::new(preferences.clone(), settings.auto_compact));
-    let harnesses = harnesses(settings, preferences, &auto_compact)?;
+    let harnesses = harnesses(settings, preferences.clone(), &auto_compact)?;
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
     Ok(Arc::new(Services {
         team: team(settings),
@@ -261,7 +261,8 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         }),
         pairing: Pairing::new(devices.clone(), ask, settings.deny_cooldown as f64, now),
         devices,
-        speaker: Arc::new(Narrator::new(&settings.piper_bin, &settings.piper_voice, &settings.aplay_bin, move |on| speaking.set_speaking(on))),
+        preferences: preferences.clone(),
+        speaker: Arc::new(Narrator::new(preferences, &settings.piper_bin, &settings.piper_voice, &settings.aplay_bin, move |on| speaking.set_speaking(on))),
         status,
         open: OpenConversation::new(settings.conversation_file.clone(), settings.conversation_ttl as f64, now),
         new_conversation_id: Box::new(sessions::uuid),

@@ -56,6 +56,10 @@ window.overlay {
 .agents-section .agent-name { font-weight: 600; }
 .agents-section .agent-about { font-size: var(--text-small); }
 .agents-section .agent-repo, .agents-section .agent-setting { font-size: var(--text-tiny); color: @text_muted; }
+.settings-page { padding: var(--edge); }
+.settings-title { font-size: var(--setup-body); font-weight: bold; }
+.setting-name { font-weight: 600; }
+.setting-note { color: @text_muted; font-size: var(--text-small); }
 .conversations {
   padding: 0 var(--list-inset) var(--list-inset);
   background: none;

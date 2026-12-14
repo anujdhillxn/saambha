@@ -1,168 +1,255 @@
-//! The sidebar's Settings section: its pages listed in the sidebar, the one picked shown in place of
-//! the conversation. *Defaults* holds the harness, model and effort new conversations start from, saved
-//! as they're picked; *AI*, *Voice*, *Desktop* and *Setup* are the setup wizard's pages, saved in place;
-//! *About* has the version.
+//! In-place preferences. Each field changes its own setting without replacing the open chat.
 
-use std::cell::{Cell, RefCell};
+mod voice;
+
 use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::ui::panel::widgets::{clear, fitted};
+use crate::shortcut::Desktop;
+use crate::ui::column::Column;
+use crate::ui::panel::widgets::fitted;
 use crate::ui::server::Server;
-use crate::ui::setup::{Embedded, Page};
-use crate::ui::theme;
+use crate::ui::{setup, theme};
 
-/// The pages, as listed.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum SettingsPage { Defaults, Ai, Voice, Desktop, Setup, About }
+#[derive(Clone, Copy, PartialEq)]
+enum Page { Defaults, Harnesses, Voice, Desktop, About }
 
-impl SettingsPage {
-    pub(super) const ALL: [SettingsPage; 6] = [SettingsPage::Defaults, SettingsPage::Ai, SettingsPage::Voice,
-                                                 SettingsPage::Desktop, SettingsPage::Setup, SettingsPage::About];
+impl Page {
+    const ALL: [Self; 5] = [Self::Defaults, Self::Harnesses, Self::Voice, Self::Desktop, Self::About];
 
-    pub(super) fn name(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
-            SettingsPage::Defaults => "Defaults",
-            SettingsPage::Ai => "AI",
-            SettingsPage::Voice => "Voice",
-            SettingsPage::Desktop => "Desktop",
-            SettingsPage::Setup => "Setup",
-            SettingsPage::About => "About",
-        }
-    }
-
-    /// The wizard's page it shows, if it's one.
-    fn wizard(self) -> Option<Page> {
-        match self {
-            SettingsPage::Ai => Some(Page::Ai),
-            SettingsPage::Voice => Some(Page::Voice),
-            SettingsPage::Desktop => Some(Page::Desktop),
-            SettingsPage::Setup => Some(Page::Welcome),
-            SettingsPage::Defaults | SettingsPage::About => None,
+            Self::Defaults => "Defaults",
+            Self::Harnesses => "Harnesses",
+            Self::Voice => "Voice",
+            Self::Desktop => "Desktop",
+            Self::About => "About",
         }
     }
 }
 
 pub(super) struct SettingsSection {
     server: Server,
-    /// The pages, in the sidebar.
     pub(super) list: gtk::ScrolledWindow,
     rows: gtk::ListBox,
-    /// The page picked, in place of the conversation.
-    pub(super) view: gtk::Box,
-    page: Cell<SettingsPage>,
-    wizard: RefCell<Option<Embedded>>,
-    defaults: gtk::Box,
+    pub(super) view: gtk::ScrolledWindow,
 }
 
 impl SettingsSection {
     pub(super) fn new(server: Server) -> Rc<Self> {
-        let rows = gtk::ListBox::builder().css_classes(["conversations", "settings-list"]).build();
-        for page in SettingsPage::ALL {
-            let label = gtk::Label::builder().label(page.name()).xalign(0.0).build();
-            rows.append(&gtk::ListBoxRow::builder().child(&label).build());
+        let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["conversations", "settings-list"]).build();
+        for page in Page::ALL {
+            let title = gtk::Label::builder().label(page.name()).xalign(0.).build();
+            rows.append(&gtk::ListBoxRow::builder().child(&title).build());
         }
         let list = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&rows).build();
-        let view = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).vexpand(true).css_classes(["settings-view"]).build();
-        let defaults = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).build();
-        let section = Rc::new(SettingsSection { server, list, rows, view, page: Cell::new(SettingsPage::Defaults),
-                                                wizard: RefCell::default(), defaults });
-        section.rows.connect_row_activated(glib::clone!(#[weak] section, move |_, row| {
-            if let Some(page) = SettingsPage::ALL.get(row.index() as usize) { section.open(*page); }
-        }));
+        let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true)
+            .css_classes(["settings-view"]).build();
+        rows.select_row(rows.row_at_index(0).as_ref());
+        let section = Rc::new(Self { server, list, rows, view });
+        section.rows.connect_row_selected(glib::clone!(#[weak] section, move |_, _| section.reopen()));
         section
     }
 
-    /// Shows [page] in the view, marked in the list.
-    pub(super) fn open(self: &Rc<Self>, page: SettingsPage) {
-        self.page.set(page);
-        if let Some(row) = self.rows.row_at_index(SettingsPage::ALL.iter().position(|p| *p == page).unwrap_or(0) as i32) {
-            self.rows.select_row(Some(&row));
-        }
-        self.wizard.take();
-        clear(&self.view);
-        if let Some(wizard_page) = page.wizard() {
-            let wizard = Embedded::new(&self.server, wizard_page);
-            self.view.append(wizard.widget());
-            self.wizard.replace(Some(wizard));
-            return;
-        }
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["agents-section", "settings-page"]).spacing(theme::SPACE_M).build();
+    pub(super) fn reopen(&self) {
+        let Some(row) = self.rows.selected_row() else { return };
+        let page = Page::ALL[row.index() as usize];
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XL)
+            .css_classes(["settings-page"]).build();
+        self.view.set_child(Some(&Column::new(&body)));
+        self.view.vadjustment().set_value(0.);
+        let title = if page == Page::Defaults { "Defaults for new conversations" } else { page.name() };
+        group(&body).append(&label(title, "settings-title"));
         match page {
-            SettingsPage::Defaults => {
-                content.append(&heading("Defaults for new conversations"));
-                if let Some(old) = self.defaults.parent().and_downcast::<gtk::Box>() { old.remove(&self.defaults); }
-                content.append(&self.defaults);
-                self.show_defaults();
-            }
-            _ => {
-                content.append(&heading("About"));
-                content.append(&wrapped(concat!("Saambha ", env!("CARGO_PKG_VERSION")), "agent-key"));
-                let copy = gtk::Button::builder().label("Copy version").halign(gtk::Align::Start).build();
+            Page::Defaults => defaults(&self.server, &body),
+            Page::Harnesses => self.harnesses(&body),
+            Page::Voice => voice::show(&self.server, &body),
+            Page::Desktop => desktop(&body),
+            Page::About => {
+                let about = group(&body);
+                about.append(&label(concat!("Saambha ", env!("CARGO_PKG_VERSION")), "setting-name"));
+                let copy = button("Copy version");
                 copy.connect_clicked(|button| button.clipboard().set_text(env!("CARGO_PKG_VERSION")));
-                content.append(&copy);
+                about.append(&copy);
             }
         }
-        self.view.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&content).build());
     }
 
-    /// Shows the page last picked again, afresh.
-    pub(super) fn reopen(self: &Rc<Self>) {
-        self.open(self.page.get());
-    }
-
-    /// A picker each for the default harness, its model and its effort.
-    fn show_defaults(self: &Rc<Self>) {
-        let section = self.clone();
-        glib::spawn_future_local(async move {
-            let (defaults, models, efforts) = section.server.defaults().await;
-            let harnesses: Vec<String> = section.server.harness().1.into_iter().map(String::from).collect();
-            // A harness whose models can't be listed offers only the one it has.
-            let models = if models.is_empty() { vec![defaults.model.clone()] } else { models };
-            let efforts: Vec<String> = efforts.iter().map(|e| e.to_string()).collect();
-            clear(&section.defaults);
-            type Pick = fn(&Rc<SettingsSection>, String);
-            let pickers: [(&str, Vec<String>, String, Pick); 3] = [
-                ("Harness", harnesses, defaults.harness, |section, harness| {
-                    section.server.set_default_harness(&harness);
-                    section.show_defaults(); // its model and efforts
-                }),
-                ("Model", models, defaults.model, |section, model| {
-                    let section = section.clone();
-                    glib::spawn_future_local(async move { section.server.set_default_model(&model).await });
-                }),
-                ("Effort", efforts, defaults.effort, |section, effort| section.server.set_default_effort(&effort)),
-            ];
-            for (name, options, current, pick) in pickers {
-                let strings: Vec<&str> = options.iter().map(String::as_str).collect();
-                let picker = gtk::DropDown::from_strings(&strings);
-                picker.set_factory(Some(&shortened()));
-                picker.set_selected(options.iter().position(|o| *o == current).unwrap_or(0) as u32);
-                picker.set_sensitive(options.len() > 1);
-                picker.set_hexpand(true);
-                picker.update_property(&[gtk::accessible::Property::Label(name)]);
-                picker.connect_selected_notify(glib::clone!(#[weak] section, move |picker| {
-                    if let Some(option) = options.get(picker.selected() as usize) {
-                        pick(&section, option.clone());
+    fn harnesses(&self, body: &gtk::Box) {
+        let harnesses = &self.server.services.harnesses;
+        let default = harnesses.defaults().harness;
+        let offered = harnesses.names();
+        for (name, title, _) in setup::PROVIDERS {
+            let row = group(body);
+            row.append(&label(title, "setting-name"));
+            let installed = setup::probe::installed(&self.server.settings, name);
+            let available = installed && harnesses.get(name).is_some();
+            let status = label("", "setting-note");
+            row.append(&status);
+            let toggle = switch(title, available && offered.contains(&name));
+            toggle.set_sensitive(available && name != default);
+            let services = self.server.services.clone();
+            toggle.connect_active_notify(move |toggle| services.harnesses.offer(name, toggle.is_active()));
+            row.append(&toggle);
+            if !installed {
+                status.set_text("Not installed. Restart Saambha after installation.");
+                let url = match name {
+                    "codex" => "https://developers.openai.com/codex/cli",
+                    "claude" => "https://claude.com/claude-code",
+                    _ => "https://antigravity.google/docs/cli",
+                };
+                let install = button("Install");
+                install.set_tooltip_text(Some("Open installation instructions in Chrome"));
+                install.connect_clicked(glib::clone!(#[weak] status, move |_| {
+                    if std::process::Command::new("google-chrome").arg(url).spawn().is_err() {
+                        status.set_text(&format!("Open {url} to install."));
                     }
                 }));
-                let row = gtk::Box::builder().spacing(theme::GAP).build();
-                row.append(&gtk::Label::builder().label(name).css_classes(["agent-key"]).xalign(0.0).build());
-                row.append(&picker);
-                section.defaults.append(&row);
+                row.append(&install);
+            } else if !available {
+                status.set_text("Installed. Restart Saambha to load it.");
+            } else if name == "builtin" {
+                status.set_text("Built in · No sign-in required");
+            } else {
+                let login = button("Sign in");
+                row.append(&login);
+                let server = self.server.clone();
+                login.connect_clicked(glib::clone!(#[weak] status, move |login| account(&server, name, &status, login, true)));
+                account(&self.server, name, &status, &login, false);
             }
-        });
+            if name == default {
+                row.append(&label("Choose another default before turning this off.", "setting-note"));
+            }
+        }
     }
 }
 
-fn heading(text: &str) -> gtk::Label {
-    wrapped(text, "agents-heading")
+fn account(server: &Server, name: &'static str, status: &gtk::Label, login: &gtk::Button, sign_in: bool) {
+    login.set_visible(false);
+    status.set_text(if sign_in { "Complete sign-in in your browser…" } else { "Installed · Checking sign-in…" });
+    let settings = server.settings.clone();
+    let job = server.runtime.spawn(async move {
+        if sign_in { Some(setup::probe::sign_in(&settings, name).await.is_ok()) }
+        else { setup::probe::signed_in(&settings, name).await }
+    });
+    glib::spawn_future_local(glib::clone!(#[weak] status, #[weak] login, async move {
+        let signed_in = job.await.unwrap_or(None);
+        status.set_text(match signed_in {
+            Some(true) => "Installed · Signed in",
+            Some(false) => "Installed · Signed out",
+            None => "Installed · Couldn’t check sign-in",
+        });
+        login.set_visible(signed_in != Some(true));
+    }));
 }
 
-fn wrapped(text: &str, class: &str) -> gtk::Label {
-    fitted(gtk::Label::builder().label(text).css_classes([class]).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build())
+fn defaults(server: &Server, body: &gtk::Box) {
+    let fields = group(body);
+    let server = server.clone();
+    glib::spawn_future_local(async move {
+        let (current, models, efforts) = server.defaults().await;
+        let harnesses = server.harness().1.into_iter().map(String::from).collect();
+        let harness = picker(&fields, "Harness", harnesses, &current.harness);
+        harness.connect_selected_notify(glib::clone!(#[strong] server, #[weak] fields, move |pick| {
+            server.set_default_harness(&value(pick));
+            if let Some(body) = fields.parent().and_downcast::<gtk::Box>() {
+                body.remove(&fields);
+                defaults(&server, &body);
+            }
+        }));
+        let model = picker(&fields, "Model", models, &current.model);
+        model.connect_selected_notify(glib::clone!(#[strong] server, move |pick| {
+            let model = value(pick);
+            let server = server.clone();
+            glib::spawn_future_local(async move { server.set_default_model(&model).await });
+        }));
+        let efforts = efforts.iter().map(|e| e.to_string()).collect();
+        let effort = picker(&fields, "Effort", efforts, &current.effort);
+        effort.connect_selected_notify(move |pick| server.set_default_effort(&value(pick)));
+    });
+}
+
+fn desktop(body: &gtk::Box) {
+    let startup = group(body);
+    startup.append(&label("Start on login", "setting-name"));
+    let enabled = setup::login_enabled();
+    let toggle = switch("Start on login", enabled.unwrap_or(false));
+    toggle.set_sensitive(enabled.is_some());
+    startup.append(&toggle);
+    let error = label("", "setting-note");
+    startup.append(&error);
+    error.set_visible(enabled.is_none());
+    if enabled.is_none() { error.set_text("The Saambha user service is unavailable."); }
+    toggle.connect_state_set(move |toggle, enabled| {
+        if toggle.state() == enabled { return glib::Propagation::Proceed; }
+        if setup::set_login(enabled) {
+            error.set_visible(false);
+            glib::Propagation::Proceed
+        } else {
+            toggle.set_active(toggle.state());
+            error.set_text("Couldn’t change login startup.");
+            error.set_visible(true);
+            glib::Propagation::Stop
+        }
+    });
+    let shortcut = group(body);
+    shortcut.append(&label("Voice shortcut", "setting-name"));
+    if let Some(desktop) = Desktop::here() {
+        let status = label("Press once to record and again to send.", "setting-note");
+        let pick = setup::shortcut_button(desktop.current().as_deref(), glib::clone!(#[strong] status, move |accel| {
+            match desktop.bind(accel, &setup::listen_command()) {
+                Ok(()) => { status.set_text("Press once to record and again to send."); true }
+                Err(why) => { status.set_text(&why); false }
+            }
+        }));
+        pick.set_halign(gtk::Align::Start);
+        shortcut.append(&pick);
+        shortcut.append(&status);
+    } else {
+        shortcut.append(&label("Add this command in your desktop’s keyboard settings.", "setting-note"));
+        let command = label(&setup::listen_command(), "monospace");
+        command.set_selectable(true);
+        shortcut.append(&command);
+    }
+}
+
+fn group(body: &gtk::Box) -> gtk::Box {
+    let group = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
+    body.append(&group);
+    group
+}
+
+fn label(text: &str, class: &str) -> gtk::Label {
+    fitted(gtk::Label::builder().label(text).css_classes([class]).xalign(0.).wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar).build())
+}
+
+fn button(text: &str) -> gtk::Button {
+    gtk::Button::builder().label(text).halign(gtk::Align::Start).build()
+}
+
+fn switch(name: &str, active: bool) -> gtk::Switch {
+    let switch = gtk::Switch::builder().active(active).halign(gtk::Align::Start).build();
+    switch.update_property(&[gtk::accessible::Property::Label(name)]);
+    switch
+}
+
+fn picker(row: &gtk::Box, name: &str, mut options: Vec<String>, current: &str) -> gtk::DropDown {
+    if !options.iter().any(|o| o == current) { options.insert(0, current.to_string()); }
+    let picker = gtk::DropDown::from_strings(&options.iter().map(String::as_str).collect::<Vec<_>>());
+    picker.set_factory(Some(&shortened()));
+    picker.set_selected(options.iter().position(|o| *o == current).unwrap() as u32);
+    picker.set_sensitive(options.len() > 1);
+    picker.update_property(&[gtk::accessible::Property::Label(name)]);
+    row.append(&label(name, "setting-name"));
+    row.append(&picker);
+    picker
+}
+
+fn value(picker: &gtk::DropDown) -> String {
+    picker.selected_item().and_downcast::<gtk::StringObject>().expect("selected option").string().into()
 }
 
 /// Shows a picker's choices cut short to its width, so a long model name doesn't widen it.
