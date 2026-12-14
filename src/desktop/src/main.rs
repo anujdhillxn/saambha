@@ -85,23 +85,26 @@ fn main() -> glib::ExitCode {
             }
             return glib::ExitCode::SUCCESS;
         }
-        Some("agent") if args.len() > 2 => {
-            // A task for the agent args[1], from the conversation this runs in, told what it replies.
+        Some("subtask") => {
+            // A subtask started from the conversation this runs in, told what it replies.
             let Ok(parent) = std::env::var(saambha::agent::CONVERSATION_VAR) else {
-                eprintln!("Run it in a conversation: its agent's reply comes back there.");
+                eprintln!("Run it in a conversation: its subtask's reply comes back there.");
                 std::process::exit(2);
             };
-            let body = serde_json::json!({ "agent": args[1], "text": args[2..].join(" "), "parent": parent });
-            let started = call(&ca, settings.port, "agents", Some(body));
-            println!("{} works on it in the conversation {}: its reply comes back to this conversation.",
-                     args[1], started["conversation"].as_str().unwrap_or_default());
+            let body = saambha::subtasks::request(&args[1..], &parent).unwrap_or_else(|why| {
+                eprintln!("{why}");
+                std::process::exit(2);
+            });
+            let started = call(&ca, settings.port, "subtasks", Some(body));
+            println!("The subtask runs in the conversation {}: its reply comes back to this conversation.",
+                     started["conversation"].as_str().unwrap_or_default());
             return glib::ExitCode::SUCCESS;
         }
         Some("continue") if args.len() > 2 => {
-            // More for the agent's task in the conversation args[1]: an answer, or more to do.
+            // More for the subtask in the conversation args[1]: an answer, or more to do.
             let body = serde_json::json!({ "conversation": args[1], "text": args[2..].join(" ") });
-            call(&ca, settings.port, "agents/continue", Some(body));
-            println!("The agent carries on: its reply comes back as before.");
+            call(&ca, settings.port, "subtasks/continue", Some(body));
+            println!("The subtask carries on: its reply comes back as before.");
             return glib::ExitCode::SUCCESS;
         }
         Some("watch") if args.len() > 1 => {
@@ -118,8 +121,8 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::SUCCESS;
         }
         Some(_) => {
-            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | task <name> <command> | agents | agent <name> <task> | \
-                       continue <task's conversation> <text> | watch <command> | restart [--setting-name value ...]]");
+            eprintln!("Usage: saambha [--setting-name value ...] [settings | ask <command> | task <name> <command> | agents | \
+                       subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task> | continue <subtask's conversation> <text> | watch <command> | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
     }

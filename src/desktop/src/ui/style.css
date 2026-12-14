@@ -129,7 +129,7 @@ window.overlay {
 .accordion-running { color: @working; }
 .conversations .unread { color: @accent; font-size: var(--text-small); }
 /* The agent an agent's task is for, before its title. */
-.conversations .agent, .card button.task-agent .agent { color: @accent; font-size: var(--text-small); font-weight: bold; }
+.conversations .agent, .card button.task-subtask .agent { color: @accent; font-size: var(--text-small); font-weight: bold; }
 
 .title { font-weight: 600; }
 

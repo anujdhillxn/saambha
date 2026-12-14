@@ -65,9 +65,15 @@ pub struct ChatHistory {
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
     /// Held while the file is written, so an exchange added isn't lost to an entry being changed.
     writing: Mutex<()>,
-    /// The entries as last read, and the file's size and time then: tasks run as processes of their
-    /// own and write to the file too, so it's read again when either changes.
-    read: Mutex<Option<(Stamp, Arc<Vec<Entry>>)>>,
+    /// The entries and grouped conversations as last read, and the file's size and time then: tasks
+    /// run as processes of their own and write to the file too, so it's read again when either changes.
+    read: Mutex<Option<(Stamp, Cached)>>,
+}
+
+#[derive(Clone)]
+struct Cached {
+    entries: Arc<Vec<Entry>>,
+    conversations: Arc<Vec<Conversation>>,
 }
 
 /// A file's size and when it was last changed.
@@ -104,34 +110,26 @@ impl ChatHistory {
 
     /// Every exchange, oldest first.
     pub fn entries(&self) -> Vec<Entry> {
-        self.all().as_ref().clone()
+        self.cached().entries.as_ref().clone()
     }
 
-    /// Every exchange, read again only if the file has changed since it was last.
-    fn all(&self) -> Arc<Vec<Entry>> {
+    /// The entries and grouped conversations, read again only if the file has changed since it was last.
+    fn cached(&self) -> Cached {
         let stamp = std::fs::metadata(&self.path).ok().and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
         let mut read = self.read.lock().unwrap();
-        if let (Some(stamp), Some((last, entries))) = (stamp, read.as_ref()) && stamp == *last {
-            return entries.clone();
+        if let (Some(stamp), Some((last, cached))) = (stamp, read.as_ref()) && stamp == *last {
+            return cached.clone();
         }
-        let entries: Arc<Vec<Entry>> = Arc::new(std::fs::read_to_string(&self.path).map(|text| text.lines().filter_map(read_line).collect()).unwrap_or_default());
-        *read = stamp.map(|stamp| (stamp, entries.clone()));
-        entries
+        let entries: Vec<Entry> = std::fs::read_to_string(&self.path).map(|text| text.lines().filter_map(read_line).collect()).unwrap_or_default();
+        let conversations = Arc::new(group(&entries));
+        let cached = Cached { entries: Arc::new(entries), conversations };
+        *read = stamp.map(|stamp| (stamp, cached.clone()));
+        cached
     }
 
-    /// The conversations, the latest first.
-    pub fn conversations(&self) -> Vec<Conversation> {
-        let mut conversations: Vec<Conversation> = Vec::new();
-        let mut index: HashMap<String, usize> = HashMap::new();
-        for entry in self.all().iter() {
-            let at = *index.entry(entry.session.clone()).or_insert_with(|| {
-                conversations.push(Conversation { session: entry.session.clone(), entries: Vec::new() });
-                conversations.len() - 1
-            });
-            conversations[at].entries.push(entry.clone());
-        }
-        conversations.sort_by(|a, b| b.entries.last().unwrap().time.total_cmp(&a.entries.last().unwrap().time));
-        conversations
+    /// The conversations, the latest first, shared from the cache until the file changes.
+    pub fn conversations(&self) -> Arc<Vec<Conversation>> {
+        self.cached().conversations
     }
 
     /// Copies the conversation [from], with its title, as [to]'s beginning: a branch of it.
@@ -252,6 +250,20 @@ fn read_line(line: &str) -> Option<Entry> {
             None
         }
     }
+}
+
+fn group(entries: &[Entry]) -> Vec<Conversation> {
+    let mut conversations: Vec<Conversation> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for entry in entries {
+        let at = *index.entry(entry.session.as_str()).or_insert_with(|| {
+            conversations.push(Conversation { session: entry.session.clone(), entries: Vec::new() });
+            conversations.len() - 1
+        });
+        conversations[at].entries.push(entry.clone());
+    }
+    conversations.sort_by(|a, b| b.entries.last().unwrap().time.total_cmp(&a.entries.last().unwrap().time));
+    conversations
 }
 
 #[cfg(test)]
@@ -382,7 +394,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         assert_eq!(history(&dir).0.entries(), []);
-        assert_eq!(history(&dir).0.conversations(), []);
+        assert!(history(&dir).0.conversations().is_empty());
+    }
+
+    #[test]
+    fn conversations_reuses_the_cached_arc_until_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (history, _) = history(&dir);
+        history.asked("hi", false, "c1");
+
+        let first = history.conversations();
+        let second = history.conversations();
+        assert!(Arc::ptr_eq(&first, &second));
+
+        history.asked("more", false, "c1");
+        let third = history.conversations();
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(third[0].entries.len(), 2);
     }
 
     #[test]

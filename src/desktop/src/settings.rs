@@ -51,13 +51,14 @@ pub fn set_vars(overrides: Overrides, defaults: Overrides, is_set: impl Fn(&str)
 }
 
 /// Settings given on the command line as --name value or --name=value (e.g. --claude-model opus), as
-/// their SAAMBHA_<NAME> overrides, and the other arguments.
+/// their SAAMBHA_<NAME> overrides, and the other arguments. Those after a command that takes flags of
+/// its own (watch, subtask) are all its.
 pub fn from_args(args: &[String]) -> Result<(Overrides, Vec<String>), String> {
     let (mut set, mut rest, mut args) = (Vec::new(), Vec::new(), args.iter());
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix("--") else {
             rest.push(arg.clone());
-            if rest.len() == 1 && arg == "watch" {
+            if rest.len() == 1 && ["watch", "subtask"].contains(&arg.as_str()) {
                 rest.extend(args.cloned());
                 break;
             }
@@ -184,6 +185,8 @@ settings! {
     /// The harness, model and effort picked in the chat: what new conversations start with, and what each
     /// conversation last ran with.
     preferences_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/preferences.json"),
+    /// Each plain subtask's conversation and the one that started it, told its replies.
+    subtasks_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/subtasks.json"),
     /// The agent harness that runs commands until one is picked in the chat: "builtin" (Saambha's own, with a local model), "agy"
     /// (the Antigravity CLI), "claude" (Claude Code) or "codex" (the Codex CLI).
     harness: String = |_, _| "claude".to_string(),
@@ -388,6 +391,12 @@ mod tests {
             vec![("SAAMBHA_PORT".into(), "8765".into())],
             vec!["watch".into(), "gh".into(), "pr".into(), "checks".into(), "--watch".into()],
         )));
+        // SUBTASK-2, SUBTASK-3
+        let subtask = ["--port", "8765", "subtask", "--agent", "saambha-code", "--harness", "agy", "Fix", "it"].map(String::from);
+        let (overrides, rest) = from_args(&subtask).unwrap();
+        assert_eq!(overrides, [("SAAMBHA_PORT".to_string(), "8765".to_string())]);
+        assert_eq!(crate::subtasks::request(&rest[1..], "p").unwrap(),
+                   serde_json::json!({"parent": "p", "agent": "saambha-code", "harness": "agy", "text": "Fix it"}));
     }
 
     #[test]

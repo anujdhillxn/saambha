@@ -17,7 +17,7 @@ use crate::ui::column::Column;
 use crate::ui::dot;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::{AgentRun, Server, TaskRun, View};
+use crate::ui::server::{Server, SubtaskRun, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
 use chat_view::{end, rows};
@@ -133,8 +133,8 @@ pub struct Panel {
     expanded_conversations: RefCell<HashSet<String>>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
-    /// Sessions of agent conversations nested under a parent in Conversations (neither pinned nor deleted).
-    nested_agents: RefCell<HashSet<String>>,
+    /// Sessions of subtask conversations nested under a parent in Conversations (neither pinned nor deleted).
+    nested_subtasks: RefCell<HashSet<String>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
     /// The command composer at the bottom, hidden while viewing a task's run list.
@@ -428,7 +428,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_agents: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -520,7 +520,7 @@ impl Panel {
         panel.conversations.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
             let session = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
                 SidebarRow::Conversation(listed) => Some(listed.session.clone()),
-                SidebarRow::Agent(listed) => Some(listed.session.clone()),
+                SidebarRow::Subtask(listed) => Some(listed.session.clone()),
                 SidebarRow::Heading(_) => None,
             });
             if let Some(session) = session {
@@ -535,7 +535,7 @@ impl Panel {
             let Some(row) = panel.conversations.row_at_y(y as i32) else { return };
             let target = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
                 SidebarRow::Conversation(c) => Some((c.session.clone(), c.title.clone(), c.pinned)),
-                SidebarRow::Agent(_) | SidebarRow::Heading(_) => None,
+                SidebarRow::Subtask(_) | SidebarRow::Heading(_) => None,
             });
             let Some((session, title, is_pinned)) = target else { return };
             set_menu_item_label(&panel.row_menu_pin, if is_pinned { "Unpin" } else { "Pin" });
@@ -647,7 +647,7 @@ impl Panel {
 
     /// Toggles the pinned state of [session] and persists it across restarts.
     pub fn toggle_pin(self: &Rc<Self>, session: &str) {
-        if of_a_task(&self.tasks_listed.borrow(), session) || self.nested_agents.borrow().contains(session) {
+        if of_a_task(&self.tasks_listed.borrow(), session) || self.nested_subtasks.borrow().contains(session) {
             return;
         }
         {
@@ -663,7 +663,7 @@ impl Panel {
     /// Removes [session] from the list immediately, stopping any active run and switching to
     /// New conversation if open, with an Undo toast that permanently erases history on dismiss.
     pub fn delete_conversation(self: &Rc<Self>, session: String, title: String) {
-        if of_a_task(&self.tasks_listed.borrow(), &session) || self.nested_agents.borrow().contains(&session) {
+        if of_a_task(&self.tasks_listed.borrow(), &session) || self.nested_subtasks.borrow().contains(&session) {
             return;
         }
         self.server.stop(Some(&session));
@@ -931,8 +931,8 @@ impl Panel {
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
         *self.current_title.borrow_mut() = title;
-        let nested_agent = current.as_deref().is_some_and(|s| listings.iter().any(|l| l.agents.iter().any(|a| a.session == s)));
-        let regular = conversation.is_some() && task.is_none() && run_task.is_none() && !nested_agent;
+        let nested_subtask = current.as_deref().is_some_and(|s| listings.iter().any(|l| l.subtasks.iter().any(|a| a.session == s)));
+        let regular = conversation.is_some() && task.is_none() && run_task.is_none() && !nested_subtask;
         self.pin_item.set_visible(regular);
         self.delete_item.set_visible(regular);
         if regular {
@@ -1048,7 +1048,7 @@ impl Panel {
     fn show_task_view(self: &Rc<Self>, task: crate::tasks::Task, runs: Vec<TaskRun>) {
         let running_now: Vec<String> = {
             let activity = self.activity.borrow();
-            runs.iter().flat_map(|run| std::iter::once(&run.session).chain(run.agents.iter().map(|a| &a.session)))
+            runs.iter().flat_map(|run| std::iter::once(&run.session).chain(run.subtasks.iter().map(|a| &a.session)))
                 .filter(|session| activity.running.contains(*session)).cloned().collect()
         };
         let shown = Shown::Task { name: task.name.clone(), about: task.about.clone(), runs: runs.clone(), running: running_now.clone() };
@@ -1125,52 +1125,54 @@ impl Panel {
                 let session = run.session.clone();
                 button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
                 self.chat.append(&button);
-                if !run.agents.is_empty() {
+                if !run.subtasks.is_empty() {
                     let expanded = self.expanded_task_runs.borrow().contains(&run.session);
-                    let any_running = run.agents.iter().any(|a| running_now.contains(&a.session));
-                    let (toggle, chevron) = accordion_toggle(run.agents.len(), any_running, expanded, false, &accessible);
+                    let any_running = run.subtasks.iter().any(|a| running_now.contains(&a.session));
+                    let (toggle, chevron) = accordion_toggle(run.subtasks.len(), any_running, expanded, false, &accessible);
                     toggle.set_margin_start(theme::NEST);
                     toggle.set_halign(gtk::Align::Start);
-                    let agents_box = gtk::Box::builder()
+                    let subtasks_box = gtk::Box::builder()
                         .orientation(gtk::Orientation::Vertical)
                         .spacing(theme::SPACE_XS)
                         .visible(expanded)
                         .build();
-                    for started in &run.agents {
-                        agents_box.append(&self.agent_run(started, running_now.contains(&started.session)));
+                    for started in &run.subtasks {
+                        subtasks_box.append(&self.subtask_run(started, running_now.contains(&started.session)));
                     }
                     let run_session = run.session.clone();
                     toggle.connect_clicked(glib::clone!(
                         #[weak(rename_to = panel)] self,
-                        #[weak] agents_box,
+                        #[weak] subtasks_box,
                         #[weak] chevron,
                         move |button| {
                             let now_expanded = {
                                 let mut expanded = panel.expanded_task_runs.borrow_mut();
                                 if expanded.remove(&run_session) { false } else { expanded.insert(run_session.clone()); true }
                             };
-                            agents_box.set_visible(now_expanded);
+                            subtasks_box.set_visible(now_expanded);
                             chevron.set_label(if now_expanded { "▾" } else { "▸" });
                             button.update_state(&[gtk::accessible::State::Expanded(Some(now_expanded))]);
                         }
                     ));
                     self.chat.append(&toggle);
-                    self.chat.append(&agents_box);
+                    self.chat.append(&subtasks_box);
                 }
             }
         }
         self.scroll_to_end();
     }
 
-    /// The link, nested under its run, to the agent's task [started], [running] or finished.
-    fn agent_run(self: &Rc<Self>, started: &AgentRun, running: bool) -> gtk::Button {
+    /// The link, nested under its run, to the subtask [started], [running] or finished.
+    fn subtask_run(self: &Rc<Self>, started: &SubtaskRun, running: bool) -> gtk::Button {
         let state = if running { "Running" } else { "Finished" };
         let content = gtk::Box::builder().spacing(theme::SPACE_XS).hexpand(true).build();
-        content.append(&gtk::Label::builder().label(&started.agent).css_classes(["agent"]).build());
+        if let Some(agent) = &started.agent {
+            content.append(&gtk::Label::builder().label(agent).css_classes(["agent"]).build());
+        }
         content.append(&fitted(gtk::Label::builder().label(&started.title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
         content.append(&gtk::Label::builder().label(state).css_classes(["task-run-state", if running { "running" } else { "finished" }]).build());
-        let button = gtk::Button::builder().child(&content).css_classes(["task-run", "task-agent"]).margin_start(theme::NEST).hexpand(true).build();
-        button.update_property(&[gtk::accessible::Property::Label(&agent_run_label(started, state))]);
+        let button = gtk::Button::builder().child(&content).css_classes(["task-run", "task-subtask"]).margin_start(theme::NEST).hexpand(true).build();
+        button.update_property(&[gtk::accessible::Property::Label(&subtask_run_label(started, state))]);
         let session = started.session.clone();
         button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
         button
@@ -1211,11 +1213,18 @@ impl Panel {
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         type Switch = fn(&Rc<Panel>, &str);
         let sections: [(&str, Vec<String>, String, Switch); 2] = [
+            // Picking what's already picked changes nothing, so the open popup isn't rebuilt under the pointer.
             ("Harness", harnesses.iter().map(|h| h.to_string()).collect(), harness.to_string(), |panel, harness| {
+                if harness == panel.server.harness().0 {
+                    return;
+                }
                 panel.server.switch_harness(harness);
                 panel.refresh_choices(); // offering its models and efforts
             }),
             ("Model", models, model, |panel, model| {
+                if model == panel.server.model() {
+                    return;
+                }
                 let (panel, model) = (panel.clone(), model.to_string());
                 glib::spawn_future_local(async move {
                     panel.server.switch_model(&model).await;
@@ -1272,11 +1281,15 @@ fn running(worker: Option<&Worker>, harness: &str, model: &str, effort: &str) ->
     }
 }
 
-/// What a screen reader says of the link to the agent's task [started], in [state].
-fn agent_run_label(started: &AgentRun, state: &str) -> String {
+/// What a screen reader says of the link to the subtask [started], in [state].
+fn subtask_run_label(started: &SubtaskRun, state: &str) -> String {
+    let prefix = match &started.agent {
+        Some(agent) => format!("{agent}'s task"),
+        None => "Subtask".into(),
+    };
     match started.title.as_str() {
-        "" => format!("{}'s task · {state}", started.agent),
-        title => format!("{}'s task: {title} · {state}", started.agent),
+        "" => format!("{prefix} · {state}"),
+        title => format!("{prefix}: {title} · {state}"),
     }
 }
 
@@ -1319,9 +1332,10 @@ mod tests {
 
     #[test]
     fn an_agents_task_under_a_run_is_named_by_agent_title_and_state() {
-        let started = AgentRun { session: "apply".into(), agent: "saambha-code".into(), title: "Apply to Acme".into(), time: 1.0 };
-        assert_eq!(agent_run_label(&started, "Running"), "saambha-code's task: Apply to Acme · Running");
-        assert_eq!(agent_run_label(&AgentRun { title: String::new(), ..started }, "Finished"), "saambha-code's task · Finished");
+        let started = SubtaskRun { session: "apply".into(), agent: Some("saambha-code".into()), title: "Apply to Acme".into(), time: 1.0 };
+        assert_eq!(subtask_run_label(&started, "Running"), "saambha-code's task: Apply to Acme · Running");
+        assert_eq!(subtask_run_label(&SubtaskRun { title: String::new(), ..started.clone() }, "Finished"), "saambha-code's task · Finished");
+        assert_eq!(subtask_run_label(&SubtaskRun { agent: None, ..started }, "Finished"), "Subtask: Apply to Acme · Finished");
     }
 
     #[test]
