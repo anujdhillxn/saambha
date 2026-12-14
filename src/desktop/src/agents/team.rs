@@ -114,8 +114,9 @@ impl Team {
         let task = self.task(conversation).ok_or("it isn't an agent's task")?;
         let agent = self.agents()?.into_iter().find(|a| a.definition.name == task.agent).ok_or(format!("the agent {} is gone", task.agent))?;
         let state = self.dir.join(&task.agent);
-        std::fs::create_dir_all(state.join("inbox")).map_err(|e| format!("can't make {}'s inbox: {e}", task.agent))?;
-        let prompt = crate::agents::prompt::system_prompt(&agent.definition, &task.workspace.dir, &state);
+        let inbox = state.join("inbox").join(conversation);
+        std::fs::create_dir_all(&inbox).map_err(|e| format!("can't make {}'s inbox: {e}", task.agent))?;
+        let prompt = crate::agents::prompt::system_prompt(&agent.definition, &task.workspace.dir, &state, &inbox);
         (self.make)(&agent, &task.workspace.dir, &prompt, &state)
     }
 
@@ -233,6 +234,31 @@ pub mod tests {
 
         agent.definition.model = Some("opus".into());
         assert_eq!(w.team.model(&agent), "opus");
+    }
+
+    // AGENT-10
+    #[test]
+    fn each_task_gets_its_own_inbox_named_in_its_prompt_before_it_runs() {
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let seen = prompts.clone();
+        let w = world(Box::new(move |_, _, prompt, state| {
+            let inbox = state.join("inbox").join(if prompt.contains("inbox/conv-1.") { "conv-1" } else { "conv-2" });
+            seen.lock().unwrap().push((prompt.to_string(), inbox.is_dir()));
+            Err("none".into())
+        }));
+        w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        w.team.start("saambha-code", "parent", "conv-2").unwrap();
+
+        let _ = w.team.assistant("conv-1");
+        let _ = w.team.assistant("conv-2");
+
+        let inboxes = w.dir.path().join("agents/saambha-code/inbox");
+        let prompts = prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        for (conversation, (prompt, made)) in ["conv-1", "conv-2"].iter().zip(prompts.iter()) {
+            assert!(prompt.contains(&format!("is in {}.", inboxes.join(conversation).display())));
+            assert!(made);
+        }
     }
 
     #[test]
