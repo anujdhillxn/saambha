@@ -24,6 +24,23 @@ pub struct Task {
     pub workspace: Workspace,
 }
 
+/// The conversations of the agents' tasks started from [roots], however deep (an agent's task started by
+/// another's counts too), by [parents]: each task's conversation and the one that started it.
+pub fn started_from(roots: &[String], parents: &HashMap<String, String>) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut from: Vec<&str> = roots.iter().map(String::as_str).collect();
+    while let Some(parent) = from.pop() {
+        for (conversation, _) in parents.iter().filter(|(_, p)| p.as_str() == parent) {
+            if !found.contains(conversation) {
+                found.push(conversation.clone());
+                from.push(conversation);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// What came back of a task: the branch its changes are on, and the files they touch.
 #[derive(Debug, PartialEq)]
 pub struct HandedBack {
@@ -163,6 +180,15 @@ fn clear(repo: &Path, tree: &Path) -> Result<(), String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn the_tasks_started_from_conversations_include_those_their_agents_started() {
+        let parents = [("a", "run"), ("b", "a"), ("c", "chat"), ("d", "c")]
+            .map(|(task, parent)| (task.to_string(), parent.to_string())).into();
+
+        assert_eq!(started_from(&["run".into()], &parents), ["a", "b"]);
+        assert!(started_from(&["other".into()], &parents).is_empty());
+    }
 
     pub const AGENT: &str = "---\nname: saambha-code\ndescription: Codes\nharness: claude\nwrites: src\nreads: specs\n---\nYou implement.\n";
 

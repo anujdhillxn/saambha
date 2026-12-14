@@ -17,7 +17,7 @@ use crate::ui::column::Column;
 use crate::ui::dot;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::{Listing, Server, TaskRun, View};
+use crate::ui::server::{AgentRun, Listing, Server, TaskListing, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
 pub use toast::{Toast, ToastAction};
@@ -60,9 +60,9 @@ impl Section {
 #[derive(PartialEq)]
 struct ListedTask {
     name: String,
-    /// Its run conversations, oldest first.
+    /// Its run conversations, oldest first, then the agents' tasks they started.
     sessions: Vec<String>,
-    /// Its currently running run conversations.
+    /// Those of [sessions] running now.
     running_sessions: Vec<String>,
     /// When its latest finished run ran.
     last: Option<f64>,
@@ -71,6 +71,23 @@ struct ListedTask {
     running: bool,
     mark: Mark,
     description: String,
+}
+
+impl ListedTask {
+    /// [listing] as the sidebar lists it, running while it or any of its conversations is.
+    fn of(listing: TaskListing, activity: &Activity) -> ListedTask {
+        let TaskListing { task, last, agents } = listing;
+        let sessions: Vec<String> = task.runs.into_iter().chain(agents).collect();
+        let running_sessions: Vec<String> = sessions.iter().filter(|session| activity.running.contains(*session)).cloned().collect();
+        let running = task.running || !running_sessions.is_empty();
+        let mark = Mark::of_many(activity, &sessions, running);
+        ListedTask { name: task.name, sessions, running_sessions, last, on: task.on, running, mark, description: task.about.description }
+    }
+}
+
+/// Whether [session] is one of [tasks]': those are kept, neither pinned nor deleted.
+fn of_a_task(tasks: &[ListedTask], session: &str) -> bool {
+    tasks.iter().any(|task| task.sessions.iter().any(|s| s == session))
 }
 
 /// A conversation as listed in the sidebar.
@@ -135,7 +152,9 @@ enum Shown {
     Task {
         name: String,
         about: crate::tasks::About,
-        runs: Vec<(TaskRun, bool)>,
+        runs: Vec<TaskRun>,
+        /// Those of its runs and their agents' tasks running now.
+        running: Vec<String>,
     },
 }
 
@@ -728,7 +747,7 @@ impl Panel {
 
     /// Toggles the pinned state of [session] and persists it across restarts.
     pub fn toggle_pin(self: &Rc<Self>, session: &str) {
-        if self.tasks_listed.borrow().iter().any(|t| t.sessions.iter().any(|s| s == session)) {
+        if of_a_task(&self.tasks_listed.borrow(), session) {
             return;
         }
         {
@@ -744,7 +763,7 @@ impl Panel {
     /// Removes [session] from the list immediately, stopping any active run and switching to
     /// New conversation if open, with an Undo toast that permanently erases history on dismiss.
     pub fn delete_conversation(self: &Rc<Self>, session: String, title: String) {
-        if self.tasks_listed.borrow().iter().any(|t| t.sessions.iter().any(|s| s == session.as_str())) {
+        if of_a_task(&self.tasks_listed.borrow(), &session) {
             return;
         }
         self.server.stop(Some(&session));
@@ -976,6 +995,7 @@ impl Panel {
         let now = glib::DateTime::now_local().expect("the time now");
         let title = match (&task, &run_task) {
             (Some(task), _) => task_title(&task.name),
+            (None, Some(_)) if worker.is_some() => conversation.as_ref().map(chat::title).unwrap_or_default(),
             (None, Some(name)) => match conversation.as_ref().and_then(|c| c.entries.first()).map(|e| e.time) {
                 Some(time) => format!("{} · {}", task_title(name), chat::when(time, &now)),
                 None => task_title(name),
@@ -1098,24 +1118,8 @@ impl Panel {
 
     /// Lists the tasks: each one's name, when its latest run finished (or that it's running or paused), a dot
     /// if a run finished since it was last opened, and a switch for its timer.
-    fn show_tasks(&self, tasks: Vec<(crate::tasks::Task, Option<f64>)>, current: Option<&str>, viewing: Option<&str>) {
-        let listed: Vec<_> = tasks.into_iter()
-            .map(|(task, last)| {
-                let activity = self.activity.borrow();
-                let running_sessions: Vec<String> = task.runs.iter().filter(|session| activity.running.contains(*session)).cloned().collect();
-                let running = task.running || !running_sessions.is_empty();
-                let mark = Mark::of_many(&activity, &task.runs, running);
-                ListedTask {
-                    name: task.name,
-                    sessions: task.runs,
-                    running_sessions,
-                    last,
-                    on: task.on,
-                    running,
-                    mark,
-                    description: task.about.description,
-                }
-            }).collect();
+    fn show_tasks(&self, tasks: Vec<TaskListing>, current: Option<&str>, viewing: Option<&str>) {
+        let listed: Vec<_> = tasks.into_iter().map(|task| ListedTask::of(task, &self.activity.borrow())).collect();
         let unread = listed.iter().any(|task| task.last.is_some_and(|last| self.unseen(&task.name, last)));
         self.tasks_mark.set_visible(unread);
         let [_, tasks_button, _] = &self.rail;
@@ -1287,17 +1291,15 @@ impl Panel {
         *self.watching_on.borrow_mut() = watches.to_vec();
     }
 
-    /// Shows [task]'s details card and its [runs] in chronological order as clickable links.
+    /// Shows [task]'s details card and its [runs] in chronological order as clickable links, each with
+    /// the agents' tasks it started nested under it.
     fn show_task_view(self: &Rc<Self>, task: crate::tasks::Task, runs: Vec<TaskRun>) {
-        let activity = self.activity.borrow();
-        let runs_with_state: Vec<(TaskRun, bool)> = runs.into_iter()
-            .map(|run| {
-                let running = activity.running.contains(&run.session);
-                (run, running)
-            })
-            .collect();
-        drop(activity);
-        let shown = Shown::Task { name: task.name.clone(), about: task.about.clone(), runs: runs_with_state.clone() };
+        let running_now: Vec<String> = {
+            let activity = self.activity.borrow();
+            runs.iter().flat_map(|run| std::iter::once(&run.session).chain(run.agents.iter().map(|a| &a.session)))
+                .filter(|session| activity.running.contains(*session)).cloned().collect()
+        };
+        let shown = Shown::Task { name: task.name.clone(), about: task.about.clone(), runs: runs.clone(), running: running_now.clone() };
         if self.shown.borrow().as_ref() == Some(&shown) {
             return;
         }
@@ -1325,7 +1327,7 @@ impl Panel {
         card.append(&run_button);
         self.pinned.append(&card);
 
-        if runs_with_state.is_empty() {
+        if runs.is_empty() {
             let empty = gtk::Label::builder()
                 .label("No runs yet")
                 .css_classes(["empty"])
@@ -1336,7 +1338,8 @@ impl Panel {
             self.chat.append(&empty);
         } else {
             let now = glib::DateTime::now_local().expect("the time now");
-            for (run, running) in runs_with_state {
+            for run in runs {
+                let running = running_now.contains(&run.session);
                 let when = if run.time > 0.0 { chat::when(run.time, &now) } else { String::new() };
                 let state = if running { "Running" } else { "Finished" };
                 let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).hexpand(true).build();
@@ -1370,9 +1373,26 @@ impl Panel {
                 let session = run.session.clone();
                 button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
                 self.chat.append(&button);
+                for started in &run.agents {
+                    self.chat.append(&self.agent_run(started, running_now.contains(&started.session)));
+                }
             }
         }
         self.scroll_to_end();
+    }
+
+    /// The link, nested under its run, to the agent's task [started], [running] or finished.
+    fn agent_run(self: &Rc<Self>, started: &AgentRun, running: bool) -> gtk::Button {
+        let state = if running { "Running" } else { "Finished" };
+        let content = gtk::Box::builder().spacing(theme::SPACE_XS).hexpand(true).build();
+        content.append(&gtk::Label::builder().label(&started.agent).css_classes(["agent"]).build());
+        content.append(&fitted(gtk::Label::builder().label(&started.title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).hexpand(true).build()));
+        content.append(&gtk::Label::builder().label(state).css_classes(["task-run-state", if running { "running" } else { "finished" }]).build());
+        let button = gtk::Button::builder().child(&content).css_classes(["task-run", "task-agent"]).margin_start(theme::NEST).hexpand(true).build();
+        button.update_property(&[gtk::accessible::Property::Label(&agent_run_label(started, state))]);
+        let session = started.session.clone();
+        button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
+        button
     }
 
     /// Shows [entries] (as [rows]), with a back link to [run_task] if it's a scheduled task's run conversation.
@@ -1690,6 +1710,14 @@ fn running(worker: Option<&Worker>, harness: &str, model: &str, effort: &str) ->
     }
 }
 
+/// What a screen reader says of the link to the agent's task [started], in [state].
+fn agent_run_label(started: &AgentRun, state: &str) -> String {
+    match started.title.as_str() {
+        "" => format!("{}'s task · {state}", started.agent),
+        title => format!("{}'s task: {title} · {state}", started.agent),
+    }
+}
+
 /// A task's name as a title: "job-search" is "Job search".
 fn task_title(name: &str) -> String {
     let mut title = name.replace('-', " ");
@@ -1798,6 +1826,40 @@ mod tests {
         assert_eq!(running(None, "claude", "opus", "high"), ("claude · opus".into(), "claude, opus, high effort".into()));
         assert_eq!(running(Some(&worker(Some(("agy", "gemini")))), "claude", "opus", "high"), ("agy · gemini".into(), "saambha-code runs agy, gemini".into()));
         assert_eq!(running(Some(&worker(None)), "claude", "opus", "high").0, "saambha-code");
+    }
+
+    fn news(agents: &[&str]) -> TaskListing {
+        let task = crate::tasks::Task { name: "news".into(), on: Some(true), runs: vec!["news-1".into()], running: false, about: Default::default() };
+        TaskListing { task, last: Some(1.0), agents: agents.iter().map(|a| (*a).into()).collect() }
+    }
+
+    // TASK-4
+    #[test]
+    fn a_task_runs_while_an_agents_task_its_run_started_does() {
+        let activity = Activity { running: vec!["apply".into()], ..Activity::default() };
+
+        let listed = ListedTask::of(news(&["apply"]), &activity);
+        let idle = ListedTask::of(news(&[]), &activity);
+
+        assert_eq!((listed.running, listed.mark, listed.running_sessions), (true, Mark::Running, vec!["apply".to_string()]));
+        assert_eq!((idle.running, idle.mark), (false, Mark::Idle));
+    }
+
+    // TASK-5
+    #[test]
+    fn an_agents_task_a_run_started_is_neither_pinned_nor_deleted() {
+        let tasks = [ListedTask::of(news(&["apply"]), &Activity::default())];
+
+        assert!(of_a_task(&tasks, "news-1"));
+        assert!(of_a_task(&tasks, "apply"));
+        assert!(!of_a_task(&tasks, "chat"));
+    }
+
+    #[test]
+    fn an_agents_task_under_a_run_is_named_by_agent_title_and_state() {
+        let started = AgentRun { session: "apply".into(), agent: "saambha-code".into(), title: "Apply to Acme".into(), time: 1.0 };
+        assert_eq!(agent_run_label(&started, "Running"), "saambha-code's task: Apply to Acme · Running");
+        assert_eq!(agent_run_label(&AgentRun { title: String::new(), ..started }, "Finished"), "saambha-code's task · Finished");
     }
 
     fn watching(conversation: &str) -> Activity {
