@@ -216,3 +216,86 @@ fn random_words(bytes: usize) -> String {
     }
     text.trim_end().to_string()
 }
+
+/// A fresh device name, so no prompt can be expected.
+fn random_name() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    format!("Device {:x}", RandomState::new().hash_one(0u8) & 0xff_ffff)
+}
+
+/// A LAN address of its own, other than LAN, STRANGER and this machine.
+fn random_lan_address() -> [u8; 4] {
+    use std::hash::{BuildHasher, RandomState};
+    [127, 0, 0, 4 + (RandomState::new().hash_one(1u8) % 200) as u8]
+}
+
+/// POST /pair from [ip] as [name], left waiting until its prompt shows, then dropped unanswered
+/// (the device disconnects). Asserts the prompt showed and then closed.
+async fn ask_then_hang_up(app: &App, ip: [u8; 4], name: &str) {
+    let device = app.device(ip, None);
+    let body = json!({ "name": name });
+    let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
+    let expected = format!("{name} ({}) wants to connect", std::net::Ipv4Addr::from(ip));
+    let asked = app.prompt().await;
+    assert_eq!(asked.as_deref(), Some(expected.as_str()),
+        "PAIR-2: sent POST /pair as {name:?} from {ip:?}, expected the desktop to ask {expected:?}; it showed {asked:?}");
+    asking.abort(); // drops the request and its connection
+    let _ = asking.await;
+    let closed = eventually(async || !app.on_screen().await.iter().any(|shown| shown.ends_with("wants to connect"))).await;
+    assert!(closed,
+        "PAIR-7: the device that asked {expected:?} disconnected before anyone answered, expected its prompt to close; on screen still: {:?}",
+        app.on_screen().await);
+}
+
+/// PAIR-7, PAIR-2, PAIR-3
+#[tokio::test]
+async fn a_device_hanging_up_while_waiting_is_not_denied_and_may_ask_again() {
+    let app = App::start("claude", &[], &[]).await;
+    let ip = random_lan_address();
+    let name = random_name();
+    ask_then_hang_up(&app, ip, &name).await;
+
+    let (status, reply, asked) = app.ask_to_pair(ip, &name, true).await;
+    let expected = format!("{name} ({}) wants to connect", std::net::Ipv4Addr::from(ip));
+    assert_eq!(asked.as_deref(), Some(expected.as_str()),
+        "PAIR-7: after hanging up unanswered, the same device sent POST /pair again; expected it asked as usual ({expected:?}), the desktop showed {asked:?} (status {status}, reply {reply})");
+    assert_eq!(status, StatusCode::OK,
+        "PAIR-7: the same device asked again after hanging up and was allowed; expected 200 (a hang-up isn't Deny), got {status} {reply}");
+    let token = reply["token"].as_str();
+    let (status, status_reply) = app.device(ip, token).get("/status").await;
+    assert_eq!(status, StatusCode::OK,
+        "PAIR-2: GET /status with the token Allow gave ({token:?}), expected 200, got {status} {status_reply}");
+}
+
+/// PAIR-7, PAIR-5, PAIR-2
+#[tokio::test]
+async fn after_a_device_hangs_up_another_is_asked_not_turned_away() {
+    let app = App::start("claude", &[], &[]).await;
+    let first = random_lan_address();
+    let second = if first == LAN { STRANGER } else { LAN };
+    let (first_name, second_name) = (random_name(), random_name());
+
+    // PAIR-5 still holds while the first is really waiting.
+    let device = app.device(first, None);
+    let body = json!({ "name": first_name });
+    let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
+    assert!(app.prompt().await.is_some(), "PAIR-2: sent POST /pair as {first_name:?}, expected a prompt on the desktop; on screen: {:?}", app.on_screen().await);
+    let (status, reply) = app.device(STRANGER, None).post("/pair", Some(json!({"name": "Third"}))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS,
+        "PAIR-5: while {first_name:?} waited, another device sent POST /pair; expected 429, got {status} {reply}");
+    asking.abort();
+    let _ = asking.await;
+    let closed = eventually(async || !app.on_screen().await.iter().any(|shown| shown.ends_with("wants to connect"))).await;
+    assert!(closed, "PAIR-7: {first_name:?} disconnected unanswered, expected its prompt to close; on screen still: {:?}", app.on_screen().await);
+
+    let (status, reply, asked) = app.ask_to_pair(second, &second_name, true).await;
+    let expected = format!("{second_name} ({}) wants to connect", std::net::Ipv4Addr::from(second));
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS,
+        "PAIR-7: after the waiting device hung up, another sent POST /pair; expected it asked as usual, got 429 {reply}");
+    assert_eq!(asked.as_deref(), Some(expected.as_str()),
+        "PAIR-7: after the waiting device hung up, {second_name:?} sent POST /pair; expected the desktop to ask {expected:?}, it showed {asked:?}");
+    assert_eq!(status, StatusCode::OK, "PAIR-2: {second_name:?} was allowed; expected 200 with a token, got {status} {reply}");
+    let token = reply["token"].as_str();
+    let (status, status_reply) = app.device(second, token).get("/status").await;
+    assert_eq!(status, StatusCode::OK, "PAIR-2: GET /status with the token Allow gave ({token:?}), expected 200, got {status} {status_reply}");
+}
