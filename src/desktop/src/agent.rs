@@ -180,9 +180,8 @@ impl Harness {
     /// added to its environment, passing each JSON event to [handle]. A CLI that can't be run fails as one
     /// that exits saying why.
     pub async fn run(&self, cmd: &[String], conversation: &str, input: &str, env: &[(&str, &str)], handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
-        let env: Vec<(&str, &str)> = [(CONVERSATION_VAR, conversation)].into_iter().chain(env.iter().copied()).collect();
-        let wrapped = self.sandbox.as_ref().map(|sandbox| sandbox.wrap(cmd, &self.workspace, &env));
-        let run = process::run_json_events(wrapped.as_deref().unwrap_or(cmd), &self.workspace, &env, input, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
+        let env = with_conversation(conversation, env);
+        let run = process::run_json_events(&self.in_sandbox(cmd, &env), &self.workspace, &env, input, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
             code: None,
             stderr: format!("can't run {}: {e}", cmd[0]),
             timed_out: false,
@@ -194,6 +193,25 @@ impl Harness {
         }
         run
     }
+
+    /// Starts the agent CLI [cmd] in the workspace, for [conversation], with [env] added to its
+    /// environment and its stdin and stdout piped, to talk with as it runs.
+    pub fn spawn(&self, cmd: &[String], conversation: &str, env: &[(&str, &str)]) -> std::io::Result<tokio::process::Child> {
+        let env = with_conversation(conversation, env);
+        let cmd = self.in_sandbox(cmd, &env);
+        tokio::process::Command::new(&cmd[0]).args(&cmd[1..]).current_dir(&self.workspace).envs(env)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+            .kill_on_drop(true).spawn()
+    }
+
+    /// [cmd] as it runs: in its sandbox, if it has one.
+    fn in_sandbox(&self, cmd: &[String], env: &[(&str, &str)]) -> Vec<String> {
+        self.sandbox.as_ref().map_or_else(|| cmd.to_vec(), |sandbox| sandbox.wrap(cmd, &self.workspace, env))
+    }
+}
+
+fn with_conversation<'a>(conversation: &'a str, env: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    [(CONVERSATION_VAR, conversation)].into_iter().chain(env.iter().copied()).collect()
 }
 
 /// [template] with each $name or ${name} in [vars] filled in, and $$ as $; other $s are left as they are.
