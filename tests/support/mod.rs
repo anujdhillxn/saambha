@@ -115,6 +115,7 @@ impl App {
             ("WHISPER_BIN", fake("whisper-cli")),
             ("WHISPER_MODEL", path("whisper/model.bin")),
             ("UINPUT_PATH", path("no-uinput")), // so it can't move the real mouse
+            ("OLLAMA_URL", "http://127.0.0.1:9".into()), // no builtin model (titles.rs gives its own), so no real one answers
         ];
         let mut command = Command::new(binary());
         // Only these settings: none inherited from a Saambha this runs under.
