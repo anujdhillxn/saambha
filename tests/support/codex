@@ -12,11 +12,103 @@
 # Reads, also from $CODEX_HOME:
 #   codex_usage  "<input> <cached> <output>" tokens for turn.completed (10000 4000 300 if not there)
 # If the prompt holds "run:<word>", it runs (reports) the command step `echo <word>`.
+#   codex_requests  "<input> <input> ...": the turn makes one model request per number, each using that many
+#                input tokens; turn.completed then reports the thread's usage summed over every request so far
+#                (as Codex's cumulative totals), and the rollout ($CODEX_HOME/sessions/.../rollout-*.jsonl)
+#                gets a token_count event per request with its last_token_usage and model_context_window
+#                (codex_window, 258400 if not there). Without it, no rollout and codex_usage as above.
+#
+# `codex app-server`: the JSON-RPC server Codex 0.177.4 has, its messages as its public schema
+# (codex app-server generate-json-schema) gives them, one JSON object per line on stdin/stdout. It answers
+# initialize, thread/resume and thread/compact/start (any other request gets an empty result), and on a
+# compaction streams the compacting turn: turn/started, its contextCompaction item, thread/tokenUsage/updated
+# and turn/completed. For the tests it records, not the wire, but what it did, one JSON line per event in
+# $CODEX_HOME/codex_compactions.jsonl: {event: "started"|"refused"|"finished"|"exited" (the server ended, its
+# outcome saying if mid-compaction), outcome, thread, models (any
+# model it was given, in its arguments or messages), args, program, cwd, codex_home}. Reads from $CODEX_HOME,
+# at each compaction:
+#   codex_compact       "hold": waits (up to 30 s) for $CODEX_HOME/compact_go before finishing;
+#                       "fail": the turn completes failed; "reject": the compaction is refused at once;
+#                       "no-usage": the turn completes with no size of its own
+#   codex_compact_usage "<last input> <window> <total input> [<last total>]" (5000 258400 900000 if not there;
+#                       last.totalTokens is <last total> if given, else <last input>; "-" as <last input> leaves
+#                       last.inputTokens out)
+#   codex_resume_usage  "<last> <window>": on resuming a thread, as Codex does, replays a usage update of an
+#                       earlier turn (not the compacting turn) with that last usage and a cumulative total
 set -euo pipefail
 home=${CODEX_HOME:-}
 mode=$(cat "$home/codex_mode" 2>/dev/null || true)
 input=$(mktemp)
 trap 'rm -f "$input"' EXIT
+if [ "${1:-}" = app-server ]; then
+    rpc() { echo "$1"; }
+    models="[]"
+    record() { # event, thread, outcome
+        jq -nc --arg e "$1" --arg t "$2" --arg o "${3:-}" --argjson models "$models" --arg program "$0" --arg cwd "$PWD" --arg home "$home" \
+            '{event: $e, thread: $t, outcome: $o, models: $models, args: $ARGS.positional, program: $program, cwd: $cwd, codex_home: $home}' --args -- "${args[@]}" >> "$home/codex_compactions.jsonl"
+    }
+    args=("$@")
+    trap 'exit 1' PIPE
+    trap 'record exited "" "$(cat "$home/.codex_current_$$" 2>/dev/null || true)"; rm -f "$home/.codex_current_$$"' EXIT
+    while IFS= read -r msg; do
+        [ -n "$msg" ] || continue
+        models=$(jq -c --argjson m "$models" '$m + [.. | objects | .model? | strings]' <<<"$msg" 2>/dev/null || echo "$models")
+        method=$(jq -r '.method // empty' <<<"$msg" 2>/dev/null || true)
+        id=$(jq -c '.id // empty' <<<"$msg" 2>/dev/null || true)
+        [ -n "$id" ] || continue # a notification (initialized)
+        case "$method" in
+        initialize) rpc "$(jq -nc --argjson id "$id" '{id: $id, result: {userAgent: "codex_cli_rs/0.177.4", codexHome: $home, platformFamily: "unix", platformOs: "linux"}}' --arg home "$home")" ;;
+        thread/resume)
+            t=$(jq -r '.params.threadId' <<<"$msg"); m=$(jq -r '.params.model // "gpt-5"' <<<"$msg")
+            rpc "$(jq -nc --argjson id "$id" --arg t "$t" --arg m "$m" --arg cwd "$PWD" '{id: $id, result: {thread: {id: $t, sessionId: $t, projectId: null, preview: "", ephemeral: false, modelProvider: "openai", createdAt: 0, updatedAt: 0, status: {type: "idle"}, path: null, cwd: $cwd, cliVersion: "0.177.4", source: "appServer", gitInfo: null, turns: []}, model: $m, modelProvider: "openai", cwd: $cwd, approvalPolicy: "never", approvalsReviewer: "user", sandbox: {type: "dangerFullAccess"}, reasoningEffort: null}}')"
+            if [ -f "$home/codex_resume_usage" ]; then
+                read -r rl rw < "$home/codex_resume_usage" || true
+                rpc "$(jq -nc --arg t "$t" --argjson l "$rl" --argjson w "$rw" '{method: "thread/tokenUsage/updated", params: {threadId: $t, turnId: "turn-earlier", tokenUsage: {
+                    total: {totalTokens: ($l * 3), inputTokens: ($l * 3), cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0},
+                    last: {totalTokens: $l, inputTokens: $l, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0},
+                    modelContextWindow: $w}}}')"
+            fi ;;
+        thread/compact/start)
+            t=$(jq -r '.params.threadId' <<<"$msg")
+            cmode=$(cat "$home/codex_compact" 2>/dev/null || true)
+            if [ "$cmode" = reject ]; then
+                record refused "$t" refused
+                rpc "$(jq -nc --argjson id "$id" --arg t "$t" '{id: $id, error: {code: -32600, message: ("cannot compact thread " + $t)}}')"
+                continue
+            fi
+            record started "$t"
+            echo "ended before its compaction finished" > "$home/.codex_current_$$"
+            rpc "$(jq -nc --argjson id "$id" '{id: $id, result: {}}')"
+            turn="turn-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+            rpc "$(jq -nc --arg t "$t" --arg u "$turn" '{method: "turn/started", params: {threadId: $t, turn: {id: $u, items: [], status: "inProgress", error: null}}}')"
+            rpc "$(jq -nc --arg t "$t" --arg u "$turn" '{method: "item/started", params: {threadId: $t, turnId: $u, item: {type: "contextCompaction", id: "item_c"}}}')"
+            if [ "$cmode" = hold ]; then
+                for _ in $(seq 300); do [ -e "$home/compact_go" ] && break; sleep 0.1; done
+            fi
+            if [ "$cmode" = fail ]; then
+                rpc "$(jq -nc --arg t "$t" --arg u "$turn" '{method: "error", params: {threadId: $t, turnId: $u, willRetry: false, error: {message: "stream disconnected before completion", codexErrorInfo: null, additionalDetails: null}}}')"
+                record finished "$t" failed; echo "" > "$home/.codex_current_$$"
+                rpc "$(jq -nc --arg t "$t" --arg u "$turn" '{method: "turn/completed", params: {threadId: $t, turn: {id: $u, items: [], status: "failed", error: {message: "stream disconnected before completion", codexErrorInfo: null, additionalDetails: null}}}}')"
+                continue
+            fi
+            rpc "$(jq -nc --arg t "$t" --arg u "$turn" '{method: "item/completed", params: {threadId: $t, turnId: $u, item: {type: "contextCompaction", id: "item_c"}}}')"
+            if [ "$cmode" != no-usage ]; then
+                read -r last window total lt < <(cat "$home/codex_compact_usage" 2>/dev/null || echo "5000 258400 900000"; echo) || true
+                [ -n "${lt:-}" ] || lt=$last
+                rpc "$(jq -nc --arg t "$t" --arg u "$turn" --arg l "$last" --argjson lt "$lt" --argjson w "$window" --argjson tot "$total" \
+                    '{method: "thread/tokenUsage/updated", params: {threadId: $t, turnId: $u, tokenUsage: {
+                        total: {totalTokens: ($tot + 700), inputTokens: $tot, cachedInputTokens: ($tot / 2 | floor), outputTokens: 700, reasoningOutputTokens: 0},
+                        last: ({totalTokens: $lt, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0} + (if $l == "-" then {} else {inputTokens: ($l | tonumber)} end)),
+                        modelContextWindow: $w}}}')"
+            fi
+            record finished "$t" completed # first: the app may stop the server once it reads turn/completed
+            rpc "$(jq -nc --arg t "$t" --arg u "$turn" '{method: "turn/completed", params: {threadId: $t, turn: {id: $u, items: [], status: "completed", error: null}}}')" ;;
+        *) rpc "$(jq -nc --argjson id "$id" '{id: $id, result: {}}')" ;;
+        esac
+    done
+    exit 0
+fi
+
 args=("$@")
 resume=""
 stdin=""
@@ -53,4 +145,25 @@ if [ -n "$word" ]; then
 fi
 jq -nc '{type: "item.completed", item: {id: "item_1", type: "reasoning", text: "Replying."}}'
 jq -nc --rawfile p "$input" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: ({say: ("You said: " + $p)} | tojson)}}'
+if [ -f "$home/codex_requests" ]; then
+    window=$(cat "$home/codex_window" 2>/dev/null || echo 258400)
+    day=$(date +%Y/%m/%d)
+    mkdir -p "$home/sessions/$day"
+    rollout=$(ls "$home"/sessions/*/*/*/rollout-*-"$thread".jsonl 2>/dev/null | head -1 || true)
+    if [ -z "$rollout" ]; then
+        rollout="$home/sessions/$day/rollout-$(date +%Y-%m-%dT%H-%M-%S)-$thread.jsonl"
+        jq -nc --arg t "$thread" --arg cwd "$PWD" '{timestamp: (now | todate), type: "session_meta", payload: {id: $t, cwd: $cwd, originator: "codex_exec", cli_version: "0.177.4"}}' > "$rollout"
+    fi
+    total=$(cat "$home/codex_total_$thread" 2>/dev/null || echo 0)
+    for req in $(cat "$home/codex_requests"); do
+        total=$((total + req))
+        jq -nc --argjson l "$req" --argjson tot "$total" --argjson w "$window" \
+            '{timestamp: (now | todate), type: "event_msg", payload: {type: "token_count", info: {
+                total_token_usage: {input_tokens: $tot, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: $tot},
+                last_token_usage: {input_tokens: $l, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: $l},
+                model_context_window: $w}, rate_limits: null}}' >> "$rollout"
+    done
+    echo "$total" > "$home/codex_total_$thread"
+    used=$total; cached=0; out=0
+fi
 jq -nc --argjson i "$used" --argjson c "$cached" --argjson o "$out" '{type: "turn.completed", usage: {input_tokens: $i, cached_input_tokens: $c, output_tokens: $o}}'
