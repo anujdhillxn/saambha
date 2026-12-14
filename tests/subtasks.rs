@@ -491,13 +491,15 @@ async fn plain_subtasks_nest_under_their_parent_and_open_with_a_switcher_and_the
     app.type_in_chat(&follow).await;
     assert!(eventually(async || runs(&app, "agy").iter().any(|c| c["conversation"] == agy_child.as_str() && input(c).contains(&follow))).await,
         "SUBTASK-5: opened plain subtask {agy_child} (agy) and typed {follow:?}; expected it run on agy in that conversation; agy runs: {:?}", runs(&app, "agy"));
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&follow))).await,
+        "SUBTASK-5: typed {follow:?} in plain subtask {agy_child}; expected its reply on screen before switching conversations; on screen: {:?}", app.on_screen().await);
 
     // An agent subtask shows no switcher.
     app.pick(&by_agent).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&by_agent))).await,
         "CHAT-19: picked nested agent subtask {by_agent:?}; expected it open with its reply; on screen: {:?}", app.on_screen().await);
-    let switchers: Vec<String> = app.on_screen().await.into_iter().filter(|s| s.contains(" · ") && s.ends_with('▾')).collect();
-    assert!(switchers.is_empty(), "SUBTASK-5: opened agent {name}'s subtask {by_agent:?}; expected the footer's harness and model shown with no switcher; it shows {switchers:?}");
+    assert!(eventually(async || !app.on_screen().await.iter().any(|s| s.contains(" · ") && s.ends_with('▾'))).await,
+        "SUBTASK-5: opened agent {name}'s subtask {by_agent:?}; expected the footer's harness and model shown with no switcher; on screen: {:?}", app.on_screen().await);
 
     // Last, as its menu may hold the next click: a nested plain subtask offers no Pin or Delete.
     app.pick(&on_claude).await;
