@@ -64,6 +64,9 @@ async fn row(app: &App, key: &str, shot: &str, hover: bool, what: &str) -> (Valu
     std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     let run = || {
         let mut command = Command::new("python3");
+        if let Some(slot) = support::display::slot_for_pid(app.pid()) {
+            slot.apply_env(&mut command);
+        }
         command.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("support/fade.py")).arg(app.pid().to_string()).arg(&png).arg(key);
         if hover { command.arg("hover"); }
         let out = command.output().unwrap();
