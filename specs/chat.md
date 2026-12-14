@@ -12,8 +12,9 @@
   context bar with the tokens the conversation's last model request used out of the model's context window,
   kept across restarts. For `agy`, Gemini models use a 1M token window and other models use 200K (1M once
   usage exceeds 200K). For `codex`, the bar uses the latest request's input and effective window,
-  including after tool calls. If unavailable, it falls back to the CLI's reported input and the model's
-  advertised window (272K if unknown). Usage totals still include all calls.
+  including after tool calls. If Codex gives no request size for the current turn, the bar shows that
+  turn's combined input tokens, even if they exceed the window. If the effective window is unavailable,
+  the bar uses the model's advertised window (272K if unknown). Usage totals include all calls.
 - **CHAT-4** Clicking the context bar compacts the current conversation. At or above the saved threshold
   (CHAT-15), compaction runs before the next message. In `agy` this sends `/compact` to its session.
   In `codex` it compacts the same thread through Codex's native compaction (CHAT-18), preserving the
@@ -110,12 +111,12 @@
   in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
   Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
   session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
-  token usage and the context bar (CHAT-3). For compaction, the configured Codex binary's app server
-  uses the same isolated home and workspace, resumes the conversation's thread with its selected model
-  and starts `thread/compact/start`. Acceptance alone does not indicate success. The compacting turn must
-  complete successfully. Use only the compacting turn's updated context size, excluding older
-  readings replayed on resume and cumulative usage. When Codex reports zero input and a positive
-  total in the latest measurement, that per-turn total gives the compacted size. If no updated size is available, retain the last known reading until the next measurement.
+  token usage and the context bar (CHAT-3). Compaction uses the configured Codex program, the same
+  isolated home and workspace, the current thread and its selected model. It adds no ordinary prompt
+  or reply. The next message continues that thread. The context bar changes only after successful
+  compaction and keeps its previous reading if Codex gives no fresh size. It shows the compacting
+  turn's own positive input count or, if input is zero or absent, its positive per-turn total.
+  Replayed readings from earlier turns and cumulative totals never replace the compacted size.
 - **CHAT-19** Subtask conversations (plain or agent) started from a conversation in **Conversations** are
   grouped under their parent conversation in a collapsible accordion, collapsed by default (not shown as
   top-level items). A parent conversation with subtasks shows a toggle button with the number of nested
