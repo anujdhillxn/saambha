@@ -14,9 +14,13 @@
   usage exceeds 200K). For `codex`, the bar uses the latest request's input and effective window,
   including after tool calls. If unavailable, it falls back to the CLI's reported input and the model's
   advertised window (272K if unknown). Usage totals still include all calls.
-- **CHAT-4** Clicking the context bar (or crossing the auto-compact threshold before a command) compacts the
-  conversation in `agy` by sending `/compact` to its session, and the context bar reflects the compacted
-  size.
+- **CHAT-4** Clicking the context bar compacts the current conversation. At or above the saved threshold
+  (CHAT-15), compaction runs before the next message. In `agy` this sends `/compact` to its session.
+  In `codex` it compacts the same thread through Codex's native compaction (CHAT-18), preserving the
+  visible history and adding no chat exchange. The bar reflects the compacted size across restarts.
+  During compaction the chat shows Compacting (CHAT-5). Automatic compaction waits for completion
+  before sending the message once. A failed or timed-out compaction leaves the session and last known
+  context intact and lets the pending message proceed.
 - **CHAT-5** While a command runs in the shown conversation, the chat shows live activity below the messages:
   each tool step taken (checked once done, with a three-dot working indicator—dots appearing one after
   another—while running), and when no tool step is running (before the first tool call, during compaction,
@@ -85,7 +89,7 @@
 - **CHAT-15** The context bar's auto-compact mark can be dragged horizontally along the bar to set the
   auto-compact threshold between 10% and 95% (clamped to that range). Dragging moves the mark and updates the
   bar's colour and tooltip live, without triggering compaction on release; a click without dragging compacts
-  the conversation immediately (CHAT-4). The threshold applies globally across all conversations (for both `agy`
+  the conversation immediately (CHAT-4). The threshold applies globally across all conversations (for `agy`, `codex`,
   and `builtin`), takes effect before the next command, and is saved in `preferences.json` (`auto_compact`, as
   a fraction from 0.10 to 0.95) so it persists across restarts, overriding the default (`SAAMBHA_AUTO_COMPACT`,
   0.75).
@@ -106,7 +110,11 @@
   in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
   Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
   session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
-  token usage and the context bar (CHAT-3).
+  token usage and the context bar (CHAT-3). For compaction, the configured Codex binary's app server
+  uses the same isolated home and workspace, resumes the conversation's thread with its selected model
+  and starts `thread/compact/start`. Acceptance alone does not indicate success. The compacting turn must
+  complete successfully. Use the updated context size reported for that thread, excluding cumulative
+  usage. If no updated size is available, retain the last known reading until the next measurement.
 - **CHAT-19** Subtask conversations (plain or agent) started from a conversation in **Conversations** are
   grouped under their parent conversation in a collapsible accordion, collapsed by default (not shown as
   top-level items). A parent conversation with subtasks shows a toggle button with the number of nested
