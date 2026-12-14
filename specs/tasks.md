@@ -19,7 +19,10 @@ How scheduled tasks (`saambha task <name> ...`) run and appear in the chat.
   an unread dot when a run has finished since the task was last opened, and its timer on/off switch. A
   task's running state includes any agent conversation started by its runs.
 - **TASK-5** Agent conversations started by a scheduled task run appear nested (indented) under their
-  parent run in the task's view, in chronological order. Each nested agent entry is clickable and shows its
-  agent's name, its title, and its state (running or finished). Clicking it opens that agent conversation
+  parent run in the task's view inside a collapsible accordion, collapsed by default. Each run with agent
+  sub-conversations shows a toggle button with the number of nested agents (and a running indicator while
+  any nested agent is running). Clicking the run opens the run's conversation; clicking the toggle expands
+  or collapses its nested agent entries in chronological order. Each nested agent entry is clickable and shows
+  its agent's name, its title, and its state (running or finished). Clicking it opens that agent conversation
   with a back link to the task, keeps the task selected in the **Tasks** section, and offers no *Pin* or
   *Delete* in the header menu.

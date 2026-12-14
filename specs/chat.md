@@ -104,3 +104,11 @@
   Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
   session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
   token usage and the context bar (CHAT-3).
+- **CHAT-19** Agent conversations started from a conversation in **Conversations** are grouped under their
+  parent conversation in a collapsible accordion, collapsed by default (not shown as top-level items). A
+  parent conversation with agent sub-conversations shows a toggle button with the number of nested agents
+  (and a running indicator while any nested agent is running). Clicking the conversation opens the parent;
+  clicking the toggle expands or collapses its nested agent conversations (indented, in chronological order,
+  each showing the agent's name, title, and state). Clicking a nested agent opens it. Nested agent
+  conversations are not offered *Pin* or *Delete* (in the sidebar right-click menu or header menu). An agent
+  conversation whose parent is not listed stands on its own.

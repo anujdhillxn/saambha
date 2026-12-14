@@ -31,30 +31,50 @@ pub struct Listing {
     pub time: f64,
     /// The agent whose task it is, if it's one.
     pub agent: Option<String>,
-    /// Whether it's listed under the conversation that started it.
-    pub nested: bool,
+    /// Agent conversations started from this one (and by those), oldest first.
+    pub agents: Vec<AgentRun>,
 }
 
 /// [conversations] (the latest first), each agent's task (in [agents]: by conversation, the agent and
-/// its parent) right under its parent, the latest first; one whose parent isn't listed stands on its own.
+/// its parent) grouped under its ancestor conversation (oldest first); one whose ancestor isn't listed stands on its own.
 fn nest(conversations: Vec<Conversation>, agents: &HashMap<String, (String, String)>) -> Vec<Listing> {
+    let parents: HashMap<String, String> = agents.iter().map(|(task, (_, parent))| (task.clone(), parent.clone())).collect();
     let listed = |session: &str| conversations.iter().any(|c| c.session == session);
-    let under = |c: &Conversation| agents.get(&c.session).filter(|(_, parent)| listed(parent)).map(|(_, parent)| parent.clone());
-    let listing = |c: &Conversation, nested: bool| Listing {
-        session: c.session.clone(),
-        title: crate::ui::chat::title(c),
-        time: c.entries.last().map_or(0.0, |e| e.time),
-        agent: agents.get(&c.session).map(|(agent, _)| agent.clone()),
-        nested,
-    };
-    let mut nested = Vec::new();
-    for top in conversations.iter().filter(|c| under(c).is_none()) {
-        nested.push(listing(top, false));
-        for child in conversations.iter().filter(|c| under(c).as_deref() == Some(top.session.as_str())) {
-            nested.push(listing(child, true));
+    let has_listed_ancestor = |session: &str| {
+        let mut cur = session;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(parent) = parents.get(cur) {
+            if !seen.insert(parent.as_str()) {
+                return false;
+            }
+            if listed(parent) {
+                return true;
+            }
+            cur = parent;
         }
-    }
-    nested
+        false
+    };
+    let started_at = |session: &str| conversations.iter().find(|c| c.session == session).and_then(|c| c.entries.first()).map_or(0.0, |e| e.time);
+    conversations.iter().filter(|c| !has_listed_ancestor(&c.session)).map(|top| {
+        let mut nested: Vec<AgentRun> = crate::agents::team::started_from(std::slice::from_ref(&top.session), &parents)
+            .into_iter()
+            .filter(|s| listed(s))
+            .map(|session| AgentRun {
+                agent: agents[&session].0.clone(),
+                title: conversations.iter().find(|c| c.session == session).map(crate::ui::chat::title).unwrap_or_default(),
+                time: started_at(&session),
+                session,
+            })
+            .collect();
+        nested.sort_by(|a, b| a.time.total_cmp(&b.time));
+        Listing {
+            session: top.session.clone(),
+            title: crate::ui::chat::title(top),
+            time: top.entries.last().map_or(0.0, |e| e.time),
+            agent: agents.get(&top.session).map(|(agent, _)| agent.clone()),
+            agents: nested,
+        }
+    }).collect()
 }
 
 /// One run of a scheduled task, for the task's view.
@@ -410,25 +430,27 @@ impl Server {
 mod tests {
     use super::*;
 
-    fn conversation(session: &str) -> Conversation {
-        Conversation { session: session.into(), entries: Vec::new() }
-    }
-
     #[test]
-    fn agents_tasks_are_listed_under_the_conversations_that_started_them() {
-        let conversations = ["task-b", "chat-2", "task-a", "chat-1", "orphan"].map(conversation).to_vec();
+    fn agents_tasks_are_grouped_under_the_conversations_that_started_them() {
+        let conversations = vec![
+            replied_at("task-b", 4.0, "", ""),
+            replied_at("chat-2", 3.0, "", ""),
+            replied_at("task-a", 2.0, "", ""),
+            replied_at("chat-1", 1.0, "", ""),
+            replied_at("orphan", 0.5, "", ""),
+        ];
         let agents = [("task-a", "saambha-code", "chat-1"), ("task-b", "saambha-test", "chat-1"), ("orphan", "saambha-audit", "gone")]
             .map(|(task, agent, parent)| (task.to_string(), (agent.to_string(), parent.to_string()))).into();
 
         let listed = nest(conversations, &agents);
 
-        let shown: Vec<(&str, Option<&str>, bool)> = listed.iter().map(|l| (l.session.as_str(), l.agent.as_deref(), l.nested)).collect();
+        let shown: Vec<_> = listed.iter()
+            .map(|l| (l.session.as_str(), l.agent.as_deref(), l.agents.iter().map(|a| (a.session.as_str(), a.agent.as_str())).collect::<Vec<_>>()))
+            .collect();
         assert_eq!(shown, [
-            ("chat-2", None, false),
-            ("chat-1", None, false),
-            ("task-b", Some("saambha-test"), true),
-            ("task-a", Some("saambha-code"), true),
-            ("orphan", Some("saambha-audit"), false), // its parent isn't listed (a scheduled task's, say)
+            ("chat-2", None, vec![]),
+            ("chat-1", None, vec![("task-a", "saambha-code"), ("task-b", "saambha-test")]),
+            ("orphan", Some("saambha-audit"), vec![]), // its parent isn't listed (a scheduled task's, say)
         ]);
     }
 
@@ -513,8 +535,10 @@ mod tests {
 
         let view = gather(conversations, vec![task("news", &["news-1", "news-2"])], &agents, None, Some("news"), None, None);
 
-        let listed: Vec<&str> = view.listings.iter().map(|l| l.session.as_str()).collect();
-        assert_eq!(listed, ["chat", "own"]);
+        let listed: Vec<(&str, Vec<&str>)> = view.listings.iter()
+            .map(|l| (l.session.as_str(), l.agents.iter().map(|a| a.session.as_str()).collect()))
+            .collect();
+        assert_eq!(listed, [("chat", vec!["own"])]);
         assert_eq!(view.tasks[0].agents, ["deeper", "earlier", "later"]);
         let nested: Vec<Vec<(&str, &str)>> = view.task_runs.iter()
             .map(|run| run.agents.iter().map(|a| (a.session.as_str(), a.agent.as_str())).collect()).collect();
