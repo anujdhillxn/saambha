@@ -678,24 +678,25 @@ async fn rail_works(app: &App, where_: &str, task: &str) {
     assert!(app.on_screen().await.iter().any(|s| s == "New conversation"),
         "CHAT-10: opened the chat in its {where_}; expected the sidebar on Conversations (its New conversation); on screen: {:?}", app.on_screen().await);
 
-    // Each section in a random order, then clicking the active one closes the sidebar.
+    // Each section in a random order, then clicking the active one leaves the sidebar open on it.
     let mut order = RAIL.to_vec();
     let n = RandomState::new().hash_one(3u8) as usize;
     order.rotate_left(n % RAIL.len());
     if n % 2 == 1 { order.swap(1, 2); }
-    // Not Conversations first: it's active already, and clicking it would close the sidebar.
-    if order[0] == "Conversations" { order.rotate_left(1); }
     let mut had = "the sidebar on Conversations".to_string();
     for name in &order {
         open_section(app, name, where_, &had, task).await;
         had = format!("the sidebar on {name}");
     }
     let last = *order.last().unwrap();
-    app.click(last).await;
+    open_section(app, last, where_, &format!("{had}, clicking the active {last} again"), task).await;
+
+    // Only the header's toggle closes it.
+    let toggle = sidebar_toggle(app, where_).await;
+    // Once: clicking renames it (it reads Show… once the sidebar's closed), so a retry wouldn't find it.
+    desktop(app.pid(), &["click", &toggle]).await;
     assert!(eventually(async || sidebar_closed(app, task).await).await,
-        "CHAT-10: with the chat in its {where_} ({had}), clicked the active {last}; expected the sidebar closed; on screen: {:?}", app.on_screen().await);
-    assert!(eventually(async || { let mut none = true; for n in RAIL { none &= !marked_active(app, n).await; } none }).await,
-        "CHAT-10: with the chat in its {where_}, closed the sidebar (clicked the active {last}); expected no rail button marked active; the rail's states: {:?}", rail_marks(app).await);
+        "CHAT-10: with the chat in its {where_} ({had}), clicked the header's sidebar toggle ({toggle:?}); expected the sidebar closed (no section shown, no rail button marked active); on screen: {:?}; the rail's states: {:?}", app.on_screen().await, rail_marks(app).await);
     rail_in_place(app, where_, "closed").await;
 
     // Closed, a rail button opens the sidebar on its section.

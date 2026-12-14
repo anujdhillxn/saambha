@@ -439,9 +439,8 @@ impl Panel {
         panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.set_listed(!panel.sidebar.get_visible())));
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-                let close = panel.sidebar.get_visible() && panel.section.get() == section;
                 panel.section.set(section);
-                panel.set_listed(!close);
+                panel.set_listed(true);
             }));
         }
         close_button.connect_clicked(move |_| close());

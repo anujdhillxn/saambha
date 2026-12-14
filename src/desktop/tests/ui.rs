@@ -518,8 +518,8 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
     Ok(())
 }
 
-/// CHAT-10: the rail's buttons, top to bottom, open the sidebar on their section, the active one closes
-/// it, as does the header's toggle, which opens it again on the section last shown.
+/// CHAT-10: the rail's buttons, top to bottom, open the sidebar on their section, the active one leaves
+/// it open, and only the header's toggle closes it, opening it again on the section last shown.
 fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
     let listed = find(&world.card, "sidebar").unwrap().get_visible();
     let mut problems = Vec::new();
@@ -554,9 +554,9 @@ fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
     for (what, clicked, expected) in [
         ("Tasks", &buttons[1], section(1, "Tasks")),
         ("Agents", &buttons[2], section(2, "Agents")),
-        ("Agents again", &buttons[2], (false, None, vec![])),
-        ("the header's toggle", &header_toggle, section(2, "Agents")),
-        ("the header's toggle again", &header_toggle, (false, None, vec![])),
+        ("Agents again", &buttons[2], section(2, "Agents")),
+        ("the header's toggle", &header_toggle, (false, None, vec![])),
+        ("the header's toggle again", &header_toggle, section(2, "Agents")),
         ("Settings", &buttons[3], section(3, "Settings")),
         ("Conversations", &buttons[0], section(0, "Conversations")),
     ] {

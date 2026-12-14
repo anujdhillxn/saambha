@@ -62,8 +62,8 @@
   and *New conversation*, *Tasks* shows scheduled tasks, *Agents* lists named agents (AGENT-6) and
   *Settings* opens the settings menu (CHAT-21). Switching sections keeps the current chat and draft.
   The active section's button is highlighted while the sidebar is open. Clicking a button
-  opens the sidebar on its section; clicking the active one closes the sidebar, as does the header's
-  sidebar toggle, which opens it again on the section last shown. The *Tasks* button carries a dot while a
+  opens the sidebar on its section, and clicking the active one leaves it open; only the header's
+  sidebar toggle closes it, and opens it again on the section last shown. The *Tasks* button carries a dot while a
   task has something unread. The chat opens on *Conversations*.
 - **CHAT-11** Switching the harness, model, or effort in the chat applies only to the shown conversation and
   does not change the default picks for new conversations. When an existing conversation is shown, the switch
