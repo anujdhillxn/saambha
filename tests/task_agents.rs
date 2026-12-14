@@ -271,7 +271,6 @@ async fn a_task_is_running_while_an_agent_its_run_started_is_running() {
 /// CHAT-19
 #[tokio::test]
 async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let name = format!("ag{}", word());
     let repo = repo(&name, false);
     let repos = repo.path().to_string_lossy().into_owned();
