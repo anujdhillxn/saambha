@@ -322,8 +322,8 @@ async fn an_agents_conversation_is_titled_from_its_task() {
     let (app, name) = start(&model, &[("AGENT_REPOS", &repos)]).await;
     let task = words(4).join(" ");
     let body = json!({"agent": "worker", "text": task, "parent": format!("p-{}", word())});
-    let sent = format!("POST /agents {body} (as `saambha agent worker {task:?}`)");
-    let (status, reply) = app.device(HERE, None).post("/agents", Some(body)).await;
+    let sent = format!("POST /subtasks {body} (as `saambha subtask --agent worker {task:?}`)");
+    let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
 
     assert!(eventually(async || !model.requests().is_empty()).await,
@@ -357,4 +357,25 @@ async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
     let shown = app.on_screen().await;
     assert!(places(&app, &named).await.1 > 0 && !shown.contains(&other),
         "CHAT-12: sent {sent}, the builtin model answering titles {other:?}; expected the task's conversation to keep its name as words, {named:?}, as title; {}", screen(&app).await);
+}
+
+/// CHAT-12, SUBTASK-5
+#[tokio::test]
+async fn a_plain_subtasks_conversation_is_titled_from_its_task() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let model = Model::start(Answer::Text(words(3).join(" "))).await;
+    let (app, name) = start(&model, &[]).await;
+    let first = words(3).join(" ");
+    let sent = command(&app, &first, "CHAT-12").await;
+    let parent = runs(&app).iter().rev().find(|c| c["input"].as_str().unwrap_or_default().contains(&first))
+        .and_then(|c| c["conversation"].as_str().map(String::from)).unwrap_or_default();
+    assert!(!parent.is_empty(), "test setup: sent {sent}; expected its run given its conversation as SAAMBHA_CONVERSATION; runs: {:?}", runs(&app));
+    let task = words(4).join(" ");
+    let out = app.cli(&["subtask", &task], &[("SAAMBHA_CONVERSATION", &parent)], None);
+    let ran = format!("`saambha subtask {task:?}` from conversation {parent}");
+    assert!(out.status.success(), "SUBTASK-1: ran {ran}; it failed: {}", String::from_utf8_lossy(&out.stderr));
+    let asked_for = async || model.requests().iter().any(|(_, r)| r["model"] == json!(name) && asked(r).contains(&task));
+    assert!(eventually(asked_for).await,
+        "CHAT-12, SUBTASK-5: ran {ran}; expected the subtask's conversation to ask the builtin model {name} for a title from its task; the requests were {:?}",
+        model.requests().iter().map(|(_, r)| r.clone()).collect::<Vec<_>>());
 }

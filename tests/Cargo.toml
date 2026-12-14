@@ -70,3 +70,7 @@ path = "task_agents.rs"
 [[test]]
 name = "codex"
 path = "codex.rs"
+
+[[test]]
+name = "subtasks"
+path = "subtasks.rs"
