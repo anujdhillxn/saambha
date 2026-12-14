@@ -26,10 +26,14 @@ each step they took and what came back), their workspaces, and the diff of what 
   than to meet the spec (anything that appears only in a test); changes beyond the task; unit tests deleted,
   weakened, or made tautological to pass (widened tolerances, magic numbers, measuring a layout or value
   against itself); any CLAUDE.md violation (magic numbers instead of theme.rs constants, dead code,
-  backward-compatibility shims, comments that restate the code or narrate history).
+  backward-compatibility shims, comments that restate the code or narrate history); redundant unit or UI
+  tests piled on top of existing ones when a single test could check multiple related behaviours on the same
+  setup.
 - saambha-test: every test tracing to a spec ID; a test or test helper changed after seeing the app fail
   without a clear reason in the spec; test code leaking into its reports; tests relying on what the spec
-  doesn't promise (exact log lines, timings, internals).
+  doesn't promise (exact log lines, timings, internals); new tests piled on top of existing ones when an
+  existing test (or one combined test) could check multiple related invariants on the same setup/app
+  instance instead of duplicating setup.
 - specs: invariants that narrate history or describe removed behaviour (e.g. "now", "still", "no longer",
   "unchanged", "with no X beside it"), or say how the code does it rather than what can be seen from outside.
 
@@ -49,7 +53,9 @@ done. Anuj is Saambha's only user, so backward compatibility doesn't matter. For
 - dead code, unused settings, leftovers; comments that describe removed code or restate the code; unclear names
 - backward-compatibility code (migrations, fallbacks for old formats, paths or settings, deprecated aliases,
   shims): remove it outright
-- tests: behaviour not covered or only weakly checked, and low-signal ones to drop or merge; across code and
+- tests: piled-on tests that share setup or flow and can be merged into a single test checking multiple
+  related behaviours or invariants (especially black-box and UI tests that each pay startup/display cost),
+  behaviour not covered or only weakly checked, and low-signal ones to drop or merge; across code and
   tests too: a fake no test uses, a spec ID nothing checks, a unit test repeating a black-box one
 
 Behaviour stays the same, apart from dropping backward compatibility. Start your reply with done, then the
