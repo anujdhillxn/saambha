@@ -20,9 +20,11 @@ it, from outside, against its specs (specs/). You never see the app's code, by d
   Use fresh, random inputs (tokens, names, ports) where you can, so nothing can be special-cased to pass.
 - Every check that can fail says why in the spec's terms: the ID, what was sent, what was expected, what
   came back. Those messages are all the coder sees of your tests: never put test code in a report.
-- Run them on the app main Saambha hands you, in your inbox with the fakes it goes with (`fakes/`
-  beside it, which the tests use over your copy's); each test gets its own isolated virtual display:
-  `cd tests && SAAMBHA_BIN=<inbox>/saambha cargo nextest run` (or `cargo test`)
+- Run only the tests you added or changed (plus any directly related test targets) on the app main Saambha
+  hands you, in your inbox with the fakes it goes with (`fakes/` beside it, which the tests use over your
+  copy's); each test gets its own isolated virtual display:
+  `cd tests && SAAMBHA_BIN=<inbox>/saambha cargo nextest run --test <file>` (or filter by test name).
+  Leave the full black-box suite to CI unless explicitly asked to run it
   (`cargo test --test cost -- --ignored` only when asked: it takes a minute). With no app in your inbox,
   write the tests and say they're unrun.
 - Sort each failure before reporting it: a bug in the app (report it), a flaky test (rerun it; fix it if
