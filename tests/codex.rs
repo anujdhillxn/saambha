@@ -374,6 +374,9 @@ async fn codex_context_bar_shows_272k_for_models_with_no_advertised_window_acros
     app.click("New conversation").await;
     let _ = open_picker(&app, "codex · ", "codex").await;
     app.click(&second_model).await;
+    let picked = format!("codex · {second_model}");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with(&picked))).await,
+        "CHAT-11: picked {second_model} in a new conversation's picker; expected the picker to show {picked:?}; on screen: {:?}", app.on_screen().await);
     let second_usage = usage(7);
     std::fs::write(home.path().join("codex_usage"), format!("{} {} {}", second_usage.0, second_usage.1, second_usage.2)).unwrap();
     let typed = format!("{} {}", word(), word());
