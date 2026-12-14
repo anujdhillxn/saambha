@@ -74,3 +74,7 @@ path = "codex.rs"
 [[test]]
 name = "sidebar_titles"
 path = "sidebar_titles.rs"
+
+[[test]]
+name = "subtasks"
+path = "subtasks.rs"
