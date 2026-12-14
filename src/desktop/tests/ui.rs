@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 26] = [
+    let checks: [(&str, Check); 27] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -67,6 +67,7 @@ fn main() {
         ("running_conversations_are_marked_on_the_right", running_conversations_are_marked_on_the_right),
         ("stop_shows_only_in_the_commands_conversation", stop_shows_only_in_the_commands_conversation),
         ("watched_commands_show_with_per_watch_stop_without_main_stop", watched_commands_show_with_per_watch_stop_without_main_stop),
+        ("activity_waits_for_conversation_switch", activity_waits_for_conversation_switch),
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
         ("the_auto_compact_mark_is_dragged_along_the_context_bar", the_auto_compact_mark_is_dragged_along_the_context_bar),
@@ -592,6 +593,51 @@ fn watched_commands_show_with_per_watch_stop_without_main_stop(world: &World) ->
         problems.push("  watch row has no visible per-watch Stop button".into());
     }
     walk(&world.card, &world.card, &mut problems);
+
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    report(problems)
+}
+
+/// CHAT-5: When switching from an idle conversation to one with active tool steps and watches,
+/// the target conversation's activity stays hidden until its messages are shown.
+fn activity_waits_for_conversation_switch(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let conversations = all(&world.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+    let any_steps_visible = || all(&world.card, "steps").iter().any(|w| w.get_visible());
+    let stop_visible = || button(&world.card, "Stop").is_some_and(|b| b.get_visible());
+    let active_in_current = Activity {
+        working: vec![Work {
+            conversation: "current".into(),
+            task: "Working".into(),
+            steps: vec![Step { what: "bash: cargo test".into(), done: false }],
+        }],
+        watching: vec![Watching { id: 1, conversation: "current".into(), command: "gh pr checks --watch".into() }],
+        ..Activity::default()
+    };
+
+    conversations.row_at_index(1).unwrap().emit_activate();
+    world.panel.show(Some(&active_in_current));
+    wait_for(|| world.panel.settled(), "idle conversation to show");
+    if any_steps_visible() || stop_visible() {
+        problems.push("  idle conversation showed activity belonging to another conversation".into());
+    }
+
+    conversations.row_at_index(0).unwrap().emit_activate();
+    if any_steps_visible() || stop_visible() {
+        problems.push("  target conversation's activity appeared before its messages loaded".into());
+    }
+
+    world.panel.show(Some(&active_in_current));
+    if any_steps_visible() || stop_visible() {
+        problems.push("  status update painted target conversation's activity before its messages loaded".into());
+    }
+
+    wait_for(|| world.panel.settled(), "target conversation to show");
+    let visible_step_boxes = all(&world.card, "steps").iter().filter(|w| w.get_visible()).count();
+    if visible_step_boxes != 2 || !stop_visible() {
+        problems.push(format!("  after switch settled: expected 2 visible activity boxes and Stop, got {visible_step_boxes} boxes and stop={}", stop_visible()));
+    }
 
     world.panel.show(Some(&world.busy));
     wait_for(|| world.panel.settled(), "busy state restored");
