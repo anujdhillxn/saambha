@@ -45,12 +45,12 @@ pub struct DotView {
 }
 
 impl DotView {
-    /// A dot showing [look]; [away] if it starts faded away.
-    pub fn new(look: Look, away: bool) -> Self {
+    /// A dot showing [look]; [away] if it starts faded away. It draws a frame every [frame] while it moves.
+    pub fn new(look: Look, away: bool, frame: Duration) -> Self {
         // A plain DrawingArea is a generic widget, which AT-SPI leaves out: as an image it's exposed, with its status line.
         let area = gtk::DrawingArea::builder().content_width(BOX).content_height(BOX).accessible_role(gtk::AccessibleRole::Img).build();
         area.update_property(&[gtk::accessible::Property::Label("Saambha")]);
-        let dot = Rc::new(RefCell::new(Dot::new(look, away)));
+        let dot = Rc::new(RefCell::new(Dot::new(look, away, frame)));
         area.set_draw_func({
             let dot = dot.clone();
             move |_, cr, width, height| dot.borrow().draw(cr, f64::from(width) / 2.0, f64::from(height) / 2.0, clock())
@@ -117,24 +117,26 @@ impl DotView {
         self.animate(now);
     }
 
-    /// Draws a frame each time the display does, while something moves.
+    /// Draws frames while something moves.
     fn animate(&self, now: i64) {
         let mut dot = self.dot.borrow_mut();
-        if dot.ticking.is_some() || !dot.moving(now) {
+        if dot.ticking.is_some() {
             return;
         }
-        let weak = Rc::downgrade(&self.dot);
-        dot.ticking = Some(self.area.add_tick_callback(move |area, _| {
-            let Some(dot) = weak.upgrade() else { return glib::ControlFlow::Break };
+        if let Some(delay) = dot.next_frame(now) {
+            dot.ticking = Some(self.schedule(delay));
+        }
+    }
+
+    fn schedule(&self, delay: Duration) -> glib::SourceId {
+        let (dot, area) = (Rc::downgrade(&self.dot), self.area.downgrade());
+        glib::timeout_add_local_once(delay, move || {
+            let (Some(dot), Some(area)) = (dot.upgrade(), area.upgrade()) else { return };
             area.queue_draw();
-            let mut dot = dot.borrow_mut();
-            if dot.moving(clock()) {
-                glib::ControlFlow::Continue
-            } else {
-                dot.ticking = None;
-                glib::ControlFlow::Break
-            }
-        }));
+            let view = DotView { area, dot };
+            let next = view.dot.borrow().next_frame(clock());
+            view.dot.borrow_mut().ticking = next.map(|delay| view.schedule(delay));
+        })
     }
 }
 
@@ -153,11 +155,12 @@ struct Dot {
     hover: Tween, // 1 hovered, for the glow and the ring
     scale: Tween,
     opacity: Tween,
-    ticking: Option<gtk::TickCallbackId>,
+    frame: Duration,
+    ticking: Option<glib::SourceId>, // the next frame's timer
 }
 
 impl Dot {
-    fn new(look: Look, away: bool) -> Self {
+    fn new(look: Look, away: bool, frame: Duration) -> Self {
         let color = theme::state(look.state);
         Dot {
             look,
@@ -170,6 +173,7 @@ impl Dot {
             hover: Tween::still(0.0),
             scale: Tween::still(1.0),
             opacity: Tween::still(if away { 0.0 } else { 1.0 }),
+            frame,
             ticking: None,
         }
     }
@@ -208,6 +212,11 @@ impl Dot {
     fn moving(&self, now: i64) -> bool {
         (self.looping() && self.opacity.target() > 0.0)
             || [self.color, self.hover, self.scale, self.opacity].iter().any(|t| !t.done(now))
+    }
+
+    /// How long until the next frame, if there's one to draw.
+    fn next_frame(&self, now: i64) -> Option<Duration> {
+        self.moving(now).then_some(self.frame)
     }
 
     fn draw(&self, cr: &cairo::Context, cx: f64, cy: f64, now: i64) {
@@ -376,6 +385,44 @@ fn pulse(cr: &cairo::Context, cx: f64, cy: f64, scale: f64, color: Rgba, elapsed
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FRAME: Duration = Duration::from_millis(100);
+
+    fn look(state: State) -> Look {
+        Look { state, speaking: false, running: 0 }
+    }
+
+    /// When a dot draws its frames from [now], each when the one before asks, until it's still or [limit] are drawn.
+    fn frames(dot: &Dot, mut now: i64, limit: usize) -> Vec<i64> {
+        let mut drawn = Vec::new();
+        while let Some(delay) = dot.next_frame(now).filter(|_| drawn.len() < limit) {
+            now += delay.as_micros() as i64;
+            drawn.push(now);
+        }
+        drawn
+    }
+
+    #[test]
+    fn a_transition_draws_a_frame_each_interval_until_it_ends() {
+        let mut dot = Dot::new(look(State::Ready), false, FRAME);
+        let now = clock();
+        dot.hovered = true;
+        dot.retarget(now);
+        let step = FRAME.as_micros() as i64;
+        // the hover takes MEDIUM (250 ms): frames at 100, 200 and 300 ms, when it's still
+        assert_eq!(frames(&dot, now, 100), [1, 2, 3].map(|n| now + n * step));
+    }
+
+    #[test]
+    fn a_working_dot_keeps_drawing_at_the_interval_and_a_still_one_draws_nothing() {
+        let now = clock();
+        let step = FRAME.as_micros() as i64;
+        let working = frames(&Dot::new(look(State::Working), false, FRAME), now, 50);
+        assert_eq!(working.len(), 50);
+        assert!(working.windows(2).all(|pair| pair[1] - pair[0] == step));
+        assert!(frames(&Dot::new(look(State::Ready), false, FRAME), now, 50).is_empty());
+        assert!(frames(&Dot::new(look(State::Working), true, FRAME), now, 50).is_empty());
+    }
 
     #[test]
     fn the_badge_counts_the_runs_and_is_gone_without_any() {

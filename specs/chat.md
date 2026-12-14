@@ -49,7 +49,8 @@
   not the sidebar is open. The vertical gap between consecutive rail buttons matches the vertical gap
   between the header's sidebar toggle button and the *Conversations* rail button across the hairline border
   (9 pixels between buttons). The sidebar shows one section at a time: *Conversations* the
-  conversation list and *New conversation*, *Tasks* the scheduled tasks, *Agents* an empty section. The
+  conversation list and *New conversation*, *Tasks* the scheduled tasks, *Agents* the defaults for new conversations and the agents
+  main Saambha can hand tasks to (AGENT-4 to AGENT-7). The
   rail's button for the section shown is marked as active while the sidebar is open. Clicking a button
   opens the sidebar on its section; clicking the active one closes the sidebar, as does the header's
   sidebar toggle, which opens it again on the section last shown. The *Tasks* button carries a dot while a
@@ -76,6 +77,13 @@
 - **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
   title, and sends `branch` there as the user's message; the chat shows the copy, and the conversation the
   reply was in is left as it is.
+- **CHAT-15** The context bar's auto-compact mark can be dragged horizontally along the bar to set the
+  auto-compact threshold between 10% and 95% (clamped to that range). Dragging moves the mark and updates the
+  bar's colour and tooltip live, without triggering compaction on release; a click without dragging compacts
+  the conversation immediately (CHAT-4). The threshold applies globally across all conversations (for both `agy`
+  and `builtin`), takes effect before the next command, and is saved in `preferences.json` (`auto_compact`, as
+  a fraction from 0.10 to 0.95) so it persists across restarts, overriding the default (`SAAMBHA_AUTO_COMPACT`,
+  0.75).
 - **CHAT-16** Every message that runs in a conversation runs with that conversation's own harness, model
   and effort (its entry in `preferences.json`, or the default picks if it has none), whichever conversation
   the chat shows: typed and spoken commands, an agent's reply coming back to the conversation that started

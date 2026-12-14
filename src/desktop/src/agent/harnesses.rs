@@ -44,7 +44,7 @@ struct Defaults {
 
 pub struct Harnesses {
     agents: Vec<Agent>,
-    defaults: Defaults,
+    defaults: Mutex<Defaults>,
     preferences: Arc<Preferences>,
     /// What the conversation the next message starts runs with, while *New conversation* is shown.
     new: Mutex<Picks>,
@@ -71,7 +71,7 @@ impl Harnesses {
             models,
         };
         let mut harnesses = Harnesses {
-            agents, defaults, preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), listed: Mutex::default(),
+            agents, defaults: Mutex::new(defaults), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), listed: Mutex::default(),
         };
         harnesses.local = Arc::new(Choice::new(&harnesses.default_model("builtin")));
         harnesses.new = Mutex::new(harnesses.default_picks());
@@ -79,11 +79,49 @@ impl Harnesses {
     }
 
     fn default_model(&self, harness: &str) -> String {
-        self.defaults.models.get(harness).cloned().unwrap_or_default()
+        self.defaults.lock().unwrap().models.get(harness).cloned().unwrap_or_default()
     }
 
     fn default_picks(&self) -> Picks {
-        self.fit(Picks { harness: self.defaults.harness.clone(), model: String::new(), effort: self.defaults.effort.clone() })
+        let (harness, effort) = {
+            let defaults = self.defaults.lock().unwrap();
+            (defaults.harness.clone(), defaults.effort.clone())
+        };
+        self.fit(Picks { harness, model: String::new(), effort })
+    }
+
+    /// What new conversations start with, the effort one the harness can run at.
+    pub fn defaults(&self) -> Picks {
+        self.default_picks()
+    }
+
+    /// New conversations start in [name], with the model kept for it; kept across restarts.
+    pub fn set_default_harness(&self, name: &str) {
+        let Some(agent) = self.get(name) else { return };
+        let model = self.default_model(agent.name);
+        self.defaults.lock().unwrap().harness = agent.name.into();
+        self.preferences.set_harness(agent.name, &model);
+    }
+
+    /// New conversations in the default harness start with [model], one of its models; kept across restarts.
+    pub async fn set_default_model(&self, model: &str) {
+        let harness = self.defaults.lock().unwrap().harness.clone();
+        let Some(agent) = self.get(&harness) else { return };
+        if !self.models_of(agent).await.iter().any(|m| m == model) {
+            return;
+        }
+        self.defaults.lock().unwrap().models.insert(agent.name, model.into());
+        self.preferences.set_model(agent.name, model);
+    }
+
+    /// New conversations start at [effort], one the default harness runs at; kept across restarts.
+    pub fn set_default_effort(&self, effort: &str) {
+        let harness = self.defaults.lock().unwrap().harness.clone();
+        if !self.get(&harness).is_some_and(|agent| agent.efforts.contains(&effort)) {
+            return;
+        }
+        self.defaults.lock().unwrap().effort = effort.into();
+        self.preferences.set_effort(effort);
     }
 
     /// [picks], with the harness's default model for none, and its least effort for one it can't run at.
@@ -166,7 +204,10 @@ impl Harnesses {
 
     /// One of them, by the [name] picks were fitted with.
     fn agent(&self, name: &str) -> &Agent {
-        self.get(name).or_else(|| self.get(&self.defaults.harness)).expect("the default harness is one of them")
+        self.get(name).or_else(|| {
+            let default = self.defaults.lock().unwrap().harness.clone();
+            self.get(&default)
+        }).expect("the default harness is one of them")
     }
 
     /// The harness that runs with [picks].
@@ -205,7 +246,11 @@ impl Harnesses {
 
     /// The models the [shown] conversation's harness can be switched to.
     pub async fn models(&self, shown: Option<&str>) -> Vec<String> {
-        let agent = self.agent(&self.picks(shown).harness);
+        self.models_of(self.agent(&self.picks(shown).harness)).await
+    }
+
+    /// The models [agent] can be switched to.
+    pub async fn models_of(&self, agent: &Agent) -> Vec<String> {
         match &agent.models {
             Models::Listed(models) => models.clone(),
             Models::Local(ollama) => match ollama.installed_models().await {
@@ -395,6 +440,36 @@ mod tests {
         h.open(Some("s2"));
         assert_eq!(h.local_model().get(), "saambha-gemma");
         assert_eq!(*h.stale.lock().unwrap(), ["saambha-gemma", "saambha-big"]);
+    }
+
+    // AGENT-4, AGENT-5
+    #[tokio::test]
+    async fn default_picks_are_saved_at_once_and_only_new_conversations_take_them() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.switch_harness("claude", Some("s1"));
+        h.switch_model("opus", None).await;
+        h.open(None);
+        assert_eq!(h.defaults(), picks("builtin", "saambha-gemma", "off"));
+
+        h.set_default_harness("claude");
+        assert_eq!(h.defaults(), picks("claude", "haiku", "low")); // its kept model; it can't run "off"
+        assert_eq!(h.models_of(h.get("claude").unwrap()).await, ["haiku", "opus"]);
+        h.set_default_model("opus").await;
+        h.set_default_model("gpt").await; // not one of claude's
+        h.set_default_effort("high");
+        h.set_default_effort("off"); // not one of claude's
+        h.set_default_harness("codex"); // not one of them
+
+        assert_eq!(h.defaults(), picks("claude", "opus", "high"));
+        assert_eq!(h.picks(None), picks("builtin", "saambha-gemma", "off")); // the conversation shown keeps its own
+        assert_eq!(h.picks_for("s1"), picks("claude", "haiku", "low"));
+        let restarted = harnesses(&fakes, dir.path());
+        assert_eq!(restarted.defaults(), picks("claude", "opus", "high"));
+        restarted.open(None);
+        assert_eq!(restarted.picks(None), picks("claude", "opus", "high"));
+        h.set_default_harness("builtin");
+        assert_eq!(harnesses(&fakes, dir.path()).defaults(), picks("builtin", "saambha-gemma", "high"));
     }
 
     #[tokio::test]

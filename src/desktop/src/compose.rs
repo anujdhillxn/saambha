@@ -16,7 +16,7 @@ use crate::agent::builtin::Builtin;
 use crate::agent::claude_code::ClaudeCode;
 use crate::agent::sessions::{self, Sessions};
 use crate::agent::harnesses::{Agent, Harnesses, Models};
-use crate::agent::preferences::{Picks, Preferences};
+use crate::agent::preferences::{AutoCompact, Picks, Preferences};
 use crate::agent::{Assistant, Harness, Picked, fixed};
 use crate::server::{api, https};
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
@@ -48,8 +48,8 @@ fn picks(settings: &Settings, name: &str) -> Picks {
     Picks { harness: name.into(), model: model.clone(), effort: settings.effort.clone() }
 }
 
-/// The agent harness [name], each conversation running with what [picks] gives it.
-pub fn harness(settings: &Settings, name: &str, picks: Picked) -> Result<Arc<dyn Assistant>, String> {
+/// The agent harness [name], each conversation running with what [picks] gives it, compacting conversations past [auto_compact].
+pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Arc<AutoCompact>) -> Result<Arc<dyn Assistant>, String> {
     let base = |name| Harness {
         name,
         workspace: settings.workspace.clone(),
@@ -76,7 +76,7 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked) -> Result<Arc<dyn
             session_dir: settings.builtin_session_dir.clone(),
             new_session_id: Box::new(sessions::uuid),
             context_window: settings.ollama_context as usize,
-            auto_compact: settings.auto_compact,
+            auto_compact: auto_compact.clone(),
         })),
         "agy" => Ok(Arc::new(Agy::new(Harness { workspace: settings.agy_workspace.clone(), ..base("agy") }, settings.agy_bin.clone(),
                                       settings.skills_dir.clone(), settings.agy_guard(), &settings.agy_settings)?)),
@@ -91,10 +91,11 @@ fn team(settings: &Settings) -> crate::agents::team::Team {
     let mut repos = vec![crate::settings::repo(&crate::settings::root())];
     repos.extend(settings.agent_repos.split(',').map(str::trim).filter(|r| !r.is_empty())
         .map(|r| r.strip_prefix("~/").map_or_else(|| PathBuf::from(r), |rest| home.join(rest))));
+    let models = ["builtin", "agy", "claude"].into_iter().map(|name| (name.to_string(), picks(settings, name).model)).collect();
     let settings = settings.clone();
     crate::agents::team::Team::new(repos, settings.agents_dir.clone(), Box::new(move |agent, workspace, prompt, state| {
         agent_assistant(&settings, agent, workspace, prompt, state)
-    }))
+    }), models)
 }
 
 /// [agent]'s assistant for a task in [workspace], told [prompt], in its sandbox, its state in [state].
@@ -137,12 +138,12 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
 
 /// The harness settings.harness names, as settings set it up.
 pub fn configured_harness(settings: &Settings) -> Result<Arc<dyn Assistant>, String> {
-    harness(settings, &settings.harness, fixed(picks(settings, &settings.harness)))
+    let auto_compact = Arc::new(AutoCompact::new(Arc::new(Preferences::new(settings.preferences_file.clone())), settings.auto_compact));
+    harness(settings, &settings.harness, fixed(picks(settings, &settings.harness)), &auto_compact)
 }
 
 /// The harnesses the chat can switch between: those installed (builtin's is), and the one in settings.
-fn harnesses(settings: &Settings) -> Result<Harnesses, String> {
-    let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
+fn harnesses(settings: &Settings, preferences: Arc<Preferences>, auto_compact: &Arc<AutoCompact>) -> Result<Harnesses, String> {
     let installed = |name: &str| match name {
         "claude" => Path::new(&settings.claude_bin).is_file(),
         "agy" => Path::new(&settings.agy_bin).is_file(),
@@ -157,7 +158,7 @@ fn harnesses(settings: &Settings) -> Result<Harnesses, String> {
                   &["low", "medium", "high"]),
         };
         let picks = picks(settings, name);
-        agents.push(Agent { name, assistant: harness(settings, name, preferences.picked(picks.clone()))?, model: picks.model, models, efforts });
+        agents.push(Agent { name, assistant: harness(settings, name, preferences.picked(picks.clone()), auto_compact)?, model: picks.model, models, efforts });
     }
     Harnesses::new(agents, &settings.harness, &settings.effort, preferences)
 }
@@ -200,7 +201,9 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     };
     let speaking = status.clone();
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
-    let harnesses = harnesses(settings)?;
+    let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
+    let auto_compact = Arc::new(AutoCompact::new(preferences.clone(), settings.auto_compact));
+    let harnesses = harnesses(settings, preferences, &auto_compact)?;
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
     Ok(Arc::new(Services {
         team: team(settings),
@@ -208,11 +211,11 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         refs_dir: settings.refs_dir.clone(),
         on_done_timeout: Duration::from_secs(settings.on_done_timeout),
         reply_tries: settings.reply_tries,
-        auto_compact: settings.auto_compact,
+        auto_compact: auto_compact.clone(),
         harnesses,
         tasks: crate::tasks::Tasks::new(settings.tasks_dir.clone(), {
-            let settings = settings.clone();
-            Box::new(move |picks| harness(&settings, &picks.harness, fixed(picks.clone())))
+            let (settings, auto_compact) = (settings.clone(), auto_compact.clone());
+            Box::new(move |picks| harness(&settings, &picks.harness, fixed(picks.clone()), &auto_compact))
         }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
         runs: crate::runs::Runs::new(status.clone()),
         watches: crate::watches::Watches::new(status.clone()),
@@ -275,6 +278,10 @@ mod tests {
         Settings::new(dir.path(), dir.path(), |name| vars.get(name).cloned()).unwrap()
     }
 
+    fn auto_compact(settings: &Settings) -> Arc<AutoCompact> {
+        Arc::new(AutoCompact::new(Arc::new(Preferences::new(settings.preferences_file.clone())), settings.auto_compact))
+    }
+
     #[test]
     fn the_three_harnesses_are_there_and_no_others() {
         let dir = tempfile::tempdir().unwrap();
@@ -282,9 +289,9 @@ mod tests {
         let settings = settings(&dir, &[]);
 
         for name in ["builtin", "agy", "claude"] {
-            assert!(harness(&settings, name, fixed(picks(&settings, name))).is_ok(), "{name}");
+            assert!(harness(&settings, name, fixed(picks(&settings, name)), &auto_compact(&settings)).is_ok(), "{name}");
         }
-        assert_eq!(harness(&settings, "codex", fixed(picks(&settings, "codex"))).err(),
+        assert_eq!(harness(&settings, "codex", fixed(picks(&settings, "codex")), &auto_compact(&settings)).err(),
                    Some("Unknown harness \"codex\": use \"builtin\", \"agy\" or \"claude\"".into()));
     }
 
@@ -294,7 +301,7 @@ mod tests {
         let skills = dir.path().join("my-skills");
 
         let settings = settings(&dir, &[("HARNESS", "claude"), ("SKILLS_DIR", skills.to_str().unwrap())]);
-        harness(&settings, "claude", fixed(picks(&settings, "claude"))).unwrap();
+        harness(&settings, "claude", fixed(picks(&settings, "claude")), &auto_compact(&settings)).unwrap();
 
         assert_eq!(std::fs::read_link(dir.path().join(".claude/skills")).unwrap(), PathBuf::from("../my-skills"));
     }
@@ -327,7 +334,7 @@ mod tests {
         std::fs::copy(crate::agent::tests::real_workspace().join(".agy/hooks.json"), dir.path().join(".agy/hooks.json")).unwrap();
         let settings = settings(&dir, &[("HARNESS", "agy"), ("AGY_BIN", &crate::agent::tests::fake("agy"))]);
 
-        harness(&settings, "agy", fixed(picks(&settings, "agy"))).unwrap().ask("c1", "hi", &|_| {}).await;
+        harness(&settings, "agy", fixed(picks(&settings, "agy")), &auto_compact(&settings)).unwrap().ask("c1", "hi", &|_| {}).await;
 
         let prompt = std::fs::read_to_string(dir.path().join("agy/AGENTS.md")).unwrap();
         assert_eq!(prompt, format!("Work in {}, skills in {}.", dir.path().display(), dir.path().join("skills").display()));

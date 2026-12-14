@@ -249,7 +249,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let team = crate::agents::team::Team::new(vec![dir.path().join("saambha")], dir.path().join("agents"), {
         let agent = agent.clone();
         Box::new(move |_, _, _, _| Ok(agent.clone() as Arc<dyn crate::agent::Assistant>))
-    });
+    }, std::collections::HashMap::from([("claude".into(), "sonnet".into())]));
     let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
     let status = Arc::new(Status::new(Duration::from_secs(5)));
     *assistant.status.lock().unwrap() = Some(status.clone());
@@ -262,12 +262,14 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let restarted_with = restarts.clone();
     let titles = Arc::new(crate::titles::tests::FakeChat::default());
+    let preferences = Arc::new(Preferences::new(dir.path().join("preferences.json")));
+    let auto_compact = Arc::new(crate::agent::preferences::AutoCompact::new(preferences.clone(), 0.75));
     let harnesses = Harnesses::new(vec![
             Agent { name: "builtin", assistant: assistant.clone(), model: "saambha-gemma4:e4b".into(),
                     models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
             Agent { name: "claude", assistant: claude.clone(), model: "haiku".into(),
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
-        ], "builtin", "off", Arc::new(Preferences::new(dir.path().join("preferences.json")))).unwrap();
+        ], "builtin", "off", preferences).unwrap();
     let titler = Arc::new(crate::titles::Titler { chat: titles.clone(), model: harnesses.local_model() });
     let services = Arc::new(Services {
         team,
@@ -275,7 +277,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         refs_dir: std::env::temp_dir().join("saambha-test-refs"),
         on_done_timeout: std::time::Duration::from_secs(5),
         reply_tries: 2,
-        auto_compact: 0.75,
+        auto_compact,
         harnesses,
         devices: devices.clone(),
         pairing: Pairing::new(devices, ask, 300.0, clock.clone()),

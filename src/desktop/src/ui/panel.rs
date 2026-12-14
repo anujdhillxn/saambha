@@ -18,9 +18,11 @@ use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Listing, Server, TaskRun, View};
 use crate::ui::theme;
+use agents::AgentsSection;
 pub use toast::{Toast, ToastAction};
-use widgets::{bar, bubble, clear, context_bar, fitted, icon_button, menu_item, set_menu_item_label, spinner_or_stop, step, taken, watch_row};
+use widgets::{bar, bubble, clear, context_bar, drag_mark, fitted, icon_button, menu_item, set_menu_item_label, spinner_or_stop, step, taken, watch_row};
 
+mod agents;
 mod drafts;
 mod toast;
 mod widgets;
@@ -155,6 +157,7 @@ pub struct Panel {
     /// order; and the one shown, or last shown while the sidebar is put away.
     sections: gtk::Stack,
     rail: [gtk::Button; 3],
+    agents: Rc<AgentsSection>,
     section: std::cell::Cell<Section>,
     /// On the Tasks button while a task has something unread.
     tasks_mark: gtk::Box,
@@ -233,10 +236,15 @@ pub struct Panel {
     attached: RefCell<Vec<std::path::PathBuf>>,
     attachments: gtk::Box,
     drafts: RefCell<drafts::Drafts>,
-    /// How full the model's context is: clicked, it compacts the conversation.
+    /// How full the model's context is: clicked, it compacts the conversation; its mark is dragged to
+    /// set where conversations are compacted.
     context: gtk::Button,
     /// What the bar draws: the share used, and its colour.
     fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>,
+    /// Where on the bar its mark is: the share of the context past which conversations are compacted.
+    mark: Rc<std::cell::Cell<f64>>,
+    /// The context the bar shows, if any.
+    shown_context: std::cell::Cell<Option<crate::agent::Context>>,
     model: gtk::Button,
     model_name: gtk::Label,
     model_arrow: gtk::Label,
@@ -283,14 +291,14 @@ impl Panel {
         tasks.set_placeholder(Some(&gtk::Label::builder().label("No tasks yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
-        for (section, list, extra) in [(Section::Conversations, Some(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                       (Section::Tasks, Some(&tasks), None), (Section::Agents, None, None)] {
+        let agents = AgentsSection::new(server.clone());
+        let scrolled = |list: &gtk::ListBox| gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build();
+        for (section, content, extra) in [(Section::Conversations, scrolled(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
+                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
             page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
-            if let Some(list) = list {
-                page.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build());
-            }
+            page.append(&content);
             sections.add_named(&page, Some(section.name()));
         }
         sidebar.append(&sections);
@@ -444,7 +452,8 @@ impl Panel {
         });
         let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
-        let context = gtk::Button::builder().child(&context_bar(fill.clone(), server.auto_compact())).css_classes(["context"])
+        let mark = Rc::new(std::cell::Cell::new(server.auto_compact()));
+        let context = gtk::Button::builder().child(&context_bar(fill.clone(), mark.clone())).css_classes(["context"])
             .valign(gtk::Align::Center).visible(false).build();
         context.update_property(&[gtk::accessible::Property::Label("Context")]);
         // Offering nothing to switch to until the models are listed (see show_choices).
@@ -496,7 +505,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, model, model_name,
+            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -515,7 +524,14 @@ impl Panel {
             menu.popdown();
             logs();
         }));
-        panel.context.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.compact()));
+        let bar = panel.context.child().and_downcast::<gtk::DrawingArea>().expect("the context bar");
+        let dragged = drag_mark(&bar, panel.mark.clone(), glib::clone!(#[weak] panel, move |to| {
+            panel.mark.set(to);
+            panel.show_context();
+        }), glib::clone!(#[weak] panel, move |to| panel.server.set_auto_compact(to)));
+        panel.context.connect_clicked(glib::clone!(#[weak] panel, move |_| if !dragged.get() {
+            panel.server.compact();
+        }));
         panel.toggle.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             let Some(name) = panel.shown.borrow().as_ref().and_then(|shown| match shown {
                 Shown::Task { name, .. } => Some(name.clone()),
@@ -821,6 +837,9 @@ impl Panel {
     /// Opens the sidebar ([listed]) on its section, or puts it away, and keeps that for next time.
     fn set_listed(&self, listed: bool) {
         let resized = self.sidebar.get_visible() != listed;
+        if listed && self.section.get() == Section::Agents {
+            self.agents.show();
+        }
         self.sidebar.set_visible(listed);
         self.listing.save(&listed);
         self.show_sidebar();
@@ -977,8 +996,16 @@ impl Panel {
         } else {
             self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), rows, run_task);
         }
+        self.shown_context.set(context);
+        self.show_context();
+        self.model_name.set_label(&self.running());
+    }
+
+    /// How full the shown context is, against the mark.
+    fn show_context(&self) {
+        let context = self.shown_context.get();
         if let Some(context) = context {
-            let fill = chat::fill(context, self.server.auto_compact());
+            let fill = chat::fill(context, self.mark.get());
             let color = match fill.level {
                 "roomy" => theme::READY,
                 "filling" => theme::WORKING,
@@ -991,7 +1018,6 @@ impl Panel {
             }
         }
         self.context.set_visible(context.is_some());
-        self.model_name.set_label(&self.running());
     }
 
     /// The harness and model the next command runs in.

@@ -24,6 +24,11 @@
                                      its role, name, description and actions, tab-separated
     desktop.py <pid> poke <line>     puts the pointer over the node in a list item that `listed` shows as <line>,
                                      prints `listed` while it hovers there, then clicks it; exits 1 if there's none
+    desktop.py <pid> drag <description> <from> <to>
+                                     drags, with the mouse, across the node whose description starts <description>
+                                     (the context bar, say): presses at <from> of its width from its left edge,
+                                     moves in steps to <to> (either may lie outside 0..1) and releases there;
+                                     prints its extents {"x", "y", "width", "height"} JSON; exits 1 if there's none
     desktop.py <pid> send <text>     puts <text> in the command field and clicks Send; exits 1 if there's no field
 """
 import json
@@ -186,6 +191,33 @@ def main(pid, command, *args):
                 print(f"description: {node.get_description() or ''}")
                 return 0
         return 1
+    if command == "drag":
+        for i in range(root.get_child_count()):
+            window = root.get_child_at_index(i)
+            for node in showing(window):
+                if not (node.get_description() or "").startswith(args[0]):
+                    continue
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                at = x_window(pid, size.width, size.height)
+                if at is None:
+                    print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
+                    return 1
+                y = at[1] + box.y + box.height // 2
+                start, end = (at[0] + box.x + round(box.width * float(f)) for f in args[1:3])
+                Atspi.generate_mouse_event(start, y, "abs")
+                time.sleep(0.2)
+                Atspi.generate_mouse_event(start, y, "b1p")
+                steps = 12
+                for step in range(1, steps + 1):
+                    time.sleep(0.05)
+                    Atspi.generate_mouse_event(start + (end - start) * step // steps, y, "abs")
+                time.sleep(0.2)
+                Atspi.generate_mouse_event(end, y, "b1r")
+                Atspi.generate_mouse_event(0, 0, "abs")
+                print(json.dumps({"x": box.x, "y": box.y, "width": box.width, "height": box.height}))
+                return 0
+        return 1
     if command == "send":
         return main(pid, "type", args[0]) or main(pid, "click", "Send")
     if command == "buttons":
@@ -238,6 +270,49 @@ def main(pid, command, *args):
                         value.set_current_value((value.get_maximum_value() - page) * float(args[1]))
                     print(json.dumps({"at": value.get_current_value(), "max": value.get_maximum_value(), "page": page}))
                     return 0
+        return 1
+    if command == "press":
+        # Does the action of whatever's on screen named args[0] that has one, but a label (whose actions copy it): a button, a menu's or a
+        # list's item, a combo box's choice.
+        for node in everything(root):
+            action = node.get_action_iface()
+            if node.get_name() == args[0] and node.get_role_name() != "label" and action is not None and action.get_n_actions() > 0:
+                return 0 if action.do_action(0) else 1
+        return 1
+    if command == "click-prefix":
+        # Like "click", for the button whose name starts with args[0] (a picker's button, whose name takes
+        # in its open popover's text).
+        for node in everything(root):
+            if node.get_role_name() in BUTTONS and (node.get_name() or "").startswith(args[0]):
+                return 0 if node.get_action_iface().do_action(0) else 1
+        return 1
+    if command == "under":
+        # Everything on screen after the node named args[0] and before the next one named args[1] that
+        # isn't a button: a section's content, between its heading and the next heading. Printed as "tree".
+        inside = False
+        for node in everything(root):
+            name = node.get_name() or ""
+            if inside and name == args[1] and node.get_role_name() not in BUTTONS:
+                break
+            if inside:
+                print(line_of(node))
+            if name == args[0] and node.get_role_name() not in BUTTONS:
+                inside = True
+        return 0 if inside else 1
+    if command == "press-under":
+        # Like "press", for the first node between headings args[0] and args[1] whose name or
+        # description holds args[2], but whose name doesn't hold args[3], and that has an action.
+        inside = False
+        for node in everything(root):
+            name = node.get_name() or ""
+            if inside and name == args[1] and node.get_role_name() not in BUTTONS:
+                break
+            action = node.get_action_iface()
+            if inside and node.get_role_name() != "label" and action is not None and action.get_n_actions() > 0 and args[3] not in name \
+                    and (args[2] in name or args[2] in (node.get_description() or "")):
+                return 0 if action.do_action(0) else 1
+            if name == args[0] and node.get_role_name() not in BUTTONS:
+                inside = True
         return 1
     if command == "listed":
         for _, node in in_list_items(root):

@@ -13,3 +13,25 @@ what comes back from them.
   another of the same agent's tasks replies at the same moment, when an earlier hand-back stopped partway
   and left files behind, and whatever the repo's commit hooks would run or fail on (its checks run when the
   change is merged, not on the agent's branch).
+
+## The Agents section
+
+What the sidebar's *Agents* section (CHAT-10) shows and lets the user change.
+
+- **AGENT-4** The section starts with *Defaults for new conversations*: the harness, model and effort that
+  *New conversation* starts from (CHAT-11), each as a picker offering the same choices as the chat's own
+  harness, model and effort pickers for that harness. The model picker offers the models of the harness
+  picked here, and the effort picker that harness's efforts.
+- **AGENT-5** Picking a harness, model or effort under *Defaults for new conversations* saves it to the
+  defaults in `preferences.json` at once, so it holds across restarts. Picking a harness shows the default
+  model kept for that harness, and saves that harness's model under it. Conversations already started keep
+  what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
+  from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
+- **AGENT-6** Below the defaults, under *Agents*, the section lists every agent main Saambha can hand tasks
+  to (as `saambha agents` lists them: those in Saambha's repo and in `agent_repos`), each as its own entry
+  showing its name, its description, and the repo it belongs to. With no agents, it reads *No agents*.
+- **AGENT-7** Each agent's entry shows the settings its `AGENT.md` gives it: its harness and model (the
+  harness's default when it names no model), whether it has the network, the CPUs, memory and time it is
+  limited to, its tools, the credentials it is given, and the paths it writes and reads. These are shown,
+  not changed: an agent's settings change in its `AGENT.md`. The section shows them as they are each time
+  it opens.

@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
-use chat::Chat;
+use crate::agent::preferences::AutoCompact;
+use chat::{Chat, Completion};
 use conversation::Conversation;
 use tools::Tools;
 
@@ -37,7 +38,7 @@ pub struct Builtin {
     pub context_window: usize,
     /// The share of the window past which the conversation is compacted (the rest is room for the reply),
     /// keeping about a quarter of the window as it was.
-    pub auto_compact: f64,
+    pub auto_compact: Arc<AutoCompact>,
 }
 
 impl Builtin {
@@ -69,8 +70,8 @@ impl Builtin {
             })
     }
 
-    /// [model]'s next message, retrying an error that may pass.
-    async fn complete(&self, model: &str, messages: &[Value], tools: &[Value], effort: &str) -> Result<Value, String> {
+    /// [model]'s answer, retrying an error that may pass.
+    async fn complete(&self, model: &str, messages: &[Value], tools: &[Value], effort: &str) -> Result<Completion, String> {
         let mut retries = 0;
         loop {
             match self.chat.complete(model, effort, messages, tools).await {
@@ -86,23 +87,27 @@ impl Builtin {
         }
     }
 
-    /// If [messages] (the system prompt, then the conversation) with [tools] take more than [past] tokens,
-    /// has [model] summarize all but the last [keep]'s worth and keeps that summary in their place.
+    /// If [messages] (the system prompt, then the conversation) with [tools] take more than [past] tokens (as
+    /// the model last reported, else as counted), has [model] summarize all but the last [keep]'s worth
+    /// and keeps that summary in their place.
     async fn compact_past(&self, model: &str, conversation: &Conversation, messages: &mut Vec<Value>, tools: &[Value], past: usize,
                           keep: usize) -> Result<(), String> {
-        let used = compaction::used(messages, tools);
+        let counted = compaction::used(messages, tools);
+        let used = conversation.used().unwrap_or(counted);
         if used <= past {
             return Ok(());
         }
+        // The messages are counted, not the model's tokens: [keep] in the model's, as counted.
+        let keep = keep * counted / used.max(1);
         let Some(plan) = compaction::plan(&messages[1..], keep) else { return Ok(()) };
         let summary = self.complete(model, &compaction::request(&plan), &[], "off").await
-            .and_then(|message| message["content"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+            .and_then(|Completion { message, .. }| message["content"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
                 .ok_or_else(|| "it summarized nothing".to_string()))?;
         let compacted: Vec<Value> = [compaction::summary_message(&summary)].into_iter().chain(plan.keep).collect();
         conversation.replace(&compacted);
         messages.truncate(1);
         messages.extend(compacted);
-        log::info!("Compacted the conversation from about {used} tokens to {}", compaction::used(messages, tools));
+        log::info!("Compacted the conversation from {used} tokens to about {}", compaction::used(messages, tools));
         Ok(())
     }
 
@@ -117,12 +122,17 @@ impl Builtin {
         let mut acted = false;
         let picks = (self.base.picks)(id);
         loop {
-            let past = (self.context_window as f64 * self.auto_compact) as usize;
+            let past = (self.context_window as f64 * self.auto_compact.get()) as usize;
             if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, past, self.context_window / 4).await {
                 log::warn!("Can't compact the conversation: {why}");
             }
             let message = match self.complete(&picks.model, &messages, &tools, &picks.effort).await {
-                Ok(message) => message,
+                Ok(Completion { message, prompt_tokens }) => {
+                    if let Some(tokens) = prompt_tokens {
+                        conversation.set_used(tokens);
+                    }
+                    message
+                }
                 Err(why) => {
                     log::error!("The model failed: {why}");
                     return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
@@ -190,9 +200,12 @@ impl Assistant for Builtin {
     }
 
     fn context(&self, conversation: &str) -> Option<Context> {
-        let saved = self.base.sessions.get(conversation).map(|session| self.conversation(&session).load()).unwrap_or_default();
-        let messages = self.with_prompt(saved);
-        Some(Context { used: compaction::used(&messages, &tools::definitions()), window: self.context_window })
+        let saved = self.base.sessions.get(conversation).map(|session| self.conversation(&session));
+        let used = saved.as_ref().and_then(Conversation::used).unwrap_or_else(|| {
+            let messages = self.with_prompt(saved.map(|saved| saved.load()).unwrap_or_default());
+            compaction::used(&messages, &tools::definitions())
+        });
+        Some(Context { used, window: self.context_window })
     }
 
     fn busy(&self) -> bool {
@@ -208,6 +221,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::agent::preferences::Preferences;
     use crate::agent::sessions::Sessions;
     use crate::agent::tests::{Fakes, harness};
     use chat::ChatError;
@@ -220,6 +234,8 @@ mod tests {
         /// Each request's model, effort, messages and tools.
         requests: Mutex<Vec<Value>>,
         hang: std::sync::atomic::AtomicBool,
+        /// What it reports each request took of the context.
+        prompt_tokens: Mutex<Option<usize>>,
     }
 
     impl FakeChat {
@@ -255,17 +271,18 @@ mod tests {
 
     impl Chat for FakeChat {
         fn complete<'a>(&'a self, model: &'a str, effort: &'a str, messages: &'a [Value], tools: &'a [Value])
-                        -> BoxFuture<'a, Result<Value, ChatError>> {
+                        -> BoxFuture<'a, Result<Completion, ChatError>> {
             self.requests.lock().unwrap().push(json!({"model": model, "effort": effort, "messages": messages, "tools": tools}));
             Box::pin(async move {
                 if self.hang.load(Ordering::SeqCst) {
                     std::future::pending::<()>().await;
                 }
                 let scripted = self.script.lock().unwrap().pop_front();
+                let prompt_tokens = *self.prompt_tokens.lock().unwrap();
                 scripted.unwrap_or_else(|| {
                     let asked = messages.iter().rfind(|m| m["role"] == "user").unwrap()["content"].as_str().unwrap();
                     Ok(json!({"role": "assistant", "content": format!("You said: {asked}")}))
-                })
+                }).map(|message| Completion { message, prompt_tokens })
             })
         }
     }
@@ -280,7 +297,7 @@ mod tests {
             session_dir: fakes.dir.path().join("sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),
             context_window: 16384,
-            auto_compact: 0.75,
+            auto_compact: Arc::new(AutoCompact::new(Arc::new(Preferences::new(fakes.dir.path().join("preferences.json"))), 0.75)),
         }
     }
 
@@ -559,6 +576,52 @@ mod tests {
         let after = builtin.context("c1").unwrap();
         assert_eq!((fresh.window, after.window), (16384, 16384));
         assert!(fresh.used > 500 && after.used > fresh.used + 2 * 400 * 5 / 4, "{fresh:?} {after:?}");
+    }
+
+    #[tokio::test]
+    async fn the_context_used_is_what_the_model_reported_for_the_last_request_kept_across_restarts() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        *chat.prompt_tokens.lock().unwrap() = Some(9830);
+
+        ask(&builtin(&fakes, chat.clone()), "hi").await;
+
+        assert_eq!(builtin(&fakes, chat).context("c1"), Some(Context { used: 9830, window: 16384 }));
+    }
+
+    #[tokio::test]
+    async fn the_context_used_after_compacting_is_counted_till_the_model_reports_it_again() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        let builtin = builtin(&fakes, chat.clone());
+        long_session(&fakes, 8).set_used(9830);
+        assert_eq!(builtin.context("c1").unwrap().used, 9830);
+        chat.says("## Facts and preferences\n- none");
+
+        builtin.compact("c1").await.unwrap();
+
+        assert!(builtin.context("c1").unwrap().used < 9830);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_the_model_reports_past_the_threshold_is_compacted_before_the_next_command() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        let builtin = builtin(&fakes, chat.clone());
+        long_session(&fakes, 8);
+        ask(&builtin, "short").await;
+        assert_eq!(chat.requests.lock().unwrap().len(), 1, "counted, it's far under 75%");
+
+        *chat.prompt_tokens.lock().unwrap() = Some(9830); // 60% of the window
+        ask(&builtin, "under").await;
+        assert_eq!(chat.requests.lock().unwrap().len(), 2, "60% is under 75%");
+
+        builtin.auto_compact.set(0.5);
+        chat.says("## Facts and preferences\n- none");
+        ask(&builtin, "over").await;
+
+        assert_eq!(chat.requests.lock().unwrap().len(), 4, "a summary, then the command");
+        assert_eq!(chat.messages(3)[1], compaction::summary_message("## Facts and preferences\n- none"));
     }
 
     #[tokio::test]
