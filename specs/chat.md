@@ -158,6 +158,7 @@
   own. Per-agent sandbox switches stay in the rail's *Agents* section (AGENT-11).
 - **CHAT-23** A Settings page lays out like the conversation it stands in for: its content keeps the
   conversation's readable width and inset from the edges, and its headings, labels, rows, switches,
-  pickers and buttons all start on one left edge, with the theme's spacing between them and none touching
+  pickers and buttons all start on one left edge (a button or picker by its outline, drawn as a normal
+  button, its text inside its own padding), with the theme's spacing between them and none touching
   the sidebar or the card's edge. The Settings list's rows are inset and spaced like the conversation
   list's.
