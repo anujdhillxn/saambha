@@ -166,22 +166,42 @@ async fn agents_started_by_task_runs_nest_under_their_run_and_open_as_part_of_th
     let leaked: Vec<&String> = listed.iter().filter(|s| texts.iter().any(|t| s.contains(t.as_str()))).collect();
     assert!(leaked.is_empty(), "TASK-4: {did}; expected none of the agent conversations in the sidebar's Conversations list; it shows {leaked:?}");
 
-    // TASK-5: in the task's view, each agent entry (name, title, Finished) sits indented under its run, in order.
+    // TASK-5: in the task's view, nested agent entries are collapsed by default under an accordion toggle.
     open_task(&app, &task).await;
-    let all_there = async || {
-        let mut ok = entry(&app, &["Finished", &run1_prompt]).await.is_some() && entry(&app, &["Finished", &run2_prompt]).await.is_some();
-        for t in &texts { ok &= entry(&app, &[&name, t, "Finished"]).await.is_some(); }
-        ok
+    let runs_and_toggles = async || {
+        entry(&app, &["Finished", &run1_prompt]).await.is_some()
+            && entry(&app, &["Finished", &run2_prompt]).await.is_some()
+            && entry(&app, &["2 agents", &run1_prompt]).await.is_some()
+            && entry(&app, &["1 agent", &run2_prompt]).await.is_some()
     };
-    assert!(eventually(all_there).await,
-        "TASK-5: {did}, then opened the task; expected both runs, and under them each agent conversation as a clickable entry showing the agent's name {name:?}, its title (its task's text) and Finished; on screen: {:?}", app.on_screen().await);
+    assert!(eventually(runs_and_toggles).await,
+        "TASK-5: {did}, then opened the task; expected both runs and their accordion toggles (2 agents, 1 agent); on screen: {:?}", app.on_screen().await);
+    for t in &texts {
+        assert!(entry(&app, &[&name, t, "Finished"]).await.is_none(),
+            "TASK-5: {did}, then opened the task; expected agent entry {t:?} collapsed by default; on screen: {:?}", app.on_screen().await);
+    }
+
+    // Expanding run 1 reveals only run 1's agents; expanding run 2 reveals run 2's.
+    let t1 = entry(&app, &["2 agents", &run1_prompt]).await.unwrap();
+    let _ = desktop(app.pid(), &["press", &t1.2]).await;
+    assert!(eventually(async || entry(&app, &[&name, &texts[0], "Finished"]).await.is_some()
+        && entry(&app, &[&name, &texts[1], "Finished"]).await.is_some()).await,
+        "TASK-5: clicked run 1's accordion toggle {:?}; expected its two agent entries; on screen: {:?}", t1.2, app.on_screen().await);
+    assert!(entry(&app, &[&name, &texts[2], "Finished"]).await.is_none(),
+        "TASK-5: expanded only run 1; expected run 2's agent entry still collapsed; on screen: {:?}", app.on_screen().await);
+
+    let t2 = entry(&app, &["1 agent", &run2_prompt]).await.unwrap();
+    let _ = desktop(app.pid(), &["press", &t2.2]).await;
+    assert!(eventually(async || entry(&app, &[&name, &texts[2], "Finished"]).await.is_some()).await,
+        "TASK-5: clicked run 2's accordion toggle {:?}; expected its agent entry; on screen: {:?}", t2.2, app.on_screen().await);
+
     let r1 = entry(&app, &["Finished", &run1_prompt]).await.unwrap();
     let r2 = entry(&app, &["Finished", &run2_prompt]).await.unwrap();
     let mut a = vec![];
     for t in &texts { a.push(entry(&app, &[&name, t, "Finished"]).await.unwrap()); }
     let order = [("first run", &r1), ("its first agent", &a[0]), ("its second agent", &a[1]), ("second run", &r2), ("its agent", &a[2])];
     assert!(order.windows(2).all(|w| w[0].1.0 < w[1].1.0),
-        "TASK-5: {did}, then opened the task; expected, top to bottom: first run, its agents in the order they started, second run, its agent; found {:?}",
+        "TASK-5: {did}, then opened the task and expanded both runs; expected, top to bottom: first run, its agents in the order they started, second run, its agent; found {:?}",
         order.iter().map(|(what, (i, _, n))| format!("{what} at {i}: {n:?}")).collect::<Vec<_>>());
     for (agent, run) in [(&a[0], &r1), (&a[1], &r1), (&a[2], &r2)] {
         assert!(agent.1 > run.1, "TASK-5: {did}, then opened the task; expected agent entry {:?} indented under its run {:?}; it starts at x {}, the run at x {}", agent.2, run.2, agent.1, run.1);
@@ -243,6 +263,76 @@ async fn a_task_is_running_while_an_agent_its_run_started_is_running() {
         "TASK-4: {did}; expected the task's row in the Tasks section to show it running; it shows {:?}; {}", row().await, evidence(&app, &name, &agent));
 
     app.pick(&task).await;
+    assert!(eventually(async || entry(&app, &["1 agent", "Running", &prompt]).await.is_some()).await,
+        "TASK-5: {did}, then opened the task; expected the run's accordion toggle showing 1 agent · Running; looked {:.1}s after the POST; on screen: {:?}; {}", posted.elapsed().as_secs_f64(), app.on_screen().await, evidence(&app, &name, &agent));
+    assert!(entry(&app, &[&name, &text, "Running"]).await.is_none(),
+        "TASK-5: {did}, then opened the task; expected running agent entry collapsed by default; on screen: {:?}", app.on_screen().await);
+    let toggle = entry(&app, &["1 agent", "Running", &prompt]).await.unwrap();
+    let _ = desktop(app.pid(), &["press", &toggle.2]).await;
     assert!(eventually(async || entry(&app, &[&name, &text, "Running"]).await.is_some()).await,
-        "TASK-5: {did}, then opened the task; expected the agent's entry showing its name {name:?}, its title (its task's text) and Running; looked {:.1}s after the POST; on screen: {:?}; {}", posted.elapsed().as_secs_f64(), app.on_screen().await, evidence(&app, &name, &agent));
+        "TASK-5: {did}, then opened the task and expanded its toggle {:?}; expected the agent's entry showing its name {name:?}, its title (its task's text) and Running; on screen: {:?}; {}", toggle.2, app.on_screen().await, evidence(&app, &name, &agent));
+}
+
+/// CHAT-19
+#[tokio::test]
+async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let name = format!("ag{}", word());
+    let repo = repo(&name, false);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+
+    let parent_prompt = format!("parent {}", word());
+    let body = json!({"text": parent_prompt, "speak": "none"});
+    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "CHAT-19 setup: expected 200, got {status} {reply}");
+    let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let parent = calls.iter().rev()
+        .find(|c| c["input"].as_str().is_some_and(|i| i.contains(&parent_prompt)))
+        .and_then(|c| c["conversation"].as_str())
+        .expect("parent conversation id")
+        .to_string();
+
+    let t1 = format!("first {} {}", word(), word());
+    let t2 = format!("second {} {}", word(), word());
+    let _ = hand_task(&app, repo.path(), &name, &t1, &parent, true).await;
+    let _ = hand_task(&app, repo.path(), &name, &t2, &parent, true).await;
+
+    show_chat(&app).await;
+    if !app.on_screen().await.iter().any(|s| s == "New conversation") {
+        app.click("Conversations").await;
+    }
+    let toggle = std::sync::Mutex::new(None);
+    let found = eventually(async || {
+        let found = entry(&app, &["2 agents", &parent_prompt]).await;
+        let ok = found.is_some();
+        if ok { *toggle.lock().unwrap() = found; }
+        ok
+    }).await;
+    assert!(found, "CHAT-19: expected parent conversation with 2 agents toggle in Conversations; on screen: {:?}", app.on_screen().await);
+    let toggle = toggle.into_inner().unwrap().unwrap();
+
+    // Collapsed by default: nested agent conversations are not shown in the sidebar list.
+    assert!(items(&app, &t1).await.is_empty() && items(&app, &t2).await.is_empty(),
+        "CHAT-19: expected nested agents collapsed by default; t1={:?}, t2={:?}", items(&app, &t1).await, items(&app, &t2).await);
+
+    // Clicking the toggle expands both nested agents in chronological order.
+    let _ = desktop(app.pid(), &["press", &toggle.2]).await;
+    assert!(eventually(async || !items(&app, &t1).await.is_empty() && !items(&app, &t2).await.is_empty()).await,
+        "CHAT-19: expanded accordion {:?}; expected both nested agents shown; on screen: {:?}", toggle.2, app.on_screen().await);
+
+    // Clicking a nested agent opens it, and the header Menu omits Pin and Delete.
+    app.pick(&t2).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&t2))).await,
+        "CHAT-19: clicked nested agent {t2:?}; expected its conversation open; on screen: {:?}", app.on_screen().await);
+    let _ = desktop(app.pid(), &["click", "Menu"]).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let offered: Vec<String> = app.on_screen().await.into_iter().filter(|s| ["Pin", "Unpin", "Delete"].contains(&s.as_str())).collect();
+    assert!(offered.is_empty(), "CHAT-19: opened Menu on nested agent; expected no Pin or Delete; got {offered:?}");
+    let _ = desktop(app.pid(), &["click", "Menu"]).await;
+
+    // Clicking the toggle again collapses the nested agents.
+    let _ = desktop(app.pid(), &["press", &toggle.2]).await;
+    assert!(eventually(async || items(&app, &t1).await.is_empty() && items(&app, &t2).await.is_empty()).await,
+        "CHAT-19: collapsed accordion {:?}; expected nested agents hidden; t1={:?}", toggle.2, items(&app, &t1).await);
 }
