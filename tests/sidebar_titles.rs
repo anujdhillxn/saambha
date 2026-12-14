@@ -196,24 +196,24 @@ async fn long_nested_agent_titles_stay_on_one_line_and_fade_out_at_rest_hovered_
     let (rest, open) = (words(16), words(16));
     for task in [&rest, &open] {
         let body = json!({"agent": name, "text": task.join(" "), "parent": parent});
-        let (status, reply) = app.device(HERE, None).post("/agents", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::OK, "test setup: sent POST /agents {body}; expected 200, got {status} {reply}");
+        let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "test setup: sent POST /subtasks {body}; expected 200, got {status} {reply}");
     }
 
     show_chat(&app).await;
     if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
-    let what = |task: &Vec<String>| format!("conversation {parent_prompt:?} handed agent {name} two tasks of 16 words, as {:?}, and its accordion was expanded", task.join(" "));
+    let what = |task: &Vec<String>| format!("conversation {parent_prompt:?} handed agent {name} two subtasks of 16 words, as {:?}, and its accordion was expanded", task.join(" "));
     let toggle = std::cell::RefCell::new(None);
     let found = eventually(async || {
         let tree = String::from_utf8_lossy(&desktop(app.pid(), &["tree"]).await.stdout).into_owned();
         *toggle.borrow_mut() = tree.lines().filter_map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
             let name = c.get(1)?.trim_matches(['\'', '"']);
-            (c.len() > 3 && c[3] != "[]" && c[0] != "label" && name.contains("2 agents")).then(|| name.to_string())
+            (c.len() > 3 && c[3] != "[]" && c[0] != "label" && name.contains("2 subtasks")).then(|| name.to_string())
         }).next();
         toggle.borrow().is_some()
     }).await;
-    assert!(found, "CHAT-19: {}; expected the parent's toggle showing 2 agents in Conversations; on screen: {:?}", what(&rest), app.on_screen().await);
+    assert!(found, "CHAT-19: {}; expected the parent's toggle showing 2 subtasks in Conversations; on screen: {:?}", what(&rest), app.on_screen().await);
     let toggle = toggle.into_inner().unwrap();
     let _ = desktop(app.pid(), &["press", &toggle]).await;
 
