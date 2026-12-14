@@ -66,6 +66,14 @@ impl Preferences {
         self.kept.lock().unwrap().conversations.get(conversation).cloned()
     }
 
+    /// What each conversation runs with in the harness [fallback] names: what it's kept, or [fallback]
+    /// for one kept for another harness or not at all.
+    pub fn picked(self: &Arc<Self>, fallback: Picks) -> crate::agent::Picked {
+        let preferences = self.clone();
+        Arc::new(move |conversation| preferences.conversation(conversation).filter(|picks| picks.harness == fallback.harness)
+            .unwrap_or_else(|| fallback.clone()))
+    }
+
     /// New conversations start in [harness], with [model] (kept as its model).
     pub fn set_harness(&self, harness: &str, model: &str) {
         self.change(|kept| {
@@ -93,19 +101,9 @@ impl Preferences {
         });
     }
 
-    /// The conversation [to], branched from [from], runs with what that does.
-    pub fn branch(&self, from: &str, to: &str) {
-        self.change(|kept| {
-            if let Some(picks) = kept.conversations.get(from).cloned() {
-                kept.conversations.insert(to.into(), picks);
-            }
-        });
-    }
-
     fn auto_compact(&self) -> Option<f64> {
         self.kept.lock().unwrap().auto_compact
     }
-
     fn change(&self, change: impl FnOnce(&mut Kept)) {
         let mut kept = self.kept.lock().unwrap();
         change(&mut kept);
@@ -155,6 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn each_conversation_runs_with_what_it_kept_for_the_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let preferences = Arc::new(Preferences::new(dir.path().join("preferences.json")));
+        let picked = preferences.picked(picks("claude", "haiku", "low"));
+        preferences.ran("s1", &picks("claude", "opus", "high"));
+        preferences.ran("s2", &picks("agy", "gemini", "high"));
+
+        assert_eq!(picked("s1"), picks("claude", "opus", "high"));
+        assert_eq!(picked("s2"), picks("claude", "haiku", "low"));
+        assert_eq!(picked("s3"), picks("claude", "haiku", "low"));
+    }
+
+    #[test]
     fn defaults_and_conversation_picks_are_read_from_disk() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("saambha/preferences.json");
@@ -173,16 +184,15 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_keeps_its_latest_picks_and_a_branch_takes_them() {
+    fn a_conversation_keeps_its_latest_picks() {
         let dir = tempfile::tempdir().unwrap();
         let preferences = Preferences::new(dir.path().join("preferences.json"));
         preferences.ran("s1", &picks("claude", "opus", "low"));
 
         preferences.ran("s1", &picks("agy", "gemini", "low"));
-        preferences.branch("s1", "s2");
 
-        assert_eq!(preferences.conversation("s2"), Some(picks("agy", "gemini", "low")));
-        assert_eq!(preferences.conversation("s3"), None);
+        assert_eq!(preferences.conversation("s1"), Some(picks("agy", "gemini", "low")));
+        assert_eq!(preferences.conversation("s2"), None);
     }
 
     #[test]

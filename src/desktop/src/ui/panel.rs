@@ -23,6 +23,7 @@ pub use toast::{Toast, ToastAction};
 use widgets::{bar, bubble, clear, context_bar, drag_mark, fitted, icon_button, menu_item, set_menu_item_label, spinner_or_stop, step, taken, watch_row};
 
 mod agents;
+mod drafts;
 mod toast;
 mod widgets;
 
@@ -234,6 +235,7 @@ pub struct Panel {
     /// Pictures pasted into the command, sent with it: their files, and their thumbnails above the entry.
     attached: RefCell<Vec<std::path::PathBuf>>,
     attachments: gtk::Box,
+    drafts: RefCell<drafts::Drafts>,
     /// How full the model's context is: clicked, it compacts the conversation; its mark is dragged to
     /// set where conversations are compacted.
     context: gtk::Button,
@@ -503,7 +505,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -893,7 +895,7 @@ impl Panel {
             self.doing.queue_draw();
         }
         let current = self.server.open_conversation();
-        self.current.replace(current.clone());
+        self.shows(current.clone());
         self.show_activity(current.as_deref());
         self.refresh(Panel::show_view);
     }
@@ -956,7 +958,7 @@ impl Panel {
 
     fn show_view(self: &Rc<Self>, view: View) {
         let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context } = view;
-        self.current.replace(current.clone());
+        self.shows(current.clone());
         if current.is_some() {
             self.viewing.replace(None); // a conversation opened: leave the task view
         }
@@ -1023,6 +1025,23 @@ impl Panel {
         format!("{} · {}", self.server.harness().0, self.server.model())
     }
 
+    /// The chat shows [current] (None: *New conversation*): the input shows its unsent text and pictures,
+    /// keeping those of the one shown until now.
+    fn shows(self: &Rc<Self>, current: Option<String>) {
+        self.current.replace(current.clone());
+        let buffer = self.text.buffer();
+        let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        let left = drafts::Draft { text: typed, pictures: self.attached.borrow().clone() };
+        let Some(draft) = self.drafts.borrow_mut().switch(current.as_deref(), left) else { return };
+        buffer.set_text(&draft.text);
+        self.attached.borrow_mut().clear();
+        clear(&self.attachments);
+        self.attachments.set_visible(false);
+        for path in draft.pictures {
+            self.add_picture(path);
+        }
+    }
+
     /// Keeps a pasted picture in a file, to send with the command, and shows it above the entry.
     fn attach(self: &Rc<Self>, texture: &gtk::gdk::Texture) {
         let dir = glib::user_data_dir().join("saambha/attachments");
@@ -1031,7 +1050,13 @@ impl Panel {
             log::error!("Can't keep the pasted picture: {e}");
             return;
         }
-        let thumbnail = gtk::Picture::for_paintable(texture);
+        self.add_picture(path);
+        self.text.grab_focus();
+    }
+
+    /// Shows the picture in [path] above the entry, to send with the command.
+    fn add_picture(self: &Rc<Self>, path: std::path::PathBuf) {
+        let thumbnail = gtk::Picture::for_filename(&path);
         thumbnail.set_size_request(48, 48);
         thumbnail.set_content_fit(gtk::ContentFit::Cover);
         let remove = gtk::Button::builder().label("×").tooltip_text("Remove").valign(gtk::Align::Start).build();
@@ -1046,7 +1071,6 @@ impl Panel {
         self.attachments.append(&chip);
         self.attachments.set_visible(true);
         self.attached.borrow_mut().push(path);
-        self.text.grab_focus();
     }
 
     /// Runs what's typed, with any pictures pasted, as a command: it shows with the history, kept as it's

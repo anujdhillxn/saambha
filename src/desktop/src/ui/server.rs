@@ -175,7 +175,7 @@ impl Server {
         let services = self.services.clone();
         self.runtime.spawn_blocking(move || {
             let current = services.open.shown();
-            let context = current.as_deref().and_then(|current| services.harnesses.assistant().context(current));
+            let context = current.as_deref().and_then(|current| services.harnesses.assistant(&services.harnesses.picks_for(current)).context(current));
             let agents = services.team.tasks().into_iter().map(|(conversation, task)| (conversation, (task.agent, task.parent))).collect();
             gather(services.history.conversations(), services.tasks.list(), &agents, current, viewing.as_deref(), context)
         }).await.expect("gathering what the panel shows")
@@ -242,9 +242,9 @@ impl Server {
         self.services.open.shown()
     }
 
-    /// The harness the next command runs in, and those it can be switched to.
-    pub fn harness(&self) -> (&'static str, Vec<&'static str>) {
-        (self.services.harnesses.current().name, self.services.harnesses.names())
+    /// The harness the shown conversation runs in, and those it can be switched to.
+    pub fn harness(&self) -> (String, Vec<&'static str>) {
+        (self.services.shown_picks().harness, self.services.harnesses.names())
     }
 
     pub fn switch_harness(&self, name: &str) {
@@ -252,13 +252,13 @@ impl Server {
     }
 
     pub fn model(&self) -> String {
-        self.services.harnesses.current().model.get()
+        self.services.shown_picks().model
     }
 
-    /// The models the harness can be switched to: none if it can't.
+    /// The models the shown conversation's harness can be switched to: none if it can't.
     pub async fn models(&self) -> Vec<String> {
         let services = self.services.clone();
-        self.runtime.spawn(async move { services.harnesses.models().await }).await.unwrap_or_default()
+        self.runtime.spawn(async move { services.harnesses.models(services.open.shown().as_deref()).await }).await.unwrap_or_default()
     }
 
     pub async fn switch_model(&self, model: &str) {
@@ -266,9 +266,10 @@ impl Server {
         let _ = self.runtime.spawn(async move { services.switch_model(&model).await }).await;
     }
 
-    /// The effort the harness runs at, and those it can run at.
+    /// The effort the shown conversation runs at, and those its harness can run at.
     pub fn effort(&self) -> (String, &'static [&'static str]) {
-        (self.services.harnesses.effort(), self.services.harnesses.efforts())
+        let shown = self.services.open.shown();
+        (self.services.shown_picks().effort, self.services.harnesses.efforts(shown.as_deref()))
     }
 
     pub fn switch_effort(&self, effort: &str) {

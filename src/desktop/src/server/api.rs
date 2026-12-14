@@ -655,9 +655,9 @@ pub mod tests {
         assert_eq!(conversations[0].entries.iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play Starboy", "louder", "thanks"]);
 
         w.services.new_conversation();
-        assert_eq!(w.services.harnesses.current().name, "builtin"); // default untouched
+        assert_eq!(w.services.shown_picks().harness, "builtin"); // default untouched
         w.services.resume("conv-1");
-        assert_eq!(w.services.harnesses.current().name, "claude"); // the one it ran in last
+        assert_eq!(w.services.shown_picks().harness, "claude"); // the one it ran in last
     }
 
     #[tokio::test]

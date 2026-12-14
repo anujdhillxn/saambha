@@ -102,11 +102,13 @@ async fn a_typed_message_in_a_new_conversation_starts_one() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let (app, session, earlier) = showing_an_old_conversation().await;
     app.click("New conversation").await;
+    assert!(eventually(async || !app.on_screen().await.contains(&earlier)).await,
+        "CHAT-1: the chat showing {session} (its reply {earlier:?}), clicked New conversation; expected it to stop showing {session}; on screen: {:?}", app.on_screen().await);
     let typed = format!("{} {}", word(), word());
     app.type_in_chat(&typed).await;
 
     assert!(eventually(async || !app.agent_calls().is_empty()).await,
-        "CHAT-1: chose New conversation (the chat was showing {session}), then typed {typed:?}; the agent was never run");
+        "CHAT-1: chose New conversation (the chat was showing {session}), then typed {typed:?}; the agent (claude, the default) was never run; agy runs: {:?}; on screen: {:?}", agy_runs(&app), app.on_screen().await);
     let run = &runs(&app)[0];
     assert!(!carries_on(run, &session, &earlier),
         "CHAT-1: chose New conversation (the chat was showing {session}, its reply {earlier:?}), then typed {typed:?}; expected it to start a new conversation (not resuming {session}, nor given its chat); the agent was run with {run}");
@@ -420,9 +422,118 @@ fn saved_threshold(app: &App) -> Option<f64> {
     serde_json::from_str::<Value>(&app.file(PREFERENCES)).ok().and_then(|p| p["auto_compact"].as_f64())
 }
 
-/// The fake agy's runs, oldest first.
+/// The fake agy's runs, oldest first: their args, input and conversation (SAAMBHA_CONVERSATION).
 fn agy_runs(app: &App) -> Vec<Value> {
     app.file("agy/agy_calls.jsonl").lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+/// What's in the chat's text field on the desktop (None when there's none).
+async fn unsent(app: &App) -> Option<String> {
+    let out = support::desktop(app.pid(), &["field"]).await;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
+}
+
+/// Types [text] into the chat's text field without sending it.
+async fn type_unsent(app: &App, text: &str) {
+    assert!(eventually(async || support::desktop(app.pid(), &["type", text]).await.status.success()).await,
+        "test setup: no text field to type {text:?} into; on screen: {:?}", app.on_screen().await);
+}
+
+/// CHAT-16
+#[tokio::test]
+async fn a_watch_finishing_in_a_conversation_not_shown_runs_with_its_own_picks() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let (session, earlier, history) = conversation(60);
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &session), ("CONVERSATION_TTL", &TWO_HOURS.to_string())], &history).await;
+    assert!(shows(&app, &earlier, None).await,
+        "test setup: started showing conversation {session} (replied {earlier:?}); it isn't on screen: {:?}", app.on_screen().await);
+
+    // Pick agy + gemini-4-neon for this conversation (CHAT-11), then show a new one, on the default claude.
+    app.click("claude · claude-haiku-5-5 ▾").await;
+    app.click("agy").await;
+    app.click("gemini-4-neon").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "agy · gemini-4-neon")).await,
+        "test setup: picked agy + gemini-4-neon for {session}; on screen: {:?}", app.on_screen().await);
+    app.click("New conversation").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "claude · claude-haiku-5-5")).await,
+        "test setup: clicked New conversation; expected the default picks \"claude · claude-haiku-5-5\" shown; on screen: {:?}", app.on_screen().await);
+    let prefs_before = app.file(".local/share/saambha/preferences.json");
+    let claude_before = runs(&app).len();
+
+    let marker = format!("watched-{}", word());
+    let started = app.cli(&["watch", &format!("echo {marker}")], &[("SAAMBHA_CONVERSATION", &session)], None);
+    assert!(started.status.success(), "test setup: `saambha watch` in {session} failed: {started:?}");
+
+    let woke = async || agy_runs(&app).iter().any(|r| r["input"].as_str().unwrap_or_default().contains(&marker));
+    assert!(eventually(woke).await,
+        "CHAT-16: conversation {session} picked agy + gemini-4-neon, the chat showing a new conversation on claude; a watch in {session} finished (output {marker:?}); expected it to run on agy; agy runs: {:?}; claude runs: {:?}",
+        agy_runs(&app), runs(&app));
+    let run = agy_runs(&app).into_iter().find(|r| r["input"].as_str().unwrap_or_default().contains(&marker)).unwrap();
+    let args: Vec<String> = run["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+    let model = args.iter().position(|a| a == "--model").map(|i| args[i + 1].as_str());
+    assert_eq!(model, Some("gemini-4-neon"),
+        "CHAT-16: the watch finishing in {session} (picked agy + gemini-4-neon) expected to run agy with --model gemini-4-neon; args: {args:?}");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let claude_after = runs(&app);
+    assert!(!claude_after[claude_before..].iter().any(|r| r["input"].as_str().unwrap_or_default().contains(&marker)),
+        "CHAT-16: the watch finishing in {session} (picked agy) also ran claude, the shown conversation's harness: {:?}", &claude_after[claude_before..]);
+
+    let prefs_after = app.file(".local/share/saambha/preferences.json");
+    let (before, after): (Value, Value) = (serde_json::from_str(&prefs_before).unwrap(), serde_json::from_str(&prefs_after).unwrap());
+    assert_eq!(after, before, "CHAT-16: a watch finishing in {session} expected to leave preferences.json as it was; before: {before}; after: {after}");
+    let shown = app.on_screen().await;
+    assert!(shown.iter().any(|s| s == "claude · claude-haiku-5-5") && !shown.iter().any(|s| s == "agy · gemini-4-neon"),
+        "CHAT-16: a watch finishing in {session} (agy) while the chat shows a new conversation (claude); expected the pickers still to show \"claude · claude-haiku-5-5\"; on screen: {shown:?}");
+}
+
+/// CHAT-17
+#[tokio::test]
+async fn unsent_text_is_kept_per_conversation_and_sending_clears_only_the_shown_ones() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let [(first, first_reply, first_said), (other, other_reply, other_said)] =
+        [(), ()].map(|_| (format!("conversation-{}", word()), format!("Noted {}.", word()), format!("{} {}", word(), word())));
+    let history = [
+        json!({"time": now - 120, "said": first_said, "reply": first_reply, "session": first}),
+        json!({"time": now - 60, "said": other_said, "reply": other_reply, "session": other}),
+    ];
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &first), ("CONVERSATION_TTL", &TWO_HOURS.to_string())], &history).await;
+    assert!(shows(&app, &first_reply, None).await,
+        "test setup: started showing {first} (its reply {first_reply:?}); on screen: {:?}", app.on_screen().await);
+    let [a, b, n] = [(), (), ()].map(|_| format!("{} {} {}", word(), word(), word()));
+    let field = async |want: &str| eventually(async || unsent(&app).await.as_deref() == Some(want)).await;
+
+    type_unsent(&app, &a).await;
+    app.pick(&other_said).await;
+    assert!(shows(&app, &other_reply, Some(&first_reply)).await, "test setup: picked {other}; on screen: {:?}", app.on_screen().await);
+    assert!(field("").await,
+        "CHAT-17: typed {a:?} unsent in {first}, then switched to {other}, which has none; expected an empty input; it holds {:?}", unsent(&app).await);
+    type_unsent(&app, &b).await;
+    app.click("New conversation").await;
+    assert!(eventually(async || !app.on_screen().await.contains(&other_reply)).await, "test setup: clicked New conversation; on screen: {:?}", app.on_screen().await);
+    assert!(field("").await,
+        "CHAT-17: typed {b:?} unsent in {other}, then clicked New conversation; expected its input empty; it holds {:?}", unsent(&app).await);
+    type_unsent(&app, &n).await;
+
+    app.pick(&first_said).await;
+    assert!(shows(&app, &first_reply, None).await, "test setup: picked {first} again; on screen: {:?}", app.on_screen().await);
+    assert!(field(&a).await,
+        "CHAT-17: typed {a:?} unsent in {first}, switched away and back; expected the input to hold {a:?}; it holds {:?}", unsent(&app).await);
+    app.pick(&other_said).await;
+    assert!(shows(&app, &other_reply, Some(&first_reply)).await, "test setup: picked {other} again; on screen: {:?}", app.on_screen().await);
+    assert!(field(&b).await,
+        "CHAT-17: typed {b:?} unsent in {other}, switched away and back; expected the input to hold {b:?}; it holds {:?}", unsent(&app).await);
+
+    // Send what's typed in the shown one: only its input clears.
+    let before = runs(&app).len();
+    app.click("Send").await;
+    assert!(eventually(async || runs(&app).len() > before).await, "CHAT-17: clicked Send with {b:?} in {other}; the agent never ran");
+    assert!(field("").await,
+        "CHAT-17: sent {b:?} in {other}; expected its input cleared; it holds {:?}", unsent(&app).await);
+    app.pick(&first_said).await;
+    assert!(shows(&app, &first_reply, None).await, "test setup: picked {first} after sending; on screen: {:?}", app.on_screen().await);
+    assert!(field(&a).await,
+        "CHAT-17: sent {b:?} in {other}, then switched to {first}; expected {first}'s unsent {a:?} kept; its input holds {:?}", unsent(&app).await);
 }
 
 /// The context bar's description, if it shows.

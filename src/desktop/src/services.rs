@@ -10,6 +10,7 @@ use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::harnesses::Harnesses;
+use crate::agent::preferences::Picks;
 use crate::server::mouse::{Mouse, Pacer};
 use crate::agent::reply::{self, Reply};
 use crate::runs::{Run, Runs};
@@ -89,7 +90,7 @@ impl Services {
     /// used within the hour): the agent's reply, kept in the history and, if [speak], spoken here. A reply that branches the
     /// conversation does so once it's shown.
     pub async fn run_command(self: &Arc<Self>, text: &str, speak: bool, source: Source) -> Reply {
-        let conversation = self.open.get().unwrap_or_else(|| (self.new_conversation_id)());
+        let conversation = self.open.get().unwrap_or_else(|| self.start_conversation());
         self.open.open(&conversation); // and kept open a while longer
         self.run_in(&conversation, text, speak, source).await
     }
@@ -99,15 +100,14 @@ impl Services {
     pub async fn run_in_shown(self: &Arc<Self>, conversation: Option<&str>, text: &str, source: Source) -> Reply {
         let conversation = match conversation {
             Some(id) => {
-                if self.open.shown().as_deref() != Some(id) {
-                    self.resume(id);
-                } else {
+                // Kept open a while longer, unless the chat moved on since it was sent.
+                if self.open.shown().as_deref() == Some(id) {
                     self.open.open(id);
                 }
                 id.to_string()
             }
             None => {
-                let id = (self.new_conversation_id)();
+                let id = self.start_conversation();
                 self.open.open(&id);
                 id
             }
@@ -115,17 +115,24 @@ impl Services {
         self.run_in(&conversation, text, false, source).await
     }
 
-    /// Runs [text] as a command in [conversation], open or not: as run_command does.
+    /// A new conversation, running with what *New conversation* picked.
+    fn start_conversation(&self) -> String {
+        let id = (self.new_conversation_id)();
+        self.harnesses.start(&id);
+        id
+    }
+
+    /// Runs [text] as a command in [conversation], open or not, with its own picks: as run_command does.
     async fn run_in(self: &Arc<Self>, conversation: &str, text: &str, speak: bool, source: Source) -> Reply {
         log::info!("INPUT: {text:?}");
         let conversation = conversation.to_string();
         let steps = StepTracker::new(self.status.clone(), &conversation);
-        let assistant = self.harnesses.assistant();
+        let (picks, assistant) = self.harnesses.running(&conversation);
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
         let started = self.started(&conversation);
         if !assistant.knows(&conversation) && started {
-            log::info!("Carrying the conversation {conversation} on in the {} harness", self.harnesses.current().name);
+            log::info!("Carrying the conversation {conversation} on in the {} harness", picks.harness);
             asked = self.handoff(&conversation) + &asked;
         }
         // Kept before the panel is told the command runs, so it shows the command in its conversation.
@@ -136,7 +143,7 @@ impl Services {
         let run = self.runs.start(&conversation, source != Source::Saambha);
         self.status.set_task(&conversation, "Thinking");
         let on_event = |event| steps.on_event(event);
-        self.harnesses.unload_stale().await;
+        self.harnesses.unload_stale(&picks.model).await;
         self.compact_if_full(&*assistant, &conversation).await;
         self.status.set_task(&conversation, "Thinking");
         let answer = self.ask(&*assistant, &conversation, &asked, &on_event, &run).await;
@@ -144,7 +151,6 @@ impl Services {
         let (steps, usage) = steps.taken();
         // Kept before the panel is told the command is done, so it shows the reply.
         self.history.answered(&conversation, time, &reply, steps, usage);
-        self.harnesses.ran(&conversation);
         drop(run);
         self.status.done(&conversation);
         if speak && !reply.summary.is_empty() {
@@ -214,11 +220,12 @@ impl Services {
     /// is handed the chat so far instead.
     fn branch_off(&self, from: &str) {
         let to = (self.new_conversation_id)();
-        if let Err(why) = self.harnesses.assistant().branch(from, &to) {
+        let (picks, assistant) = self.harnesses.running(from);
+        if let Err(why) = assistant.branch(from, &to) {
             log::info!("The harness can't copy the conversation ({why}): it's handed the chat instead");
         }
         self.history.branch(from, &to);
-        self.harnesses.branched(from, &to);
+        self.harnesses.ran_with(&to, &picks);
         self.open.open(&to);
         log::info!("Branched the conversation {from} as {to}");
     }
@@ -307,7 +314,8 @@ impl Services {
     pub async fn compact(&self) -> Result<(), String> {
         let conversation = self.open.shown().ok_or("there's no conversation to compact")?;
         self.status.set_task(&conversation, "Compacting");
-        let compacted = self.harnesses.assistant().compact(&conversation).await;
+        let (_, assistant) = self.harnesses.running(&conversation);
+        let compacted = assistant.compact(&conversation).await;
         self.status.done(&conversation);
         match &compacted {
             Ok(()) => log::info!("Compacted the conversation"),
@@ -468,6 +476,11 @@ impl Services {
             self.new_conversation();
         }
         removed
+    }
+
+    /// What the shown conversation (or the one *New conversation* starts) runs with.
+    pub fn shown_picks(&self) -> Picks {
+        self.harnesses.picks(self.open.shown().as_deref())
     }
 
     /// Switches the harness for the shown conversation (or the new one about to start), leaving the
@@ -770,8 +783,8 @@ mod tests {
         std::fs::write(dir.path().join("preferences.json"), r#"{"harness":"claude","effort":"low","models":{"claude":"haiku"}}"#).unwrap();
         let w = world_in(dir);
         w.services.harnesses.ran_with("chat", &picks("builtin", "saambha-gemma4:e4b", "off"));
-        w.services.harnesses.open(Some("chat")); // the chat shows a conversation that runs elsewhere
-        let chats = w.services.harnesses.picks();
+        w.services.resume("chat"); // the chat shows a conversation that runs elsewhere
+        let chats = w.services.shown_picks();
 
         w.services.run_task("job-search", "find jobs").await.unwrap();
         w.services.run_task("job-search", "find more").await.unwrap();
@@ -780,7 +793,7 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_ne!(runs[0], runs[1]);
         assert_eq!(w.claude.asked.lock().unwrap().len(), 2);
-        assert_eq!(w.services.harnesses.picks(), chats);
+        assert_eq!(w.services.shown_picks(), chats);
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
         for run in &runs {
             assert_eq!(kept.conversation(run), Some(picks("claude", "haiku", "low")));
@@ -800,7 +813,7 @@ mod tests {
         assert_eq!(w.services.tasks.runs("job-search").len(), 2);
         assert_eq!(w.assistant.asked.lock().unwrap().len(), 2);
         assert!(w.claude.asked.lock().unwrap().is_empty());
-        assert_eq!(w.services.harnesses.picks().harness, "claude");
+        assert_eq!(w.services.shown_picks().harness, "claude");
     }
 
     #[tokio::test]
@@ -902,6 +915,20 @@ mod tests {
         let sessions: Vec<_> = w.services.history.entries().into_iter().map(|e| e.session).collect();
         assert_eq!(sessions, ["conv-1", "conv-1"]);
         assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
+    }
+
+    // CHAT-1, CHAT-17
+    #[tokio::test]
+    async fn what_was_typed_in_a_conversation_the_chat_has_moved_on_from_leaves_it_where_it_is() {
+        let w = world();
+        w.services.run_in_shown(None, "play music", Source::Typed).await;
+        w.services.new_conversation();
+
+        w.services.run_in_shown(Some("conv-1"), "louder", Source::Typed).await;
+
+        let sessions: Vec<_> = w.services.history.entries().into_iter().map(|e| e.session).collect();
+        assert_eq!(sessions, ["conv-1", "conv-1"]);
+        assert_eq!(w.services.open.shown(), None);
     }
 
     #[tokio::test]
@@ -1112,7 +1139,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_models_to_switch_to_are_those_made_for_saambha() {
-        assert_eq!(world().services.harnesses.models().await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
+        assert_eq!(world().services.harnesses.models(None).await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
     }
 
     #[tokio::test]
@@ -1123,7 +1150,7 @@ mod tests {
         w.services.switch_model("saambha-gemma4:12b").await;
         w.services.switch_model("saambha-gemma4:12b").await;
 
-        assert_eq!(w.services.harnesses.current().model.get(), "saambha-gemma4:12b");
+        assert_eq!(w.services.shown_picks().model, "saambha-gemma4:12b");
         assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
         assert_eq!(kept.model("builtin"), None);
@@ -1149,9 +1176,9 @@ mod tests {
 
         // Switching to a new conversation returns to the default (builtin); resuming conv-1 returns to claude.
         w.services.new_conversation();
-        assert_eq!(w.services.harnesses.picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+        assert_eq!(w.services.shown_picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
         w.services.resume("conv-1");
-        assert_eq!(w.services.harnesses.picks(), picks("claude", "haiku", "low"));
+        assert_eq!(w.services.shown_picks(), picks("claude", "haiku", "low"));
     }
 
     // CHAT-11
@@ -1170,7 +1197,37 @@ mod tests {
         assert_eq!(kept.conversation("conv-1"), Some(picks("claude", "haiku", "low")));
 
         w.services.new_conversation();
-        assert_eq!(w.services.harnesses.picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+        assert_eq!(w.services.shown_picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+    }
+
+    // CHAT-16
+    #[tokio::test]
+    async fn a_conversation_woken_in_the_background_runs_with_its_own_picks_and_leaves_the_shown_ones_be() {
+        let w = world();
+        w.services.harnesses.ran_with("c1", &picks("claude", "haiku", "low"));
+        w.services.resume("c2");
+
+        w.services.watch("c1", "true", None).unwrap();
+        soon(|| !w.claude.asked.lock().unwrap().is_empty()).await;
+
+        assert!(w.assistant.asked.lock().unwrap().is_empty());
+        assert_eq!(w.services.shown_picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+        assert_eq!(w.services.harnesses.picks_for("c1"), picks("claude", "haiku", "low"));
+    }
+
+    // CHAT-16
+    #[tokio::test]
+    async fn switching_the_shown_conversation_leaves_another_running_with_its_own_picks() {
+        let w = world();
+        w.services.resume("c2");
+        w.services.switch_harness("claude");
+
+        w.services.watch("c1", "true", None).unwrap();
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+
+        assert!(w.claude.asked.lock().unwrap().is_empty());
+        assert_eq!(w.services.shown_picks(), picks("claude", "haiku", "low"));
+        assert_eq!(w.services.harnesses.picks_for("c1"), picks("builtin", "saambha-gemma4:e4b", "off"));
     }
 
     #[tokio::test]

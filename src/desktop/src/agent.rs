@@ -21,7 +21,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::model::Choice;
+use crate::agent::preferences::Picks;
 use process::RunResult;
 use sessions::Sessions;
 
@@ -105,9 +105,8 @@ pub struct Harness {
     pub system_prompt_file: PathBuf,
     /// The $names the system prompt can use, and their values.
     pub prompt_vars: Vec<(String, String)>,
-    pub model: Arc<Choice>,
-    /// "off", "low", "medium" or "high": the chat can switch it, as the model.
-    pub effort: Arc<Choice>,
+    /// The model and effort ("off", "low", "medium" or "high") each conversation runs with.
+    pub picks: Picked,
     /// Its session of each conversation.
     pub sessions: Sessions,
     pub timeout: Duration,
@@ -116,6 +115,14 @@ pub struct Harness {
     /// Each conversation's lock: one command at a time in it, as concurrent runs would write to the same
     /// session; other conversations run beside it.
     pub locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// What each conversation runs with.
+pub type Picked = Arc<dyn Fn(&str) -> Picks + Send + Sync>;
+
+/// [picks], whatever the conversation.
+pub fn fixed(picks: Picks) -> Picked {
+    Arc::new(move |_| picks.clone())
 }
 
 impl Harness {
@@ -341,8 +348,7 @@ pub mod tests {
             workspace: fakes.workspace.clone(),
             system_prompt_file: fakes.dir.path().join("system-prompt.md"),
             prompt_vars: vec![("workspace".into(), "/workspace".into())],
-            model: Arc::new(Choice::new(model)),
-            effort: Arc::new(Choice::new(effort)),
+            picks: fixed(Picks { harness: name.into(), model: model.into(), effort: effort.into() }),
             sessions: Sessions::new(fakes.dir.path().join("harness-sessions").join(name)),
             timeout: Duration::from_secs(5),
             sandbox: None,
