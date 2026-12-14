@@ -50,7 +50,7 @@ fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     let world = world();
-    let checks: [(&str, Check); 27] = [
+    let checks: [(&str, Check); 28] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -59,6 +59,7 @@ fn main() {
         ("content_starts_on_the_edge", content_starts_on_the_edge),
         ("the_header_spans_the_card_above_the_sidebar_and_conversation", the_header_spans_the_card_above_the_sidebar_and_conversation),
         ("the_rail_picks_the_sidebars_section", the_rail_picks_the_sidebars_section),
+        ("settings_lists_its_pages_and_shows_the_picked_one", settings_lists_its_pages_and_shows_the_picked_one),
         ("in_the_window_the_header_is_its_title_bar", in_the_window_the_header_is_its_title_bar),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
@@ -564,6 +565,65 @@ fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
         if state() != expected {
             problems.push(format!("after clicking {what}, the sidebar is {:?}, not {expected:?}", state()));
         }
+    }
+    show_listing(world, listed);
+    report(problems)
+}
+
+/// CHAT-21: the Settings sidebar lists its pages as rows, not buttons, and the one picked shows in place of
+/// the conversation, the wizard's pages among them.
+fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<(), String> {
+    fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() && widget.get_visible() { found.push(label.label().to_string()); }
+        let mut child = widget.first_child();
+        while let Some(c) = child { labels(&c, found); child = c.next_sibling(); }
+    }
+    fn buttons(widget: &gtk::Widget) -> usize {
+        let mut n = usize::from(widget.is::<gtk::Button>());
+        let mut child = widget.first_child();
+        while let Some(c) = child { n += buttons(&c); child = c.next_sibling(); }
+        n
+    }
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let mut problems = Vec::new();
+    let rail = shown_children(&find(&world.card, "rail").unwrap());
+    rail[3].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    show_listing(world, true);
+    let sidebar = find(&world.card, "sidebar").unwrap();
+    let list = find(&sidebar, "settings-list").unwrap();
+    let rows: Vec<gtk::ListBoxRow> = {
+        let mut rows = Vec::new();
+        let mut child = list.first_child();
+        while let Some(c) = child { if let Ok(row) = c.clone().downcast::<gtk::ListBoxRow>() { rows.push(row); } child = c.next_sibling(); }
+        rows
+    };
+    let names: Vec<String> = rows.iter().map(|r| { let mut l = Vec::new(); labels(r.upcast_ref(), &mut l); l.join("") }).collect();
+    if names != ["Defaults", "AI", "Voice", "Desktop", "Setup", "About"] {
+        problems.push(format!("the Settings sidebar lists {names:?}"));
+    }
+    if buttons(&list) > 0 {
+        problems.push("the Settings sidebar has buttons in its list".to_string());
+    }
+    let view = find(&world.card, "settings-view").unwrap();
+    let shown = || { let mut l = Vec::new(); labels(&view, &mut l); l };
+    if !shown_in(&view, &world.card) || shown().is_empty() {
+        problems.push(format!("opening Settings shows {:?} in place of the conversation", shown()));
+    }
+    rows[0].emit_activate();
+    if !shown().iter().any(|l| l == "Defaults for new conversations") {
+        problems.push(format!("picking Defaults shows {:?}, not the defaults for new conversations", shown()));
+    }
+    rows[3].emit_activate();
+    if !shown().iter().any(|l| l == "Voice shortcut") {
+        problems.push(format!("picking Desktop shows {:?}, not its Voice shortcut", shown()));
+    }
+    rows[5].emit_activate();
+    if !shown().iter().any(|l| l.starts_with("Saambha ")) {
+        problems.push(format!("picking About shows {:?}, not the version", shown()));
+    }
+    rail[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    if shown_in(&view, &world.card) {
+        problems.push("going back to Conversations still shows the Settings page".to_string());
     }
     show_listing(world, listed);
     report(problems)

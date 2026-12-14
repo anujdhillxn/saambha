@@ -92,7 +92,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   applies login startup and opens a new chat using the default. All ready harnesses are available
   in the chat picker (CHAT-11). Deferred harnesses can resume setup later. A failed save keeps the
   choices available to retry. The next launch skips setup.
-- **SETUP-9** *Settings → Set up Saambha* reopens the wizard with current choices. A missing harness
+- **SETUP-9** *Settings → Setup* shows the wizard again, in place, with current choices. A missing harness
   or expired login in chat links directly to the affected step. Cancelling preserves the last working
   settings. Changing defaults leaves existing conversations' selections intact. Repeating setup
   creates no duplicate launchers, services or downloads.

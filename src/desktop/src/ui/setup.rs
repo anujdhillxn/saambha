@@ -50,7 +50,9 @@ impl Draft {
 }
 
 struct Wizard {
-    window: gtk::Window,
+    /// Its own window, or none when it's a page of the Settings view.
+    window: Option<gtk::Window>,
+    content: gtk::Box,
     server: Server,
     draft: RefCell<Draft>,
     file: Option<Saved<Draft>>,
@@ -109,26 +111,46 @@ fn row() -> gtk::Box {
 pub fn first_run(server: &Server) -> bool {
     let main = glib::MainLoop::new(None, false);
     let wizard = Wizard::new(server, None, Page::Welcome, true);
-    wizard.window.connect_close_request(glib::clone!(#[strong] main, move |_| { main.quit(); glib::Propagation::Proceed }));
-    wizard.window.present();
+    let window = wizard.window.clone().expect("its window");
+    window.connect_close_request(glib::clone!(#[strong] main, move |_| { main.quit(); glib::Propagation::Proceed }));
+    window.present();
     main.run();
     wizard.finished.get()
 }
 
-pub(super) fn present(server: &Server, parent: Option<&gtk::Window>, page: Page) -> gtk::Window {
-    let wizard = Wizard::new(server, parent, page, false);
-    wizard.window.present();
-    wizard.window.clone()
+/// A page of the wizard shown in the Settings view, saving in place; its jobs stop when it's dropped.
+pub(super) struct Embedded(Rc<Wizard>);
+
+impl Embedded {
+    pub(super) fn new(server: &Server, page: Page) -> Embedded {
+        Embedded(Wizard::new(server, None, page, false))
+    }
+
+    pub(super) fn widget(&self) -> &gtk::Box {
+        &self.0.content
+    }
+}
+
+impl Drop for Embedded {
+    fn drop(&mut self) {
+        self.0.cancel_jobs();
+    }
 }
 
 impl Wizard {
+    /// The wizard on [start]: in a window of its own on the first run, else embedded in Settings.
     fn new(server: &Server, parent: Option<&gtk::Window>, start: Page, first: bool) -> Rc<Self> {
-        let window = gtk::Window::builder().title("Set up Saambha").default_width(theme::SETUP_WIDTH)
-            .default_height(theme::SETUP_HEIGHT).modal(true).build();
-        window.set_transient_for(parent);
         let content = column();
-        window.add_css_class("setup");
-        window.set_child(Some(&content));
+        content.add_css_class("setup");
+        content.set_vexpand(true);
+        let window = first.then(|| {
+            let window = gtk::Window::builder().title("Set up Saambha").default_width(theme::SETUP_WIDTH)
+                .default_height(theme::SETUP_HEIGHT).modal(true).build();
+            window.set_transient_for(parent);
+            window.add_css_class("setup");
+            window.set_child(Some(&content));
+            window
+        });
         let header = column();
         header.add_css_class("setup-header");
         let steps = row();
@@ -168,20 +190,23 @@ impl Wizard {
         if draft.shortcut.is_none() {
             draft.shortcut = Some(bound.clone().unwrap_or_else(|| shortcut::DEFAULT.into()));
         }
-        let wizard = Rc::new(Self { window, server: server.clone(), draft: RefCell::new(draft), file, start,
+        let wizard = Rc::new(Self { window, content, server: server.clone(), draft: RefCell::new(draft), file, start,
             steps, title, body, error, back, next, defaults: RefCell::default(), running: RefCell::default(), finished: Cell::default(), login: Cell::default(),
             desktop, bound: RefCell::new(bound) });
         wizard.next.connect_clicked(glib::clone!(#[weak] wizard, move |_| wizard.advance()));
         wizard.back.connect_clicked(glib::clone!(#[weak] wizard, move |_| {
             let page = wizard.draft.borrow().page;
-            if page == wizard.start { wizard.window.close(); return; }
+            if page == wizard.start {
+                if let Some(window) = &wizard.window { window.close(); }
+                return;
+            }
             wizard.show(match page {
                 Page::Review => Page::Desktop, Page::Desktop => Page::Voice, Page::Voice => Page::Ai, _ => Page::Welcome
             });
         }));
-        // The window owns the controller until closed, including when opened from the sidebar.
+        // Its window owns the controller until closed; embedded, its Embedded does.
         let owner = RefCell::new(Some(wizard.clone()));
-        wizard.window.connect_close_request(move |window| {
+        if let Some(window) = &wizard.window { window.connect_close_request(move |window| {
             let Some(wizard) = owner.take() else { return glib::Propagation::Proceed };
             wizard.cancel_jobs();
             if let Some(file) = &wizard.file {
@@ -189,7 +214,7 @@ impl Wizard {
             }
             window.set_child(gtk::Widget::NONE);
             glib::Propagation::Proceed
-        });
+        }); }
         let page = wizard.draft.borrow().page;
         wizard.show(page);
         wizard
@@ -205,7 +230,8 @@ impl Wizard {
         self.error.remove_css_class("error");
         self.error.set_text("");
         while let Some(child) = self.body.first_child() { self.body.remove(&child); }
-        self.back.set_label(if page == self.start { if self.file.is_some() { "Quit" } else { "Cancel" } } else { "Back" });
+        self.back.set_label(if page == self.start { "Quit" } else { "Back" });
+        self.back.set_visible(page != self.start || self.window.is_some());
         self.next.set_sensitive(true);
         self.next.set_label(if self.start != Page::Welcome { "Save" } else { match page {
             Page::Welcome => "Set up Saambha", Page::Voice => "Skip voice", Page::Review => "Finish", _ => "Continue"
@@ -261,7 +287,13 @@ impl Wizard {
         }
         if let Err(why) = self.save() { self.error.add_css_class("error"); self.error.set_text(&why); return; }
         self.finished.set(true);
-        self.window.close();
+        match &self.window {
+            Some(window) => window.close(),
+            None => {
+                self.show(self.start);
+                self.error.set_text("Saved.");
+            }
+        }
     }
 
     fn set_login(&self, enabled: bool) -> bool {
@@ -403,10 +435,10 @@ impl Wizard {
                 }
                 let accel = wizard.draft.borrow().shortcut.clone().unwrap_or_else(|| shortcut::DEFAULT.into());
                 pick.set_label(&shortcut::label(&accel));
-                wizard.window.remove_controller(keys);
+                if let Some(window) = keys.widget() { window.remove_controller(keys); }
                 glib::Propagation::Stop
             }));
-        self.window.add_controller(keys);
+        if let Some(window) = self.content.root() { window.add_controller(keys); }
     }
 
     fn review(self: &Rc<Self>) {

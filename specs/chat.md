@@ -60,7 +60,7 @@
   at the bottom of the rail, with a tooltip and accessible name. All four buttons support keyboard
   activation. The sidebar shows one section at a time. *Conversations* shows the conversation list
   and *New conversation*, *Tasks* shows scheduled tasks, *Agents* lists named agents (AGENT-6) and
-  *Settings* opens the settings menu (CHAT-21). Switching sections keeps the current chat and draft.
+  *Settings* lists the settings pages (CHAT-21). Switching sections keeps the current chat and draft.
   The active section's button is highlighted while the sidebar is open. Clicking a button
   opens the sidebar on its section, and clicking the active one leaves it open; only the header's
   sidebar toggle closes it, and opens it again on the section last shown. The *Tasks* button carries a dot while a
@@ -132,10 +132,13 @@
 
 ## Settings
 
-- **CHAT-21** The *Settings* menu shows *Defaults for new conversations*, *Manage AI*, *Voice*,
-  *Desktop* and *Set up Saambha*. Below them, *About* shows the running Saambha version with a
-  *Copy version* action. The version is available offline. All entries remain reachable by scrolling
-  in the compact card.
+- **CHAT-21** The *Settings* sidebar lists its pages as rows, like conversations, never as buttons:
+  *Defaults*, *AI*, *Voice*, *Desktop*, *Setup* and *About*. Picking one shows it in place of the
+  conversation, highlighted in the list; Settings opens on the page last picked, *Defaults* at first, and
+  leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
+  *Defaults* holds *Defaults for new conversations* (AGENT-4); *About* shows the running Saambha version
+  with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
+  compact card.
 - **AGENT-4** *Defaults for new conversations* shows the harness, model and effort that
   *New conversation* starts from (CHAT-11), each as a picker offering the same choices as the chat's own
   harness, model and effort pickers for that harness. The model picker offers the models of the harness
@@ -145,8 +148,7 @@
   model kept for that harness, and saves that harness's model under it. Conversations already started keep
   what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
   from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
-- **CHAT-22** *Manage AI* shows each harness's status and opens *Choose AI* (SETUP-2) to add or
-  reconnect harnesses, resume deferred setup or configure Local. *Voice* and *Desktop* show current
-  choices and open their respective setup screens (SETUP-6, SETUP-7). Users can save that screen's
-  changes or cancel and return to Settings without repeating unrelated steps. *Set up Saambha*
-  opens the full wizard (SETUP-9). Per-agent sandbox switches stay in *Agents* (AGENT-11).
+- **CHAT-22** *AI* is *Choose AI* (SETUP-2) in place, to add or reconnect harnesses, resume deferred
+  setup or configure Local. *Voice* and *Desktop* are their setup screens (SETUP-6, SETUP-7) in place,
+  with current choices. Each saves its own changes with *Save*, staying on the page, without repeating
+  unrelated steps. *Setup* is the full wizard (SETUP-9) in place; no page opens a window of its own. Per-agent sandbox switches stay in *Agents* (AGENT-11).

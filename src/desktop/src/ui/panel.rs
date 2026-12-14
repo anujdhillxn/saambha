@@ -20,6 +20,7 @@ use crate::ui::saved::Saved;
 use crate::ui::server::{Server, SubtaskRun, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
+use settings::SettingsSection;
 use chat_view::{end, rows};
 use sidebar::{ListedTask, Section, SidebarRow, accordion_toggle, mark_on, of_a_task, task_title};
 pub use toast::{Toast, ToastAction};
@@ -28,6 +29,7 @@ use widgets::{bar, clear, context_bar, drag_mark, fitted, icon_button, menu_item
 mod agents;
 mod chat_view;
 mod drafts;
+mod settings;
 mod faded;
 mod sidebar;
 mod toast;
@@ -69,6 +71,9 @@ pub struct Panel {
     sections: gtk::Stack,
     rail: [gtk::Button; 4],
     agents: Rc<AgentsSection>,
+    settings: Rc<SettingsSection>,
+    /// The conversation, or the Settings page picked, while the sidebar's on Settings.
+    views: gtk::Stack,
     section: std::cell::Cell<Section>,
     /// On the Tasks button while a task has something unread.
     tasks_mark: gtk::Box,
@@ -215,10 +220,11 @@ impl Panel {
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
         let agents = AgentsSection::new(server.clone());
+        let settings = SettingsSection::new(server.clone());
         let scrolled = |list: &gtk::ListBox| gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build();
         for (section, content, extra) in [(Section::Conversations, scrolled(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
                                           (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None),
-                                          (Section::Settings, agents.settings.clone(), None)] {
+                                          (Section::Settings, settings.list.clone(), None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
             page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
@@ -422,7 +428,10 @@ impl Panel {
         let body = gtk::Box::builder().css_classes(["body"]).vexpand(true).build();
         body.append(&rail_box);
         body.append(&sidebar);
-        body.append(&main);
+        let views = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        views.add_named(&main, Some("chat"));
+        views.add_named(&settings.view, Some("settings"));
+        body.append(&views);
         // The header spans the card, above the conversations as well as the conversation.
         header.add_css_class("header");
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
@@ -431,7 +440,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            server, card, sidebar, sections, rail, agents, settings, views, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -767,8 +776,10 @@ impl Panel {
         let resized = self.sidebar.get_visible() != listed;
         if listed && self.section.get() == Section::Agents {
             self.agents.show();
-        } else if listed && self.section.get() == Section::Settings {
-            self.agents.show_defaults();
+        } else if listed && self.section.get() == Section::Settings
+            && (self.views.visible_child_name().as_deref() != Some("settings") || self.settings.view.first_child().is_none()) {
+            // Afresh when coming to it, but not over a page being filled in.
+            self.settings.reopen();
         }
         self.sidebar.set_visible(listed);
         self.listing.save(&listed);
@@ -782,6 +793,7 @@ impl Panel {
     fn show_sidebar(&self) {
         let (listed, shown) = (self.sidebar.get_visible(), self.section.get());
         self.sections.set_visible_child_name(shown.name());
+        self.views.set_visible_child_name(if listed && shown == Section::Settings { "settings" } else { "chat" });
         self.list_button.set_tooltip_text(Some(if listed { "Hide the sidebar" } else { "Show the sidebar" }));
         mark_on(&self.list_button, listed);
         for (button, section) in self.rail.iter().zip(Section::ALL) {
