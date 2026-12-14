@@ -126,6 +126,8 @@ def main(pid, command, *args):
         apps = Atspi.get_desktop(0).get_child_count()
         print(f"{pid} isn't on the accessibility bus ({apps} apps are)", file=sys.stderr)
         return 1
+    root.set_cache_mask(Atspi.Cache.NONE)
+    root.clear_cache()
     if command == "names":
         for node in everything(root):
             for text in (node.get_name(), node.get_description()):

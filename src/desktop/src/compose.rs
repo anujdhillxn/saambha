@@ -235,6 +235,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
     Ok(Arc::new(Services {
         team: team(settings),
+        subtasks: crate::subtasks::Subtasks::new(settings.subtasks_file.clone()),
         skills_dir: settings.skills_dir.clone(),
         refs_dir: settings.refs_dir.clone(),
         on_done_timeout: Duration::from_secs(settings.on_done_timeout),

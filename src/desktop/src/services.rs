@@ -9,7 +9,7 @@ use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
-use crate::agent::harnesses::Harnesses;
+use crate::agent::harnesses::{Harnesses, Overrides};
 use crate::agent::preferences::Picks;
 use crate::server::mouse::{Mouse, Pacer};
 use crate::agent::reply::{self, Reply};
@@ -27,6 +27,8 @@ const HANDOFF_CHARS: usize = 24_000;
 pub struct Services {
     /// The agents main Saambha hands tasks to, and their tasks.
     pub team: crate::agents::team::Team,
+    /// The plain subtasks main Saambha starts, by their conversations.
+    pub subtasks: crate::subtasks::Subtasks,
     /// The harnesses that can run commands, and the one that runs them now.
     pub harnesses: Harnesses,
     pub devices: Arc<DeviceRegistry>,
@@ -75,6 +77,9 @@ pub enum Source {
     Typed,
     /// Sent by Saambha itself (the prompt it restarted with): answered as typed, its command not shown.
     Saambha,
+    /// Handed over by another conversation, as a subtask: answered as typed, its command shown, but not
+    /// one of the user's commands.
+    Subtask,
 }
 
 #[derive(Debug, PartialEq)]
@@ -129,7 +134,11 @@ impl Services {
         let steps = StepTracker::new(self.status.clone(), &conversation);
         let (picks, assistant) = self.harnesses.running(&conversation);
         // Commands to read are marked, so the agent answers them in full instead of as speech.
-        let mut asked = if source == Source::Spoken { text.to_string() } else { format!("[typed] {text}") };
+        let mut asked = match source {
+            Source::Spoken => text.to_string(),
+            Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
+            Source::Typed | Source::Saambha => format!("[typed] {text}"),
+        };
         let started = self.started(&conversation);
         if !assistant.knows(&conversation) && started {
             log::info!("Carrying the conversation {conversation} on in the {} harness", picks.harness);
@@ -140,7 +149,7 @@ impl Services {
         if !started {
             self.title(&conversation, text);
         }
-        let run = self.runs.start(&conversation, source != Source::Saambha);
+        let run = self.runs.start(&conversation, matches!(source, Source::Spoken | Source::Typed));
         self.status.set_task(&conversation, "Thinking");
         let on_event = |event| steps.on_event(event);
         self.harnesses.unload_stale(&picks.model).await;
@@ -256,10 +265,28 @@ impl Services {
         Ok(reply)
     }
 
+    /// Starts [text] as a subtask of [parent], in a new conversation of its own (returned) that works on
+    /// it in the background, its reply going back to [parent]: run by the agent [agent], or else by
+    /// Saambha with [parent]'s picks as [overrides] changes them.
+    pub async fn subtask(self: &Arc<Self>, parent: &str, text: &str, agent: Option<&str>, overrides: &Overrides) -> Result<String, String> {
+        match agent {
+            Some(_) if overrides.any() => Err("an agent's subtask runs with the harness, model and effort its AGENT.md gives it".into()),
+            Some(name) => self.delegate(name, parent, text).await,
+            None => {
+                let picks = self.harnesses.subtask_picks(parent, overrides).await?;
+                let conversation = (self.new_conversation_id)();
+                self.harnesses.ran_with(&conversation, &picks);
+                self.subtasks.start(&conversation, parent);
+                tokio::spawn(self.clone().run_subtask(conversation.clone(), text.to_string()));
+                Ok(conversation)
+            }
+        }
+    }
+
     /// Hands [text] to the agent [name] as a task, for [parent]: the task's conversation, once its
     /// workspace is made. The agent works on it in the background; what it replies, and what it
     /// changed, come back to [parent].
-    pub async fn delegate(self: &Arc<Self>, name: &str, parent: &str, text: &str) -> Result<String, String> {
+    async fn delegate(self: &Arc<Self>, name: &str, parent: &str, text: &str) -> Result<String, String> {
         let conversation = (self.new_conversation_id)();
         let (me, made) = (self.clone(), conversation.clone());
         let (name, parent) = (name.to_string(), parent.to_string());
@@ -268,11 +295,34 @@ impl Services {
         Ok(conversation)
     }
 
-    /// Carries the agent's task in [conversation] on with [text] (an answer, or more to do), in the background.
-    pub fn carry_on_task(self: &Arc<Self>, conversation: &str, text: &str) -> Result<(), String> {
-        self.team.task(conversation).ok_or("there's no agent's task in that conversation")?;
-        tokio::spawn(self.clone().work_on(conversation.to_string(), text.to_string()));
+    /// Carries the subtask in [conversation] on with [text] (an answer, or more to do), in the background.
+    pub fn continue_subtask(self: &Arc<Self>, conversation: &str, text: &str) -> Result<(), String> {
+        let (conversation, text) = (conversation.to_string(), text.to_string());
+        if self.team.task(&conversation).is_some() {
+            tokio::spawn(self.clone().work_on(conversation, text));
+        } else if self.subtasks.parent(&conversation).is_some() {
+            tokio::spawn(self.clone().run_subtask(conversation, text));
+        } else {
+            return Err("there's no subtask in that conversation".into());
+        }
         Ok(())
+    }
+
+    /// Every subtask's parent (plain or an agent's), by its conversation.
+    pub fn subtask_parents(&self) -> std::collections::HashMap<String, String> {
+        let mut parents = self.subtasks.parents();
+        parents.extend(self.team.tasks().into_iter().map(|(task, started)| (task, started.parent)));
+        parents
+    }
+
+    /// Saambha works on [text] in the plain subtask's [conversation], and its parent is told the reply.
+    async fn run_subtask(self: Arc<Self>, conversation: String, text: String) {
+        let Some(parent) = self.subtasks.parent(&conversation) else { return };
+        log::info!("SUBTASK in {conversation} for {parent}: {text:?}");
+        let reply = self.run_in(&conversation, &text, false, Source::Subtask).await;
+        let said = [reply.summary, reply::as_text(&reply.details)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let message = format!("[The subtask replied in its conversation {conversation}]\n\n{said}");
+        self.run_in(&parent, &message, false, Source::Saambha).await;
     }
 
     /// The agent works on [text] in its task's [conversation], then hands back what it changed, and
@@ -470,8 +520,7 @@ impl Services {
     /// they started, are refused.
     pub fn delete_conversation(&self, conversation: &str) -> bool {
         let runs: Vec<String> = self.tasks.list().into_iter().flat_map(|task| task.runs).collect();
-        let parents = self.team.tasks().into_iter().map(|(task, started)| (task, started.parent)).collect();
-        if runs.iter().any(|run| run == conversation) || crate::agents::team::started_from(&runs, &parents).iter().any(|c| c == conversation) {
+        if runs.iter().any(|run| run == conversation) || crate::agents::team::started_from(&runs, &self.subtask_parents()).iter().any(|c| c == conversation) {
             return false;
         }
         self.stop_in(conversation);
@@ -788,11 +837,78 @@ mod tests {
         let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
         soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
 
-        w.services.carry_on_task(&task, "Log them too").unwrap();
+        w.services.continue_subtask(&task, "Log them too").unwrap();
 
         soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
         assert_eq!(*w.agent.ran_in.lock().unwrap(), [task.clone(), task]);
-        assert!(w.services.carry_on_task("conv-99", "more").unwrap_err().contains("no agent's task"));
+        assert!(w.services.continue_subtask("conv-99", "more").unwrap_err().contains("no subtask"));
+    }
+
+    // SUBTASK-1, SUBTASK-2, SUBTASK-5
+    #[tokio::test]
+    async fn a_plain_subtask_runs_as_saambha_with_its_own_picks_then_its_parent_is_told() {
+        let w = world();
+        w.services.harnesses.ran_with("parent", &picks("builtin", "saambha-gemma4:e4b", "low"));
+        w.services.resume("parent");
+        let chats = w.services.shown_picks();
+        *w.claude.reply.lock().unwrap() = Some(json!({"say": "Found it."}).to_string());
+        let overrides = Overrides { harness: Some("claude".into()), ..Overrides::default() };
+
+        let subtask = w.services.subtask("parent", "Look it up", None, &overrides).await.unwrap();
+
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(*w.claude.ran_in.lock().unwrap(), std::slice::from_ref(&subtask));
+        assert!(w.claude.asked.lock().unwrap()[0].ends_with("] Look it up"));
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["parent"]);
+        let told = w.assistant.asked.lock().unwrap()[0].clone();
+        assert!(told.contains(&format!("[The subtask replied in its conversation {subtask}]")) && told.contains("Found it."), "{told}");
+        let history = w.services.history.conversations();
+        let exchange = &history.iter().find(|c| c.session == subtask).unwrap().entries[0];
+        assert_eq!((exchange.said.as_str(), exchange.automatic), ("Look it up", false));
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.conversation(&subtask), Some(picks("claude", "haiku", "low")));
+        assert_eq!(kept.conversation("parent"), Some(picks("builtin", "saambha-gemma4:e4b", "low")));
+        assert_eq!(w.services.shown_picks(), chats);
+        assert_eq!(w.services.open.shown().as_deref(), Some("parent"));
+    }
+
+    // SUBTASK-4
+    #[tokio::test]
+    async fn a_plain_subtask_is_carried_on_in_its_own_conversation() {
+        let w = world();
+        let subtask = w.services.subtask("parent", "Look it up", None, &Overrides::default()).await.unwrap();
+        soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
+
+        w.services.continue_subtask(&subtask, "And the next").unwrap();
+
+        soon(|| w.assistant.asked.lock().unwrap().len() == 4).await;
+        let ran_in = w.assistant.ran_in.lock().unwrap().clone();
+        assert_eq!(ran_in, [subtask.clone(), "parent".into(), subtask, "parent".into()]);
+    }
+
+    // SUBTASK-3
+    #[tokio::test]
+    async fn an_agents_subtask_takes_no_picks() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let overrides = Overrides { effort: Some("low".into()), ..Overrides::default() };
+
+        assert!(w.services.subtask("parent", "Code", Some("saambha-code"), &overrides).await.is_err());
+        assert!(w.services.team.tasks().is_empty());
+    }
+
+    // TASK-4
+    #[tokio::test]
+    async fn a_plain_subtask_started_by_a_task_run_cannot_be_deleted() {
+        let w = world();
+        w.services.run_task("job-search", "find jobs").await.unwrap();
+        let run = w.services.tasks.runs("job-search").remove(0);
+
+        let subtask = w.services.subtask(&run, "Apply", None, &Overrides::default()).await.unwrap();
+
+        let kept = |session: &str| w.services.history.conversations().iter().any(|c| c.session == session);
+        soon(|| kept(&subtask)).await;
+        assert!(!w.services.delete_conversation(&subtask));
     }
 
     #[tokio::test]

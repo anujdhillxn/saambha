@@ -1,0 +1,509 @@
+//! Subtasks, from the outside (specs/subtasks.md SUBTASK-1 to SUBTASK-6; specs/chat.md CHAT-16, CHAT-19).
+//! A parent conversation is started with POST /command from this machine; the conversation it runs in is
+//! what the app hands the harness as SAAMBHA_CONVERSATION, which the fake CLIs log with each run (their
+//! args, working directory and input), as `saambha subtask` run from it would pass on. Subtasks are started
+//! with the `saambha` binary itself (SAAMBHA_CONVERSATION set to the parent) or POST /subtasks. Which harness
+//! ran a subtask is told by which fake logged the run, its model and effort by `--model`/`--effort`. Agents
+//! live in a fresh repo (SAAMBHA_AGENT_REPOS). Needs a desktop session (or xvfb-run) with its accessibility bus.
+
+mod support;
+
+use std::hash::{BuildHasher, RandomState};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{App, HERE, LAN, STRANGER, desktop, eventually};
+
+const PREFERENCES: &str = ".local/share/saambha/preferences.json";
+
+/// Held for the whole of each test, so one's clicks can't land on another's app.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A fresh lower-case word, so nothing can be special-cased to pass.
+fn word() -> String {
+    let mut n = RandomState::new().hash_one(0u8);
+    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
+}
+
+/// An agy model as the chat's picker offers it (from the fake `agy models`), picked at random, and the other.
+fn agy_models() -> (&'static str, &'static str) {
+    let all = ["gemini-4-hydrogen", "gemini-4-neon"];
+    let i = RandomState::new().hash_one(1u8) as usize % 2;
+    (all[i], all[(i + 1) % 2])
+}
+
+fn effort() -> &'static str {
+    ["medium", "high"][RandomState::new().hash_one(2u8) as usize % 2]
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "test setup: git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A fresh git repo with one claude agent [name].
+fn repo(name: &str) -> tempfile::TempDir {
+    let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
+    let dir = repo.path();
+    for (file, text) in [
+        ("src/main.rs".to_string(), "fn main() {}\n".to_string()),
+        (format!(".saambha/agents/{name}/AGENT.md"),
+            format!("---\nname: {name}\ndescription: {} {}\nharness: claude\nwrites: claude_calls.jsonl, src\nreads: src\n---\nWork on the task.\n", word(), word())),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(dir, &["init", "-q", "-b", "master"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    repo
+}
+
+fn preferences(app: &App) -> Value {
+    serde_json::from_str(&app.file(PREFERENCES)).unwrap_or(Value::Null)
+}
+
+fn edit_preferences(home: &Path, edit: impl FnOnce(&mut Value)) {
+    let path = home.join(PREFERENCES);
+    let mut prefs = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({"harness": null, "effort": null, "models": {}, "conversations": {}}));
+    edit(&mut prefs);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_string_pretty(&prefs).unwrap()).unwrap();
+}
+
+/// The selected harness, each harness's model and the effort: the chat's active picks.
+fn active(prefs: &Value) -> Value {
+    json!({"harness": prefs["harness"], "models": prefs["models"], "effort": prefs["effort"]})
+}
+
+/// A fake CLI's runs in the main workspace, oldest first.
+fn runs(app: &App, harness: &str) -> Vec<Value> {
+    let folder = if harness == "agy" { "agy" } else { "agent" };
+    app.file(&format!("{folder}/{harness}_calls.jsonl")).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+fn arg(call: &Value, flag: &str) -> Option<String> {
+    let args = call["args"].as_array()?;
+    let at = args.iter().position(|a| a == flag)?;
+    args.get(at + 1)?.as_str().map(String::from)
+}
+
+fn input(call: &Value) -> &str {
+    call["input"].as_str().unwrap_or_default()
+}
+
+/// The first run of [harness] given [text], other than in conversation [not].
+fn run_with(app: &App, harness: &str, text: &str, not: &str) -> Option<Value> {
+    runs(app, harness).into_iter().find(|c| input(c).contains(text) && c["conversation"] != not)
+}
+
+/// Starts a parent conversation with a fresh command; its id (as its run was given it) and what was sent.
+async fn parent(app: &App) -> (String, String) {
+    let text = format!("parent {} {}", word(), word());
+    let body = json!({"text": text, "speak": "none"});
+    let sent = format!("POST /command {body}");
+    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
+    let call = runs(app, app.harness).into_iter().rev().find(|c| input(c).contains(&text))
+        .unwrap_or_else(|| panic!("test setup: sent {sent}; expected the fake {} run with it", app.harness));
+    let conversation = call["conversation"].as_str().unwrap_or("").to_string();
+    assert!(!conversation.is_empty(), "test setup: sent {sent}; expected its run given its conversation as SAAMBHA_CONVERSATION; the run was {call}");
+    (conversation, text)
+}
+
+/// Runs `saambha subtask [args] <task>` from conversation [from] (none: outside a conversation).
+fn subtask(app: &App, from: Option<&str>, args: &[&str], task: &str) -> (Output, String) {
+    let mut all = vec!["subtask"];
+    all.extend_from_slice(args);
+    all.push(task);
+    let env: Vec<(&str, &str)> = from.map(|p| vec![("SAAMBHA_CONVERSATION", p)]).unwrap_or_default();
+    let ran = format!("`saambha {}` ({})", all.iter().map(|a| if a.contains(' ') { format!("{a:?}") } else { a.to_string() }).collect::<Vec<_>>().join(" "),
+        from.map(|p| format!("SAAMBHA_CONVERSATION={p}")).unwrap_or("SAAMBHA_CONVERSATION unset".into()));
+    (app.cli(&all, &env, None), ran)
+}
+
+/// Runs a plain subtask [task] from [parent] that must start; the subtask's conversation id, from the run
+/// of [harness] it started, and what was run.
+async fn plain_subtask(app: &App, parent: &str, args: &[&str], task: &str, harness: &str) -> (String, String) {
+    let (out, ran) = subtask(app, Some(parent), args, task);
+    assert!(out.status.success(), "SUBTASK-1: ran {ran}; expected it to succeed; it exited {} with stdout {:?} stderr {:?}",
+        out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(eventually(async || run_with(app, harness, task, parent).is_some()).await,
+        "SUBTASK-1, SUBTASK-2: ran {ran}; expected a {harness} run given the task in a conversation of its own; {harness} runs: {:?}; where it ran instead: {}", runs(app, harness), ran_instead(app, task, parent));
+    let child = run_with(app, harness, task, parent).unwrap()["conversation"].as_str().unwrap_or("").to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!child.is_empty() && stdout.contains(&child),
+        "SUBTASK-1: ran {ran}; expected it to print its subtask's conversation id {child:?} (what its run was given as SAAMBHA_CONVERSATION); it printed {stdout:?}");
+    (child, ran)
+}
+
+/// The runs given [task] outside [parent], of any harness in the main workspace, for failure messages.
+fn ran_instead(app: &App, task: &str, parent: &str) -> String {
+    ["claude", "agy"].iter().flat_map(|h| run_with(app, h, task, parent).map(|r| format!("{h} run with args {} in {}", r["args"], r["cwd"]))).collect::<Vec<_>>().join("; ")
+}
+
+/// Whether [parent] was woken with a run (of [harness]) whose input holds [text], after [after] runs of it.
+fn woken(app: &App, harness: &str, parent: &str, text: &str, after: usize) -> bool {
+    runs(app, harness).iter().skip(after).any(|c| c["conversation"] == parent && input(c).contains(text))
+}
+
+/// Shows the chat (clicking the dot only if it's hidden).
+async fn show_chat(app: &App) {
+    let shown = async || app.on_screen().await.iter().any(|s| s == "New conversation" || s == "Conversations");
+    if !eventually(shown).await { app.click_dot().await; }
+}
+
+/// The accessibility tree: (role, name, description, has an action), in order.
+async fn tree(app: &App) -> Vec<(String, String, String, bool)> {
+    let out = desktop(app.pid(), &["tree"]).await;
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        let unquote = |s: &str| s.trim_matches(['\'', '"']).to_string();
+        Some((c.first()?.to_string(), unquote(c.get(1)?), unquote(c.get(2)?), c.get(3)? != &"[]"))
+    }).collect()
+}
+
+/// Whether [text] shows the count [n] as a number of its own followed by a word ("2 subtasks").
+fn counts(text: &str, n: usize) -> bool {
+    let n = n.to_string();
+    text.match_indices(&format!("{n} ")).any(|(i, _)| {
+        let before = text[..i].chars().last();
+        let after = text[i + n.len() + 1..].chars().next();
+        !before.is_some_and(|c| c.is_alphanumeric() || c == ':' || c == '.') && after.is_some_and(char::is_alphabetic)
+    })
+}
+
+/// The name of the clickable entry (not a label) holding all of [parts], case-insensitively, and the
+/// count [count] if given.
+async fn entry(app: &App, parts: &[&str], count: Option<usize>) -> Option<String> {
+    tree(app).await.into_iter().find(|(role, name, desc, action)| {
+        let all = format!("{name} {desc}").to_lowercase();
+        *action && role != "label" && parts.iter().all(|p| all.contains(&p.to_lowercase())) && count.is_none_or(|n| counts(&all, n))
+    }).map(|t| t.1)
+}
+
+/// The list items holding something named [name]: each one's text.
+async fn item_texts(app: &App, name: &str) -> Vec<String> {
+    let out = desktop(app.pid(), &["item", name]).await;
+    String::from_utf8_lossy(&out.stdout).split("--\n").filter(|b| !b.trim().is_empty()).map(String::from).collect()
+}
+
+/// How many list items hold something named [name].
+async fn items(app: &App, name: &str) -> usize {
+    item_texts(app, name).await.len()
+}
+
+/// Pin, Unpin or Delete offered in the header's menu, opened and closed again.
+async fn header_menu_offers(app: &App) -> Vec<String> {
+    let _ = desktop(app.pid(), &["click", "Menu"]).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let offered = app.on_screen().await.into_iter().filter(|s| ["Pin", "Unpin", "Delete"].contains(&s.as_str())).collect();
+    let _ = desktop(app.pid(), &["click", "Menu"]).await;
+    offered
+}
+
+/// SUBTASK-1
+#[tokio::test]
+async fn a_subtask_outside_a_conversation_fails_and_starts_nothing() {
+    let app = App::start("claude", &[], &[]).await;
+    let task = format!("orphan {} {}", word(), word());
+    let (out, ran) = subtask(&app, None, &[], &task);
+    assert!(!out.status.success(), "SUBTASK-1: ran {ran}; expected it to fail outside a conversation; it succeeded printing {:?}", String::from_utf8_lossy(&out.stdout));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(run_with(&app, "claude", &task, "").is_none() && !app.file("history.jsonl").contains(&task),
+        "SUBTASK-1: ran {ran}, which failed; expected nothing started; claude runs: {:?}; history: {}", runs(&app, "claude"), app.file("history.jsonl"));
+}
+
+/// SUBTASK-1, SUBTASK-2
+#[tokio::test]
+async fn a_plain_subtask_runs_as_main_saambha_and_its_reply_wakes_the_parent() {
+    let app = App::start("claude", &[], &[]).await;
+    let (parent, _) = parent(&app).await;
+    let before = runs(&app, "claude").len();
+    let task = format!("plain {} {}", word(), word());
+    let (child, ran) = plain_subtask(&app, &parent, &[], &task, "claude").await;
+    assert_ne!(child, parent, "SUBTASK-1: ran {ran}; expected the subtask in a fresh conversation, not its parent's");
+
+    let run = run_with(&app, "claude", &task, &parent).unwrap();
+    let workspace = std::fs::canonicalize(app.work.path().join("agent")).unwrap();
+    let cwd = std::fs::canonicalize(run["cwd"].as_str().unwrap_or("")).ok();
+    assert_eq!(cwd.as_deref(), Some(workspace.as_path()),
+        "SUBTASK-2: ran {ran}; expected it run as main Saambha, in its workspace {} (no agent sandbox or worktree); it ran in {}", workspace.display(), run["cwd"]);
+
+    assert!(eventually(async || woken(&app, "claude", &parent, &task, before)).await,
+        "SUBTASK-1: ran {ran}; its subtask {child} replied (\"You said: …{task}…\"); expected the reply delivered to parent {parent}, waking it with a run given it; claude runs since: {:?}",
+        &runs(&app, "claude")[before..]);
+}
+
+/// SUBTASK-1, SUBTASK-5
+#[tokio::test]
+async fn a_subtask_returns_at_once_and_counts_as_running() {
+    let app = App::start("claude", &[], &[]).await;
+    let (parent, _) = parent(&app).await;
+    app.write("agent/claude_mode", "hang\n");
+    let task = format!("slow {} {}", word(), word());
+    let started = Instant::now();
+    let (child, ran) = plain_subtask(&app, &parent, &[], &task, "claude").await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(10), "SUBTASK-1: ran {ran} with its run never answering; expected it to return at once; it took {took:?}");
+    let status = async || app.descriptions().await.into_iter().find(|d| d == "Ready" || d.ends_with(" running"));
+    assert!(eventually(async || status().await.is_some_and(|d| d.ends_with(" · 1 running"))).await,
+        "SUBTASK-5: ran {ran}, its subtask {child} still running; expected it counted in Saambha's running status (the dot's status ending \" · 1 running\"); it is {:?}", status().await);
+}
+
+/// SUBTASK-2, CHAT-16
+#[tokio::test]
+async fn a_plain_subtask_runs_with_its_parents_picks_and_keeps_its_own() {
+    let app = App::start("claude", &[], &[]).await;
+    let (parent, _) = parent(&app).await;
+    let (model, _) = agy_models();
+    let effort = effort();
+    let picks = json!({"harness": "agy", "model": model, "effort": effort});
+    let app = app.restart_with(&[], |home| edit_preferences(home, |p| { p["conversations"][&parent] = picks.clone(); })).await;
+    let before = preferences(&app);
+    let task = format!("inherit {} {}", word(), word());
+    let (child, ran) = plain_subtask(&app, &parent, &[], &task, "agy").await;
+    let when = format!("parent {parent} picked {picks} in preferences.json (the defaults claude), ran {ran}");
+    let run = run_with(&app, "agy", &task, &parent).unwrap();
+    assert!(arg(&run, "--model").as_deref() == Some(model) && arg(&run, "--effort").as_deref() == Some(effort),
+        "SUBTASK-2: {when}; expected the subtask run on agy with --model {model} --effort {effort}; it was run with {}", run["args"]);
+    assert!(eventually(async || preferences(&app)["conversations"][&child] == picks).await,
+        "SUBTASK-2: {when}; expected its picks saved to its own entry {child} in preferences.json as {picks}; it has {}", preferences(&app)["conversations"][&child]);
+    let after = preferences(&app);
+    assert!(after["conversations"][&parent] == before["conversations"][&parent] && active(&after) == active(&before),
+        "SUBTASK-2: {when}; expected the parent's picks and the chat's active picks left as they were; before: {before}; after: {after}");
+}
+
+/// SUBTASK-2
+#[tokio::test]
+async fn a_plain_subtasks_flags_override_its_parents_picks() {
+    let app = App::start("claude", &[], &[]).await;
+    let (parent, _) = parent(&app).await;
+    let before = preferences(&app);
+    let (model, _) = agy_models();
+    let task = format!("override {} {}", word(), word());
+    let (child, ran) = plain_subtask(&app, &parent, &["--harness", "agy", "--model", model], &task, "agy").await;
+    let when = format!("parent {parent} on claude, ran {ran}");
+    let run = run_with(&app, "agy", &task, &parent).unwrap();
+    assert_eq!(arg(&run, "--model").as_deref(), Some(model), "SUBTASK-2: {when}; expected the subtask run on agy with --model {model}; it was run with {}", run["args"]);
+    assert!(run_with(&app, "claude", &task, &parent).is_none(), "SUBTASK-2: {when}; expected it not run on claude, the parent's harness; it was: {:?}", run_with(&app, "claude", &task, &parent));
+    assert!(eventually(async || { let e = &preferences(&app)["conversations"][&child]; e["harness"] == "agy" && e["model"] == model }).await,
+        "SUBTASK-2: {when}; expected its picks saved to its own entry {child} in preferences.json as agy, {model}; it has {}", preferences(&app)["conversations"][&child]);
+
+    let effort = ["low", "high"][RandomState::new().hash_one(3u8) as usize % 2];
+    let task = format!("effort {} {}", word(), word());
+    let (child, ran) = plain_subtask(&app, &parent, &["--effort", effort], &task, "claude").await;
+    let when = format!("parent {parent} on claude with the default effort, ran {ran}");
+    let run = run_with(&app, "claude", &task, &parent).unwrap();
+    assert_eq!(arg(&run, "--effort").as_deref(), Some(effort), "SUBTASK-2: {when}; expected the subtask run with --effort {effort}; it was run with {}", run["args"]);
+    assert!(eventually(async || preferences(&app)["conversations"][&child]["effort"] == effort).await,
+        "SUBTASK-2: {when}; expected effort {effort} saved to its own entry {child} in preferences.json; it has {}", preferences(&app)["conversations"][&child]);
+
+    let after = preferences(&app);
+    assert!(after["conversations"][&parent] == before["conversations"][&parent] && active(&after) == active(&before),
+        "SUBTASK-2: {when}; expected the parent's picks and the chat's active picks left as they were; before: {before}; after: {after}");
+}
+
+/// SUBTASK-2
+#[tokio::test]
+async fn a_harness_given_without_a_model_runs_that_harnesses_default_model() {
+    let app = App::start("claude", &[], &[]).await;
+    let (agy_model, _) = agy_models();
+    let claude_model = format!("claude-{}", word());
+    let app = app.restart_with(&[], |home| edit_preferences(home, |p| { p["models"] = json!({"claude": claude_model, "agy": agy_model}); })).await;
+    let (parent, _) = parent(&app).await;
+    let task = format!("harness {} {}", word(), word());
+    let (_, ran) = plain_subtask(&app, &parent, &["--harness", "agy"], &task, "agy").await;
+    let run = run_with(&app, "agy", &task, &parent).unwrap();
+    assert_eq!(arg(&run, "--model").as_deref(), Some(agy_model),
+        "SUBTASK-2: with preferences.json keeping model {claude_model} for claude and {agy_model} for agy, parent {parent} on claude, ran {ran}; expected agy's default model {agy_model}, not a model from claude; it was run with {}", run["args"]);
+}
+
+/// SUBTASK-3, SUBTASK-6
+#[tokio::test]
+async fn an_agent_combined_with_harness_model_or_effort_is_rejected() {
+    let name = format!("ag{}", word());
+    let repo = repo(&name);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+    let (parent, _) = parent(&app).await;
+    let (model, _) = agy_models();
+    for (flag, value) in [("harness", "agy"), ("model", model), ("effort", effort())] {
+        let task = format!("mixed {} {}", word(), word());
+        let (out, ran) = subtask(&app, Some(&parent), &["--agent", &name, &format!("--{flag}"), value], &task);
+        assert!(!out.status.success(), "SUBTASK-3: ran {ran}; expected it rejected (non-zero exit); it succeeded printing {:?}", String::from_utf8_lossy(&out.stdout));
+        let body = json!({"agent": name, "text": task, "parent": parent, flag: value});
+        let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-3, SUBTASK-6: sent POST /subtasks {body}; expected 400, got {status} {reply}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!app.file("history.jsonl").contains(&task),
+            "SUBTASK-3: ran {ran} and sent POST /subtasks {body}, both rejected; expected nothing started; the history holds it: {}", app.file("history.jsonl"));
+    }
+}
+
+/// SUBTASK-6
+#[tokio::test]
+async fn subtask_requests_are_validated_and_only_accepted_from_this_machine() {
+    let _turn = ONE_AT_A_TIME.lock().await; // pairing clicks Allow on screen
+    let name = format!("ag{}", word());
+    let repo = repo(&name);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+    let (parent, _) = parent(&app).await;
+    let local = app.device(HERE, None);
+    let text = || format!("check {} {}", word(), word());
+    let (model, _) = agy_models();
+
+    let token = app.pair(&format!("phone-{}", word())).await;
+    // A paired remote device gets 403; an unpaired one 401, as on any authenticated route.
+    for (who, ip, token, expected) in [("a paired device on the LAN", LAN, Some(token.as_str()), StatusCode::FORBIDDEN), ("an unpaired stranger", STRANGER, None, StatusCode::UNAUTHORIZED)] {
+        for (path, body) in [("/subtasks", json!({"text": text(), "parent": parent})), ("/subtasks/continue", json!({"conversation": parent, "text": text()}))] {
+            let (status, reply) = app.device(ip, token).post(path, Some(body.clone())).await;
+            assert_eq!(status, expected, "SUBTASK-6: sent POST {path} {body} from {who}; expected {expected}, got {status} {reply}");
+        }
+    }
+
+    let bad = |status: StatusCode| status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY;
+    for body in [json!({"parent": parent}), json!({"text": "", "parent": parent}), json!({"text": text()}), json!({"text": text(), "parent": ""})] {
+        let (status, reply) = local.post("/subtasks", Some(body.clone())).await;
+        assert!(bad(status), "SUBTASK-6: sent POST /subtasks {body} from this machine; expected 400 or 422 (text and parent required, non-empty), got {status} {reply}");
+    }
+    for (why, body) in [
+        ("an unknown agent", json!({"text": text(), "parent": parent, "agent": format!("nobody{}", word())})),
+        ("an invalid harness", json!({"text": text(), "parent": parent, "harness": format!("harness{}", word())})),
+        ("an invalid effort", json!({"text": text(), "parent": parent, "effort": format!("effort{}", word())})),
+        ("a model agy doesn't offer", json!({"text": text(), "parent": parent, "harness": "agy", "model": format!("model-{}", word())})),
+    ] {
+        let (status, reply) = local.post("/subtasks", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-6: sent POST /subtasks {body} ({why}) from this machine; expected 400, got {status} {reply}");
+    }
+
+    for body in [json!({"text": text(), "parent": parent}), json!({"text": text(), "parent": parent, "harness": "agy", "model": model}), json!({"text": text(), "parent": parent, "agent": name})] {
+        let (status, reply) = local.post("/subtasks", Some(body.clone())).await;
+        assert!(status == StatusCode::OK && reply["conversation"].as_str().is_some_and(|c| !c.is_empty()) && reply.as_object().is_some_and(|o| o.len() == 1),
+            "SUBTASK-6: sent POST /subtasks {body} from this machine; expected 200 {{\"conversation\": \"<id>\"}}, got {status} {reply}");
+        if body["agent"].is_null() {
+            let child = reply["conversation"].as_str().unwrap().to_string();
+            let continued = json!({"conversation": child, "text": text()});
+            let (status, reply) = local.post("/subtasks/continue", Some(continued.clone())).await;
+            assert!(status.is_success(), "SUBTASK-6: started subtask {child} with POST /subtasks {body}, then sent POST /subtasks/continue {continued}; expected it accepted, got {status} {reply}");
+            let empty = json!({"conversation": child, "text": ""});
+            let (status, reply) = local.post("/subtasks/continue", Some(empty.clone())).await;
+            assert!(bad(status), "SUBTASK-6: sent POST /subtasks/continue {empty} (subtask {child}); expected 400 or 422 (text non-empty), got {status} {reply}");
+        }
+    }
+    for (why, body) in [
+        ("an unknown conversation", json!({"conversation": format!("c-{}", word()), "text": text()})),
+        ("a conversation that is no subtask", json!({"conversation": parent, "text": text()})),
+        ("no conversation", json!({"text": text()})),
+    ] {
+        let (status, reply) = local.post("/subtasks/continue", Some(body.clone())).await;
+        assert!(bad(status), "SUBTASK-6: sent POST /subtasks/continue {body} ({why}) from this machine; expected 400 or 422, got {status} {reply}");
+    }
+}
+
+/// SUBTASK-4
+#[tokio::test]
+async fn continuing_a_plain_or_agent_subtask_delivers_its_reply_to_the_parent() {
+    let name = format!("ag{}", word());
+    let repo = repo(&name);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+    let (parent, _) = parent(&app).await;
+
+    let task = format!("first {} {}", word(), word());
+    let (plain, ran) = plain_subtask(&app, &parent, &[], &task, "claude").await;
+    assert!(eventually(async || woken(&app, "claude", &parent, &task, 0)).await, "SUBTASK-1: ran {ran}; expected parent {parent} woken with its reply");
+
+    let agent_task = format!("agent {} {}", word(), word());
+    let (out, ran_agent) = subtask(&app, Some(&parent), &["--agent", &name], &agent_task);
+    assert!(out.status.success(), "SUBTASK-3: ran {ran_agent}; expected it to succeed; it exited {} with stderr {:?}", out.status, String::from_utf8_lossy(&out.stderr));
+    let agent = String::from_utf8_lossy(&out.stdout).split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).find(|w| w.len() >= 32 && w.contains('-')).unwrap_or("").to_string();
+    let branch = format!("agents/{name}/{}", &agent[..8.min(agent.len())]);
+    let handed = async || Command::new("git").current_dir(repo.path()).args(["rev-parse", "--verify", "-q", &branch]).output().is_ok_and(|o| o.status.success());
+    assert!(eventually(handed).await, "SUBTASK-3: ran {ran_agent} (it printed {agent:?}); expected the agent to reply and hand back on {branch}; it has not; runs in main Saambha's workspace given the task instead: {:?}", ran_instead(&app, &agent_task, &parent));
+
+    for (kind, child, started) in [("plain", &plain, &ran), ("agent", &agent, &ran_agent)] {
+        let before = runs(&app, "claude").len();
+        let follow = format!("follow {} {}", word(), word());
+        let out = app.cli(&["continue", child, &follow], &[("SAAMBHA_CONVERSATION", &parent)], None);
+        let did = format!("ran {started}, then `saambha continue {child} {follow:?}` from {parent}");
+        assert!(out.status.success(), "SUBTASK-4: {did}; expected it accepted for a {kind} subtask; it exited {} with stderr {:?}", out.status, String::from_utf8_lossy(&out.stderr));
+        assert!(eventually(async || woken(&app, "claude", &parent, &follow, before)).await,
+            "SUBTASK-4: {did}; expected the {kind} subtask's reply (\"You said: …{follow}…\") delivered to parent {parent}, waking it; claude runs since: {:?}", &runs(&app, "claude")[before.min(runs(&app, "claude").len())..]);
+    }
+}
+
+/// SUBTASK-5, CHAT-19
+#[tokio::test]
+async fn plain_subtasks_nest_under_their_parent_and_open_with_a_switcher_and_their_steps() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let name = format!("ag{}", word());
+    let repo = repo(&name);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+    let (parent, parent_text) = parent(&app).await;
+    let (model, _) = agy_models();
+    let (on_agy, on_claude, by_agent) = (format!("agyside {} {}", word(), word()), format!("claudeside {} {}", word(), word()), format!("agentside {} {}", word(), word()));
+    let (agy_child, _) = plain_subtask(&app, &parent, &["--harness", "agy", "--model", model], &on_agy, "agy").await;
+    plain_subtask(&app, &parent, &[], &on_claude, "claude").await;
+    let (out, ran) = subtask(&app, Some(&parent), &["--agent", &name], &by_agent);
+    assert!(out.status.success(), "test setup: ran {ran}; it failed: {:?}", String::from_utf8_lossy(&out.stderr));
+    let did = format!("from conversation {parent} ({parent_text:?}) started plain subtasks {on_agy:?} (agy, {model}) and {on_claude:?} (claude), and agent {name}'s subtask {by_agent:?}");
+    let finished = async || [&on_agy, &on_claude].iter().all(|t| woken(&app, "claude", &parent, t, 0));
+    assert!(eventually(finished).await, "test setup: {did}; expected the plain subtasks to finish and wake the parent");
+
+    show_chat(&app).await;
+    if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
+    assert!(eventually(async || entry(&app, &[&parent_text], Some(3)).await.is_some()).await,
+        "CHAT-19: {did}; expected the parent in Conversations with a toggle counting its 3 nested subtasks; on screen: {:?}", app.on_screen().await);
+    for t in [&on_agy, &on_claude, &by_agent] {
+        assert_eq!(items(&app, t).await, 0, "CHAT-19: {did}; expected nested subtask {t:?} collapsed by default, not listed; on screen: {:?}", app.on_screen().await);
+    }
+    let toggle = entry(&app, &[&parent_text], Some(3)).await.unwrap();
+    let _ = desktop(app.pid(), &["press", &toggle]).await;
+    let shown = async || items(&app, &on_agy).await > 0 && items(&app, &on_claude).await > 0
+        && item_texts(&app, &by_agent).await.iter().any(|t| t.contains(&name));
+    assert!(eventually(shown).await,
+        "CHAT-19: {did}, then pressed the toggle {toggle:?}; expected each nested subtask with its title (and, for the agent's, the agent's name {name:?}); on screen: {:?}", app.on_screen().await);
+
+    // A plain subtask on claude keeps its steps with its reply.
+    app.pick(&on_claude).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&on_claude))).await,
+        "CHAT-19: {did}, expanded the parent and picked {on_claude:?}; expected that subtask conversation open with its reply; on screen: {:?}", app.on_screen().await);
+    let _ = desktop(app.pid(), &["click-prefix", "1 step"]).await; // unfold the reply's steps, if folded
+    let _ = desktop(app.pid(), &["press", "1 step"]).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("spotify"))).await,
+        "SUBTASK-5: opened plain subtask {on_claude:?}, whose run used the Skill tool on \"spotify\" before replying, and unfolded its steps; expected the step (naming spotify) kept with its reply; on screen: {:?}", app.on_screen().await);
+
+    // A plain subtask on agy shows its own picks with the switcher, and takes follow-ups.
+    app.pick(&on_agy).await;
+    let label = format!("agy · {model} ▾");
+    assert!(eventually(async || app.on_screen().await.contains(&label)).await,
+        "SUBTASK-5: {did}, then opened {on_agy:?}; expected the footer to show its picks with the switcher, {label:?}; on screen: {:?}", app.on_screen().await);
+    let follow = format!("typed {} {}", word(), word());
+    app.type_in_chat(&follow).await;
+    assert!(eventually(async || runs(&app, "agy").iter().any(|c| c["conversation"] == agy_child.as_str() && input(c).contains(&follow))).await,
+        "SUBTASK-5: opened plain subtask {agy_child} (agy) and typed {follow:?}; expected it run on agy in that conversation; agy runs: {:?}", runs(&app, "agy"));
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&follow))).await,
+        "SUBTASK-5: typed {follow:?} in plain subtask {agy_child}; expected its reply on screen before switching conversations; on screen: {:?}", app.on_screen().await);
+
+    // An agent subtask shows no switcher.
+    app.pick(&by_agent).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&by_agent))).await,
+        "CHAT-19: picked nested agent subtask {by_agent:?}; expected it open with its reply; on screen: {:?}", app.on_screen().await);
+    assert!(eventually(async || !app.on_screen().await.iter().any(|s| s.contains(" · ") && s.ends_with('▾'))).await,
+        "SUBTASK-5: opened agent {name}'s subtask {by_agent:?}; expected the footer's harness and model shown with no switcher; on screen: {:?}", app.on_screen().await);
+
+    // Last, as its menu may hold the next click: a nested plain subtask offers no Pin or Delete.
+    app.pick(&on_claude).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|t| t.contains("You said: ") && t.contains(&on_claude))).await,
+        "CHAT-19: picked nested plain subtask {on_claude:?} again; expected it open; on screen: {:?}", app.on_screen().await);
+    assert!(header_menu_offers(&app).await.is_empty(), "CHAT-19: opened nested plain subtask {on_claude:?}; expected no Pin or Delete in the header's menu");
+}
