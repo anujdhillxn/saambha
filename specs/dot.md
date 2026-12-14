@@ -11,3 +11,6 @@ What the dot shows of what Saambha is doing.
   status line its tooltip shows, exactly "Ready" when nothing is going on, and otherwise what Saambha is
   doing; and while its badge shows, the description ends with " · <n> running", the number the badge shows
   (e.g. "Thinking · 2 running").
+- **DOT-3** While working (and not stopping), the dot shows three working-coloured dots along the bottom rim
+  of the disc that appear one after another (`•`, `• •`, `• • •`), stepping every ~350 ms, leaving the
+  mascot in the centre and the running-count badge at the top right clear.

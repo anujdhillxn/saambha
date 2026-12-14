@@ -7,3 +7,4 @@ release build at its quietest over a few 5-second windows, with its processes' m
 - **COST-2** Left alone with the chat open on a conversation of 30 exchanges, each with every kind of
   component: under 2% of a core, 40 wakeups a second and 60 MB.
 - **COST-3** While working, with the chat closed: under 5% of a core, 80 wakeups a second and 35 MB.
+- **COST-4** While working, with the chat open: under 5% of a core, 80 wakeups a second and 60 MB.
