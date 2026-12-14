@@ -191,10 +191,8 @@ impl Status {
         let (answer, answered) = oneshot::channel();
         *self.answer.lock().unwrap() = Some(answer);
         self.activity.send_modify(|a| a.pairing = Some(format!("{device_name} ({ip})")));
-        let allowed = matches!(tokio::time::timeout(self.approval_timeout, answered).await, Ok(Ok(true)));
-        self.answer.lock().unwrap().take();
-        self.activity.send_modify(|a| a.pairing = None);
-        allowed
+        let _prompt = Prompt(self);
+        matches!(tokio::time::timeout(self.approval_timeout, answered).await, Ok(Ok(true)))
     }
 
     /// Answers the device waiting to be allowed; false if none is.
@@ -206,6 +204,16 @@ impl Status {
             }
             None => false,
         }
+    }
+}
+
+/// The question on the desktop, closed however the asking ends, even when the device goes away.
+struct Prompt<'a>(&'a Status);
+
+impl Drop for Prompt<'_> {
+    fn drop(&mut self) {
+        self.0.answer.lock().unwrap().take();
+        self.0.activity.send_modify(|a| a.pairing = None);
     }
 }
 
@@ -331,5 +339,26 @@ mod tests {
 
         assert!(!status.ask("192.168.0.12", "Pixel Watch").await);
         assert!(!status.answer(true)); // too late: nobody is waiting
+    }
+
+    #[tokio::test]
+    async fn the_question_closes_when_the_device_goes_away() {
+        let status = Status::new(Duration::from_secs(60));
+        let mut asking = Box::pin(status.ask("192.168.0.12", "Pixel Watch"));
+        assert!(futures_poll(asking.as_mut()).is_none());
+        assert!(status.activity().pairing.is_some());
+
+        drop(asking);
+
+        assert_eq!(status.activity().pairing, None);
+        assert!(!status.answer(true));
+    }
+
+    fn futures_poll<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> Option<F::Output> {
+        let waker = std::task::Waker::noop();
+        match future.poll(&mut std::task::Context::from_waker(waker)) {
+            std::task::Poll::Ready(output) => Some(output),
+            std::task::Poll::Pending => None,
+        }
     }
 }
