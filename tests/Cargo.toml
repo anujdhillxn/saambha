@@ -62,3 +62,7 @@ path = "agents_section.rs"
 [[test]]
 name = "agent_label"
 path = "agent_label.rs"
+
+[[test]]
+name = "task_agents"
+path = "task_agents.rs"

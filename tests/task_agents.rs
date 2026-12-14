@@ -1,0 +1,248 @@
+//! Agent conversations started by a scheduled task's run (specs/tasks.md TASK-4, TASK-5): kept out of the
+//! main Conversations list, nested under their run in the task's view, and counted in the task's running
+//! state. A task is run (POST /command with "task"); the conversation its run is given (what the app hands
+//! the harness as SAAMBHA_CONVERSATION, which the fake Claude Code logs, as `saambha agent` run from it would
+//! pass on) is the parent of agent tasks handed over POST /agents. Agents live in a fresh repo
+//! (SAAMBHA_AGENT_REPOS) and run the fake Claude Code; one whose repo holds `claude_mode` "hang" stays
+//! running. Needs a desktop session (or xvfb-run) with its accessibility bus.
+
+mod support;
+
+use std::hash::{BuildHasher, RandomState};
+use std::path::Path;
+use std::process::Command;
+
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{App, HERE, desktop, eventually};
+
+/// Held for the whole of each test, so one's clicks can't land on another's app.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A fresh lower-case word, so nothing can be special-cased to pass.
+fn word() -> String {
+    let mut n = RandomState::new().hash_one(0u8);
+    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "test setup: git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A fresh git repo with one claude agent [name]; with [hang], its fake Claude Code never answers.
+fn repo(name: &str, hang: bool) -> tempfile::TempDir {
+    let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
+    let dir = repo.path();
+    let mut files = vec![
+        ("src/main.rs".to_string(), "fn main() {}\n".to_string()),
+        (format!(".saambha/agents/{name}/AGENT.md"),
+            format!("---\nname: {name}\ndescription: {} {}\nharness: claude\nwrites: claude_calls.jsonl, src\nreads: src, claude_mode\n---\nWork on the task.\n", word(), word())),
+    ];
+    if hang { files.push(("claude_mode".into(), "hang\n".into())); }
+    for (file, text) in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(dir, &["init", "-q", "-b", "master"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    repo
+}
+
+/// Runs [text] as scheduled task [task] and returns the conversation the run was given (its parent id for
+/// agents it starts), and what was sent.
+async fn run_task(app: &App, task: &str, text: &str) -> (String, String) {
+    let body = json!({"text": text, "speak": "none", "task": task});
+    let sent = format!("POST /command {body}");
+    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "TASK-1: sent {sent}; expected 200, got {status} {reply}");
+    let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let call = calls.iter().rev().find(|c| c["input"].as_str().is_some_and(|i| i.contains(text)))
+        .unwrap_or_else(|| panic!("test setup: sent {sent}; expected the fake Claude Code run with it; its runs: {calls:?}"));
+    let conversation = call["conversation"].as_str().unwrap_or("").to_string();
+    assert!(!conversation.is_empty(), "test setup: sent {sent}; expected its run given its conversation as SAAMBHA_CONVERSATION; the run was {call}");
+    (conversation, sent)
+}
+
+/// Hands agent [name] a task [text] from conversation [parent]; its conversation id and what was sent. If
+/// [hands_back], waits for its hand-back branch (AGENT-3), so it has finished.
+async fn hand_task(app: &App, repo: &Path, name: &str, text: &str, parent: &str, hands_back: bool) -> (String, String) {
+    let body = json!({"agent": name, "text": text, "parent": parent});
+    let sent = format!("POST /agents {body}");
+    let (status, reply) = app.device(HERE, None).post("/agents", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
+    let conversation = reply["conversation"].as_str().unwrap_or_else(|| panic!("test setup: sent {sent}; expected a conversation id, got {reply}")).to_string();
+    if hands_back {
+        let branch = format!("agents/{name}/{}", &conversation[..8.min(conversation.len())]);
+        let handed = async || Command::new("git").current_dir(repo).args(["rev-parse", "--verify", "-q", &branch]).output().is_ok_and(|o| o.status.success());
+        assert!(eventually(handed).await, "AGENT-3: sent {sent}; expected the agent's reply handed back on {branch}; {}", evidence(app, name, &conversation));
+    }
+    (conversation, sent)
+}
+
+/// What the app kept of agent [name]'s conversation [conversation]: its history entries and its log's lines
+/// naming either, for failure messages.
+fn evidence(app: &App, name: &str, conversation: &str) -> String {
+    let kept = app.file("history.jsonl");
+    let history: Vec<&str> = kept.lines().filter(|l| l.contains(conversation)).collect();
+    let log = app.file("saambha.log");
+    let lines: Vec<&str> = log.lines().collect();
+    let near: Vec<&str> = lines.iter().enumerate().filter(|(_, l)| l.contains(name) || l.contains(conversation))
+        .flat_map(|(i, _)| lines[i.saturating_sub(2)..(i + 3).min(lines.len())].to_vec()).collect();
+    format!("its history entries: {history:?}; app log lines around it: {near:#?}")
+}
+
+/// Shows the chat (clicking the dot only if it's hidden).
+async fn show_chat(app: &App) {
+    let shown = async || app.on_screen().await.iter().any(|s| s == "New conversation" || s == "Conversations");
+    if !eventually(shown).await { app.click_dot().await; }
+}
+
+/// The accessibility tree: (role, name, description, has an action, x, y), in order.
+async fn tree(app: &App) -> Vec<(String, String, String, bool, i64, i64)> {
+    let out = desktop(app.pid(), &["tree"]).await;
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        let unquote = |s: &str| s.trim_matches(['\'', '"']).to_string();
+        let at: Vec<i64> = c.get(4)?.trim_matches(['(', ')']).split(", ").filter_map(|n| n.parse().ok()).collect();
+        Some((c[0].to_string(), unquote(c[1]), unquote(c[2]), c[3] != "[]", *at.first()?, *at.get(1)?))
+    }).collect()
+}
+
+/// The list items holding something named [name]: each one's states and texts.
+async fn items(app: &App, name: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    let out = desktop(app.pid(), &["item", name]).await;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.split("--\n").filter(|b| !b.trim().is_empty()).map(|b| {
+        let (states, texts): (Vec<&str>, Vec<&str>) = b.lines().partition(|l| l.starts_with("state: "));
+        (states.iter().map(|s| s["state: ".len()..].to_string()).collect(), texts.iter().map(|s| s.to_string()).collect())
+    }).collect()
+}
+
+/// Where in the tree the clickable entry showing all of [parts] (case-insensitively) is: (index, x, its name).
+async fn entry(app: &App, parts: &[&str]) -> Option<(usize, i64, String)> {
+    tree(app).await.into_iter().enumerate().find(|(_, (role, name, desc, action, _, _))| {
+        let all = format!("{name} {desc}").to_lowercase();
+        *action && role != "label" && parts.iter().all(|p| all.contains(&p.to_lowercase()))
+    }).map(|(i, (_, name, _, _, x, _))| (i, x, name))
+}
+
+/// Opens task [task] from the sidebar's Tasks section.
+async fn open_task(app: &App, task: &str) {
+    app.click("Tasks").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == task)).await,
+        "TASK-4: opened the Tasks section; expected task {task} listed; on screen: {:?}", app.on_screen().await);
+    app.pick(task).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Run now")).await,
+        "TASK-3: picked task {task}; expected its view with Run now; on screen: {:?}", app.on_screen().await);
+}
+
+/// TASK-4, TASK-5
+#[tokio::test]
+async fn agents_started_by_task_runs_nest_under_their_run_and_open_as_part_of_the_task() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let name = format!("ag{}", word());
+    let repo = repo(&name, false);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+
+    let task = format!("task-{}", word());
+    let (run1_prompt, run2_prompt) = (format!("alpha {}", word()), format!("beta {}", word()));
+    let (run1, sent1) = run_task(&app, &task, &run1_prompt).await;
+    let (run2, sent2) = run_task(&app, &task, &run2_prompt).await;
+    let texts = [format!("one {} {}", word(), word()), format!("two {} {}", word(), word()), format!("three {} {}", word(), word())];
+    let (_, ha) = hand_task(&app, repo.path(), &name, &texts[0], &run1, true).await;
+    let (_, hb) = hand_task(&app, repo.path(), &name, &texts[1], &run1, true).await;
+    let (_, hc) = hand_task(&app, repo.path(), &name, &texts[2], &run2, true).await;
+    let did = format!("ran task {task} twice ({sent1}, then {sent2}), then from its first run's conversation {run1} sent {ha}, then {hb}, and from its second run's {run2} sent {hc}");
+
+    // TASK-4: none of the agents' conversations are in the main Conversations list.
+    show_chat(&app).await;
+    app.click("Conversations").await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let listed = app.on_screen().await;
+    let leaked: Vec<&String> = listed.iter().filter(|s| texts.iter().any(|t| s.contains(t.as_str()))).collect();
+    assert!(leaked.is_empty(), "TASK-4: {did}; expected none of the agent conversations in the sidebar's Conversations list; it shows {leaked:?}");
+
+    // TASK-5: in the task's view, each agent entry (name, title, Finished) sits indented under its run, in order.
+    open_task(&app, &task).await;
+    let all_there = async || {
+        let mut ok = entry(&app, &["Finished", &run1_prompt]).await.is_some() && entry(&app, &["Finished", &run2_prompt]).await.is_some();
+        for t in &texts { ok &= entry(&app, &[&name, t, "Finished"]).await.is_some(); }
+        ok
+    };
+    assert!(eventually(all_there).await,
+        "TASK-5: {did}, then opened the task; expected both runs, and under them each agent conversation as a clickable entry showing the agent's name {name:?}, its title (its task's text) and Finished; on screen: {:?}", app.on_screen().await);
+    let r1 = entry(&app, &["Finished", &run1_prompt]).await.unwrap();
+    let r2 = entry(&app, &["Finished", &run2_prompt]).await.unwrap();
+    let mut a = vec![];
+    for t in &texts { a.push(entry(&app, &[&name, t, "Finished"]).await.unwrap()); }
+    let order = [("first run", &r1), ("its first agent", &a[0]), ("its second agent", &a[1]), ("second run", &r2), ("its agent", &a[2])];
+    assert!(order.windows(2).all(|w| w[0].1.0 < w[1].1.0),
+        "TASK-5: {did}, then opened the task; expected, top to bottom: first run, its agents in the order they started, second run, its agent; found {:?}",
+        order.iter().map(|(what, (i, _, n))| format!("{what} at {i}: {n:?}")).collect::<Vec<_>>());
+    for (agent, run) in [(&a[0], &r1), (&a[1], &r1), (&a[2], &r2)] {
+        assert!(agent.1 > run.1, "TASK-5: {did}, then opened the task; expected agent entry {:?} indented under its run {:?}; it starts at x {}, the run at x {}", agent.2, run.2, agent.1, run.1);
+    }
+
+    // Clicking a nested entry opens that agent conversation, with a back link, the task still selected.
+    let clicked = a[1].2.clone();
+    let task_words = task.replace('-', " ")[1..].to_string(); // "ask <word>": its title, whatever the first letter's case
+    let _ = desktop(app.pid(), &["press", &clicked]).await;
+    let when = format!("{did}, then opened the task and clicked agent entry {clicked:?}");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&texts[1]))).await,
+        "TASK-5: {when}; expected that agent conversation open, showing its reply to {:?}; on screen: {:?}", texts[1], app.on_screen().await);
+    let selected = items(&app, &task).await;
+    assert!(selected.iter().any(|(states, _)| states.iter().any(|s| s == "selected")),
+        "TASK-5: {when}; expected task {task} still selected in the Tasks section; its rows' states: {selected:?}");
+    let back = tree(&app).await.into_iter().find(|(role, n, d, action, _, _)| *action && role != "label" && n != "Back to the card"
+        && (format!("{n} {d}").to_lowercase().contains("back") || (n.starts_with('←') && n.contains(&task_words)))).map(|t| t.1);
+    let Some(back) = back else {
+        panic!("TASK-5: {when}; expected a back link to the task; on screen: {:?}", app.on_screen().await)
+    };
+
+    // No Pin or Delete in the header menu.
+    let _ = desktop(app.pid(), &["click", "Menu"]).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let offered: Vec<String> = app.on_screen().await.into_iter().filter(|s| ["Pin", "Unpin", "Delete"].contains(&s.as_str())).collect();
+    assert!(offered.is_empty(), "TASK-5: {when}, then opened the header's Menu; expected no Pin or Delete offered; it offers {offered:?}");
+    let _ = desktop(app.pid(), &["click", "Menu"]).await;
+
+    // The back link returns to the task's view.
+    let _ = desktop(app.pid(), &["press", &back]).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Run now")).await,
+        "TASK-5: {when}, then clicked its back link {back:?}; expected the task's view (Run now) again; on screen: {:?}", app.on_screen().await);
+}
+
+/// TASK-4, TASK-5
+#[tokio::test]
+async fn a_task_is_running_while_an_agent_its_run_started_is_running() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let name = format!("ag{}", word());
+    let repo = repo(&name, true);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+
+    let task = format!("task-{}", word());
+    let prompt = format!("gamma {}", word());
+    let (run, sent) = run_task(&app, &task, &prompt).await;
+    show_chat(&app).await;
+    app.click("Tasks").await;
+    let row = async || items(&app, &task).await.into_iter().flat_map(|(_, t)| t).collect::<Vec<_>>();
+    let running = |texts: &[String]| texts.iter().any(|s| s.to_lowercase().contains("running"));
+    assert!(eventually(async || { let r = row().await; !r.is_empty() && !running(&r) }).await,
+        "TASK-4: ran task {task} ({sent}) and it finished; expected its row in the Tasks section not running; it shows {:?}", row().await);
+
+    let text = format!("four {} {}", word(), word());
+    let posted = std::time::Instant::now();
+    let (agent, handed) = hand_task(&app, repo.path(), &name, &text, &run, false).await;
+    let did = format!("ran task {task} ({sent}), then from its run's conversation {run} sent {handed} to an agent that doesn't answer");
+    assert!(eventually(async || running(&row().await)).await,
+        "TASK-4: {did}; expected the task's row in the Tasks section to show it running; it shows {:?}; {}", row().await, evidence(&app, &name, &agent));
+
+    app.pick(&task).await;
+    assert!(eventually(async || entry(&app, &[&name, &text, "Running"]).await.is_some()).await,
+        "TASK-5: {did}, then opened the task; expected the agent's entry showing its name {name:?}, its title (its task's text) and Running; looked {:.1}s after the POST; on screen: {:?}; {}", posted.elapsed().as_secs_f64(), app.on_screen().await, evidence(&app, &name, &agent));
+}
