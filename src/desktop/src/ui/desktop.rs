@@ -78,15 +78,15 @@ impl Desktop {
     /// Puts the dot and its stage on the screen.
     /// Where the dot was left is kept in [saved]; whether the panel lists the conversations, in
     /// [conversations]; the chat's window, and whether the chat is in it, in [window]. With [open], the
-    /// panel opens once the dot is placed.
+    /// panel opens once the dot is placed. The dot draws a frame every [dot_frame] while it moves.
     pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>,
-                 window: Saved<Placement>, open: bool) -> Rc<Self> {
+                 window: Saved<Placement>, open: bool, dot_frame: Duration) -> Rc<Self> {
         let look = Look { state: Activity::default().look().0, speaking: false, running: 0 };
-        let dot = DotView::new(look, false);
+        let dot = DotView::new(look, false, dot_frame);
         let dot_window = overlay_window(app, dot.widget(), Some((dot::BOX, dot::BOX)));
         // Faded away, not hidden, while it isn't dragged: GTK doesn't draw a window with nothing in
         // it, which would leave the panel's last frame on the screen as it's put away.
-        let dragged = DotView::new(look, true);
+        let dragged = DotView::new(look, true, dot_frame);
         dragged.widget().set_can_target(false);
         let fixed = gtk::Fixed::new();
         fixed.put(dragged.widget(), 0.0, 0.0);
