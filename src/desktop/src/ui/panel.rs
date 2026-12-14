@@ -928,25 +928,46 @@ impl Panel {
         });
     }
 
+    /// Applies [status] to the header indicator and pairing bar without refreshing the full view.
+    fn apply_status(&self, status: &Activity) {
+        self.pairing.set_visible(status.pairing.is_some());
+        self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
+        *self.activity.borrow_mut() = status.clone();
+        let (state, line) = status.look();
+        let running = status.running_count();
+        let described = dot::status_line(&line, running);
+        let look_changed = self.doing_state.replace((state, running)) != (state, running);
+        self.doing.set_tooltip_text(Some(&described));
+        self.doing.update_property(&[gtk::accessible::Property::Description(&described)]);
+        if look_changed {
+            self.doing.queue_draw();
+        }
+    }
+
     /// Shows [status] (else keeps what's shown), the conversations, the current one and its title, and
     /// how much of the model's context it leaves. What's gathered from the history shows once it's read.
     pub fn show(self: &Rc<Self>, status: Option<&Activity>) {
         if let Some(status) = status {
-            self.pairing.set_visible(status.pairing.is_some());
-            self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
-            *self.activity.borrow_mut() = status.clone();
-            let (state, line) = status.look();
-            let running = status.running_count();
-            let described = dot::status_line(&line, running);
-            self.doing_state.set((state, running));
-            self.doing.set_tooltip_text(Some(&described));
-            self.doing.update_property(&[gtk::accessible::Property::Description(&described)]);
-            self.doing.queue_draw();
+            self.apply_status(status);
         }
         let current = self.server.open_conversation();
         self.shows(current.clone());
         self.show_activity(current.as_deref());
         self.refresh(Panel::show_view);
+    }
+
+    /// Applies a live [status] broadcast while the panel is open, skipping the full `server.view()`
+    /// refresh when only mid-run tool steps changed.
+    pub fn update_status(self: &Rc<Self>, status: &Activity) {
+        let prev = self.activity.borrow().clone();
+        let prev_current = self.current.borrow().clone();
+        self.apply_status(status);
+        let current = self.server.open_conversation();
+        self.shows(current.clone());
+        self.show_activity(current.as_deref());
+        if self.refreshes.get() == 0 || needs_view_refresh(&prev, status, prev_current.as_deref(), current.as_deref()) {
+            self.refresh(Panel::show_view);
+        }
     }
 
     /// Whether the latest view asked for has arrived and been shown.
@@ -1935,6 +1956,21 @@ fn mark_on(button: &gtk::Button, on: bool) {
     if on { button.add_css_class("on") } else { button.remove_css_class("on") }
 }
 
+/// Whether a live status change can have altered what `server.view()` gathers (history, sidebar
+/// listings, tasks, context or worker). Mid-run tool-step updates on already-working conversations
+/// don't change any of those; `show_activity` updates the open chat's steps directly.
+fn needs_view_refresh(prev: &Activity, next: &Activity, prev_current: Option<&str>, current: Option<&str>) -> bool {
+    if prev_current != current
+        || prev.running != next.running
+        || prev.watching != next.watching
+        || prev.titled != next.titled
+    {
+        return true;
+    }
+    prev.working.len() != next.working.len()
+        || prev.working.iter().zip(&next.working).any(|(a, b)| a.conversation != b.conversation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2102,6 +2138,63 @@ mod tests {
             SidebarRow::Agent(a) => format!(">{}:{}:{}", a.session, a.agent, a.running),
         }).collect();
         assert_eq!(summary, ["c2:0(false)", "c1:2(true)", ">a1:saambha-code:false", ">a2:saambha-test:true"]);
+    }
+
+    #[test]
+    fn needs_view_refresh_skips_mid_run_tool_step_updates() {
+        let step = |what: &str, done: bool| crate::status::Step { what: what.into(), done };
+        let work = |conversation: &str, task: &str, steps: Vec<crate::status::Step>| Work {
+            conversation: conversation.into(),
+            task: task.into(),
+            steps,
+        };
+        let base = Activity {
+            running: vec!["c1".into(), "bg".into()],
+            working: vec![
+                work("c1", "Thinking", vec![step("bash: ls", false)]),
+                work("bg", "Thinking", vec![step("read: a.rs", false)]),
+            ],
+            ..Activity::default()
+        };
+
+        // Tool step added in a background conversation: skip full view refresh.
+        let mut bg_step = base.clone();
+        bg_step.working[1].steps = vec![step("read: a.rs", true), step("bash: cargo test", false)];
+        assert!(!needs_view_refresh(&base, &bg_step, Some("c1"), Some("c1")));
+
+        // Tool step or task label updated in the open conversation: show_activity handles it directly.
+        let mut cur_step = base.clone();
+        cur_step.working[0].task = "Running bash".into();
+        cur_step.working[0].steps.push(step("read: b.rs", false));
+        assert!(!needs_view_refresh(&base, &cur_step, Some("c1"), Some("c1")));
+
+        // Speaking / listening / pairing changes don't alter history or sidebar listings.
+        let mut speaking = base.clone();
+        speaking.speaking = true;
+        assert!(!needs_view_refresh(&base, &speaking, Some("c1"), Some("c1")));
+
+        // Run ends or starts: history and sidebar marks change, so refresh.
+        let mut ended = base.clone();
+        ended.running = vec!["c1".into()];
+        assert!(needs_view_refresh(&base, &ended, Some("c1"), Some("c1")));
+
+        // A conversation leaves working: refresh.
+        let mut left_working = base.clone();
+        left_working.working.pop();
+        assert!(needs_view_refresh(&base, &left_working, Some("c1"), Some("c1")));
+
+        // A watch starts: refresh.
+        let mut watched = base.clone();
+        watched.watching.push(Watching { id: 1, conversation: "c1".into(), command: "gh pr checks".into() });
+        assert!(needs_view_refresh(&base, &watched, Some("c1"), Some("c1")));
+
+        // A title arrives: refresh.
+        let mut titled = base.clone();
+        titled.titled = 1;
+        assert!(needs_view_refresh(&base, &titled, Some("c1"), Some("c1")));
+
+        // Open conversation switches: refresh.
+        assert!(needs_view_refresh(&base, &base, Some("c1"), Some("bg")));
     }
 }
 

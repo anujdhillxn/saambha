@@ -277,7 +277,7 @@ impl Desktop {
             (state.open || state.windowed, asking)
         };
         if shown {
-            self.panel.show(Some(&status));
+            self.panel.update_status(&status);
         }
         if asking {
             self.open_panel(); // to allow or deny it there
