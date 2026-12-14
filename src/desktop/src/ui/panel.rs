@@ -313,6 +313,8 @@ pub struct Panel {
     viewing: RefCell<Option<String>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
     current: RefCell<Option<String>>,
+    /// The conversation whose messages are rendered in [chat] (None before the first view).
+    rendered: RefCell<Option<Option<String>>>,
     /// Title of the currently shown conversation, for the header menu's Delete toast.
     current_title: RefCell<String>,
     /// The latest of the views asked for: only it is shown, however they come back.
@@ -552,7 +554,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_agents: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
+            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
@@ -952,7 +954,11 @@ impl Panel {
         }
         let current = self.server.open_conversation();
         self.shows(current.clone());
-        self.show_activity(current.as_deref());
+        // Only update live activity synchronously for the conversation already rendered in [chat];
+        // when switching conversations, show_view swaps messages and activity together.
+        if self.rendered.borrow().as_ref() == Some(&current) {
+            self.show_activity(current.as_deref());
+        }
         self.refresh(Panel::show_view);
     }
 
@@ -1033,6 +1039,7 @@ impl Panel {
             self.viewing.replace(None); // a conversation opened: leave the task view
         }
         let viewing_task = self.viewing.borrow().clone();
+        *self.rendered.borrow_mut() = Some(current.clone());
         self.show_activity(current.as_deref());
         self.show_conversations(&listings, current.as_deref());
         self.show_tasks(tasks, current.as_deref(), viewing_task.as_deref());
