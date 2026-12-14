@@ -45,3 +45,6 @@ What the sidebar's *Agents* section (CHAT-10) shows and lets the user change.
   its sandbox with its own `CODEX_HOME` holding its prompt (leaving the repo's working tree untouched) and
   its `codex` login when granted, using the agent's model (or `SAAMBHA_CODEX_MODEL` if omitted), streaming
   live steps (AGENT-1) and handing back its changes on `agents/<name>/<task>` (AGENT-2, AGENT-3).
+- **AGENT-10** Each agent task has its own inbox directory at `<agent_state>/inbox/<conversation>` (under the
+  agent's state folder), created before the agent runs and named in the agent's system prompt. Two tasks of
+  the same agent have separate inbox directories.
