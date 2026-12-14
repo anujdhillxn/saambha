@@ -127,6 +127,13 @@ pub const RAIL_GAP: i32 = 2 * RAIL_PAD + HAIRLINE;
 pub const RAIL_WIDTH: i32 = ICON + 2 * ICON_PAD + 2 * RAIL_PAD + HAIRLINE;
 /// The mark on a rail button whose section has something unread.
 pub const MARK: i32 = SPACE_S;
+/// The working indicator's dots, three across an icon's width.
+pub const WORKING_DOT: i32 = 3;
+/// The dot's working dots: their radius, how far from the disc's centre they sit (just outside its
+/// rim), and how far apart they are around it (radians), all before the dot's scale.
+pub const DOT_WORKING_RADIUS: f64 = 2.0;
+pub const DOT_WORKING_REACH: f64 = 23.75;
+pub const DOT_WORKING_APART: f64 = 0.4;
 /// The most characters of the harness and model shown, past which it's cut short: so the footer's row fits
 /// beside Send, Stop and Pause whatever the font.
 pub const MODEL_NAME_CHARS: i32 = 12;
