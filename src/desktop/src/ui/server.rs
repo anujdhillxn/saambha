@@ -37,7 +37,7 @@ pub struct Listing {
 
 /// [conversations] (the latest first), each agent's task (in [agents]: by conversation, the agent and
 /// its parent) grouped under its ancestor conversation (oldest first); one whose ancestor isn't listed stands on its own.
-fn nest(conversations: Vec<Conversation>, agents: &HashMap<String, (String, String)>) -> Vec<Listing> {
+fn nest(conversations: &[&Conversation], agents: &HashMap<String, (String, String)>) -> Vec<Listing> {
     let parents: HashMap<String, String> = agents.iter().map(|(task, (_, parent))| (task.clone(), parent.clone())).collect();
     let listed = |session: &str| conversations.iter().any(|c| c.session == session);
     let has_listed_ancestor = |session: &str| {
@@ -61,7 +61,7 @@ fn nest(conversations: Vec<Conversation>, agents: &HashMap<String, (String, Stri
             .filter(|s| listed(s))
             .map(|session| AgentRun {
                 agent: agents[&session].0.clone(),
-                title: conversations.iter().find(|c| c.session == session).map(crate::ui::chat::title).unwrap_or_default(),
+                title: conversations.iter().copied().find(|c| c.session == session).map(crate::ui::chat::title).unwrap_or_default(),
                 time: started_at(&session),
                 session,
             })
@@ -162,7 +162,7 @@ fn run_finished(conversation: &Conversation) -> bool {
 }
 
 /// The [View] of [conversations] and [tasks], [current] open, [viewing] the task opened in the sidebar.
-fn gather(conversations: Vec<Conversation>, tasks: Vec<Task>, agents: &HashMap<String, (String, String)>,
+fn gather(conversations: &[Conversation], tasks: Vec<Task>, agents: &HashMap<String, (String, String)>,
           current: Option<String>, viewing: Option<&str>, context: Option<Context>, worker: Option<Worker>) -> View {
     let parents: HashMap<String, String> = agents.iter().map(|(task, (_, parent))| (task.clone(), parent.clone())).collect();
     let started = |runs: &[String]| crate::agents::team::started_from(runs, &parents);
@@ -205,14 +205,14 @@ fn gather(conversations: Vec<Conversation>, tasks: Vec<Task>, agents: &HashMap<S
         let agents = started(&task.runs);
         TaskListing { task, last, agents }
     }).collect();
-    let own = conversations.into_iter()
+    let own: Vec<&Conversation> = conversations.iter()
         .filter(|c| !tasks.iter().any(|listed| listed.task.runs.iter().chain(&listed.agents).any(|run| run == &c.session)))
         .collect();
     let rows = conversation.as_ref().map(|c| {
         let now = gtk::glib::DateTime::now_local().expect("the time now");
         crate::ui::chat::rows(&c.entries, &now)
     }).unwrap_or_default();
-    View { current, listings: nest(own, agents), tasks, conversation, rows, task, task_runs, run_task, context, worker }
+    View { current, listings: nest(&own, agents), tasks, conversation, rows, task, task_runs, run_task, context, worker }
 }
 
 impl Server {
@@ -234,7 +234,7 @@ impl Server {
             let context = current.as_deref().and_then(|current| services.harnesses.assistant(&services.harnesses.picks_for(current)).context(current));
             let agents = services.team.tasks().into_iter().map(|(conversation, task)| (conversation, (task.agent, task.parent))).collect();
             let worker = current.as_deref().and_then(|current| services.team.worker(current));
-            gather(services.history.conversations(), services.tasks.list(), &agents, current, viewing.as_deref(), context, worker)
+            gather(&services.history.conversations(), services.tasks.list(), &agents, current, viewing.as_deref(), context, worker)
         }).await.expect("gathering what the panel shows")
     }
 
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn agents_tasks_are_grouped_under_the_conversations_that_started_them() {
-        let conversations = vec![
+        let conversations = [
             replied_at("task-b", 4.0, "", ""),
             replied_at("chat-2", 3.0, "", ""),
             replied_at("task-a", 2.0, "", ""),
@@ -442,7 +442,8 @@ mod tests {
         let agents = [("task-a", "saambha-code", "chat-1"), ("task-b", "saambha-test", "chat-1"), ("orphan", "saambha-audit", "gone")]
             .map(|(task, agent, parent)| (task.to_string(), (agent.to_string(), parent.to_string()))).into();
 
-        let listed = nest(conversations, &agents);
+        let refs: Vec<&Conversation> = conversations.iter().collect();
+        let listed = nest(&refs, &agents);
 
         let shown: Vec<_> = listed.iter()
             .map(|l| (l.session.as_str(), l.agent.as_deref(), l.agents.iter().map(|a| (a.session.as_str(), a.agent.as_str())).collect::<Vec<_>>()))
@@ -467,14 +468,14 @@ mod tests {
 
     #[test]
     fn a_view_keeps_task_runs_out_of_conversations_and_tracks_latest_finished_run() {
-        let conversations = vec![
+        let conversations = [
             replied_at("chat", 3.0, "hi", ""),
             replied_at("news-2", 2.0, "", ""), // still running
             replied_at("news-1", 1.0, "Two headlines.", ""),
         ];
         let tasks = vec![task("news", &["news-1", "news-2"]), task("idle", &[])];
 
-        let view = gather(conversations, tasks, &Default::default(), None, Some("news"), None, None);
+        let view = gather(&conversations, tasks, &Default::default(), None, Some("news"), None, None);
 
         let listed: Vec<&str> = view.listings.iter().map(|l| l.session.as_str()).collect();
         assert_eq!(listed, ["chat"]);
@@ -490,12 +491,12 @@ mod tests {
     #[test]
     fn opening_a_task_run_shows_its_conversation_and_names_its_task() {
         let details = serde_json::json!({"type": "text", "text": "Found 3 roles.\nMore below."}).to_string();
-        let conversations = vec![replied_at("jobs-1", 10.0, "", &details)];
+        let conversations = [replied_at("jobs-1", 10.0, "", &details)];
         let tasks = vec![task("job-search", &["jobs-1"])];
 
         assert_eq!(run_preview(&conversations[0]), "Found 3 roles.");
 
-        let view = gather(conversations, tasks, &Default::default(), Some("jobs-1".into()), None, None, None);
+        let view = gather(&conversations, tasks, &Default::default(), Some("jobs-1".into()), None, None, None);
 
         assert!(view.listings.is_empty());
         assert!(view.task.is_none());
@@ -507,8 +508,8 @@ mod tests {
     fn a_task_viewed_shows_only_while_no_conversation_is_open() {
         let tasks = || vec![task("idle", &[])];
 
-        let viewed = gather(Vec::new(), tasks(), &Default::default(), None, Some("idle"), None, None);
-        let sent = gather(vec![replied_at("chat", 1.0, "hi", "")], tasks(), &Default::default(), Some("chat".into()), Some("idle"), None, None);
+        let viewed = gather(&[], tasks(), &Default::default(), None, Some("idle"), None, None);
+        let sent = gather(&[replied_at("chat", 1.0, "hi", "")], tasks(), &Default::default(), Some("chat".into()), Some("idle"), None, None);
 
         assert_eq!(viewed.task.map(|t| t.name).as_deref(), Some("idle"));
         assert!(sent.task.is_none());
@@ -521,7 +522,7 @@ mod tests {
     // TASK-4, TASK-5
     #[test]
     fn agents_tasks_started_by_a_run_are_nested_under_it_in_the_tasks_view_not_in_conversations() {
-        let conversations = vec![
+        let conversations = [
             replied_at("chat", 9.0, "hi", ""),
             replied_at("own", 8.0, "", ""),
             replied_at("deeper", 7.0, "", ""),
@@ -533,7 +534,7 @@ mod tests {
         let agents = started(&[("later", "saambha-test", "news-1"), ("earlier", "saambha-code", "news-1"),
                                ("deeper", "saambha-audit", "earlier"), ("own", "saambha-code", "chat")]);
 
-        let view = gather(conversations, vec![task("news", &["news-1", "news-2"])], &agents, None, Some("news"), None, None);
+        let view = gather(&conversations, vec![task("news", &["news-1", "news-2"])], &agents, None, Some("news"), None, None);
 
         let listed: Vec<(&str, Vec<&str>)> = view.listings.iter()
             .map(|l| (l.session.as_str(), l.agents.iter().map(|a| a.session.as_str()).collect()))
@@ -548,10 +549,10 @@ mod tests {
     // TASK-5
     #[test]
     fn opening_an_agents_task_started_by_a_run_names_the_task() {
-        let conversations = vec![replied_at("apply", 2.0, "", ""), replied_at("jobs-1", 1.0, "", "")];
+        let conversations = [replied_at("apply", 2.0, "", ""), replied_at("jobs-1", 1.0, "", "")];
         let agents = started(&[("apply", "saambha-code", "jobs-1")]);
 
-        let view = gather(conversations, vec![task("job-search", &["jobs-1"])], &agents, Some("apply".into()), None, None, None);
+        let view = gather(&conversations, vec![task("job-search", &["jobs-1"])], &agents, Some("apply".into()), None, None, None);
 
         assert_eq!(view.run_task.as_deref(), Some("job-search"));
         assert_eq!(view.conversation.map(|c| c.session).as_deref(), Some("apply"));

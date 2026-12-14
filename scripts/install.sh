@@ -170,6 +170,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
+Environment=MALLOC_ARENA_MAX=2
 ExecStart=$3
 Restart=on-failure
 

@@ -192,9 +192,10 @@ impl Services {
 
     /// The chat so far of [conversation], for a harness that carries it on from another.
     fn handoff(&self, conversation: &str) -> String {
-        let conversation = self.history.conversations().into_iter().find(|c| c.session == conversation);
+        let conversations = self.history.conversations();
+        let conversation = conversations.iter().find(|c| c.session == conversation);
         let mut chat = String::new();
-        for entry in conversation.into_iter().flat_map(|c| c.entries).rev() {
+        for entry in conversation.into_iter().flat_map(|c| c.entries.iter()).rev() {
             let reply = [entry.reply.as_str(), entry.details.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
             let said = if entry.automatic { String::new() } else { format!("User: {}\n", entry.said) };
             let exchange = format!("{said}You: {reply}\n\n");
@@ -649,7 +650,7 @@ mod tests {
         let told = w.assistant.asked.lock().unwrap()[0].clone();
         assert!(told.contains(&format!("[The agent saambha-code replied in its task's conversation {task}]")), "{told}");
         assert!(told.contains("done: nothing needed changing") && told.contains("It changed nothing."), "{told}");
-        let exchange = w.services.history.conversations().into_iter().find(|c| c.session == task).unwrap().entries.remove(0);
+        let exchange = w.services.history.conversations().iter().find(|c| c.session == task).unwrap().entries[0].clone();
         assert_eq!((exchange.said.as_str(), exchange.reply.as_str()), ("Turn strangers away", "done: nothing needed changing"));
         assert_eq!(w.services.open.get(), None); // what's open in the chat is left as it was
     }
@@ -776,7 +777,7 @@ mod tests {
         assert_eq!(*w.agent.tasks.lock().unwrap(), [Some("Working".into()), Some("Running skill spotify".into())]);
         let running = Step { what: "skill spotify".into(), done: false };
         assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }]]);
-        let exchange = w.services.history.conversations().into_iter().find(|c| c.session == task).unwrap().entries.remove(0);
+        let exchange = w.services.history.conversations().iter().find(|c| c.session == task).unwrap().entries[0].clone();
         assert_eq!(exchange.steps, ["skill spotify"]);
     }
 
@@ -943,8 +944,8 @@ mod tests {
         assert_eq!(w.assistant.asked.lock().unwrap()[1], "[typed] Discuss options");
         assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-2"]);
         assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
-        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.conversations().into_iter()
-            .map(|c| (c.session, c.entries.into_iter().map(|e| e.said).collect())).collect();
+        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.conversations().iter()
+            .map(|c| (c.session.clone(), c.entries.iter().map(|e| e.said.clone()).collect())).collect();
         conversations.sort();
         assert_eq!(conversations, [
             ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
@@ -955,8 +956,8 @@ mod tests {
     /// The title each conversation has, once [n] have one.
     async fn titles(w: &fakes::World, n: usize) -> Vec<(String, String)> {
         let titled = || {
-            let mut titled: Vec<(String, String)> = w.services.history.conversations().into_iter()
-                .map(|c| (c.session.clone(), crate::ui::chat::title(&c))).collect();
+            let mut titled: Vec<(String, String)> = w.services.history.conversations().iter()
+                .map(|c| (c.session.clone(), crate::ui::chat::title(c))).collect();
             titled.sort();
             titled
         };
