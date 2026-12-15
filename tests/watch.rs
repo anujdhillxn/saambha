@@ -18,9 +18,7 @@ async fn dot(app: &App) -> Option<String> {
 }
 
 fn history(app: &App) -> Vec<Value> {
-    app.file("history.jsonl").lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect()
+    app.history()
 }
 
 fn last_session(app: &App) -> String {
