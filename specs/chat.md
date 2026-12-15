@@ -94,7 +94,9 @@
   is the text of the answer's first choice, trimmed.
 - **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
   title, and sends `branch` there as the user's message; the chat shows the copy, and the conversation the
-  reply was in is left as it is.
+  reply was in is left as it is. In `claude` and `codex` the copy carries on a copy of the conversation's
+  own session or thread, with everything run and read in it, rather than a retelling of the chat; the
+  original session or thread is left as it is.
 - **CHAT-15** The context bar's auto-compact mark can be dragged horizontally along the bar to set the
   auto-compact threshold between 10% and 95% (clamped to that range). Dragging moves the mark and updates the
   bar's colour and tooltip live, without triggering compaction on release; a click without dragging compacts
@@ -117,7 +119,9 @@
   model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
   Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
   in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
-  Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
+  Saambha's prompt, skills, and login. Saambha's prompt is Codex's instructions in place of Codex's own
+  built-in ones, and the final answer of each turn is held by Codex to the reply's JSON shape (the
+  top-level keys and component types of the reply format). Follow-up messages continue the same session (falling back to a new
   session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
   token usage and the context bar (CHAT-3). Compaction uses the configured Codex program, the same
   isolated home and workspace, the current thread and its selected model. It adds no ordinary prompt
@@ -125,6 +129,12 @@
   compaction and keeps its previous reading if Codex gives no fresh size. It shows the compacting
   turn's own positive input count or, if input is zero or absent, its positive per-turn total.
   Replayed readings from earlier turns and cumulative totals never replace the compacted size.
+- **CHAT-24** The usage shown under a reply (cost, time, turns, and input, output, cache-read and
+  cache-write tokens), and kept with it in the history, is what running that one message took, in every
+  harness: never a running total for the session or thread it carries on. When a harness reports running
+  totals (`claude`'s cost on a resumed session, `codex`'s tokens on a resumed thread), the reply's usage is
+  the increase since the previous message in that session or thread. For `codex`, cached input counts as
+  cache-read tokens only, not also as input tokens.
 - **CHAT-19** Subtask conversations (plain or agent) started from a conversation in **Conversations** are
   grouped under their parent conversation in a collapsible accordion, collapsed by default (not shown as
   top-level items). A parent conversation with subtasks has a toggle button with the number of nested
