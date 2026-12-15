@@ -334,7 +334,7 @@ async fn the_chat_shows_a_thinking_indicator_while_a_command_runs_and_clears_it_
 /// CHAT-11
 #[tokio::test]
 async fn switching_harness_and_model_applies_only_to_the_shown_conversation() {
-    let app = App::start("claude", &[], &[]).await;
+    let app = App::start("claude", &[("CLAUDE_MODEL", "claude-haiku-5-5")], &[]).await;
     app.click_dot().await;
 
     // First message runs in the default harness (claude).
@@ -427,7 +427,7 @@ async fn type_unsent(app: &App, text: &str) {
 #[tokio::test]
 async fn a_watch_finishing_in_a_conversation_not_shown_runs_with_its_own_picks() {
     let (session, earlier, history) = conversation(60);
-    let app = App::start("claude", &[("OPEN_CONVERSATION", &session), ("CONVERSATION_TTL", &TWO_HOURS.to_string())], &history).await;
+    let app = App::start("claude", &[("CLAUDE_MODEL", "claude-haiku-5-5"), ("OPEN_CONVERSATION", &session), ("CONVERSATION_TTL", &TWO_HOURS.to_string())], &history).await;
     assert!(shows(&app, &earlier, None).await,
         "test setup: started showing conversation {session} (replied {earlier:?}); it isn't on screen: {:?}", app.on_screen().await);
 
