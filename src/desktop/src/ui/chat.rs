@@ -5,7 +5,7 @@ use gtk::glib::DateTime;
 
 use crate::agent::{Context, Usage};
 use crate::agent::preferences::AutoCompact;
-use crate::history::{Conversation, Entry};
+use crate::history::Entry;
 use crate::ui::theme;
 
 const RUN_GAP_S: f64 = 600.0; // exchanges this close together share one time
@@ -17,8 +17,8 @@ pub enum Row {
     /// The steps taken on the way to the reply, and what the run took.
     Steps(Vec<String>, Option<Usage>),
     Reply(String),
-    /// A reply's details, and when it was (to change them by).
-    Details(String, f64),
+    /// A reply's details, and its exchange (to change them by).
+    Details(String, i64),
 }
 
 /// When something was said, in [now]'s time zone: the time today, else the date too.
@@ -30,11 +30,13 @@ pub fn when(time: f64, now: &DateTime) -> String {
     then.format(format).expect("a valid format").into()
 }
 
-/// A conversation's name in the list: the title the model gave it, else what it started with.
-pub fn title(conversation: &Conversation) -> String {
-    conversation.entries.iter().find(|entry| !entry.title.is_empty()).map(|entry| entry.title.clone())
-        .or_else(|| conversation.entries.first().map(|entry| entry.said.split_whitespace().collect::<Vec<_>>().join(" ")))
-        .unwrap_or_default()
+/// A conversation's name in the list: the [title] the model gave it, else what the user started it
+/// with, [first_said] (read only when there's no title).
+pub fn title(title: &str, first_said: impl FnOnce() -> Option<String>) -> String {
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    first_said().map(|said| said.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
 }
 
 /// How full the model's context is, as the bar under the command field shows it.
@@ -116,10 +118,11 @@ pub fn took(usage: &Usage) -> String {
     )
 }
 
-/// The rows of a conversation's exchanges: a time starts each run.
-pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
+/// The rows of a conversation's exchanges, [entries], [earlier] the time of the one before them if
+/// there's one: a time starts each run.
+pub fn rows(entries: &[Entry], earlier: Option<f64>, now: &DateTime) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut last: Option<f64> = None;
+    let mut last = earlier;
     for entry in entries {
         if last.is_none_or(|last| entry.time - last >= RUN_GAP_S) {
             rows.push(Row::When(when(entry.time, now)));
@@ -134,11 +137,21 @@ pub fn rows(entries: &[Entry], now: &DateTime) -> Vec<Row> {
             rows.push(Row::Reply(entry.reply.clone()));
         }
         if !entry.details.is_empty() {
-            rows.push(Row::Details(entry.details.clone(), entry.time));
+            rows.push(Row::Details(entry.details.clone(), entry.id));
         }
         last = Some(entry.time);
     }
     rows
+}
+
+/// The rows of [entries], as rows() makes them, each with the exchange it's of.
+pub fn tagged(entries: &[Entry], earlier: Option<f64>, now: &DateTime) -> Vec<(i64, Row)> {
+    let mut last = earlier;
+    entries.iter().flat_map(|entry| {
+        let rows = rows(std::slice::from_ref(entry), last, now);
+        last = Some(entry.time);
+        rows.into_iter().map(|row| (entry.id, row))
+    }).collect()
 }
 
 /// The part of the chat in view at the top: the row there (of [rows], each its top and height, down the
@@ -185,7 +198,7 @@ mod tests {
     }
 
     fn exchange(time: f64, said: &str, reply: &str) -> Entry {
-        Entry::exchange(time, said, reply, "", "s1")
+        Entry { id: 7, ..Entry::exchange(time, said, reply, "", "s1") }
     }
 
     #[test]
@@ -206,7 +219,7 @@ mod tests {
             exchange(at(16, 4, 10), "what time is it", "4:04"),
         ];
 
-        assert_eq!(rows(&entries, &now()), [
+        assert_eq!(rows(&entries, None, &now()), [
             Row::When("15:05".into()), Row::Said("play music".into()), Row::Reply("Playing".into()),
             Row::Said("louder".into()), Row::Reply("Done".into()),
             Row::When("16:04".into()), Row::Said("what time is it".into()), Row::Reply("4:04".into()),
@@ -218,9 +231,9 @@ mod tests {
         let details = r#"{"type":"text","text":"Merge adds a commit."}"#;
         let entries = [Entry { details: details.into(), ..exchange(at(15, 5, 10), "merge or rebase", "Merge keeps both.") }];
 
-        assert_eq!(rows(&entries, &now()), [
+        assert_eq!(rows(&entries, None, &now()), [
             Row::When("15:05".into()), Row::Said("merge or rebase".into()), Row::Reply("Merge keeps both.".into()),
-            Row::Details(details.into(), at(15, 5, 10)),
+            Row::Details(details.into(), 7),
         ]);
     }
 
@@ -228,7 +241,7 @@ mod tests {
     fn the_steps_come_between_the_command_and_its_reply() {
         let entries = [Entry { steps: vec!["skill spotify".into()], ..exchange(at(15, 5, 10), "play music", "Playing") }];
 
-        assert_eq!(rows(&entries, &now()), [
+        assert_eq!(rows(&entries, None, &now()), [
             Row::When("15:05".into()), Row::Said("play music".into()), Row::Steps(vec!["skill spotify".into()], None), Row::Reply("Playing".into()),
         ]);
     }
@@ -255,22 +268,25 @@ mod tests {
     fn a_run_with_only_its_usage_still_shows_it() {
         let usage = Usage { cost_usd: 0.01, ..Usage::default() };
         let entries = [Entry { usage: Some(usage.clone()), ..exchange(at(15, 5, 10), "hi", "Hi") }];
-        assert_eq!(rows(&entries, &now())[2], Row::Steps(Vec::new(), Some(usage)));
+        assert_eq!(rows(&entries, None, &now())[2], Row::Steps(Vec::new(), Some(usage)));
     }
 
     #[test]
     fn a_conversation_is_named_by_what_it_started_with() {
-        let conversation = Conversation { session: "s1".into(), entries: vec![exchange(at(15, 1, 10), "play\n  some   music", "Playing"), exchange(at(15, 2, 10), "louder", "Done")] };
-
-        assert_eq!(title(&conversation), "play some music");
+        assert_eq!(title("", || Some("play\n  some   music".into())), "play some music");
     }
 
     #[test]
     fn a_conversation_is_named_by_its_title_once_it_has_one() {
-        let branched = Entry { title: "Turning it up".into(), ..exchange(at(15, 2, 10), "louder", "Done") };
-        let conversation = Conversation { session: "s1".into(), entries: vec![exchange(at(15, 1, 10), "play some music", "Playing"), branched] };
+        assert_eq!(title("Turning it up", || unreachable!("the first exchange isn't read")), "Turning it up");
+    }
 
-        assert_eq!(title(&conversation), "Turning it up");
+    #[test]
+    fn a_page_starts_with_a_time_only_past_the_gap_from_the_exchange_before() {
+        let entries = [exchange(at(15, 5, 10), "louder", "Done")];
+
+        assert_eq!(rows(&entries, Some(at(15, 0, 10)), &now())[0], Row::Said("louder".into()));
+        assert_eq!(rows(&entries, Some(at(14, 0, 10)), &now())[0], Row::When("15:05".into()));
     }
 
     #[test]
@@ -321,14 +337,24 @@ mod tests {
             exchange(at(15, 6, 10), "tell me more", "DRW is a trading firm"),
         ];
 
-        assert_eq!(rows(&entries, &now()), [
+        assert_eq!(rows(&entries, None, &now()), [
             Row::When("15:05".into()), Row::Reply("Two picks".into()),
             Row::Said("tell me more".into()), Row::Reply("DRW is a trading firm".into()),
         ]);
     }
 
     #[test]
+    fn tagged_rows_are_the_rows_each_with_its_exchange() {
+        let entries = [Entry { id: 1, ..exchange(at(15, 5, 10), "a", "A") }, Entry { id: 2, ..exchange(at(15, 6, 10), "b", "B") }];
+
+        let tagged = tagged(&entries, None, &now());
+
+        assert_eq!(tagged.iter().map(|(_, row)| row.clone()).collect::<Vec<_>>(), rows(&entries, None, &now()));
+        assert_eq!(tagged.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1, 1, 1, 2, 2]);
+    }
+
+    #[test]
     fn no_rows_yet() {
-        assert_eq!(rows(&[], &now()), []);
+        assert_eq!(rows(&[], None, &now()), []);
     }
 }

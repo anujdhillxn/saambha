@@ -80,7 +80,8 @@ fn cached_certs() -> &'static Path {
         .path()
 }
 
-fn prepare_work(history: &[Value]) -> tempfile::TempDir {
+/// A fresh profile's files, [history] its legacy chat history (JSON lines) at `history.jsonl`.
+pub fn prepare_work(history: &[Value]) -> tempfile::TempDir {
     let work = tempfile::tempdir().unwrap();
     let dir = work.path();
     let certs = cached_certs();
@@ -122,6 +123,15 @@ impl App {
         App::start_in(prepare_work(history), harness, extra, None).await
     }
 
+    /// Whether [condition] comes true within 10 seconds, as [eventually]; if Saambha exits meanwhile, a
+    /// panic saying so, with what it reported, after [did].
+    pub async fn until(&self, did: &str, condition: impl AsyncFn() -> bool) -> bool {
+        let pid = self.pid() as i32;
+        let met = eventually(async || !running(pid) || condition().await).await;
+        assert!(running(pid), "{did}; expected Saambha still running; it exited: {}", self.report());
+        met && condition().await
+    }
+
     /// Quits it as a session's end does (SIGTERM), and starts it again on the same files, home and display.
     pub async fn restart(self, extra: &[(&str, &str)]) -> App {
         self.restart_with(extra, |_| {}).await
@@ -143,6 +153,20 @@ impl App {
     }
 
     async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> App {
+        match App::try_start_in(work, harness, extra, lease).await {
+            Ok(app) => app,
+            Err(failed) => panic!("it never answered: {:?}, {}", failed.exited, failed.report),
+        }
+    }
+
+    /// Starts it on [work] (see [prepare_work]) on its own virtual display: the app once it answers, or,
+    /// if it exits first or never answers, what it reported (its stderr and log) and how it ended.
+    pub async fn try_start(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> Result<App, StartFailure> {
+        let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
+        App::try_start_in(work, harness, extra, Some(lease)).await
+    }
+
+    async fn try_start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> Result<App, StartFailure> {
         let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let port = free_port();
@@ -177,22 +201,69 @@ impl App {
         if let Some(ref lease) = lease {
             lease.slot().apply_env(&mut command);
         }
-        let process = command
+        command
             .envs(settings.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value.as_str())))
             .envs(extra.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), *value)))
             .env("HOME", dir)
-            .env("XDG_STATE_HOME", dir.join("state"))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn().unwrap();
+            .env("XDG_STATE_HOME", dir.join("state"));
+        // A setting given empty is left unset, so the app uses its default.
+        for (name, _) in extra.iter().filter(|(_, value)| value.is_empty()) {
+            command.env_remove(format!("SAAMBHA_{name}"));
+        }
+        let stderr = std::fs::File::create(dir.join("stderr.txt")).unwrap();
+        let log_from = std::fs::metadata(dir.join("saambha.log")).map_or(0, |m| m.len() as usize); // earlier starts' lines aren't this one's
+        let process = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr).spawn().unwrap();
         if let Some(ref lease) = lease {
             display::register_pid(process.id(), lease.slot().clone());
         }
         let ca = reqwest::Certificate::from_pem(&std::fs::read(dir.join("ca.pem")).unwrap()).unwrap();
-        let app = App { process, url: format!("https://127.0.0.1:{port}"), work, harness, ca, lease };
+        let mut app = App { process, url: format!("https://127.0.0.1:{port}"), work, harness, ca, lease };
         let probe = app.device(HERE, None);
         let answers = async || probe.http.get(format!("{}/discover", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK);
-        assert!(eventually(answers).await, "it never answered");
-        app
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if answers().await {
+                return Ok(app);
+            }
+            if let Ok(Some(status)) = app.process.try_wait() {
+                return Err(StartFailure { exited: Some(status), report: app.report_since(log_from), work: app.stop() });
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(StartFailure { exited: None, report: app.report_since(log_from), work: app.stop() });
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Quits it as a session's end does (SIGTERM), once it has, and hands back its files.
+    pub fn stop(mut self) -> tempfile::TempDir {
+        let _ = Command::new("kill").arg(self.pid().to_string()).status();
+        let _ = self.process.wait();
+        std::mem::replace(&mut self.work, tempfile::tempdir().unwrap())
+    }
+
+    /// What it has reported: its stderr and its log.
+    /// What this start reported: its stderr and the log lines it added after byte [log_from].
+    fn report_since(&self, log_from: usize) -> String {
+        let log = std::fs::read(self.work.path().join("saambha.log")).unwrap_or_default();
+        let fresh = String::from_utf8_lossy(log.get(log_from..).unwrap_or_default());
+        format!("{}\n{}", self.file("stderr.txt").trim(), fresh.trim()).trim().to_string()
+    }
+
+    pub fn report(&self) -> String {
+        format!("stderr: {:?}; log: {:?}", self.file("stderr.txt"), self.file("saambha.log"))
+    }
+
+    /// `saambha history-export` on this app's history file, as its user would run it: its output.
+    pub fn history_export(&self) -> std::process::Output {
+        history_export(self.work.path(), Some(&self.work.path().join("history.jsonl")))
+    }
+
+    /// Its history now, as `saambha history-export` writes it: one exchange per line, in insertion order.
+    pub fn history(&self) -> Vec<Value> {
+        let out = self.history_export();
+        assert!(out.status.success(), "HIST-3: `saambha history-export` failed on a running app's history: {}", String::from_utf8_lossy(&out.stderr));
+        exchanges(&out.stdout)
     }
 
     /// Applies this app's display environment (DISPLAY, AT_SPI_BUS_ADDRESS) to [cmd].
@@ -335,6 +406,38 @@ impl App {
         assert_eq!(status, StatusCode::OK, "{reply}");
         reply["token"].as_str().unwrap().to_string()
     }
+}
+
+/// Why the app didn't start: how it exited (None: it kept running without answering) and what it reported.
+#[derive(Debug)]
+pub struct StartFailure {
+    pub exited: Option<std::process::ExitStatus>,
+    /// This start's own stderr and new log lines (none from earlier starts).
+    pub report: String,
+    /// Its files, as it left them.
+    pub work: tempfile::TempDir,
+}
+
+/// `saambha history-export` with HOME [home] and SAAMBHA_HISTORY_FILE [file] (its default when None),
+/// on no display: its output.
+pub fn history_export(home: &Path, file: Option<&Path>) -> std::process::Output {
+    let mut cmd = Command::new(binary());
+    for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("SAAMBHA_")) {
+        cmd.env_remove(name);
+    }
+    cmd.arg("history-export").env("HOME", home).env("XDG_STATE_HOME", home.join("state"))
+        .env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("AT_SPI_BUS_ADDRESS").stdin(Stdio::null());
+    if let Some(file) = file {
+        cmd.env("SAAMBHA_HISTORY_FILE", file);
+    }
+    cmd.output().unwrap()
+}
+
+/// The JSON lines in [out], each an exchange.
+pub fn exchanges(out: &[u8]) -> Vec<Value> {
+    String::from_utf8_lossy(out).lines().filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("HIST-3: `saambha history-export` wrote a line that isn't JSON ({e}): {l:?}")))
+        .collect()
 }
 
 pub async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {

@@ -180,8 +180,12 @@ settings! {
     task_timers: String = |_, _| "saambha-task-".to_string(),
     /// Seconds without use before the next command starts a new conversation.
     conversation_ttl: u64 = |_, _| 3600,
-    /// Every command and reply, shown in the chat panel.
-    history_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.jsonl"),
+    /// The legacy chat history, imported once into its database (see history_database).
+    history_file: PathBuf = |_, home: &Path| home.join(DEFAULT_HISTORY),
+    /// Of the chat history's database: how long a change waits for another, in milliseconds, and how
+    /// much of it SQLite keeps in memory, in KiB.
+    history_busy_ms: u64 = |_, _| 5000,
+    history_cache_kib: u64 = |_, _| 2048,
     /// The harness, model and effort picked in the chat: what new conversations start with, and what each
     /// conversation last ran with.
     preferences_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/preferences.json"),
@@ -283,7 +287,34 @@ settings! {
     log_view_bytes: u64 = |_, _| 200_000,
 }
 
+/// The exchanges the chat reads at a time: the latest when a conversation opens, the ones before or
+/// after as it's scrolled to.
+pub const HISTORY_PAGE: usize = 30;
+/// The most pages of a conversation the chat holds at a time: scrolled further, those furthest from
+/// what's in view are let go, and read again if scrolled back to.
+pub const HISTORY_KEPT_PAGES: usize = 3;
+
+/// Where the legacy chat history is, in the home folder, unless history_file says otherwise.
+const DEFAULT_HISTORY: &str = ".local/share/saambha/history.jsonl";
+
 impl Settings {
+    /// Every command and reply, shown in the chat panel: history.sqlite3 beside the default
+    /// history_file, else beside the one given, named after it, so each profile keeps its own.
+    pub fn history_database(&self, home: &Path) -> PathBuf {
+        if self.history_file == home.join(DEFAULT_HISTORY) {
+            self.history_file.with_file_name("history.sqlite3")
+        } else {
+            let mut name = self.history_file.as_os_str().to_owned();
+            name.push(".sqlite3");
+            name.into()
+        }
+    }
+
+    /// How the chat history's database is used.
+    pub fn history_tuning(&self) -> crate::history::Tuning {
+        crate::history::Tuning { busy: std::time::Duration::from_millis(self.history_busy_ms), cache_kib: self.history_cache_kib }
+    }
+
     pub fn system_prompt_file(&self) -> PathBuf {
         self.workspace.join("system-prompt.md")
     }
@@ -345,6 +376,16 @@ mod tests {
         assert_eq!(s.workspace, PathBuf::from("/repo/agent"));
         assert_eq!(s.skills_dir, PathBuf::from("/home/me/saambha-skills"));
         assert_eq!(s.system_prompt_file(), PathBuf::from("/repo/agent/system-prompt.md"));
+    }
+
+    #[test]
+    fn the_history_database_is_beside_the_legacy_history() {
+        let home = Path::new("/home/me");
+        assert_eq!(settings(&[]).unwrap().history_database(home), PathBuf::from("/home/me/.local/share/saambha/history.sqlite3"));
+        assert_eq!(settings(&[("SAAMBHA_HISTORY_FILE", "~/.local/share/saambha/history.jsonl")]).unwrap().history_database(home),
+                   PathBuf::from("/home/me/.local/share/saambha/history.sqlite3"));
+        assert_eq!(settings(&[("SAAMBHA_HISTORY_FILE", "/tmp/test/history.jsonl")]).unwrap().history_database(home),
+                   PathBuf::from("/tmp/test/history.jsonl.sqlite3"));
     }
 
     #[test]

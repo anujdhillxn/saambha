@@ -78,3 +78,11 @@ path = "sidebar_titles.rs"
 [[test]]
 name = "subtasks"
 path = "subtasks.rs"
+
+[[test]]
+name = "history"
+path = "history.rs"
+
+[[test]]
+name = "pins"
+path = "pins.rs"

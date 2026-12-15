@@ -44,14 +44,14 @@ struct World {
 type Check = fn(&World) -> Result<(), String>;
 
 /// The exchanges in the long conversation.
-const LONG: u32 = 40;
+const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
 
 fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
     dropdown_selection_is_gray();
     let world = world();
-    let checks: [(&str, Check); 28] = [
+    let checks: [(&str, Check); 29] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -79,6 +79,7 @@ fn main() {
         ("toast_overlay_shows_replaces_and_dismisses", toast_overlay_shows_replaces_and_dismisses),
         ("pin_and_unpin_conversations", pin_and_unpin_conversations),
         ("delete_conversation_with_undo_and_commit", delete_conversation_with_undo_and_commit),
+        ("the_header_menu_pins_and_deletes_the_open_conversation", the_header_menu_pins_and_deletes_the_open_conversation),
         ("task_view_shows_linked_runs_and_opens_a_run_conversation", task_view_shows_linked_runs_and_opens_a_run_conversation),
     ];
     let mut failed = 0;
@@ -1016,26 +1017,59 @@ fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up
     if first.len() >= LONG as usize || first.last().cloned() != Some(format!("long {}", LONG - 1)) {
         problems.push(format!("  opened, it shows {} of its {LONG} exchanges, the last {:?}", first.len(), first.last()));
     }
-    let mut shown = first.len();
-    while shown < LONG as usize {
-        let adjustment = scroller.vadjustment();
+    let held = |problems: &mut Vec<String>| if said().len() > 90 {
+        problems.push(format!("  it holds {} exchanges, more than the 3 pages of 30 it keeps", said().len()));
+    };
+    let adjustment = scroller.vadjustment();
+    // scrolled up, what comes in above is put before what was seen, till it starts with the first
+    let mut seen = first.clone();
+    while seen[0] != "long 0" {
         // where the top exchange is in view, scrolled to the top: where it is in the chat
         let top = all(&world.card, "said")[0].clone();
         let in_chat = || bounds(&top, &find(&main_widget(world), "chat").unwrap()).y();
         let was = in_chat();
+        adjustment.set_value(adjustment.lower() + 1.0); // off the top, so going to it reaches it again
         adjustment.set_value(adjustment.lower());
+        wait_for(|| said().first() != seen.first(), "the exchanges before to come in");
         settle();
-        if said().len() == shown {
+        let now = said();
+        let Some(at) = now.iter().position(|said| *said == seen[0]) else {
+            problems.push("  what was in view was let go".into());
             break;
-        }
+        };
         let is = in_chat() - adjustment.value() as f32;
         if (is - was).abs() > 1.0 {
             problems.push(format!("  what was in view moved from {was} to {is} as the exchanges before it came in"));
         }
-        shown = said().len();
+        seen.splice(0..0, now[..at].iter().cloned());
+        held(&mut problems);
     }
-    if said() != (0..LONG).map(|i| format!("long {i}")).collect::<Vec<_>>() {
-        problems.push(format!("  scrolled to the top, it shows {} of its {LONG} exchanges, not all in order", said().len()));
+    if seen != (0..LONG).map(|i| format!("long {i}")).collect::<Vec<_>>() {
+        problems.push(format!("  scrolled to the top, it showed {} of its {LONG} exchanges, not all in order", seen.len()));
+    }
+    // scrolled back down, those let go come back, after what's in view, till the latest
+    let mut last = said().last().cloned().unwrap_or_default();
+    while last != format!("long {}", LONG - 1) {
+        adjustment.set_value(adjustment.upper() - adjustment.page_size() - 1.0); // off the end, so going to it reaches it again
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+        wait_for(|| said().last() != Some(&last), "the exchanges after to come in");
+        settle();
+        let now = said();
+        let Some(at) = now.iter().position(|said| *said == last) else {
+            problems.push("  scrolled down, what was in view was let go".into());
+            break;
+        };
+        if at + 1 == now.len() {
+            problems.push(format!("  scrolled down to {last}, the exchanges after it didn't come back"));
+            break;
+        }
+        let expected: Vec<String> = (0..LONG).map(|i| format!("long {i}")).skip_while(|said| *said != now[0]).take(now.len()).collect();
+        if now != expected {
+            problems.push(format!("  scrolled down, it shows {now:?}, not in order"));
+            break;
+        }
+        held(&mut problems);
+        last = now.last().cloned().unwrap_or_default();
     }
     open(0);
     report(problems)
@@ -1113,8 +1147,14 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
         });
         wait_for(|| frames.get() >= n, "scroll frames to tick");
     };
-    let history_path = world._dir.path().join("history.jsonl");
-    let original = std::fs::read_to_string(&history_path).unwrap();
+    // Kept in the history as Saambha keeps them, behind the panel's back.
+    let history = rusqlite::Connection::open(world._dir.path().join("history.jsonl.sqlite3")).unwrap();
+    let (current, last_at): (i64, f64) = history.query_row("SELECT id, last_at FROM conversations WHERE session = 'current'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    let ask = |time: f64, said: &str| -> i64 {
+        history.execute("UPDATE conversations SET last_at = ?1 WHERE id = ?2", (time, current)).unwrap();
+        history.query_row("INSERT INTO exchanges(conversation_id, asked_at, said) VALUES (?1, ?2, ?3) RETURNING id", (current, time, said), |row| row.get(0)).unwrap()
+    };
+    let answer = |exchange: i64, reply: &str| history.execute("UPDATE exchanges SET reply = ?1 WHERE id = ?2", (reply, exchange)).unwrap();
     world._window.present();
     wait_for(|| world._window.is_mapped(), "window to map");
     world.panel.focus();
@@ -1127,8 +1167,7 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
     world.panel.show(Some(&Activity::default()));
     wait_for(|| world.panel.settled(), "idle before send");
     wait_frames(4);
-    let sent = json!({"time": 1_796_100_240.0, "said": "what u waiting for", "reply": "", "details": "", "session": "current"}).to_string();
-    std::fs::write(&history_path, format!("{original}{sent}\n")).unwrap();
+    let sent = ask(1_796_100_240.0, "what u waiting for");
     world.panel.show(None);
     wait_for(|| world.panel.settled(), "sent message to show");
     wait_frames(4);
@@ -1146,8 +1185,7 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
     }
 
     // 2. Reply arrives for that message: still appended in place, still scrolled to the end.
-    let answered = json!({"time": 1_796_100_240.0, "said": "what u waiting for", "reply": "All checks passed.", "details": "", "session": "current"}).to_string();
-    std::fs::write(&history_path, format!("{original}{answered}\n")).unwrap();
+    answer(sent, "All checks passed.");
     world.panel.show(None);
     wait_for(|| world.panel.settled(), "reply to show");
     wait_frames(4);
@@ -1168,8 +1206,7 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
     let mid = (end(&adjustment) / 2.0).max(10.0);
     adjustment.set_value(mid);
     wait_frames(2);
-    let follow_up = json!({"time": 1_796_100_300.0, "said": "follow up", "reply": "Noted.", "details": "", "session": "current"}).to_string();
-    std::fs::write(&history_path, format!("{original}{answered}\n{follow_up}\n")).unwrap();
+    answer(ask(1_796_100_300.0, "follow up"), "Noted.");
     world.panel.show(None);
     wait_for(|| world.panel.settled(), "follow up to show");
     wait_frames(4);
@@ -1177,7 +1214,8 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
         problems.push(format!("  scrolled up to {mid}, new message yanked scroll to {}", adjustment.value()));
     }
 
-    std::fs::write(&history_path, original).unwrap();
+    history.execute("DELETE FROM exchanges WHERE id >= ?1", [sent]).unwrap();
+    history.execute("UPDATE conversations SET last_at = ?1 WHERE id = ?2", (last_at, current)).unwrap();
     world.panel.show(Some(&world.busy));
     wait_for(|| world.panel.settled(), "history restored");
     world.panel.focus();
@@ -1473,6 +1511,63 @@ fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
     settle(w);
     if !all(&w.card, "section-label").is_empty() {
         problems.push("section headings should disappear when nothing is pinned".into());
+    }
+    report(problems)
+}
+
+/// CHAT-8, CHAT-9: the header menu's own Pin, Unpin and Delete, on the conversation open, with Undo,
+/// and the delete kept once Saambha exits with its toast still up.
+fn the_header_menu_pins_and_deletes_the_open_conversation(_: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let w = world(); // its own, as it deletes the conversation open
+    settle(&w);
+    let click = |tooltip: &str| {
+        let Some(item) = all(&w.card, "item").into_iter().find(|b| b.tooltip_text().as_deref() == Some(tooltip)) else { return false };
+        item.downcast::<gtk::Button>().unwrap().emit_clicked();
+        settle(&w);
+        true
+    };
+    let headings = || all(&w.card, "section-label").into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok().map(|l| l.label().to_string())).collect::<Vec<_>>();
+    let rows = || {
+        let list = all(&w.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+        (0..).take_while(|n| list.row_at_index(*n).is_some()).count()
+    };
+    let pinned = || std::fs::read_to_string(w._dir.path().join("pinned.json")).unwrap_or_default().contains("current");
+
+    if !click("Pin this conversation to the top") {
+        return Err("  no Pin in the header menu".into());
+    }
+    if headings() != ["Pinned", "Recent"] || !pinned() {
+        problems.push(format!("  pinned from the menu: headings {:?}, kept {}", headings(), pinned()));
+    }
+    click("Pin this conversation to the top"); // it reads Unpin now
+    if !headings().is_empty() || pinned() {
+        problems.push(format!("  unpinned from the menu: headings {:?}, kept {}", headings(), pinned()));
+    }
+
+    let before = rows();
+    if !click("Delete this conversation") {
+        return Err("  no Delete in the header menu".into());
+    }
+    if rows() != before - 1 || !w.panel.toast_visible() {
+        problems.push(format!("  deleted from the menu: {} rows of {before}, toast {}", rows(), w.panel.toast_visible()));
+    }
+    if let Some(undo) = find(&w.card, "toast-action").and_then(|b| b.downcast::<gtk::Button>().ok()) {
+        undo.emit_clicked();
+        settle(&w);
+    }
+    if rows() != before {
+        problems.push(format!("  undone: {} rows of {before}", rows()));
+    }
+
+    click("Delete this conversation");
+    w.panel.quitting(); // as Saambha does when it exits
+    settle(&w);
+    let history = rusqlite::Connection::open(w._dir.path().join("history.jsonl.sqlite3")).unwrap();
+    let kept: i64 = history.query_row("SELECT count(*) FROM conversations WHERE session = 'current'", [], |row| row.get(0)).unwrap();
+    if kept != 0 {
+        problems.push("  exiting with the toast up didn't erase the conversation".into());
     }
     report(problems)
 }

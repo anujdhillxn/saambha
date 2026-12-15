@@ -23,6 +23,15 @@ else
     echo "all installed"
 fi
 
+step "SQLite (the chat history's database: its STRICT tables need 3.37 or later)"
+sqlite=$(dpkg-query -W -f='${Version}' libsqlite3-0)
+if dpkg --compare-versions "$sqlite" ge 3.37; then
+    echo "$sqlite"
+else
+    echo "SQLite $sqlite is too old: upgrade libsqlite3-0 to 3.37 or later" >&2
+    exit 1
+fi
+
 step ".env"
 if [ -f .env ]; then
     echo "exists"

@@ -21,7 +21,6 @@ use crate::agent::preferences::{AutoCompact, Picks, Preferences};
 use crate::agent::{Assistant, Harness, Picked, fixed};
 use crate::server::{api, https};
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
-use crate::history::ChatHistory;
 use crate::titles::Titler;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
@@ -232,6 +231,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
     let auto_compact = Arc::new(AutoCompact::new(preferences.clone(), settings.auto_compact));
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact)?;
+    let history = crate::history::open(&settings.history_file, &settings.history_database(&glib::home_dir()), &settings.history_tuning(), now)?;
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
     Ok(Arc::new(Services {
         team: team(settings),
@@ -266,7 +266,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         status,
         open: OpenConversation::new(settings.conversation_file.clone(), settings.conversation_ttl as f64, now),
         new_conversation_id: Box::new(sessions::uuid),
-        history: ChatHistory::new(settings.history_file.clone(), now),
+        history,
         titler,
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),
