@@ -2,5 +2,6 @@
 # missing on this machine, and CI's image (.github/ci/Dockerfile) all of it.
 sox  # records the hotkey's voice commands
 alsa-utils  # plays the spoken replies
+libsqlite3-0  # the chat history's database
 openssl  # makes the HTTPS certificates
 bubblewrap  # the sandbox the agents Saambha hands tasks to work in

@@ -39,6 +39,7 @@ pub enum Event {
 
 /// What a run took: its price, time and tokens.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)] // kept in the history, where nothing may be dropped (HIST-2)
 pub struct Usage {
     pub cost_usd: f64,
     pub seconds: f64,

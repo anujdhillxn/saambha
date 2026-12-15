@@ -207,6 +207,13 @@ async fn header_menu_offers(app: &App) -> Vec<String> {
     offered
 }
 
+/// Its history, as `saambha history-export` writes it.
+fn exported(app: &App) -> String {
+    let out = app.history_export();
+    assert!(out.status.success(), "HIST-3: `saambha history-export` failed on a running app's history: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
 /// SUBTASK-1
 #[tokio::test]
 async fn a_subtask_outside_a_conversation_fails_and_starts_nothing() {
@@ -215,8 +222,8 @@ async fn a_subtask_outside_a_conversation_fails_and_starts_nothing() {
     let (out, ran) = subtask(&app, None, &[], &task);
     assert!(!out.status.success(), "SUBTASK-1: ran {ran}; expected it to fail outside a conversation; it succeeded printing {:?}", String::from_utf8_lossy(&out.stdout));
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(run_with(&app, "claude", &task, "").is_none() && !app.file("history.jsonl").contains(&task),
-        "SUBTASK-1: ran {ran}, which failed; expected nothing started; claude runs: {:?}; history: {}", runs(&app, "claude"), app.file("history.jsonl"));
+    assert!(run_with(&app, "claude", &task, "").is_none() && !exported(&app).contains(&task),
+        "SUBTASK-1: ran {ran}, which failed; expected nothing started; claude runs: {:?}; history: {}", runs(&app, "claude"), exported(&app));
 }
 
 /// SUBTASK-1, SUBTASK-2
@@ -341,8 +348,8 @@ async fn an_agent_combined_with_harness_model_or_effort_is_rejected() {
         let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-3, SUBTASK-6: sent POST /subtasks {body}; expected 400, got {status} {reply}");
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!app.file("history.jsonl").contains(&task),
-            "SUBTASK-3: ran {ran} and sent POST /subtasks {body}, both rejected; expected nothing started; the history holds it: {}", app.file("history.jsonl"));
+        assert!(!exported(&app).contains(&task),
+            "SUBTASK-3: ran {ran} and sent POST /subtasks {body}, both rejected; expected nothing started; the history holds it: {}", exported(&app));
     }
 }
 

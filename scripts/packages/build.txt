@@ -3,6 +3,7 @@
 build-essential  # compiles the app and speech recognition
 cmake  # builds speech recognition (whisper.cpp)
 libgtk-4-dev  # the app's dot and chat panel (GTK 4)
+libsqlite3-dev  # the chat history's database (the system's SQLite, 3.37 or later)
 meson  # builds gtk4-layer-shell, which the dot floats above the other windows with
 ninja-build  # builds gtk4-layer-shell
 curl  # downloads Rust, gtk4-layer-shell, speech, its models and the harness
