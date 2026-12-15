@@ -294,7 +294,9 @@ impl Services {
         let (me, made) = (self.clone(), conversation.clone());
         let (name, parent) = (name.to_string(), parent.to_string());
         tokio::task::spawn_blocking(move || me.team.start(&name, &parent, &made)).await.map_err(|e| e.to_string())??;
-        tokio::spawn(self.clone().work_on(conversation.clone(), text.to_string()));
+        // Kept before the task's conversation is handed out, so opening it shows the task.
+        let exchange = self.agent_asked(&conversation, text).await;
+        tokio::spawn(self.clone().work_on(conversation.clone(), text.to_string(), exchange));
         Ok(conversation)
     }
 
@@ -302,7 +304,11 @@ impl Services {
     pub fn continue_subtask(self: &Arc<Self>, conversation: &str, text: &str) -> Result<(), String> {
         let (conversation, text) = (conversation.to_string(), text.to_string());
         if self.team.task(&conversation).is_some() {
-            tokio::spawn(self.clone().work_on(conversation, text));
+            let me = self.clone();
+            tokio::spawn(async move {
+                let exchange = me.agent_asked(&conversation, &text).await;
+                me.work_on(conversation, text, exchange).await;
+            });
         } else if self.subtasks.parent(&conversation).is_some() {
             tokio::spawn(self.clone().run_subtask(conversation, text));
         } else {
@@ -328,16 +334,21 @@ impl Services {
         self.run_in(&parent, &message, false, Source::Saambha).await;
     }
 
-    /// The agent works on [text] in its task's [conversation], then hands back what it changed, and
-    /// its parent is told both.
-    async fn work_on(self: Arc<Self>, conversation: String, text: String) {
+    /// Keeps [text], handed to the agent in its task's [conversation], in the history: its exchange.
+    async fn agent_asked(self: &Arc<Self>, conversation: &str, text: &str) -> i64 {
+        let started = self.started(conversation).await;
+        let exchange = self.ask_in(conversation, text, false).await;
+        if !started {
+            self.title(conversation, text);
+        }
+        exchange
+    }
+
+    /// The agent works on [text], kept as [exchange], in its task's [conversation], then hands back
+    /// what it changed, and its parent is told both.
+    async fn work_on(self: Arc<Self>, conversation: String, text: String, exchange: i64) {
         let Some(task) = self.team.task(&conversation) else { return };
         log::info!("AGENT {} in {conversation}: {text:?}", task.agent);
-        let started = self.started(&conversation).await;
-        let exchange = self.ask_in(&conversation, &text, false).await;
-        if !started {
-            self.title(&conversation, &text);
-        }
         let run = self.runs.start(&conversation, false);
         self.status.set_task(&conversation, "Working");
         let steps = StepTracker::new(self.status.clone(), &conversation);
@@ -852,6 +863,16 @@ mod tests {
         assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }]]);
         let exchange = w.services.history.entries().into_iter().find(|e| e.session == task).unwrap();
         assert_eq!(exchange.steps, ["skill spotify"]);
+    }
+
+    #[tokio::test]
+    async fn an_agents_task_is_kept_by_the_time_its_conversation_is_handed_out() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        assert_eq!(w.services.history.first_said(&task).as_deref(), Some("Turn strangers away"));
     }
 
     #[tokio::test]
