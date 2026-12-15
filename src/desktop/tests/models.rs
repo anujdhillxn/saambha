@@ -270,15 +270,16 @@ fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Set
     Settings::new(&app(), &glib::home_dir(), |name| vars.get(name).cloned()).unwrap()
 }
 
-/// Every file under [folder], but the chat history, the picks, the harnesses' sessions (the live server's) and agy's
+/// Every file under [folder], but the chat history (its database, with its journal and lock), the picks, the harnesses' sessions (the live server's) and agy's
 /// folder, which each command writes anew.
 fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_path_buf()];
+    let history = settings.history_database(&glib::home_dir()).into_os_string();
     while let Some(dir) = folders.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path == settings.history_file || path == settings.preferences_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.harness_sessions_dir) || path.starts_with(&settings.agy_workspace) {
+            if path.as_os_str().as_encoded_bytes().starts_with(history.as_encoded_bytes()) || path == settings.preferences_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.harness_sessions_dir) || path.starts_with(&settings.agy_workspace) {
                 continue;
             }
             if path.is_dir() {

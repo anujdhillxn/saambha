@@ -10,9 +10,8 @@ use gtk::prelude::*;
 use gtk::{glib, pango};
 
 use crate::agents::team::Worker;
-use crate::history::Entry;
 use crate::status::{Activity, State, Step, Watching};
-use crate::ui::chat::{self, Row};
+use crate::ui::chat;
 use crate::ui::column::Column;
 use crate::ui::dot;
 use crate::ui::icon;
@@ -32,12 +31,14 @@ mod faded;
 mod sidebar;
 mod toast;
 mod widgets;
+mod window;
 
 /// What the chat pane currently shows: either a conversation or a task's run list.
 #[derive(PartialEq)]
 enum Shown {
+    /// What it holds is in [Panel::window].
     Conversation {
-        entries: Vec<Entry>,
+        session: String,
         run_task: Option<String>,
     },
     Task {
@@ -108,7 +109,7 @@ pub struct Panel {
     scroller: gtk::ScrolledWindow,
     /// Whether the chat's end is in view, so it's kept there as the chat grows.
     stick: Rc<std::cell::Cell<bool>>,
-    /// How far from the chat's end the view was when older rows were added above it, to keep it there.
+    /// How far from the chat's end the view was when rows were added above it, to keep it there.
     anchor: Rc<std::cell::Cell<Option<f64>>>,
     /// Whether [Panel::show_older] is waiting for the chat to be laid out.
     loading: Rc<std::cell::Cell<bool>>,
@@ -180,10 +181,10 @@ pub struct Panel {
     /// The rows listed in the Conversations list, in order.
     listed: RefCell<Vec<SidebarRow>>,
     shown: Rc<RefCell<Option<Shown>>>,
-    /// The rows of the conversation shown, built or not.
-    shown_rows: Rc<RefCell<Vec<Row>>>,
-    /// The conversation shown, and its rows not built yet, those before what the chat shows.
-    older: RefCell<(String, Vec<Row>)>,
+    /// What the chat holds of the conversation shown.
+    window: Rc<RefCell<window::Window>>,
+    /// Whether a page of exchanges before those read is being read.
+    reading: std::cell::Cell<bool>,
     /// A task opened from the sidebar, showing its details card and run list.
     viewing: RefCell<Option<String>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
@@ -429,7 +430,7 @@ impl Panel {
 
         let panel = Rc::new(Panel {
             server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), shown_rows: Rc::default(), older: RefCell::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
+            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
@@ -469,7 +470,8 @@ impl Panel {
         }));
         panel.pin_item.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
             menu.popdown();
-            if let Some(session) = panel.current.borrow().clone() {
+            let target = panel.current.borrow().clone();
+            if let Some(session) = target {
                 panel.toggle_pin(&session);
             }
         }));
@@ -481,20 +483,23 @@ impl Panel {
         }));
         panel.delete_item.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
             menu.popdown();
-            if let Some(session) = panel.current.borrow().clone() {
+            let target = panel.current.borrow().clone();
+            if let Some(session) = target {
                 let title = panel.current_title.borrow().clone();
                 panel.delete_conversation(session, title);
             }
         }));
         panel.row_menu_pin.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.row_menu.popdown();
-            if let Some((session, _)) = panel.row_menu_target.borrow().clone() {
+            let target = panel.row_menu_target.borrow().clone();
+            if let Some((session, _)) = target {
                 panel.toggle_pin(&session);
             }
         }));
         row_menu_delete.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.row_menu.popdown();
-            if let Some((session, title)) = panel.row_menu_target.borrow().clone() {
+            let target = panel.row_menu_target.borrow().clone();
+            if let Some((session, title)) = target {
                 panel.delete_conversation(session, title);
             }
         }));
@@ -552,11 +557,12 @@ impl Panel {
             let server = panel.server.clone();
             button.connect_clicked(move |_| server.answer_pairing(allowed));
         }
-        // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat.
-        panel.scroller.connect_edge_reached(glib::clone!(#[weak] panel, move |_, edge| {
-            if edge == gtk::PositionType::Top {
-                panel.show_older();
-            }
+        // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat;
+        // and those after, once scrolled down to, if they were let go.
+        panel.scroller.connect_edge_reached(glib::clone!(#[weak] panel, move |_, edge| match edge {
+            gtk::PositionType::Top => panel.show_older(),
+            gtk::PositionType::Bottom => panel.show_newer(),
+            _ => {}
         }));
         let adjustment = panel.scroller.vadjustment();
         adjustment.connect_changed(glib::clone!(#[weak] panel, move |adjustment| {
@@ -578,7 +584,7 @@ impl Panel {
             }
         }));
         adjustment.connect_value_changed(glib::clone!(#[weak] panel, move |adjustment| {
-            panel.stick.set(adjustment.value() >= end(adjustment) - 1.0);
+            panel.stick.set(adjustment.value() >= end(adjustment) - 1.0 && !panel.window.borrow().later);
         }));
         panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.open_conversation().as_deref())));
         panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));
@@ -877,9 +883,9 @@ impl Panel {
     fn refresh(self: &Rc<Self>, shown: impl FnOnce(&Rc<Self>, View) + 'static) {
         let refresh = self.refreshes.get() + 1;
         self.refreshes.set(refresh);
-        let (panel, viewing) = (self.clone(), self.viewing.borrow().clone());
+        let (panel, viewing, read) = (self.clone(), self.viewing.borrow().clone(), self.window.borrow().span());
         glib::spawn_future_local(async move {
-            let view = panel.server.view(viewing).await;
+            let view = panel.server.view(viewing, read).await;
             if panel.refreshes.get() == refresh {
                 shown(&panel, view);
                 panel.refreshed.set(refresh);
@@ -921,12 +927,12 @@ impl Panel {
         let now = glib::DateTime::now_local().expect("the time now");
         let title = match (&task, &run_task) {
             (Some(task), _) => task_title(&task.name),
-            (None, Some(_)) if worker.is_some() => conversation.as_ref().map(chat::title).unwrap_or_default(),
-            (None, Some(name)) => match conversation.as_ref().and_then(|c| c.entries.first()).map(|e| e.time) {
+            (None, Some(_)) if worker.is_some() => conversation.as_ref().map(|c| c.title.clone()).unwrap_or_default(),
+            (None, Some(name)) => match conversation.as_ref().map(|c| c.first_at) {
                 Some(time) => format!("{} · {}", task_title(name), chat::when(time, &now)),
                 None => task_title(name),
             },
-            (None, None) => conversation.as_ref().map(chat::title).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
+            (None, None) => conversation.as_ref().map(|c| c.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
@@ -948,7 +954,7 @@ impl Panel {
         if let Some(task) = task {
             self.show_task_view(task, task_runs);
         } else {
-            self.show_chat(conversation.map(|c| c.entries).unwrap_or_default(), rows, run_task);
+            self.show_chat(conversation.map(|c| c.page).unwrap_or_default(), rows, run_task);
         }
         self.shown_context.set(context);
         self.show_context();
@@ -1056,7 +1062,7 @@ impl Panel {
             return;
         }
         *self.shown.borrow_mut() = Some(shown);
-        *self.older.borrow_mut() = (String::new(), Vec::new());
+        *self.window.borrow_mut() = window::Window::default();
         clear(&self.chat);
         clear(&self.pinned);
         self.toggle.set_visible(true);

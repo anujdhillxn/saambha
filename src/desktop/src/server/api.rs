@@ -688,10 +688,9 @@ pub mod tests {
         assert!(asked[0].contains("User: play Starboy\nYou: You said: play Starboy\n"), "{asked:?}");
         assert!(asked[0].ends_with("The new message follows.]\n\nlouder"), "{asked:?}");
         assert_eq!(asked[1], "thanks"); // its own conversation from then on
-        let conversations = w.services.history.conversations();
-        assert_eq!(conversations.len(), 1);
-        assert_eq!(conversations[0].session, "conv-1");
-        assert_eq!(conversations[0].entries.iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play Starboy", "louder", "thanks"]);
+        let entries = w.services.history.entries();
+        assert!(entries.iter().all(|e| e.session == "conv-1"));
+        assert_eq!(entries.iter().map(|e| e.said.as_str()).collect::<Vec<_>>(), ["play Starboy", "louder", "thanks"]);
 
         w.services.new_conversation();
         assert_eq!(w.services.shown_picks().harness, "builtin"); // default untouched

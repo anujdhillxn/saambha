@@ -21,6 +21,7 @@ tempfile = "=3.27.0"  # the hotkey's recordings, for whisper to read
 tokio = { version = "=1.53.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "=0.5.3", features = ["util"] }
+rusqlite = "=0.37.0"  # the chat history, in the system's SQLite (linked, not bundled)
 
 [dev-dependencies]
 futures-util = "=0.3.34"

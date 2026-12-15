@@ -3,54 +3,64 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::history::Entry;
-use crate::ui::chat::Row;
+use crate::history::Page;
+use crate::ui::chat::{self, Row};
 use crate::ui::theme;
 
 use super::sidebar::task_title;
 use super::widgets::{bubble, clear, taken};
+use super::window::Window;
 use super::{CHAT_BATCH, PLACEHOLDER, Panel, Shown};
 
+/// The most exchanges the chat holds at a time.
+const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTORY_PAGE;
+
 impl Panel {
-    /// Shows [entries] (as [rows]), with a back link to [run_task] if it's a scheduled task's run conversation.
-    pub(super) fn show_chat(self: &Rc<Self>, entries: Vec<Entry>, mut rows: Vec<Row>, run_task: Option<String>) {
-        let shown = Shown::Conversation { entries, run_task: run_task.clone() };
-        if self.shown.borrow().as_ref() == Some(&shown) {
-            return;
+    /// Shows [page] of a conversation (as [rows]), with a back link to [run_task] if it's a scheduled
+    /// task's run conversation. If it's the one shown, it's what the chat holds read again: what's new
+    /// is added, and if anything held changed, it's built again with the same exchange in view.
+    pub(super) fn show_chat(self: &Rc<Self>, page: Page, rows: Vec<(i64, Row)>, run_task: Option<String>) {
+        let session = page.entries.first().map(|entry| entry.session.clone()).unwrap_or_default();
+        if !page.later {
+            let next = page.entries.last().map(|entry| entry.next.clone()).unwrap_or_default();
+            self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
+            *self.next.borrow_mut() = next;
         }
-        let (next, session) = match &shown {
-            Shown::Conversation { entries, .. } => (
-                entries.last().map(|entry| entry.next.clone()).unwrap_or_default(),
-                entries.first().map(|entry| entry.session.clone()).unwrap_or_default(),
-            ),
-            Shown::Task { .. } => unreachable!(),
-        };
-        self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
-        *self.next.borrow_mut() = next;
-        let same = self.shown.borrow().as_ref().is_some_and(|prev| match prev {
-            Shown::Conversation { entries, run_task: prev_task } => {
-                !session.is_empty()
-                    && entries.first().is_some_and(|entry| entry.session == session)
-                    && prev_task == &run_task
-            }
-            Shown::Task { .. } => false,
-        });
-        let prior = self.shown_rows.borrow().clone();
-        if same && rows.len() >= prior.len() && rows[..prior.len()] == prior[..] {
-            *self.shown.borrow_mut() = Some(shown);
-            let mut after = self.working.prev_sibling();
-            for row in rows[prior.len()..].iter().cloned() {
-                if let Some(widget) = self.row(row, &session) {
-                    self.chat.insert_child_after(&widget, after.as_ref());
-                    after = Some(widget);
-                }
-            }
-            *self.shown_rows.borrow_mut() = rows;
-            return;
-        }
+        let shown = Shown::Conversation { session: session.clone(), run_task: run_task.clone() };
+        let same = !session.is_empty() && self.shown.borrow().as_ref() == Some(&shown);
         *self.shown.borrow_mut() = Some(shown);
-        *self.shown_rows.borrow_mut() = rows.clone();
-        let latest = rows.split_off(rows.len().saturating_sub(CHAT_BATCH));
+        if same {
+            let grown = self.window.borrow_mut().grow(page.clone(), rows.clone());
+            if let Some(from) = grown {
+                self.build_at_end(from);
+                let gone = self.window.borrow_mut().trim_start(KEPT);
+                self.let_go_above(&gone);
+                return;
+            }
+            // built again from the same exchange, the same distance from the end in view
+            let from = {
+                let window = self.window.borrow();
+                window.rows.get(window.built).map(|(id, _)| *id)
+            };
+            let adjustment = self.scroller.vadjustment();
+            let from_end = adjustment.upper() - adjustment.value();
+            self.reset_chat(Window::new(session, page, rows), run_task, from);
+            if !self.stick.get() {
+                self.anchor.set(Some(from_end));
+            }
+            return;
+        }
+        self.reset_chat(Window::new(session, page, rows), run_task, None);
+        self.scroll_to_end();
+    }
+
+    /// Shows [window] afresh: its rows from those of the exchange [from] on, else its latest batch, and
+    /// the rows before as the chat needs them.
+    fn reset_chat(self: &Rc<Self>, window: Window, run_task: Option<String>, from: Option<i64>) {
+        let start = from.and_then(|from| window.rows.iter().position(|(id, _)| *id == from))
+            .unwrap_or(window.rows.len().saturating_sub(CHAT_BATCH));
+        let empty = window.rows.is_empty();
+        *self.window.borrow_mut() = window;
         clear(&self.chat);
         clear(&self.pinned);
         self.toggle.set_visible(false);
@@ -69,7 +79,7 @@ impl Panel {
         } else {
             self.pinned.set_visible(false);
         }
-        if latest.is_empty() {
+        if empty {
             let empty = gtk::Label::builder()
                 .label("Your commands and Saambha's replies show up here")
                 .css_classes(["empty"])
@@ -79,26 +89,44 @@ impl Panel {
                 .build();
             self.chat.append(&empty);
         }
-        for row in latest {
-            if let Some(widget) = self.row(row, &session) {
-                self.chat.append(&widget);
-            }
-        }
         self.chat.append(&self.working);
         self.chat.append(&self.watching);
-        *self.older.borrow_mut() = (session, rows);
+        self.window.borrow_mut().built = start;
+        self.build_at_end(start);
         // the rows before, till they fill the chat
         let (width, height) = (self.scroller.width().min(theme::CONVERSATION_WIDEST), self.scroller.height());
         if width > 0 && height > 0 {
             while self.chat.measure(gtk::Orientation::Vertical, width).1 <= height && self.build_older() {}
         }
-        self.scroll_to_end();
+    }
+
+    /// Builds the rows the chat holds from [from] on, after those built.
+    fn build_at_end(&self, from: usize) {
+        let (session, rows) = {
+            let window = self.window.borrow();
+            (window.session.clone(), window.rows[from..].to_vec())
+        };
+        let mut after = self.working.prev_sibling();
+        let mut widgets = Vec::new();
+        for (_, row) in rows {
+            let widget = self.row(row, &session);
+            if let Some(widget) = &widget {
+                self.chat.insert_child_after(widget, after.as_ref());
+                after = Some(widget.clone());
+            }
+            widgets.push(widget);
+        }
+        self.window.borrow_mut().widgets.extend(widgets);
     }
 
     /// Builds the rows before those the chat shows, a batch of them, keeping what's in view where it is.
     /// Deferred off layout signals so GTK doesn't drop the resize queued inside size_allocate.
     pub(super) fn show_older(self: &Rc<Self>) {
-        if self.older.borrow().1.is_empty() || self.loading.replace(true) {
+        let nothing = {
+            let window = self.window.borrow();
+            window.built == 0 && window.before().is_none()
+        };
+        if nothing || self.loading.replace(true) {
             return;
         }
         let panel = self.clone();
@@ -106,31 +134,114 @@ impl Panel {
             panel.loading.set(false);
             let adjustment = panel.scroller.vadjustment();
             let from_end = adjustment.upper() - adjustment.value();
-            if !panel.build_older() {
-                return;
-            }
-            if !panel.stick.get() {
+            if panel.build_older() && !panel.stick.get() {
                 panel.anchor.set(Some(from_end));
             }
         });
     }
 
-    /// Builds the rows before those the chat shows, a batch of them; none left, and it says so.
-    fn build_older(&self) -> bool {
-        let (session, batch) = {
-            let mut older = self.older.borrow_mut();
-            let at = older.1.len().saturating_sub(CHAT_BATCH);
-            (older.0.clone(), older.1.split_off(at))
+    /// Builds the rows before those the chat shows, a batch of them: whether there were any held. With
+    /// none left, the page before is read, and they're built once it's there.
+    fn build_older(self: &Rc<Self>) -> bool {
+        let (session, batch, before) = {
+            let window = self.window.borrow();
+            let at = window.built.saturating_sub(CHAT_BATCH);
+            (window.session.clone(), window.rows[at..window.built].to_vec(), window.before())
         };
-        let built = !batch.is_empty();
-        let mut after: Option<gtk::Widget> = None;
-        for row in batch {
-            if let Some(widget) = self.row(row, &session) {
-                self.chat.insert_child_after(&widget, after.as_ref());
-                after = Some(widget);
+        if batch.is_empty() {
+            if let Some(before) = before {
+                self.read_older(session, before);
             }
+            return false;
         }
-        built
+        let mut after: Option<gtk::Widget> = None;
+        let mut widgets = Vec::new();
+        for (_, row) in batch {
+            let widget = self.row(row, &session);
+            if let Some(widget) = &widget {
+                self.chat.insert_child_after(widget, after.as_ref());
+                after = Some(widget.clone());
+            }
+            widgets.push(widget);
+        }
+        let mut window = self.window.borrow_mut();
+        window.built -= widgets.len();
+        window.widgets.splice(0..0, widgets);
+        true
+    }
+
+    /// Reads the page of [session]'s exchanges before the exchange [before], off the main loop, then
+    /// builds the rows before those the chat shows, letting go of the latest past what it keeps, unless
+    /// it moved on meanwhile.
+    fn read_older(self: &Rc<Self>, session: String, before: i64) {
+        if self.reading.replace(true) {
+            return;
+        }
+        let panel = self.clone();
+        glib::spawn_future_local(async move {
+            let page = panel.server.older(&session, before).await;
+            panel.reading.set(false);
+            let gone = {
+                let mut window = panel.window.borrow_mut();
+                if window.session != session || window.before() != Some(before) {
+                    return;
+                }
+                let now = glib::DateTime::now_local().expect("the time now");
+                let rows = chat::tagged(&page.entries, page.earlier, &now);
+                window.prepend(page, rows);
+                window.trim_end(KEPT)
+            };
+            // what's in view stays the same distance from the end, less what's let go below it
+            let adjustment = panel.scroller.vadjustment();
+            let from_end = adjustment.upper() - adjustment.value() - height(&gone);
+            gone.iter().for_each(|widget| panel.chat.remove(widget));
+            if panel.build_older() && !panel.stick.get() {
+                panel.anchor.set(Some(from_end));
+            }
+        });
+    }
+
+    /// Reads the page of exchanges after those the chat holds, once scrolled down to them, off the main
+    /// loop, then builds their rows, letting go of the earliest past what it keeps.
+    pub(super) fn show_newer(self: &Rc<Self>) {
+        let (session, after) = {
+            let window = self.window.borrow();
+            (window.session.clone(), window.after())
+        };
+        let Some(after) = after else { return };
+        if self.reading.replace(true) {
+            return;
+        }
+        let panel = self.clone();
+        glib::spawn_future_local(async move {
+            let page = panel.server.newer(&session, after).await;
+            panel.reading.set(false);
+            let from = {
+                let mut window = panel.window.borrow_mut();
+                if window.session != session || window.after() != Some(after) {
+                    return;
+                }
+                let now = glib::DateTime::now_local().expect("the time now");
+                let rows = chat::tagged(&page.entries, window.entries.last().map(|entry| entry.time), &now);
+                window.append(page, rows)
+            };
+            panel.build_at_end(from);
+            let gone = panel.window.borrow_mut().trim_start(KEPT);
+            panel.let_go_above(&gone);
+        });
+    }
+
+    /// Takes [gone], rows let go above what's in view, out of the chat, keeping what's in view where it is.
+    fn let_go_above(&self, gone: &[gtk::Widget]) {
+        if gone.is_empty() {
+            return;
+        }
+        let adjustment = self.scroller.vadjustment();
+        let value = adjustment.value() - height(gone);
+        gone.iter().for_each(|widget| self.chat.remove(widget));
+        if !self.stick.get() {
+            self.scroll_to(&adjustment, value.max(0.0));
+        }
     }
 
     /// The widget [row] of [session] shows as, if any.
@@ -140,42 +251,30 @@ impl Panel {
             Row::Said(text) => bubble("said", &text).upcast(),
             Row::Steps(steps, usage) => taken(&steps, usage.as_ref()).upcast(),
             Row::Reply(text) => bubble("reply", &text).upcast(),
-            Row::Details(text, time) => {
+            Row::Details(text, exchange) => {
                 let component = crate::agent::reply::component(&text)?;
-                crate::ui::blocks::widget(&component, &self.actions(session, time))
+                crate::ui::blocks::widget(&component, &self.actions(session, exchange))
             }
         })
     }
 
-    /// What using the reply at [time] in [session] does: ticking a check changes it in the history, and
+    /// What using the reply [exchange] in [session] does: ticking a check changes it in the history, and
     /// submitting choices does too, then sends the answer as the user's command. What's shown changes
     /// with them, so the reply isn't drawn again for it.
-    fn actions(&self, session: &str, time: f64) -> Rc<crate::ui::blocks::Actions> {
-        let (server, shown, shown_rows, stick, session) =
-            (self.server.clone(), self.shown.clone(), self.shown_rows.clone(), self.stick.clone(), session.to_string());
-        let changed = Rc::new(move |details: String| {
-            if let Some(Shown::Conversation { entries, .. }) = shown.borrow_mut().as_mut() {
-                for entry in entries.iter_mut().filter(|entry| entry.time == time) {
-                    entry.details = details.clone();
-                }
-            }
-            for row in shown_rows.borrow_mut().iter_mut() {
-                if let Row::Details(text, at) = row && *at == time {
-                    *text = details.clone();
-                }
-            }
-        });
+    fn actions(&self, session: &str, exchange: i64) -> Rc<crate::ui::blocks::Actions> {
+        let (server, window, stick, session) = (self.server.clone(), self.window.clone(), self.stick.clone(), session.to_string());
+        let changed = Rc::new(move |details: String| window.borrow_mut().change_details(exchange, &details));
         let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, stick));
         Rc::new(crate::ui::blocks::Actions {
             done: Box::new(move |path, ticked| {
                 let (server, session, changed) = &done;
-                if let Some(details) = server.set_done(session, time, path, ticked) {
+                if let Some(details) = server.set_done(session, exchange, path, ticked) {
                     changed(details);
                 }
             }),
             choose: Box::new(move |path, chosen| {
                 let (server, session, changed, stick) = &choose;
-                let Some((details, answer)) = server.choose(session, time, path, chosen) else { return };
+                let Some((details, answer)) = server.choose(session, exchange, path, chosen) else { return };
                 changed(details);
                 stick.set(true);
                 let (server, session) = (server.clone(), session.clone());
@@ -203,6 +302,23 @@ impl Panel {
         self.stick.set(true);
         let adjustment = self.scroller.vadjustment();
         adjustment.set_value(end(&adjustment));
+    }
+}
+
+/// How much of the chat [widgets], rows next to each other in it, take up, with the spacing between
+/// them and the rest.
+fn height(widgets: &[gtk::Widget]) -> f64 {
+    let bounds = |widget: &gtk::Widget| widget.get_visible().then(|| widget.parent().and_then(|chat| widget.compute_bounds(&chat))).flatten()
+        .map(|b| (f64::from(b.y()), f64::from(b.y() + b.height())));
+    let placed: Vec<(&gtk::Widget, (f64, f64))> = widgets.iter().filter_map(|widget| Some((widget, bounds(widget)?))).collect();
+    let Some(&(first, (top, _))) = placed.iter().min_by(|a, b| a.1.0.total_cmp(&b.1.0)) else { return 0.0 };
+    let &(last, (_, bottom)) = placed.iter().max_by(|a, b| a.1.1.total_cmp(&b.1.1)).expect("placed");
+    let after = std::iter::successors(last.next_sibling(), |w| w.next_sibling()).find_map(|w| bounds(&w));
+    let before = std::iter::successors(first.prev_sibling(), |w| w.prev_sibling()).find_map(|w| bounds(&w));
+    match (after, before) {
+        (Some((next, _)), _) => next - top,
+        (None, Some((_, end))) => bottom - end,
+        (None, None) => bottom - top,
     }
 }
 

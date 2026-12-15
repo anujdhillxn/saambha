@@ -139,13 +139,14 @@ impl Services {
             Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
             Source::Typed | Source::Saambha => format!("[typed] {text}"),
         };
-        let started = self.started(&conversation);
+        let started = self.started(&conversation).await;
         if !assistant.knows(&conversation) && started {
             log::info!("Carrying the conversation {conversation} on in the {} harness", picks.harness);
-            asked = self.handoff(&conversation) + &asked;
+            let from = conversation.clone();
+            asked = self.in_history(move |history| handoff(history, &from)).await + &asked;
         }
         // Kept before the panel is told the command runs, so it shows the command in its conversation.
-        let time = self.history.asked(text, source == Source::Saambha, &conversation);
+        let exchange = self.ask_in(&conversation, text, source == Source::Saambha).await;
         if !started {
             self.title(&conversation, text);
         }
@@ -159,7 +160,7 @@ impl Services {
         let reply = self.checked(&*assistant, &conversation, answer, &on_event, &run).await;
         let (steps, usage) = steps.taken();
         // Kept before the panel is told the command is done, so it shows the reply.
-        self.history.answered(&conversation, time, &reply, steps, usage);
+        self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
         drop(run);
         self.status.done(&conversation);
         if speak && !reply.summary.is_empty() {
@@ -171,9 +172,28 @@ impl Services {
         reply
     }
 
+    /// Runs [read] on the history off the runtime's threads, as it can wait for the database.
+    async fn in_history<T: Send + 'static>(self: &Arc<Self>, read: impl FnOnce(&ChatHistory) -> T + Send + 'static) -> T {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || read(&me.history)).await.expect("the history doesn't panic")
+    }
+
     /// Whether [conversation] has anything in the history yet.
-    fn started(&self, conversation: &str) -> bool {
-        self.history.conversations().iter().any(|c| c.session == conversation)
+    async fn started(self: &Arc<Self>, conversation: &str) -> bool {
+        let conversation = conversation.to_string();
+        self.in_history(move |history| history.has(&conversation)).await
+    }
+
+    /// Keeps [said] (Saambha's own if [automatic]) as it's sent in [conversation]: its exchange.
+    async fn ask_in(self: &Arc<Self>, conversation: &str, said: &str, automatic: bool) -> i64 {
+        let (conversation, said) = (conversation.to_string(), said.to_string());
+        self.in_history(move |history| history.asked(&said, automatic, &conversation)).await
+    }
+
+    /// Keeps [reply] to the [exchange] in [conversation], and the [steps] and [usage] it took.
+    async fn answer_in(self: &Arc<Self>, conversation: &str, exchange: i64, reply: Reply, steps: Vec<String>, usage: Option<crate::agent::Usage>) {
+        let conversation = conversation.to_string();
+        self.in_history(move |history| history.answered(&conversation, exchange, &reply, steps, usage)).await
     }
 
     /// Asks for a title for [conversation] from [request], its first message, in the background, and
@@ -183,7 +203,8 @@ impl Services {
         tokio::spawn(async move {
             match me.titler.title(&request).await {
                 Ok(title) => {
-                    me.history.titled(&conversation, &title);
+                    let titled = conversation.clone();
+                    me.in_history(move |history| history.titled(&titled, &title)).await;
                     me.status.titled();
                 }
                 Err(why) => log::warn!("Can't title the conversation {conversation}: {why}"),
@@ -194,28 +215,10 @@ impl Services {
     /// Branches [conversation] and runs [text] there. Boxed, as the command can branch again.
     fn carry_on_in_branch(self: Arc<Self>, conversation: String, text: String) -> crate::BoxFuture<'static, ()> {
         Box::pin(async move {
-            self.branch_off(&conversation);
+            let me = self.clone();
+            tokio::task::spawn_blocking(move || me.branch_off(&conversation)).await.expect("branching doesn't panic");
             self.run_command(&text, false, Source::Typed).await;
         })
-    }
-
-    /// The chat so far of [conversation], for a harness that carries it on from another.
-    fn handoff(&self, conversation: &str) -> String {
-        let conversations = self.history.conversations();
-        let conversation = conversations.iter().find(|c| c.session == conversation);
-        let mut chat = String::new();
-        for entry in conversation.into_iter().flat_map(|c| c.entries.iter()).rev() {
-            let reply = [entry.reply.as_str(), entry.details.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
-            let said = if entry.automatic { String::new() } else { format!("User: {}\n", entry.said) };
-            let exchange = format!("{said}You: {reply}\n\n");
-            if chat.len() + exchange.len() > HANDOFF_CHARS {
-                break;
-            }
-            chat.insert_str(0, &exchange);
-        }
-        format!("[Saambha] This conversation was had with another agent harness until now, and carries on with you. \
-                 Its chat so far, oldest first (only what was said: not what was run or read on the way):\n\n{chat}\
-                 [End of the chat so far. The new message follows.]\n\n")
     }
 
     /// Opens a copy of the conversation the chat shows, which the next command continues.
@@ -242,7 +245,7 @@ impl Services {
 
     /// Runs [text] as the task [name], in a new conversation of its own, with the default picks,
     /// leaving the chat's active picks be: the reply, kept in the history.
-    pub async fn run_task(&self, name: &str, text: &str) -> Result<Reply, String> {
+    pub async fn run_task(self: &Arc<Self>, name: &str, text: &str) -> Result<Reply, String> {
         crate::tasks::Tasks::check(name)?;
         let conversation = (self.new_conversation_id)();
         let picks = self.harnesses.picks_for(&conversation);
@@ -250,7 +253,7 @@ impl Services {
         log::info!("TASK {name} in {conversation} with {picks:?}: {text:?}");
         let steps = StepTracker::new(self.status.clone(), &conversation);
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        let time = self.history.asked(text, true, &conversation);
+        let exchange = self.ask_in(&conversation, text, true).await;
         self.tasks.record(name, &conversation);
         let run = self.runs.start(&conversation, false);
         self.status.set_task(&conversation, &format!("Running task {name}"));
@@ -258,7 +261,7 @@ impl Services {
         let answer = self.ask(&*agent, &conversation, &asked, &on_event, &run).await;
         let reply = self.checked(&*agent, &conversation, answer, &on_event, &run).await;
         let (steps, usage) = steps.taken();
-        self.history.answered(&conversation, time, &reply, steps, usage);
+        self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
         self.harnesses.ran_with(&conversation, &picks);
         drop(run);
         self.status.done(&conversation);
@@ -330,8 +333,8 @@ impl Services {
     async fn work_on(self: Arc<Self>, conversation: String, text: String) {
         let Some(task) = self.team.task(&conversation) else { return };
         log::info!("AGENT {} in {conversation}: {text:?}", task.agent);
-        let started = self.started(&conversation);
-        let time = self.history.asked(&text, false, &conversation);
+        let started = self.started(&conversation).await;
+        let exchange = self.ask_in(&conversation, &text, false).await;
         if !started {
             self.title(&conversation, &text);
         }
@@ -345,7 +348,7 @@ impl Services {
             Err(why) => format!("blocked: it couldn't start: {why}"),
         };
         let (steps, usage) = steps.taken();
-        self.history.answered(&conversation, time, &reply::plain(&said), steps, usage);
+        self.answer_in(&conversation, exchange, reply::plain(&said), steps, usage).await;
         self.status.set_task(&conversation, "Handing back");
         let summary: String = text.lines().next().unwrap_or_default().chars().take(72).collect();
         let (me, from, message) = (self.clone(), conversation.clone(), format!("{}: {summary}", task.agent));
@@ -635,6 +638,27 @@ impl Services {
     }
 }
 
+/// The chat so far of [conversation] in [history], for a harness that carries it on from another.
+fn handoff(history: &ChatHistory, conversation: &str) -> String {
+    let mut exchanges = Vec::new();
+    let mut length = 0;
+    history.backwards(conversation, |entry| {
+        let reply = [entry.reply.as_str(), entry.details.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+        let said = if entry.automatic { String::new() } else { format!("User: {}\n", entry.said) };
+        let exchange = format!("{said}You: {reply}\n\n");
+        length += exchange.len();
+        if length > HANDOFF_CHARS {
+            return false;
+        }
+        exchanges.push(exchange);
+        true
+    });
+    let chat: String = exchanges.into_iter().rev().collect();
+    format!("[Saambha] This conversation was had with another agent harness until now, and carries on with you. \
+             Its chat so far, oldest first (only what was said: not what was run or read on the way):\n\n{chat}\
+             [End of the chat so far. The new message follows.]\n\n")
+}
+
 mod output;
 mod steps;
 
@@ -699,7 +723,7 @@ mod tests {
         let told = w.assistant.asked.lock().unwrap()[0].clone();
         assert!(told.contains(&format!("[The agent saambha-code replied in its task's conversation {task}]")), "{told}");
         assert!(told.contains("done: nothing needed changing") && told.contains("It changed nothing."), "{told}");
-        let exchange = w.services.history.conversations().iter().find(|c| c.session == task).unwrap().entries[0].clone();
+        let exchange = w.services.history.entries().into_iter().find(|e| e.session == task).unwrap();
         assert_eq!((exchange.said.as_str(), exchange.reply.as_str()), ("Turn strangers away", "done: nothing needed changing"));
         assert_eq!(w.services.open.get(), None); // what's open in the chat is left as it was
     }
@@ -715,7 +739,7 @@ mod tests {
         let task = w.services.delegate("saambha-code", &run, "Apply").await.unwrap();
         let own = w.services.delegate("saambha-code", "chat", "Apply").await.unwrap();
 
-        let kept = |session: &str| w.services.history.conversations().iter().any(|c| c.session == session);
+        let kept = |session: &str| w.services.history.has(session);
         soon(|| kept(&task) && kept(&own)).await;
         assert!(!w.services.delete_conversation(&task));
         assert!(kept(&task));
@@ -826,7 +850,7 @@ mod tests {
         assert_eq!(*w.agent.tasks.lock().unwrap(), [Some("Working".into()), Some("Running skill spotify".into())]);
         let running = Step { what: "skill spotify".into(), done: false };
         assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }]]);
-        let exchange = w.services.history.conversations().iter().find(|c| c.session == task).unwrap().entries[0].clone();
+        let exchange = w.services.history.entries().into_iter().find(|e| e.session == task).unwrap();
         assert_eq!(exchange.steps, ["skill spotify"]);
     }
 
@@ -862,8 +886,7 @@ mod tests {
         assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["parent"]);
         let told = w.assistant.asked.lock().unwrap()[0].clone();
         assert!(told.contains(&format!("[The subtask replied in its conversation {subtask}]")) && told.contains("Found it."), "{told}");
-        let history = w.services.history.conversations();
-        let exchange = &history.iter().find(|c| c.session == subtask).unwrap().entries[0];
+        let exchange = w.services.history.entries().into_iter().find(|e| e.session == subtask).unwrap();
         assert_eq!((exchange.said.as_str(), exchange.automatic), ("Look it up", false));
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
         assert_eq!(kept.conversation(&subtask), Some(picks("claude", "haiku", "low")));
@@ -906,7 +929,7 @@ mod tests {
 
         let subtask = w.services.subtask(&run, "Apply", None, &Overrides::default()).await.unwrap();
 
-        let kept = |session: &str| w.services.history.conversations().iter().any(|c| c.session == session);
+        let kept = |session: &str| w.services.history.has(session);
         soon(|| kept(&subtask)).await;
         assert!(!w.services.delete_conversation(&subtask));
     }
@@ -926,7 +949,7 @@ mod tests {
         exchange(&w, "c1", "check the jobs", "Two new.", true);
         exchange(&w, "other", "elsewhere", "Not this one.", false);
 
-        let handoff = w.services.handoff("c1");
+        let handoff = handoff(&w.services.history, "c1");
 
         let chat = handoff.split_once("\n\n").unwrap().1.rsplit_once("[End of the chat so far").unwrap().0;
         assert_eq!(chat, "User: play Starboy\nYou: Playing.\n\nYou: Two new.\n\n");
@@ -941,7 +964,7 @@ mod tests {
             exchange(&w, "c1", &format!("ask {i}"), &long, false);
         }
 
-        let handoff = w.services.handoff("c1");
+        let handoff = handoff(&w.services.history, "c1");
 
         assert!(handoff.len() < HANDOFF_CHARS + 1000, "{}", handoff.len());
         assert!(!handoff.contains("User: ask 2\n") && handoff.contains("User: ask 3\n") && handoff.contains("User: ask 4\n"));
@@ -1060,8 +1083,8 @@ mod tests {
         assert_eq!(w.assistant.asked.lock().unwrap()[1], "[typed] Discuss options");
         assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-2"]);
         assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
-        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.conversations().iter()
-            .map(|c| (c.session.clone(), c.entries.iter().map(|e| e.said.clone()).collect())).collect();
+        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.summaries().iter()
+            .map(|c| (c.session.clone(), w.services.history.page(&c.session, None, 100).entries.iter().map(|e| e.said.clone()).collect())).collect();
         conversations.sort();
         assert_eq!(conversations, [
             ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
@@ -1072,8 +1095,8 @@ mod tests {
     /// The title each conversation has, once [n] have one.
     async fn titles(w: &fakes::World, n: usize) -> Vec<(String, String)> {
         let titled = || {
-            let mut titled: Vec<(String, String)> = w.services.history.conversations().iter()
-                .map(|c| (c.session.clone(), crate::ui::chat::title(c))).collect();
+            let mut titled: Vec<(String, String)> = w.services.history.summaries().iter()
+                .map(|c| (c.session.clone(), crate::ui::chat::title(&c.title, || w.services.history.first_said(&c.session)))).collect();
             titled.sort();
             titled
         };
@@ -1156,9 +1179,8 @@ mod tests {
 
         assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
         assert_eq!(w.services.status.activity().work_in("conv-1").map(|work| work.task.as_str()), Some("Thinking"));
-        let conversations = w.services.history.conversations();
-        assert_eq!((conversations[0].session.as_str(), conversations[0].entries[0].said.as_str(), conversations[0].entries[0].reply.as_str()),
-                   ("conv-1", "play music", ""));
+        let exchange = &w.services.history.entries()[0];
+        assert_eq!((exchange.session.as_str(), exchange.said.as_str(), exchange.reply.as_str()), ("conv-1", "play music", ""));
 
         w.assistant.hold.notify_waiters();
         command.await.unwrap();
@@ -1314,7 +1336,7 @@ mod tests {
         assert!(asked[0].contains(&sub.display().to_string()), "{asked:?}");
         assert!(asked[0].contains("err"), "{asked:?}");
         assert!(w.services.status.activity().watching.is_empty());
-        assert!(w.services.history.conversations()[0].entries[0].automatic);
+        assert!(w.services.history.entries()[0].automatic);
     }
 
     #[tokio::test]
