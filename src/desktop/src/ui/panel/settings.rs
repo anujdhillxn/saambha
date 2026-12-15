@@ -9,7 +9,7 @@ use gtk::prelude::*;
 
 use crate::shortcut::Desktop;
 use crate::ui::column::Column;
-use crate::ui::panel::widgets::{clear, effort_slider, fitted};
+use crate::ui::panel::widgets::{clear, effort_slider, fitted, harness_segments, model_list};
 use crate::ui::server::Server;
 use crate::ui::{setup, theme};
 
@@ -148,26 +148,13 @@ fn account(server: &Server, name: &'static str, status: &gtk::Label, login: &gtk
 fn defaults(server: &Server, body: &gtk::Box) {
     let harness = group(body);
     harness.append(&label("Harness", "setting-name"));
-    let segments = gtk::Box::builder().homogeneous(true).css_classes(["harness-segments"]).build();
-    harness.append(&segments);
     let fields = group(body);
     let current = server.services.harnesses.defaults();
-    let names = server.harness().1;
-    let mut first = None;
-    for name in names.iter().copied() {
-        let segment = gtk::ToggleButton::with_label(name);
-        segment.set_group(first.as_ref());
-        first.get_or_insert_with(|| segment.clone());
-        segment.set_active(name == current.harness);
-        segment.set_sensitive(names.len() > 1);
-        segment.connect_toggled(glib::clone!(#[strong] server, #[weak] fields, move |segment| {
-            if segment.is_active() {
-                server.set_default_harness(name);
-                model_and_effort(&server, &fields);
-            }
-        }));
-        segments.append(&segment);
-    }
+    let segments = harness_segments(&server.harness().1, &current.harness, glib::clone!(#[strong] server, #[weak] fields, move |name| {
+        server.set_default_harness(name);
+        model_and_effort(&server, &fields);
+    }));
+    harness.append(&segments);
     model_and_effort(server, &fields);
 }
 
@@ -182,12 +169,12 @@ fn model_and_effort(server: &Server, fields: &gtk::Box) {
         // The user may have selected a different harness while its models were loading.
         let Some(fields) = loading.upgrade().and_then(|w| w.parent()).and_downcast::<gtk::Box>() else { return };
         clear(&fields);
-        let model = picker(&fields, "Model", models, &current.model);
-        model.connect_selected_notify(glib::clone!(#[strong] server, move |pick| {
-            let model = value(pick);
-            let server = server.clone();
+        fields.append(&label("Model", "setting-name"));
+        let list = model_list(models, &current.model, glib::clone!(#[strong] server, move |model| {
+            let (server, model) = (server.clone(), model.to_string());
             glib::spawn_future_local(async move { server.set_default_model(&model).await });
         }));
+        fields.append(&list);
         fields.append(&label("Effort", "setting-name"));
         let effort = effort_slider(efforts, &current.effort, move |value| server.set_default_effort(value));
         effort.update_property(&[gtk::accessible::Property::Label("Effort")]);
@@ -276,7 +263,7 @@ fn value(picker: &gtk::DropDown) -> String {
     picker.selected_item().and_downcast::<gtk::StringObject>().expect("selected option").string().into()
 }
 
-/// Shows a picker's choices cut short to its width, so a long model name doesn't widen it.
+/// Shows a picker's choices cut short to its width, so a long device or voice name doesn't widen it.
 fn shortened() -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {

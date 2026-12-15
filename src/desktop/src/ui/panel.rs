@@ -24,7 +24,7 @@ use settings::SettingsSection;
 use chat_view::{end, rows};
 use sidebar::{ListedTask, Section, SidebarRow, accordion_toggle, mark_on, of_a_task, task_title};
 pub use toast::{Toast, ToastAction};
-use widgets::{bar, clear, context_bar, drag_mark, effort_slider, fitted, icon_button, menu_item, set_menu_item_label};
+use widgets::{bar, clear, context_bar, drag_mark, effort_slider, fitted, harness_segments, icon_button, menu_item, model_list, set_menu_item_label};
 
 mod agents;
 mod chat_view;
@@ -816,11 +816,7 @@ impl Panel {
     /// to switch to up to date.
     pub fn take_keyboard(self: &Rc<Self>) {
         self.text.grab_focus();
-        let panel = self.clone();
-        glib::spawn_future_local(async move {
-            let models = panel.server.models().await;
-            panel.show_choices(models);
-        });
+        self.refresh_choices();
     }
 
     /// Applies [status] to the header indicator and pairing bar without refreshing the full view.
@@ -1200,8 +1196,11 @@ impl Panel {
     fn refresh_choices(self: &Rc<Self>) {
         let panel = self.clone();
         glib::spawn_future_local(async move {
+            let harness = panel.server.harness().0;
             let models = panel.server.models().await;
-            panel.show_choices(models);
+            if panel.server.harness().0 == harness {
+                panel.show_choices(models);
+            }
         });
     }
 
@@ -1229,42 +1228,28 @@ impl Panel {
         self.show_running();
         clear(&self.models);
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
-        type Switch = fn(&Rc<Panel>, &str);
-        let sections: [(&str, Vec<String>, String, Switch); 2] = [
-            // Picking what's already picked changes nothing, so the open popup isn't rebuilt under the pointer.
-            ("Harness", harnesses.iter().map(|h| h.to_string()).collect(), harness.to_string(), |panel, harness| {
-                if harness == panel.server.harness().0 {
-                    return;
-                }
-                panel.server.switch_harness(harness);
-                panel.refresh_choices(); // offering its models and efforts
-            }),
-            ("Model", models, model, |panel, model| {
-                if model == panel.server.model() {
-                    return;
-                }
-                let (panel, model) = (panel.clone(), model.to_string());
-                glib::spawn_future_local(async move {
-                    panel.server.switch_model(&model).await;
+        self.models.append(&heading("Harness"));
+        let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = panel)] self, move |name| {
+            panel.server.switch_harness(name);
+            panel.refresh_choices();
+        }));
+        self.models.append(&segments);
+        self.models.append(&heading("Model"));
+        let list = model_list(models, &model, glib::clone!(#[weak(rename_to = panel)] self, move |name| {
+            let model = name.to_string();
+            glib::spawn_future_local(async move {
+                panel.server.switch_model(&model).await;
+                if panel.server.model() == model {
+                    panel.show_running();
+                } else {
                     panel.refresh_choices();
-                });
-            }),
-        ];
-        for (title, options, current, switch) in sections {
-            if options.is_empty() {
-                continue;
-            }
-            self.models.append(&heading(title));
-            for option in options {
-                let label = gtk::Label::builder().label(&option).xalign(0.0).build();
-                let choice = gtk::Button::builder().child(&label).css_classes(["choice"]).build();
-                if option == current {
-                    choice.add_css_class("current");
                 }
-                choice.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| switch(&panel, &option)));
-                self.models.append(&choice);
-            }
-        }
+            });
+        }));
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true).propagate_natural_height(true)
+            .max_content_width(theme::CONVERSATION_WIDTH).max_content_height(theme::MODEL_LIST_HEIGHT).child(&list).build();
+        self.models.append(&scroll);
         if efforts.len() > 1 {
             self.models.append(&heading("Effort"));
             // Keep the slider in place while dragging. Only the button's label follows.

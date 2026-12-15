@@ -313,21 +313,6 @@ def main(pid, command, *args):
             if name == args[0] and node.get_role_name() not in BUTTONS:
                 inside = True
         return 0 if inside else 1
-    if command == "press-under":
-        # Like "press", for the first node between headings args[0] and args[1] whose name or
-        # description holds args[2], but whose name doesn't hold args[3], and that has an action.
-        inside = False
-        for node in everything(root):
-            name = node.get_name() or ""
-            if inside and name == args[1] and node.get_role_name() not in BUTTONS:
-                break
-            action = node.get_action_iface()
-            if inside and node.get_role_name() != "label" and action is not None and action.get_n_actions() > 0 and args[3] not in name \
-                    and (args[2] in name or args[2] in (node.get_description() or "")):
-                return 0 if action.do_action(0) else 1
-            if name == args[0] and node.get_role_name() not in BUTTONS:
-                inside = True
-        return 1
     if command == "item":
         # For each list item on screen holding something named args[0]: "state: <nick>" for each of the
         # item's states, then every name and description inside it, then a "--" line.

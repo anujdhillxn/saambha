@@ -151,7 +151,7 @@ window.overlay {
   transition: background-color 150ms;
 }
 .card button:hover { background: @control_hover; }
-.harness-segments {
+.model-list, .harness-segments {
   background: @surface_deep;
   padding: var(--space-xs);
   border-radius: var(--radius-field);
@@ -163,7 +163,7 @@ window.overlay {
 }
 .card .harness-segments button:hover { background: @control; color: @text; }
 .card .harness-segments button:checked { background: @control_hover; color: @text; font-weight: 600; }
-.card .harness-segments button:focus-visible { outline: var(--hairline) solid @accent; }
+.card .model-list button:focus-visible, .card .harness-segments button:focus-visible { outline: var(--hairline) solid @accent; }
 .card button.primary { background: @accent; color: @on_accent; }
 .card button.primary:hover { background: @accent_hover; }
 .card button.icon { padding: var(--icon-pad); background: none; }
@@ -293,13 +293,13 @@ popover.models > contents, popover.menu > contents {
   background-color: @surface_deep;
   box-shadow: 0 6px 18px @shadow;
 }
-.card .models button.choice, .card .menu button.item { padding: var(--space-s) var(--field-x); background: none; font-size: var(--text-small); }
-.card .models button.choice:hover, .card .menu button.item:hover { background: @control; }
+.card .model-list button.choice, .card .menu button.item { padding: var(--space-s) var(--field-x); background: none; font-size: var(--text-small); }
+.card .model-list button.choice:hover, .card .menu button.item:hover { background: @control; }
 .card .menu button.item.danger { color: @stop; }
 .card .menu button.item.danger:hover { background: alpha(@stop, 0.15); }
 dropdown popover listview, dropdown popover listview > row { background: @surface_deep; color: @text; }
 dropdown popover listview > row:hover { background: @control; }
-dropdown popover listview > row:selected, .card .models button.choice.current {
+dropdown popover listview > row:selected, .card .model-list button.choice:checked {
   background: @control_hover;
   color: @text;
   font-weight: 600;
@@ -324,11 +324,9 @@ dropdown popover listview > row:selected, .card .models button.choice.current {
 .card .toast button.toast-close { padding: var(--space-xs); color: @text_muted; }
 .card .toast button.toast-close:hover { color: @text; }
 .card .models label.heading { padding: var(--space-xs) var(--field-x) 0; color: @text_muted; font-size: var(--text-small); }
-.card scale.effort { font-size: var(--text-small); }
-.card .models scale.effort { margin: 0 var(--field-x); }
-.settings-page scale.effort { padding: var(--space-m) var(--space-xl); }
-.settings-page scale.effort mark { color: @text_muted; }
-.settings-page scale.effort > trough > slider {
+.card scale.effort { font-size: var(--text-small); padding: var(--space-m) var(--space-xl); }
+.card scale.effort mark { color: @text_muted; }
+.card scale.effort > trough > slider {
   min-width: var(--space-xl);
   min-height: var(--space-xl);
   margin: calc(0px - var(--space-s));

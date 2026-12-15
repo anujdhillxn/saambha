@@ -35,6 +35,43 @@ pub(super) fn fitted(label: gtk::Label) -> gtk::Label {
     label
 }
 
+pub(super) fn harness_segments(names: &[&str], current: &str, pick: impl Fn(&str) + Clone + 'static) -> gtk::Box {
+    let segments = gtk::Box::builder().homogeneous(true).css_classes(["harness-segments"]).build();
+    for name in names {
+        let button = gtk::ToggleButton::with_label(name);
+        add_option(&segments, &button, name, current, names.len(), pick.clone());
+    }
+    segments
+}
+
+pub(super) fn model_list(mut models: Vec<String>, current: &str, pick: impl Fn(&str) + Clone + 'static) -> gtk::Box {
+    if !models.iter().any(|m| m == current) {
+        models.insert(0, current.to_string());
+    }
+    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["model-list"]).build();
+    for name in &models {
+        let label = gtk::Label::builder().label(name).xalign(0.).ellipsize(pango::EllipsizeMode::End).build();
+        let row = gtk::ToggleButton::builder().child(&label).css_classes(["choice"]).build();
+        row.update_property(&[gtk::accessible::Property::Label(name)]);
+        tooltip::set(&row, name);
+        add_option(&list, &row, name, current, models.len(), pick.clone());
+    }
+    list
+}
+
+fn add_option(group: &gtk::Box, button: &gtk::ToggleButton, name: &str, current: &str, count: usize, pick: impl Fn(&str) + 'static) {
+    button.set_group(group.first_child().and_downcast::<gtk::ToggleButton>().as_ref());
+    button.set_active(name == current);
+    button.set_sensitive(count > 1);
+    let name = name.to_string();
+    button.connect_toggled(move |button| {
+        if button.is_active() {
+            pick(&name);
+        }
+    });
+    group.append(button);
+}
+
 pub(super) fn effort_slider(efforts: &'static [&'static str], current: &str, pick: impl Fn(&str) + 'static) -> gtk::Scale {
     let last = (efforts.len() - 1) as f64;
     let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, last, 1.0);

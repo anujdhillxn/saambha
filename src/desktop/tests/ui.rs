@@ -197,7 +197,7 @@ fn world() -> World {
     };
     panel.show(Some(&busy));
     panel.focus();
-    wait_for(|| all(&card, "choice").len() == 3, "the harness and models to switch to");
+    wait_for(|| all(&card, "choice").len() == 2, "the models to switch to");
     wait_for(|| panel.settled(), "the conversation to show");
     World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
 }
@@ -509,18 +509,33 @@ fn dropdown_selection_is_gray() {
     window.close();
 }
 
-/// The harnesses and models on the left under centred headings, then the efforts on a slider.
+/// CHAT-11, AGENT-4: the same controls in the conversation menu and Defaults.
+fn check_picks(root: &gtk::Widget) -> Result<(), String> {
+    let segments = find(root, "harness-segments").ok_or("  missing harness segments")?;
+    let segment = first_of::<gtk::ToggleButton>(&segments).ok_or("  missing harness toggle")?;
+    if !segment.is_active() || segment.label().as_deref() != Some("builtin") {
+        return Err("  builtin isn't the active harness segment".into());
+    }
+    let rows = all(root, "choice");
+    let choices: Vec<_> = rows.iter().map(|row| first_of::<gtk::Label>(row).unwrap().label().to_string()).collect();
+    if choices != ["saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
+        return Err(format!("  the model list offers {choices:?}"));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        if first_of::<gtk::Label>(row).unwrap().xalign() != 0.0 {
+            return Err(format!("  the choice {:?} isn't on the left", choices[index]));
+        }
+        if row.downcast_ref::<gtk::ToggleButton>().map(|b| b.is_active()) != Some(index == 0) {
+            return Err(format!("  wrong selected state for {:?}", choices[index]));
+        }
+    }
+    Ok(())
+}
+
 fn the_models_pop_up_over_the_panel(world: &World) -> Result<(), String> {
     let model = find(&world.card, "model").unwrap();
     let popup = first_of::<gtk::Popover>(&model).ok_or("  the models aren't in a popup on the model button")?;
-    let choices: Vec<String> = all(popup.upcast_ref(), "choice").iter()
-        .map(|choice| first_of::<gtk::Label>(choice).unwrap().label().to_string()).collect();
-    if choices != ["builtin", "saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
-        return Err(format!("  the popup offers {choices:?}"));
-    }
-    if let Some(left) = all(popup.upcast_ref(), "choice").iter().map(|c| first_of::<gtk::Label>(c).unwrap()).find(|l| l.xalign() != 0.0) {
-        return Err(format!("  the choice {:?} isn't on the left", left.label()));
-    }
+    check_picks(popup.upcast_ref())?;
     if let Some(off) = all(popup.upcast_ref(), "heading").iter().find(|h| h.halign() != gtk::Align::Center) {
         return Err(format!("  the heading {:?} isn't centred", off.downcast_ref::<gtk::Label>().unwrap().label()));
     }
@@ -648,6 +663,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
             row.emit_activate();
         }
         wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
+        if row.index() == 0 { check_picks(&view)?; }
         if !row.is_selected() || !all(&view, "setup").is_empty() || shown().iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Skip voice" | "Test connection")) {
             problems.push(format!("unexpected page for {expected:?}: {:?}", shown()));
         }

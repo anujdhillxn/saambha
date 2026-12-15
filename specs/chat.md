@@ -65,7 +65,8 @@
   opens the sidebar on its section, and clicking the active one leaves it open; only the header's
   sidebar toggle closes it, and opens it again on the section last shown. The *Tasks* button carries a dot while a
   task has something unread. The chat opens on *Conversations*.
-- **CHAT-11** Switching the harness, model, or effort in the chat applies only to the shown conversation and
+- **CHAT-11** The chat offers the same harness segments, model list and effort slider as Defaults (AGENT-4).
+  Switching the harness, model, or effort in the chat applies only to the shown conversation and
   does not change the default picks for new conversations. When an existing conversation is shown, the switch
   is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
   another conversation and back, or restarting keeps the new pick. When *New conversation* is shown, the
@@ -140,10 +141,10 @@
   with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
   compact card.
 - **AGENT-4** *Defaults for new conversations* shows the harness, model and effort that
-  *New conversation* starts from (CHAT-11). The harness is a segmented control with one active
-  segment. Model stays a dropdown. Effort uses the same labelled slider as the conversation menu,
-  with one stop per supported effort. The choices match the chat’s, and changing the harness
-  updates the models and effort stops for that harness.
+  *New conversation* starts from (CHAT-11). Both here and in the chat, the harness is a segmented
+  control with one active segment. All models for the selected harness appear in a vertical list,
+  each directly selectable, with the current model highlighted. Effort uses a labelled slider with
+  one stop per supported effort. Changing the harness updates the list and the effort stops.
 - **AGENT-5** Picking a harness, model or effort under *Defaults for new conversations* saves it to the
   defaults in `preferences.json` at once, so it holds across restarts. Picking a harness shows the default
   model kept for that harness, and saves that harness's model under it. Conversations already started keep
@@ -163,5 +164,5 @@
   button, its text inside its own padding), with the theme's spacing between them and none touching
   the sidebar or the card's edge. The Settings list's rows are inset and spaced like the conversation
   list's.
-- **CHAT-24** In dropdown lists and the chat’s harness and model picker, the selected row has a
-  gray background. Other rows use the darker menu background, with a lighter shade on hover.
+- **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
+  selection in gray. Other options use the darker menu background, with a lighter shade on hover.

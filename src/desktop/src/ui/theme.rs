@@ -148,6 +148,8 @@ pub const MODEL_NAME_CHARS: i32 = 12;
 /// The conversation's side of the panel.
 pub const CONVERSATION_WIDTH: i32 = 400;
 pub const PANEL_TALLEST: i32 = 740;
+/// Leave room for the harness and effort controls when the model list scrolls.
+pub const MODEL_LIST_HEIGHT: i32 = PANEL_TALLEST / 2;
 /// The conversation's widest, in a window wider than the card: still a readable line.
 pub const CONVERSATION_WIDEST: i32 = 900;
 
