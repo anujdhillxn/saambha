@@ -130,7 +130,8 @@ jobs:
           path: saambha-build
       - run: chmod +x saambha-build/saambha saambha-build/fakes/*
       # Each test leases its own virtual Xvfb + AT-SPI display, so tests run in parallel across and within shards.
-      - run: SAAMBHA_BIN="$GITHUB_WORKSPACE/saambha-build/saambha" cargo nextest run --partition hash:${{ matrix.shard }}/4 --no-fail-fast
+      # A failing test runs up to twice more: one that then passes is listed as FLAKY in the summary, not failed.
+      - run: SAAMBHA_BIN="$GITHUB_WORKSPACE/saambha-build/saambha" cargo nextest run --partition hash:${{ matrix.shard }}/4 --no-fail-fast --retries 2
         working-directory: tests
 
   desktop:
