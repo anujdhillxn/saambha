@@ -109,6 +109,7 @@ async fn pair(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, requ
         Ok(token) => Ok(Json(json!({ "token": token, "name": s.hostname }))),
         Err(Refused::Busy) => Err(error(StatusCode::TOO_MANY_REQUESTS, "Another device is awaiting approval")),
         Err(Refused::Denied) => Err(error(StatusCode::FORBIDDEN, "Denied on the desktop")),
+        Err(Refused::Unsaved) => Err(error(StatusCode::INTERNAL_SERVER_ERROR, "Can't save the approved device")),
     }
 }
 

@@ -5,9 +5,9 @@
 //! Approved devices live in devices.json; delete an entry to revoke it.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::IpAddr;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -48,30 +48,58 @@ pub struct Device {
 /// Approved devices, keyed by a hash of their token (the token itself isn't stored).
 pub struct DeviceRegistry {
     path: PathBuf,
+    /// Held across each read and each read-modify-write of the file, so approvals don't overwrite
+    /// each other.
+    lock: Mutex<()>,
 }
 
 impl DeviceRegistry {
     pub fn new(path: PathBuf) -> DeviceRegistry {
-        DeviceRegistry { path }
+        DeviceRegistry { path, lock: Mutex::default() }
     }
 
-    /// Approves a device: its new token.
+    /// Approves a device: its new token. A devices file that can't be read is left as it is.
     pub fn add(&self, name: &str, ip: &str) -> std::io::Result<String> {
+        let _lock = self.lock.lock().unwrap();
         let token = new_token();
-        let mut devices = self.load();
+        let mut devices = self.load()?;
         let approved_at = glib::DateTime::now_local().and_then(|t| t.format("%Y-%m-%d %H:%M:%S")).map(String::from).unwrap_or_default();
         devices.insert(hash(&token), Device { name: name.into(), ip: ip.into(), approved_at });
-        std::fs::write(&self.path, serde_json::to_string_pretty(&devices).expect("devices as JSON"))?;
-        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
+        self.save(&devices)?;
         Ok(token)
     }
 
     pub fn is_valid(&self, token: Option<&str>) -> bool {
-        token.is_some_and(|token| !token.is_empty() && self.load().contains_key(&hash(token)))
+        let Some(token) = token.filter(|token| !token.is_empty()) else { return false };
+        let _lock = self.lock.lock().unwrap();
+        self.load().is_ok_and(|devices| devices.contains_key(&hash(token)))
     }
 
-    fn load(&self) -> BTreeMap<String, Device> {
-        std::fs::read_to_string(&self.path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    /// The approved devices: none if there's no file.
+    fn load(&self) -> std::io::Result<BTreeMap<String, Device>> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            text => text,
+        };
+        text.and_then(|text| serde_json::from_str(&text).map_err(std::io::Error::other)).inspect_err(|e| {
+            log::error!("Can't read the devices file {}: {e}", self.path.display());
+        })
+    }
+
+    /// Writes a whole new file and renames it over the old one, so a reader sees one or the other,
+    /// and only its owner can read it from the start.
+    fn save(&self, devices: &BTreeMap<String, Device>) -> std::io::Result<()> {
+        let mut temp = self.path.clone().into_os_string();
+        temp.push(".tmp");
+        let temp = PathBuf::from(temp);
+        match std::fs::remove_file(&temp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?;
+        file.write_all(serde_json::to_string_pretty(devices).expect("devices as JSON").as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp, &self.path)
     }
 }
 
@@ -80,6 +108,8 @@ pub enum Refused {
     /// Another device is being asked about.
     Busy,
     Denied,
+    /// The approved device couldn't be saved.
+    Unsaved,
 }
 
 /// Puts the question to the user: whether the device at that IP, by that name, was allowed.
@@ -121,7 +151,7 @@ impl Pairing {
         }
         self.registry.add(&name, ip).map_err(|e| {
             log::error!("Can't save the approved device: {e}");
-            Refused::Denied
+            Refused::Unsaved
         })
     }
 }
@@ -149,6 +179,7 @@ impl Drop for Asking<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -204,12 +235,32 @@ mod tests {
     }
 
     #[test]
-    fn devices_the_python_server_approved_still_work() {
+    fn approvals_close_together_all_stay_and_a_corrupt_file_is_never_replaced() {
+        const CHECKS: usize = 500;
+        const PAIRING_THREADS: usize = 16;
+        const PAIRINGS_PER_THREAD: usize = 10;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("devices.json"),
-                       format!(r#"{{"{}": {{"name": "Watch", "ip": "192.168.0.11", "approved_at": "2026-10-10 10:00:00"}}}}"#, hash("watch-token"))).unwrap();
+        let registry = registry(&dir);
+        let early = registry.add("Watch", "192.168.0.11").unwrap();
 
-        assert!(registry(&dir).is_valid(Some("watch-token")));
+        let tokens: Vec<String> = std::thread::scope(|s| {
+            let checker = s.spawn(|| (0..CHECKS).all(|_| registry.is_valid(Some(&early))));
+            let adders: Vec<_> = (0..PAIRING_THREADS).map(|i| {
+                let registry = &registry;
+                s.spawn(move || (0..PAIRINGS_PER_THREAD).map(|_| registry.add("Phone", &format!("192.168.0.{i}")).unwrap()).collect::<Vec<_>>())
+            }).collect();
+            assert!(checker.join().unwrap(), "the early token read invalid");
+            adders.into_iter().flat_map(|a| a.join().unwrap()).collect()
+        });
+
+        assert_eq!(tokens.len(), PAIRING_THREADS * PAIRINGS_PER_THREAD);
+        assert!(tokens.iter().chain([&early]).all(|t| registry.is_valid(Some(t))));
+        let path = dir.path().join("devices.json");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::write(&path, "{ not devices").unwrap();
+        assert!(!registry.is_valid(Some(&early)));
+        assert!(registry.add("Tablet", "192.168.0.13").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not devices");
     }
 
     #[test]
