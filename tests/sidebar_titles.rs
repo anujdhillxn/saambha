@@ -137,35 +137,36 @@ async fn check(app: &App, key: &str, kind: &str, state: &str, hover: bool, what:
         "{about}: expected the fade to end in the row's own background {}; the last {EDGE} px before its edge differ from it by {edge} (median over the title's rows) {at}", seen["bg"]);
 }
 
-/// CHAT-20
-#[tokio::test]
-async fn long_conversation_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected() {
-    let _turn = ONE_AT_A_TIME.lock().await;
-    let (rest, open) = (words(16), words(16));
-    let history: Vec<Value> = [&rest, &open].iter().enumerate().map(|(i, said)| json!({
-        "time": 1_700_000_000 + i as i64, "said": said.join(" "), "reply": format!("{}.", word()), "session": format!("conversation-{}", word()),
-    })).collect();
-    let session = history[1]["session"].as_str().unwrap().to_string();
-    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
-    show_chat(&app).await;
-    if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
-
-    let what = |said: &Vec<String>| format!("history holds conversations whose first messages are 16 words, as {:?}, the second open", said.join(" "));
-    let key = rest[..3].join(" ");
-    check(&app, &key, "conversation", "as it rests", false, &what(&rest)).await;
-    check(&app, &key, "conversation", "hovered", true, &what(&rest)).await;
-    check(&app, &open[..3].join(" "), "conversation", "selected", false, &what(&open)).await;
-}
-
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
     assert!(out.status.success(), "test setup: git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Expands the accordion of the conversation whose title holds [parent] in Conversations, shown with [what].
+async fn expand(app: &App, parent: &str, what: &str) {
+    if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
+    let toggle = std::cell::RefCell::new(None);
+    let found = eventually(async || {
+        app.hover(parent, "0").await; // the toggle may show only while its row is hovered (CHAT-19)
+        let tree = String::from_utf8_lossy(&desktop(app.pid(), &["tree"]).await.stdout).into_owned();
+        *toggle.borrow_mut() = tree.lines().filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            let name = c.get(1)?.trim_matches(['\'', '"']);
+            (c.len() > 3 && c[3] != "[]" && c[0] != "label" && name.contains("2 subtasks")).then(|| name.to_string())
+        }).next();
+        toggle.borrow().is_some()
+    }).await;
+    assert!(found, "CHAT-19: {what}; expected the parent's toggle showing 2 subtasks in Conversations; on screen: {:?}", app.on_screen().await);
+    let toggle = toggle.into_inner().unwrap();
+    let _ = desktop(app.pid(), &["press", &toggle]).await;
+    app.pointer_away().await;
+}
+
 /// CHAT-20, CHAT-19
 #[tokio::test]
-async fn long_nested_agent_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected() {
+async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_in_conversations_nested_agents_and_tasks() {
     let _turn = ONE_AT_A_TIME.lock().await;
+    // An agent repo, for nested agents.
     let name = format!("ag{}", word());
     let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
     let dir = repo.path();
@@ -181,8 +182,16 @@ async fn long_nested_agent_titles_stay_on_one_line_and_fade_out_at_rest_hovered_
     git(dir, &["init", "-q", "-b", "master"]);
     git(dir, &["add", "-A"]);
     git(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
-    let app = App::start("claude", &[("AGENT_REPOS", &dir.to_string_lossy())], &[]).await;
 
+    // A history of two long conversations, the second open.
+    let (c_rest, c_open) = (words(16), words(16));
+    let history: Vec<Value> = [&c_rest, &c_open].iter().enumerate().map(|(i, said)| json!({
+        "time": 1_700_000_000 + i as i64, "said": said.join(" "), "reply": format!("{}.", word()), "session": format!("conversation-{}", word()),
+    })).collect();
+    let session = history[1]["session"].as_str().unwrap().to_string();
+    let app = App::start("claude", &[("AGENT_REPOS", &dir.to_string_lossy()), ("OPEN_CONVERSATION", &session)], &history).await;
+
+    // The open conversation, which a command carries on, hands the agent two long subtasks.
     let parent_prompt = words(3).join(" ");
     let body = json!({"text": parent_prompt, "speak": "none"});
     let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
@@ -192,60 +201,53 @@ async fn long_nested_agent_titles_stay_on_one_line_and_fade_out_at_rest_hovered_
         .and_then(|c| c["conversation"].as_str())
         .unwrap_or_else(|| panic!("test setup: sent POST /command {body}; expected its run given its conversation as SAAMBHA_CONVERSATION; runs: {calls:?}"))
         .to_string();
-
-    let (rest, open) = (words(16), words(16));
-    for task in [&rest, &open] {
+    let (n_rest, n_open) = (words(16), words(16));
+    for task in [&n_rest, &n_open] {
         let body = json!({"agent": name, "text": task.join(" "), "parent": parent});
         let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body.clone())).await;
         assert_eq!(status, StatusCode::OK, "test setup: sent POST /subtasks {body}; expected 200, got {status} {reply}");
     }
 
-    show_chat(&app).await;
-    if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
-    let what = |task: &Vec<String>| format!("conversation {parent_prompt:?} handed agent {name} two subtasks of 16 words, as {:?}, and its accordion was expanded", task.join(" "));
-    let toggle = std::cell::RefCell::new(None);
-    let found = eventually(async || {
-        app.hover(&parent_prompt, "0").await; // the toggle may show only while its row is hovered (CHAT-19)
-        let tree = String::from_utf8_lossy(&desktop(app.pid(), &["tree"]).await.stdout).into_owned();
-        *toggle.borrow_mut() = tree.lines().filter_map(|l| {
-            let c: Vec<&str> = l.split('\t').collect();
-            let name = c.get(1)?.trim_matches(['\'', '"']);
-            (c.len() > 3 && c[3] != "[]" && c[0] != "label" && name.contains("2 subtasks")).then(|| name.to_string())
-        }).next();
-        toggle.borrow().is_some()
-    }).await;
-    assert!(found, "CHAT-19: {}; expected the parent's toggle showing 2 subtasks in Conversations; on screen: {:?}", what(&rest), app.on_screen().await);
-    let toggle = toggle.into_inner().unwrap();
-    let _ = desktop(app.pid(), &["press", &toggle]).await;
-    app.pointer_away().await;
-
-    let key = rest[..3].join(" ");
-    check(&app, &key, "nested agent", "as it rests", false, &what(&rest)).await;
-    check(&app, &key, "nested agent", "hovered", true, &what(&rest)).await;
-    let open_key = open[..3].join(" ");
-    pick(&app, &open_key).await;
-    check(&app, &open_key, "nested agent", "selected", false, &format!("{}, then the agent's conversation was clicked", what(&open))).await;
-}
-
-/// CHAT-20
-#[tokio::test]
-async fn long_task_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected() {
-    let _turn = ONE_AT_A_TIME.lock().await;
-    let app = App::start("claude", &[], &[]).await;
-    let (rest, open) = (words(16).join("-"), words(16).join("-"));
-    for task in [&rest, &open] {
+    // Two long scheduled tasks.
+    let (t_rest, t_open) = (words(16).join("-"), words(16).join("-"));
+    for task in [&t_rest, &t_open] {
         let body = json!({"text": words(3).join(" "), "speak": "none", "task": task});
         let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
         assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {body}; expected 200, got {status} {reply}");
     }
-    show_chat(&app).await;
-    app.click("Tasks").await;
 
-    let what = |task: &str| format!("scheduled tasks named with 16 words each, as {task:?}, were run, and the sidebar's Tasks opened");
-    let key = rest.split('-').nth(1).unwrap().to_string(); // a word of its name, in its title as words or not
-    check(&app, &key, "task", "as it rests", false, &what(&rest)).await;
-    check(&app, &key, "task", "hovered", true, &what(&rest)).await;
-    let open_key = open.split('-').nth(1).unwrap().to_string();
-    pick(&app, &open_key).await;
-    check(&app, &open_key, "task", "selected", false, &format!("{}, then task {open:?} was clicked", what(&open))).await;
+    // Conversations: as they rest, hovered, and the open one selected (nothing clicked yet).
+    show_chat(&app).await;
+    if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
+    let c_what = |said: &Vec<String>| format!("history holds conversations whose first messages are 16 words, as {:?}, the second open", said.join(" "));
+    let c_key = c_rest[..3].join(" ");
+    check(&app, &c_key, "conversation", "as it rests", false, &c_what(&c_rest)).await;
+    check(&app, &c_key, "conversation", "hovered", true, &c_what(&c_rest)).await;
+    check(&app, &c_open[..3].join(" "), "conversation", "selected", false, &c_what(&c_open)).await;
+
+    // Nested agents: as they rest and hovered.
+    let parent_title = c_open[..3].join(" ");
+    let n_what = |task: &Vec<String>| format!("the open conversation, sent {parent_prompt:?}, handed agent {name} two subtasks of 16 words, as {:?}, and its accordion was expanded", task.join(" "));
+    expand(&app, &parent_title, &n_what(&n_rest)).await;
+    let n_key = n_rest[..3].join(" ");
+    check(&app, &n_key, "nested agent", "as it rests", false, &n_what(&n_rest)).await;
+    check(&app, &n_key, "nested agent", "hovered", true, &n_what(&n_rest)).await;
+
+    // Tasks: as they rest, hovered, then one clicked and selected.
+    app.click("Tasks").await;
+    let t_what = |task: &str| format!("scheduled tasks named with 16 words each, as {task:?}, were run, and the sidebar's Tasks opened");
+    let t_key = t_rest.split('-').nth(1).unwrap().to_string(); // a word of its name, in its title as words or not
+    check(&app, &t_key, "task", "as it rests", false, &t_what(&t_rest)).await;
+    check(&app, &t_key, "task", "hovered", true, &t_what(&t_rest)).await;
+    let t_open_key = t_open.split('-').nth(1).unwrap().to_string();
+    pick(&app, &t_open_key).await;
+    check(&app, &t_open_key, "task", "selected", false, &format!("{}, then task {t_open:?} was clicked", t_what(&t_open))).await;
+
+    // Back to Conversations: a nested agent clicked and selected.
+    let n_open_key = n_open[..3].join(" ");
+    app.click("Conversations").await;
+    let nested_shown = async || app.on_screen().await.iter().any(|s| s.contains(&n_open_key));
+    if !eventually(nested_shown).await { expand(&app, &parent_title, &n_what(&n_open)).await; }
+    pick(&app, &n_open_key).await;
+    check(&app, &n_open_key, "nested agent", "selected", false, &format!("{}, then the agent's conversation was clicked", n_what(&n_open))).await;
 }
