@@ -46,6 +46,11 @@ pub fn fake_codex() -> String {
     repo().join("tests/support/codex").to_string_lossy().into_owned()
 }
 
+/// The tests' own fake Claude CLI (support/claude), whose cost on a resumed session is its running total.
+pub fn fake_claude() -> String {
+    repo().join("tests/support/claude").to_string_lossy().into_owned()
+}
+
 pub fn has_desktop() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
 }
@@ -578,4 +583,29 @@ pub async fn nodes(app: &App) -> Vec<Node> {
 /// The first of [nodes] named [name] whose role is one of [roles] (any role if empty).
 pub fn named<'a>(nodes: &'a [Node], name: &str, roles: &[&str]) -> Option<&'a Node> {
     nodes.iter().find(|n| n.name == name && (roles.is_empty() || roles.contains(&n.role.as_str())))
+}
+
+/// CHAT-26 checks the same turn in the exported history and the reply tooltip.
+pub async fn check_usage(app: &App, message: &str, sent: &str, expected: Value) {
+    let history = app.history();
+    let item = history.iter().find(|e| e["said"] == message)
+        .unwrap_or_else(|| panic!("CHAT-26: {sent}; expected the exchange in history; got {history:?}"));
+    let usage = &item["usage"];
+    let shown = app.descriptions().await;
+    // Match the numeric fields in display order, independent of labels, punctuation and decimal precision.
+    let fields = ["cost_usd", "seconds", "turns", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"];
+    let matches = |description: &String| {
+        let numbers: Vec<f64> = description.split(|c: char| !c.is_ascii_digit() && c != '.')
+            .filter_map(|part| part.parse().ok()).collect();
+        numbers.len() == fields.len() && fields.iter().zip(numbers).all(|(key, shown)| {
+            expected[key].as_f64().is_none_or(|value| (value - shown).abs() < 1e-8)
+        })
+    };
+    assert!(expected.as_object().unwrap().iter().all(|(key, value)| same_number(value, &usage[key]))
+        && shown.iter().any(matches),
+        "CHAT-26: {sent}; expected {expected} in history and under the reply; got {usage} and {shown:?}");
+}
+
+fn same_number(expected: &Value, got: &Value) -> bool {
+    expected.as_f64().zip(got.as_f64()).is_some_and(|(a,b)| (a-b).abs() < 1e-8)
 }

@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::path::PathBuf;
 
+use super::Usage;
+
 /// A random (version 4) UUID, for a new conversation or session.
 pub fn uuid() -> String {
     let mut b = [0u8; 16];
@@ -30,10 +32,39 @@ impl Sessions {
     }
 
     pub fn set(&self, conversation: &str, session: &str) {
-        let Some(path) = self.path(conversation) else { return log::error!("Not keeping a session for {conversation:?}: not a conversation id") };
-        if let Err(e) = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&path, session)) {
-            log::error!("Can't keep the session of {conversation} in {}: {e}", path.display());
+        if let Err(why) = self.write(conversation, session) {
+            log::error!("{why}");
         }
+    }
+
+    fn write(&self, conversation: &str, session: &str) -> Result<(), String> {
+        let path = self.path(conversation).ok_or_else(|| format!("Invalid conversation id: {conversation:?}"))?;
+        std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&path, session))
+            .map_err(|e| format!("Can't keep the session of {conversation} in {}: {e}", path.display()))
+    }
+
+    /// The running totals last reported by this session. A replacement starts from zero.
+    pub fn totals(&self, conversation: &str, session: &str) -> Option<Usage> {
+        let bytes = std::fs::read(self.path(conversation)?.with_extension("usage")).ok()?;
+        let (id, usage): (String, Usage) = serde_json::from_slice(&bytes).ok()?;
+        (id == session).then_some(usage)
+    }
+
+    pub fn save_totals(&self, conversation: &str, session: &str, totals: &Usage) {
+        let Some(path) = self.path(conversation) else { return };
+        let path = path.with_extension("usage");
+        let body = serde_json::to_vec(&(session, totals)).expect("usage is serializable");
+        if let Err(e) = std::fs::write(&path, body) {
+            log::error!("Can't keep usage for {conversation} in {}: {e}", path.display());
+        }
+    }
+
+    pub fn fork(&self, from: &str, old: &str, to: &str, new: &str) -> Result<(), String> {
+        self.write(to, new)?;
+        if let Some(totals) = self.totals(from, old) {
+            self.save_totals(to, new, &totals);
+        }
+        Ok(())
     }
 
     /// Where [conversation]'s session is kept, if it can name a file.

@@ -165,8 +165,8 @@ impl Assistant for Agy {
         Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
     }
 
-    fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {
-        Err("agy can't copy a conversation".to_string())
+    fn branch<'a>(&'a self, _from: &'a str, _to: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { Err("agy can't copy a conversation".to_string()) })
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -403,9 +403,9 @@ mod tests {
         assert!(agy.knows("c1"));
     }
 
-    #[test]
-    fn it_cant_branch() {
-        assert!(agy(&Fakes::default()).branch("c1", "c2").is_err());
+    #[tokio::test]
+    async fn it_cant_branch() {
+        assert!(agy(&Fakes::default()).branch("c1", "c2").await.is_err());
     }
 
     #[tokio::test]

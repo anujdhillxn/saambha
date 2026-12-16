@@ -643,3 +643,57 @@ async fn a_threshold_dragged_below_the_context_used_compacts_builtin_before_the_
     assert!(!request.to_string().contains(&first),
         "CHAT-15, CHAT-4: dragged the threshold to {threshold:.2}, under the 60% of the context used, then sent {third:?}; expected the conversation compacted before it, so its request no longer carries the earlier message {first:?} whole; it was {request}");
 }
+
+/// CHAT-14, CHAT-26: Claude's cost is cumulative, while its duration, turns and tokens are already per message.
+#[tokio::test]
+async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
+    let bin = support::fake_claude();
+    let settings = [("CLAUDE_BIN", bin.as_str())];
+    let mut app = App::start("claude", &settings, &[]).await;
+    app.click_dot().await;
+    let mut session = None;
+    let number = |base: u64| base + RandomState::new().hash_one(0u8) % 90;
+    let first = word();
+    for (turn, message) in [first.clone(), word(), word()].into_iter().enumerate() {
+        let turn = turn + 1;
+        if turn == 3 {
+            app = app.restart(&settings).await;
+            app.click_dot().await;
+            assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&first))).await,
+                "CHAT-26: restarted after two messages; expected the conversation starting with {first:?}; got {:?}", app.on_screen().await);
+        }
+        let cost = number(10_u64) as f64 / 100.0;
+        let seconds = number(10_u64) % 8 + 1;
+        let turns = number(10_u64) % 5 + 2;
+        let (input, output, read, write) = (number(100), number(200), number(300), number(400));
+        let counts = format!("{cost} {seconds}000 {turns} {input} {output} {read} {write}");
+        app.write("agent/claude_turn", &counts);
+        app.type_in_chat(&message).await;
+        let sent = format!("sent {message:?} on Claude turn {turn}, adding {counts} (cost, ms, turns, input, output, read, write)");
+        assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&message))).await,
+            "CHAT-26: {sent}; expected its reply; got {:?}", app.on_screen().await);
+        let calls = runs(&app);
+        let current = &calls.last().unwrap()["session"];
+        assert_eq!(session.get_or_insert(current.clone()), current, "CHAT-26: {sent}; expected the same session; got {calls:?}");
+        let expected = json!({"cost_usd":cost, "seconds":seconds, "turns":turns, "input_tokens":input,
+            "output_tokens":output, "cache_read_tokens":read, "cache_write_tokens":write});
+        support::check_usage(&app, &message, &sent, expected).await;
+    }
+
+    // The tool result is only present in the native transcript.
+    let (branch_request, branch) = (word(), word());
+    let reply = json!({"say":word(), "branch":branch});
+    app.write("agent/claude_reply", &reply.to_string());
+    app.type_in_chat(&branch_request).await;
+    let sent = format!("started with {first:?}, sent {branch_request:?} on Claude, answered {reply}");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&branch))).await,
+        "CHAT-14: {sent}; expected the copy to answer {branch:?}; got {:?}", app.on_screen().await);
+    let calls = runs(&app);
+    assert_eq!(calls.len(), 5, "CHAT-14: {sent}; expected five messages; got {calls:?}");
+    let tool = calls[1]["history"].as_str().unwrap_or_default().lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .find_map(|v| v.pointer("/message/content/0/content")?.as_str().map(String::from));
+    let copy = calls[4]["history"].as_str().unwrap_or_default();
+    assert!(calls[4]["session"] != calls[3]["session"] && copy.contains(&branch_request) && tool.is_some_and(|t| copy.contains(&t)),
+        "CHAT-14: {sent}; expected a separate session holding the original tool result and latest exchange; got {calls:?}");
+}

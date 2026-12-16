@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# The tests' own fake Claude CLI (`claude -p`, stream-json), for usage on resumed sessions (CHAT-26): it
+# reads the prompt on stdin and replies "You said: <prompt>" as the reply JSON document, and its result's
+# total_cost_usd is, as the real CLI's on a resumed session, the session's running total: the sum of every
+# turn's cost so far in that session (--resume <id> or --session-id <id>).
+#
+# Runs in the agent's workspace, where it logs each call to claude_calls.jsonl (its args, prompt and session)
+# and reads claude_turn: "<cost> <duration ms> <turns> <input> <output> <cache read> <cache write>", this turn's
+# own usage (0.01 1000 1 10 20 30 40 if not there).
+set -euo pipefail
+input=$(mktemp)
+trap 'rm -f "$input"' EXIT
+cat > "$input"
+args=("$@")
+session="" resume="" fork=""
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in
+        --resume) resume=${args[i+1]} ;;
+        --session-id) session=${args[i+1]} ;;
+        --fork-session) fork=1 ;;
+    esac
+done
+[ -n "$fork" ] || session=${resume:-$session}
+[ -n "$session" ] || session=$(cat /proc/sys/kernel/random/uuid)
+# Claude keeps its JSONL transcript under a directory named for the workspace.
+dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/${PWD//[^a-zA-Z0-9]/-}"
+mkdir -p "$dir"
+file="$dir/$session.jsonl"
+if [ -n "$fork" ]; then
+    jq -c --arg id "$session" '.sessionId = $id' "$dir/$resume.jsonl" > "$file"
+fi
+touch "$file"
+jq -nc --rawfile history "$file" --arg cwd "$PWD" --arg s "$session" --rawfile input "$input" '{history: $history, args: $ARGS.positional, cwd: $cwd, session: $s, input: $input}' --args -- "$@" >> claude_calls.jsonl
+read -r cost ms turns i o cr cw < <(cat claude_turn 2>/dev/null || echo "0.01 1000 1 10 20 30 40"; echo) || true
+total=$(jq -n --argjson a "$(cat "claude_cost_$session" 2>/dev/null || echo 0)" --argjson c "$cost" '$a + $c')
+echo "$total" > "claude_cost_$session"
+reply=$(jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson')
+if [ -f claude_reply ]; then
+    reply=$(jq -c 'tojson' claude_reply); rm claude_reply
+fi
+jq -nc --arg s "$session" --rawfile p "$input" --argjson r "$reply" --arg tool "$(cat /proc/sys/kernel/random/uuid)" '
+    {type:"user", sessionId:$s, message:{role:"user",content:$p}},
+    {type:"user", sessionId:$s, message:{role:"user",content:[{type:"tool_result",content:$tool}]}},
+    {type:"assistant", sessionId:$s, message:{role:"assistant",content:[{type:"text",text:$r}]}}' >> "$file"
+echo '{"type": "system", "subtype": "init"}'
+jq -nc --argjson r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r}]}}'
+jq -nc --argjson r "$reply" --arg s "$session" --argjson cost "$total" --argjson ms "$ms" --argjson turns "$turns" \
+    --argjson i "$i" --argjson o "$o" --argjson cr "$cr" --argjson cw "$cw" \
+    '{type: "result", subtype: "success", is_error: false, result: $r, session_id: $s, total_cost_usd: $cost, duration_ms: $ms, num_turns: $turns,
+      usage: {input_tokens: $i, output_tokens: $o, cache_read_input_tokens: $cr, cache_creation_input_tokens: $cw}}'

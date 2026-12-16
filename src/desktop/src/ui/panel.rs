@@ -739,6 +739,9 @@ impl Panel {
     fn apply_status(&self, status: &Activity) {
         self.pairing.set_visible(status.pairing.is_some());
         self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
+        if status.branch_failures > self.activity.borrow().branch_failures {
+            self.show_toast("Couldn’t copy the session. No branch was created.", None, None);
+        }
         *self.activity.borrow_mut() = status.clone();
         let (state, line) = status.look();
         let running = status.running_count();

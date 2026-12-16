@@ -30,6 +30,12 @@ if [ "${1:-}" = app-server ]; then
         thread=$(jq -r '.params.threadId // ""' <<< "$line")
         case $(jq -r .method <<< "$line") in
             initialize) jq -nc --argjson id "$id" '{id: $id, result: {userAgent: "fake"}}' ;;
+            thread/fork)
+                if [ "$mode" = fail-fork ]; then
+                    jq -nc --argjson id "$id" '{id: $id, error: {message: "fork failed"}}'
+                    continue
+                fi
+                jq -nc --argjson id "$id" --arg t "$thread" '{id: $id, result: {thread: {id: ($t + "-fork")}}}' ;;
             thread/resume)
                 if [ "$mode" = fail-resume ]; then
                     jq -nc --argjson id "$id" --arg t "$thread" '{id: $id, error: {code: -32600, message: ("no rollout found for thread id " + $t)}}'
@@ -98,5 +104,9 @@ echo '{"type": "item.completed", "item": {"id": "item_1", "type": "agent_message
 jq -nc --slurpfile r "$reply" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: $r[0], phase: "final_answer"}}'
 if [ -f codex_turn_rollout ]; then
     find "$CODEX_HOME/sessions" -name "*-$thread.jsonl" -exec sh -c 'cat codex_turn_rollout >> "$1"' _ {} \;
+fi
+if [ -f codex_usage ]; then
+    jq -c '{type: "turn.completed", usage: .}' codex_usage
+    exit 0
 fi
 echo '{"type": "turn.completed", "usage": {"input_tokens": 3010, "cached_input_tokens": 3000, "cache_write_input_tokens": 5, "output_tokens": 20}}'

@@ -83,7 +83,7 @@ pub trait Assistant: Send + Sync {
     /// Whether it has a session of [conversation] to carry on; else it starts one, handed the chat so far.
     fn knows(&self, conversation: &str) -> bool;
     /// Copies its session of [from] for [to], a branch of it.
-    fn branch(&self, from: &str, to: &str) -> Result<(), String>;
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>>;
     /// How much of the model's context [conversation] fills, where the harness knows.
     fn context(&self, _conversation: &str) -> Option<Context> {
         None
@@ -170,11 +170,21 @@ impl Harness {
     /// file, and what's in it names its session.
     pub fn branch(&self, from: &str, to: &str, new: &str, file: impl Fn(&str) -> PathBuf) -> Result<(), String> {
         let old = self.sessions.get(from).ok_or("it has no session of the conversation")?;
-        let (from, into) = (file(&old), file(new));
-        let text = std::fs::read_to_string(&from).map_err(|e| format!("can't read {}: {e}", from.display()))?;
-        std::fs::write(&into, text.replace(&old, new)).map_err(|e| format!("can't write {}: {e}", into.display()))?;
-        self.sessions.set(to, new);
-        Ok(())
+        let (source, into) = (file(&old), file(new));
+        let text = std::fs::read_to_string(&source).map_err(|e| format!("can't read {}: {e}", source.display()))?;
+        let mut copy = String::with_capacity(text.len());
+        for line in text.split_inclusive('\n') {
+            // Session IDs in messages, including tool arguments and results, are part of the conversation.
+            if let Ok(mut record) = serde_json::from_str::<Value>(line) && record["sessionId"] == old {
+                record["sessionId"] = Value::String(new.into());
+                copy.push_str(&record.to_string());
+                copy.push('\n');
+            } else {
+                copy.push_str(line);
+            }
+        }
+        std::fs::write(&into, copy).map_err(|e| format!("can't write {}: {e}", into.display()))?;
+        self.sessions.fork(from, &old, to, new)
     }
 
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], with [input] on its stdin and [env]
@@ -347,6 +357,7 @@ pub mod tests {
             let dir = tempfile::tempdir().unwrap();
             let workspace = dir.path().join("workspace");
             copy_dir(&crate::settings::root().join("tests/fixtures/skills"), &workspace.join("skills"));
+            std::fs::create_dir(workspace.join("claude_config")).unwrap(); // the fake CLI's isolated home
             std::fs::write(dir.path().join("system-prompt.md"), "Be Saambha in $workspace.\n").unwrap();
             Fakes { dir, workspace }
         }
@@ -418,12 +429,19 @@ pub mod tests {
         let fakes = Fakes::default();
         let base = harness(&fakes, "claude", "haiku", "low");
         let file = |session: &str| fakes.dir.path().join(format!("{session}.jsonl"));
-        std::fs::write(file("a1"), "{\"sessionId\":\"a1\",\"text\":\"hi\"}\n").unwrap();
+        std::fs::write(file("a1"), r#"{"sessionId":"a1","text":"hi"}
+{"sessionId":"a1","message":{"type":"tool_result","content":"a1","sessionId":"a1"}}
+"#).unwrap();
         base.sessions.set("c1", "a1");
 
         base.branch("c1", "c2", "b2", file).unwrap();
 
-        assert_eq!(std::fs::read_to_string(file("b2")).unwrap(), "{\"sessionId\":\"b2\",\"text\":\"hi\"}\n");
+        let copy = std::fs::read_to_string(file("b2")).unwrap();
+        let records: Vec<Value> = copy.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(records, [
+            serde_json::json!({"sessionId":"b2","text":"hi"}),
+            serde_json::json!({"sessionId":"b2","message":{"type":"tool_result","content":"a1","sessionId":"a1"}}),
+        ]);
         assert_eq!(base.sessions.get("c2").as_deref(), Some("b2"));
         assert!(base.branch("c3", "c4", "d4", file).is_err()); // no session to copy
         base.sessions.set("c5", "gone");

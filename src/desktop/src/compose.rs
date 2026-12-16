@@ -84,6 +84,7 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
         "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir, Box::new(sessions::uuid))?)),
         "codex" => Ok(Arc::new(Codex {
             base: base("codex"),
+            structured_reply: true,
             binary: settings.codex_bin.clone(),
             home: settings.codex_home.clone(),
             user_home: user_codex(),
@@ -143,7 +144,7 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
     if harness == "codex" {
         // Codex finds its login in its home: the user's own, shared, when it's given.
         let auth = definition.credentials.iter().any(|login| login == "codex").then(|| credentials("codex", &home)).transpose()?;
-        return Ok(Arc::new(Codex { base, binary: settings.codex_bin.clone(), home: codex_home(state), user_home: user_codex(), skills_dir: None, auth }));
+        return Ok(Arc::new(Codex { base, structured_reply: false, binary: settings.codex_bin.clone(), home: codex_home(state), user_home: user_codex(), skills_dir: None, auth }));
     }
     let config = claude_config(state);
     std::fs::create_dir_all(&config).map_err(|e| format!("can't set {} up in {}: {e}", definition.name, state.display()))?;
