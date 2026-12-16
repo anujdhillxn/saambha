@@ -364,6 +364,45 @@ impl App {
         }
     }
 
+    /// Puts the pointer over the list item holding [name] (`which`: "0" for the first such, "selected" for
+    /// the selected one) and leaves it there: what the item shows while hovered ("state: …" lines, then
+    /// its names and descriptions), or None if there's no such item.
+    pub async fn hover(&self, name: &str, which: &str) -> Option<Vec<String>> {
+        let out = desktop(self.pid(), &["hover", name, which]).await;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect())
+    }
+
+    /// Moves the pointer off every window.
+    pub async fn pointer_away(&self) {
+        let _ = desktop(self.pid(), &["away"]).await;
+    }
+
+    /// Hovers the conversation row holding [name] (`which` as for [hover]), clicks its *Conversation menu*
+    /// button (CHAT-8) and picks [item] in the menu. Err with what was seen if the button or the item
+    /// wasn't offered.
+    pub async fn row_menu(&self, name: &str, which: &str, item: &str) -> Result<(), String> {
+        let seen = std::cell::RefCell::new(String::new());
+        let opened = eventually(async || {
+            let out = desktop(self.pid(), &["rowmenu", name, which]).await;
+            *seen.borrow_mut() = String::from_utf8_lossy(&out.stdout).replace('\n', " | ");
+            out.status.success()
+        }).await;
+        if !opened {
+            let seen = seen.into_inner();
+            return Err(format!("no Conversation menu button in the hovered row holding {name:?}; the row showed: [{seen}]"));
+        }
+        let offered = eventually(async || self.on_screen().await.iter().any(|s| s == item)).await;
+        if !offered {
+            let shown = self.on_screen().await;
+            let _ = desktop(self.pid(), &["rowmenu", name, which]).await; // close it again
+            self.pointer_away().await;
+            return Err(format!("its menu offered no {item:?}; on screen with it open: {shown:?}"));
+        }
+        // Nothing more after the pick: what it brings (a toast, say) may not last long.
+        let picked = eventually(async || desktop(self.pid(), &["press", item]).await.status.success()).await;
+        if picked { Ok(()) } else { Err(format!("couldn't pick {item:?} in its menu")) }
+    }
+
     /// Clicks the dot with the mouse (its window: the one holding its status line), once it's there.
     pub async fn click_dot(&self) {
         if !eventually(async || desktop(self.pid(), &["dot"]).await.status.success()).await {

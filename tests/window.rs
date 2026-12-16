@@ -133,8 +133,10 @@ async fn pop_out_moves_the_chat_into_an_ordinary_window() {
     let header = ask(&app, &["buttons", "Pop out"]).await;
     let header: Vec<&str> = header.lines().collect();
     let at = |name: &str| header.iter().position(|b| *b == name);
-    assert!(matches!((at("Menu"), at("Pop out"), at("Close")), (Some(m), Some(p), Some(c)) if p == m + 1 && c == p + 1),
-        "WIN-1: expected the chat header's Pop out button between its Menu and Close buttons; the header's buttons, in order: {header:?}");
+    assert!(matches!((at("Pop out"), at("Close")), (Some(p), Some(c)) if c == p + 1),
+        "WIN-1: expected the chat header's Pop out button just left of its Close button; the header's buttons, in order: {header:?}");
+    assert!(at("Menu").is_none() && !app.on_screen().await.iter().any(|s| s == "Menu"),
+        "CHAT-6: expected no menu button in the chat's header; the header's buttons, in order: {header:?}");
 
     let typed = format!("{} {} {}", word(), word(), word());
     assert!(desktop(app.pid(), &["type", &typed]).await.status.success(), "WIN-1: expected the chat's command field to take typing; on screen: {:?}", app.on_screen().await);
@@ -414,7 +416,7 @@ async fn header_spans_sidebar_and_conversation(app: &App, where_: &str) {
     let toggle = find(&toggle_name, BUTTON);
     let new = find("New conversation", BUTTON);
     let send = find("Send", BUTTON);
-    let mut header = vec![("the sidebar toggle", toggle), ("Menu", find("Menu", BUTTON))];
+    let mut header = vec![("the sidebar toggle", toggle)];
     // In the window, the header is its title bar, with the window's controls at its right end (WIN-1).
     let last = "Close";
     header.push(if where_ == "card" { ("Pop out", find("Pop out", BUTTON)) } else { ("Back to the card", find("Back to the card", BUTTON)) });
@@ -475,7 +477,7 @@ async fn the_windows_title_bar_is_the_chats_header() {
     assert_eq!(window["decorated"], false,
         "WIN-1: clicked Pop out; expected the chat's header bar to be the window's title bar, so the window asks for no title bar of the window manager's own (_MOTIF_WM_HINTS decorations off, or client-side decorations); it leaves the window manager to draw one: {window}");
 
-    // The header, left to right: sidebar toggle, title; status, Menu, Back to the card, minimize, maximize, close.
+    // The header, left to right: sidebar toggle, title; status, Back to the card, minimize, maximize, close.
     let all_there = eventually(async || {
         let tree = ask(&app, &["tree"]).await;
         CONTROLS.iter().all(|(_, starts)| button_starting(&tree, starts).is_some())
@@ -487,14 +489,15 @@ async fn the_windows_title_bar_is_the_chats_header() {
     const BUTTON: &[&str] = &["button", "push button", "toggle button"];
     let toggle_name = sidebar_toggle(&app, "window").await;
     let toggle = find(&toggle_name, BUTTON);
-    let menu = find("Menu", BUTTON);
+    let back = find("Back to the card", BUTTON);
     let status = tree.lines().find_map(|line| {
         let cols: Vec<&str> = line.split('\t').collect();
         let at = extents(line, &[cols[0]], cols.get(1)?.trim_matches(['\'', '"']))?;
-        (cols.get(2)? .trim_matches(['\'', '"']) == "Ready" && at[0] > toggle[0] && at[0] < menu[0] && at[1] < menu[1] + menu[3]).then_some(at)
-    }).unwrap_or_else(|| panic!("WIN-1: with the chat in its window, ready, expected its status indicator (described Ready) in the header left of Menu; the accessibility tree:\n{tree}"));
-    let mut row = vec![(format!("the sidebar toggle ({toggle_name})"), toggle), ("the status indicator".to_string(), status), ("Menu".to_string(), menu),
-        ("Back to the card".to_string(), find("Back to the card", BUTTON))];
+        (cols.get(2)? .trim_matches(['\'', '"']) == "Ready" && at[0] > toggle[0] && at[0] < back[0] && at[1] < back[1] + back[3]).then_some(at)
+    }).unwrap_or_else(|| panic!("WIN-1: with the chat in its window, ready, expected its status indicator (described Ready) in the header left of Back to the card; the accessibility tree:\n{tree}"));
+    assert!(extents(&tree, BUTTON, "Menu").is_none(), "CHAT-6, WIN-1: with the chat in its window, expected no menu button in its header; the accessibility tree:\n{tree}");
+    let mut row = vec![(format!("the sidebar toggle ({toggle_name})"), toggle), ("the status indicator".to_string(), status),
+        ("Back to the card".to_string(), back)];
     for (what, starts) in CONTROLS {
         let (name, at) = button_starting(&tree, starts).unwrap();
         row.push((format!("the {what} control ({name})"), at));
@@ -504,11 +507,11 @@ async fn the_windows_title_bar_is_the_chats_header() {
     for pair in row.windows(2) {
         let ((a, at_a), (b, at_b)) = (&pair[0], &pair[1]);
         assert!(at_a[0] + at_a[2] <= at_b[0] + 1,
-            "WIN-1: expected the window's header to read, left to right: sidebar toggle, title; status, Menu, Back to the card, minimize, maximize, close; {a} spans x {} to {}, but {b} starts at x {}", at_a[0], at_a[0] + at_a[2], at_b[0]);
+            "WIN-1: expected the window's header to read, left to right: sidebar toggle, title; status, Back to the card, minimize, maximize, close; {a} spans x {} to {}, but {b} starts at x {}", at_a[0], at_a[0] + at_a[2], at_b[0]);
     }
     for (name, at) in &row {
-        assert!((middle(at) - middle(&menu)).abs() <= menu[3] && at[1] < 80,
-            "WIN-1: expected {name} in the window's header, its top bar, in one row with Menu (y {} to {}); it spans y {} to {}", menu[1], menu[1] + menu[3], at[1], at[1] + at[3]);
+        assert!((middle(at) - middle(&back)).abs() <= back[3] && at[1] < 80,
+            "WIN-1: expected {name} in the window's header, its top bar, in one row with Back to the card (y {} to {}); it spans y {} to {}", back[1], back[1] + back[3], at[1], at[1] + at[3]);
     }
     assert!(row[0].1[0] < width / 4, "WIN-1: expected the sidebar toggle at the left of the {width}-pixel-wide window's title bar; it starts at x {}", row[0].1[0]);
     let close = row.last().unwrap().1;
@@ -543,6 +546,10 @@ async fn the_windows_title_bar_is_the_chats_header() {
 
 /// The rail's buttons (CHAT-10), top to bottom.
 const RAIL: [&str; 4] = ["Conversations", "Tasks", "Agents", "Settings"];
+/// The rail's button above Settings (CHAT-10), opening the logs window rather than a section.
+const LOGS: &str = "Logs";
+/// The detailed logs window's title (CHAT-10).
+const LOGS_TITLE: &str = "Saambha logs";
 /// What the Settings section starts with (AGENT-4).
 const DEFAULTS_HEADING: &str = "Defaults for new conversations";
 const ANY_BUTTON: &[&str] = &["button", "push button", "toggle button", "radio button"];
@@ -602,10 +609,17 @@ async fn rail_in_place(app: &App, where_: &str, sidebar: &str) -> [[i64; 4]; 4] 
     }
     let send = extents(&tree, ANY_BUTTON, "Send")
         .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_}, expected the conversation's Send on screen; the accessibility tree:\n{tree}"));
-    let menu = extents(&tree, ANY_BUTTON, "Menu")
-        .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_}, expected the header's Menu on screen; the accessibility tree:\n{tree}"));
-    assert!(menu[1] + menu[3] <= at[0][1],
-        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail below the header bar; the header's Menu spans y {} to {}, the rail's Conversations starts at y {}", menu[1], menu[1] + menu[3], at[0][1]);
+    let close = extents(&tree, ANY_BUTTON, "Close").or_else(|| extents(&tree, ANY_BUTTON, "Back to the card"))
+        .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_}, expected the header's Close (card) or Back to the card (window) on screen; the accessibility tree:\n{tree}"));
+    assert!(close[1] + close[3] <= at[0][1],
+        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail below the header bar; the header's right-hand button spans y {} to {}, the rail's Conversations starts at y {}", close[1], close[1] + close[3], at[0][1]);
+    // CHAT-10: Logs directly above Settings, in the rail's column.
+    let logs = extents(&tree, ANY_BUTTON, LOGS)
+        .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {LOGS} button on screen; the accessibility tree:\n{tree}"));
+    let settings = at[3];
+    let between = settings[1] - (logs[1] + logs[3]);
+    assert!(between >= -1 && between <= toggle_gap + 1 && (logs[0] - settings[0]).abs() <= 8 && logs[1] > at[2][1] + at[2][3],
+        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {LOGS} button directly above Settings, below Agents, in the rail's column; Logs is at {logs:?}, Settings at {settings:?}, Agents at {:?} (x, y, width, height)", at[2]);
     assert!(at[0][0] + at[0][2] <= send[0],
         "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail left of the conversation; Conversations spans x {} to {}, Send starts at x {}", at[0][0], at[0][0] + at[0][2], send[0]);
     // At the far left: nothing on screen below the header starts left of it.
@@ -749,6 +763,51 @@ async fn the_rail_picks_the_sidebars_section_in_the_card_and_the_window() {
     assert!(eventually(async || shows(&app, "Back to the card").await).await,
         "WIN-2: clicked Pop out; expected a Back to the card button in the window's header; on screen: {:?}", app.on_screen().await);
     rail_works(&app, "window", &task).await;
+}
+
+/// The shown logs windows.
+fn logs_windows(app: &App) -> Vec<Value> {
+    windows(app).into_iter().filter(|w| w["title"] == LOGS_TITLE).collect()
+}
+
+/// What's marked active in the rail and whether each section's content shows, for comparing before and after.
+async fn sidebar_state(app: &App, task: &str) -> (Vec<(&'static str, bool)>, bool, bool, bool) {
+    let mut marks = Vec::new();
+    for name in RAIL { marks.push((name, marked_active(app, name).await)); }
+    let shown = app.on_screen().await;
+    (marks, shown.iter().any(|s| s == "New conversation"), shown.iter().any(|s| s.contains(task)), shown.iter().any(|s| s == DEFAULTS_HEADING))
+}
+
+/// CHAT-10
+#[tokio::test]
+async fn the_rails_logs_button_opens_the_logs_window_leaving_the_sidebar_be() {
+    let (app, _) = open(2).await;
+    let task = format!("task-{}", word());
+    run_task(&app, &task).await;
+    let (states, _) = button_states(&app, LOGS).await
+        .unwrap_or_else(|| panic!("CHAT-10: opened the chat in its card; expected a button named {LOGS} in the rail"));
+    // Its tooltip isn't checked: the toolkit doesn't expose tooltips to the accessibility tree (Settings' shows none either).
+    assert!(states.iter().any(|s| s == "focusable"), "CHAT-10: expected the rail's {LOGS} button keyboard-activatable (focusable); its states: {states:?}");
+    assert!(logs_windows(&app).is_empty(), "test setup: opened the chat; expected no {LOGS_TITLE:?} window yet; windows: {}", json!(windows(&app)));
+
+    // On a section other than Conversations, so that a change would show.
+    let section = ["Tasks", "Agents", "Settings"][RandomState::new().hash_one(5u8) as usize % 3];
+    open_section(&app, section, "card", "the sidebar on Conversations", &task).await;
+    let before = sidebar_state(&app, &task).await;
+    app.click(LOGS).await;
+    let did = format!("with the chat in its card and the sidebar on {section}, clicked the rail's {LOGS}");
+    assert!(eventually(async || logs_windows(&app).len() == 1).await,
+        "CHAT-10: {did}; expected one window titled {LOGS_TITLE:?}; windows: {}", json!(windows(&app)));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let after = sidebar_state(&app, &task).await;
+    assert_eq!(after, before, "CHAT-10: {did}; expected neither the sidebar nor its section changed (rail marks, then whether Conversations', Tasks' and Settings' content show)");
+
+    app.click(LOGS).await;
+    let did = format!("{did} twice");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(logs_windows(&app).len(), 1, "CHAT-10: {did}; expected the open {LOGS_TITLE:?} window brought to the front, not a second one; windows: {}", json!(windows(&app)));
+    let after = sidebar_state(&app, &task).await;
+    assert_eq!(after, before, "CHAT-10: {did}; expected neither the sidebar nor its section changed");
 }
 
 /// What the Tasks button shows, besides its states: its description.

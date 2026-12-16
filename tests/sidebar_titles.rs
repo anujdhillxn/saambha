@@ -205,6 +205,7 @@ async fn long_nested_agent_titles_stay_on_one_line_and_fade_out_at_rest_hovered_
     let what = |task: &Vec<String>| format!("conversation {parent_prompt:?} handed agent {name} two subtasks of 16 words, as {:?}, and its accordion was expanded", task.join(" "));
     let toggle = std::cell::RefCell::new(None);
     let found = eventually(async || {
+        app.hover(&parent_prompt, "0").await; // the toggle may show only while its row is hovered (CHAT-19)
         let tree = String::from_utf8_lossy(&desktop(app.pid(), &["tree"]).await.stdout).into_owned();
         *toggle.borrow_mut() = tree.lines().filter_map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
@@ -216,6 +217,7 @@ async fn long_nested_agent_titles_stay_on_one_line_and_fade_out_at_rest_hovered_
     assert!(found, "CHAT-19: {}; expected the parent's toggle showing 2 subtasks in Conversations; on screen: {:?}", what(&rest), app.on_screen().await);
     let toggle = toggle.into_inner().unwrap();
     let _ = desktop(app.pid(), &["press", &toggle]).await;
+    app.pointer_away().await;
 
     let key = rest[..3].join(" ");
     check(&app, &key, "nested agent", "as it rests", false, &what(&rest)).await;
