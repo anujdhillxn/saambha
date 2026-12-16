@@ -122,14 +122,15 @@ window.overlay {
   font-weight: 600;
 }
 .card button.task-back:hover { background-color: @control; }
-.card button.accordion-toggle {
+.card button.accordion-toggle, .card button.row-menu {
+  min-height: var(--icon); /* as the menu's dots, so both line up */
   padding: var(--space-xxs) var(--space-s);
   background: none;
   color: @text_muted;
   font-size: var(--text-tiny);
   font-weight: 600;
 }
-.card button.accordion-toggle:hover { background-color: @control; color: @text; }
+.card button.accordion-toggle:hover, .card button.row-menu:hover { background-color: @control; color: @text; }
 .accordion-running { color: @working; }
 .conversations .unread { color: @accent; font-size: var(--text-small); }
 /* The agent an agent's task is for, before its title. */

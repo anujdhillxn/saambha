@@ -12,7 +12,7 @@ use crate::ui::theme;
 
 use super::Panel;
 use super::faded::Faded;
-use super::widgets::{clear, icon_button, menu_item, step, watch_row, working_or_stop};
+use super::widgets::{clear, menu_item, step, watch_row, working_or_stop};
 
 /// What the sidebar shows, picked on the rail left of it.
 #[derive(Clone, Copy, PartialEq)]
@@ -265,6 +265,7 @@ impl Panel {
                             reveal.then(glib::clone!(#[weak] toggle, move |row| toggle.set_visible(toggle_shown(row, expanded, running))));
                             meta.append(&toggle);
                         }
+                        meta.append(&self.row_menu(&reveal, session, title, *pinned));
                         text.append(&meta);
                         row.append(&text);
                         if *pinned {
@@ -276,7 +277,6 @@ impl Panel {
                         if let Some(mark) = self.mark(*mark, vec![session.clone()]) {
                             row.append(&mark);
                         }
-                        row.append(&self.row_menu(&reveal, session, title, *pinned));
                         self.conversations.append(&listed);
                     }
                     SidebarRow::Subtask(ListedSubtask { session, agent, title, running, mark }) => {
@@ -315,13 +315,11 @@ impl Panel {
         }
     }
 
-    /// The menu button at the end of the row for [session], shown by [reveal], offering to pin or unpin
+    /// The menu button at the end of the time line of the row for [session], shown by [reveal], offering to pin or unpin
     /// it, branch it or delete it, without opening it.
     fn row_menu(self: &Rc<Self>, reveal: &Rc<Reveal>, session: &str, title: &str, pinned: bool) -> gtk::Button {
-        let button = icon_button(icon::MENU, ROW_MENU);
+        let button = gtk::Button::builder().child(&icon::new(icon::MENU)).css_classes(["row-menu"]).tooltip_text(ROW_MENU).build();
         button.update_property(&[gtk::accessible::Property::Label(ROW_MENU)]);
-        button.set_valign(gtk::Align::Center);
-        button.add_css_class("row-menu");
         let items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let pin = menu_item(icon::PIN, if pinned { "Unpin" } else { "Pin" },
                             if pinned { "Unpin this conversation" } else { "Pin this conversation to the top" });

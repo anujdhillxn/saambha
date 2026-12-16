@@ -10,7 +10,12 @@ use crate::ui::theme;
 pub type Strokes = &'static [&'static [(f64, f64)]];
 
 // Each spans a width that comes to whole pixels (see whole_pixels_wide), so its ink fills its box exactly.
-pub const MENU: Strokes = &[&[(4.0, 6.0), (20.0, 6.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 18.0), (20.0, 18.0)]];
+// Three dots, one above the other: each a ring a line's width across, so its ink is a round dot.
+pub const MENU: Strokes = &[
+    &[(11.5, 5.5), (12.5, 5.5), (12.5, 6.5), (11.5, 6.5), (11.5, 5.5)],
+    &[(11.5, 11.5), (12.5, 11.5), (12.5, 12.5), (11.5, 12.5), (11.5, 11.5)],
+    &[(11.5, 17.5), (12.5, 17.5), (12.5, 18.5), (11.5, 18.5), (11.5, 17.5)],
+];
 pub const LOGS: Strokes = &[&[(4.0, 6.0), (20.0, 6.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 18.0), (14.0, 18.0)]];
 pub const BRANCH: Strokes = &[&[(7.0, 4.0), (7.0, 20.0)], &[(7.0, 15.0), (17.0, 10.0), (17.0, 4.0)]];
 pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 12.0)]];
@@ -89,5 +94,15 @@ mod tests {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }
+    }
+
+    #[test]
+    fn menu_is_three_dots_one_above_another() {
+        assert_eq!(MENU.len(), 3);
+        assert_eq!(ink(MENU).1, LINE + 1.0);
+        let xs = |dot: &[(f64, f64)]| dot.iter().map(|p| p.0).fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        assert!(MENU.iter().all(|dot| xs(dot) == xs(MENU[0])), "the dots don't share their x");
+        let tops: Vec<f64> = MENU.iter().map(|dot| dot[0].1).collect();
+        assert!(tops.windows(2).all(|pair| pair[1] > pair[0] + LINE), "{tops:?}");
     }
 }
