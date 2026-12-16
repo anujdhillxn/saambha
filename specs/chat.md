@@ -32,7 +32,7 @@
   conversation's messages and never appear under the previous conversation's messages before its messages
   are replaced.
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, pop-out and close
-  buttons, and no menu button) spans the full width of the card and window above both the sidebar and the conversation, at
+  buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
   rail's icon buttons below it so all six icons share one vertical centre line. The sidebar sits below the
   header bar on the left, separated from the header by a hairline border and from the conversation by a
@@ -40,7 +40,7 @@
 - **CHAT-7** The chat has a generic floating toast overlay at the bottom of the conversation pane (above
   the command bar), available to any chat feature in both the card and the popped-out window. A toast shows
   a message, an optional action button (such as *Undo*), and a close button, and dismisses itself after
-  about five seconds. Showing a new toast replaces any visible toast after running the replaced toast's
+  `SAAMBHA_TOAST_SECONDS` seconds (5 by default). Showing a new toast replaces any visible toast after running the replaced toast's
   dismiss callback.
 - **CHAT-8** Hovering a top-level conversation's row in the sidebar's *Conversations* list shows a menu
   button at the row's right edge, also shown while keyboard focus is in the row or its menu is open, and hidden otherwise. The button has a
