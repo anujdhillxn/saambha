@@ -25,4 +25,4 @@ How scheduled tasks (`saambha task <name> ...`) run and appear in the chat.
   collapses its nested subtask entries in chronological order. Each nested subtask entry is clickable and
   shows its title, its state (running or finished), and—for an agent subtask—its agent's name. Clicking it
   opens that subtask conversation with a back link to the task, keeps the task selected in the **Tasks**
-  section, and offers no *Pin* or *Delete* in the header menu.
+  section.

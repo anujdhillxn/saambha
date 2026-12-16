@@ -5,6 +5,9 @@
 
 mod support;
 
+/// How long (SAAMBHA_TOAST_SECONDS) toasts last where a test looks at one: longer than any test takes.
+const TOAST_LONG: &str = "600";
+
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::time::Duration;
@@ -306,7 +309,7 @@ async fn export_leaves_history_alone_and_seeds_a_fresh_profile() {
     check_kept("HIST-3", &seeding, &seeded, &again);
 }
 
-/// HIST-4, CHAT-9, CHAT-14
+/// HIST-4, CHAT-8, CHAT-9, CHAT-14
 #[tokio::test]
 async fn a_branch_outlives_its_deleted_source_across_restarts() {
     let seeded = legacy(4);
@@ -330,16 +333,19 @@ async fn a_branch_outlives_its_deleted_source_across_restarts() {
     std::fs::remove_file(app.work.path().join("agent/claude_reply")).unwrap(); // no more branches
     std::fs::remove_file(app.work.path().join("agent/claude_mode")).unwrap();
 
-    let app = app.restart(&[("OPEN_CONVERSATION", &source)]).await;
+    // The toast lasts while it's looked for; exiting dismisses it.
+    let app = app.restart(&[("OPEN_CONVERSATION", &source), ("TOAST_SECONDS", TOAST_LONG)]).await;
     show_chat(&app).await;
-    app.click("Menu").await;
-    app.click("Delete").await;
-    let deleting = format!("CHAT-9: {what}, restarted on {source}, then picked Delete in the header's Menu");
     let title = seeded[0]["said"].as_str().unwrap().to_string();
+    // The branch may share its title: the open (selected) row is the source's.
+    let deleting = format!("CHAT-9: {what}, restarted on {source}, then picked Delete in its row's menu");
+    if let Err(why) = app.row_menu(&title, "selected", "Delete").await {
+        panic!("CHAT-8: {what}, restarted on {source}; hovered its (selected) row {title:?}, clicked its Conversation menu button and expected Delete offered: {why}");
+    }
     let toast = async || { let s = app.on_screen().await; s.iter().any(|x| x.contains(&format!("Deleted {title}"))) && s.iter().any(|x| x == "Undo") };
-    assert!(app.until(&deleting, toast).await, "{deleting}; expected a toast \"Deleted {title}\" with Undo; on screen: {:?}", app.on_screen().await);
+    assert!(app.until(&deleting, toast).await, "{deleting}; expected a toast \"Deleted {title}\" with Undo (toasts set to last {TOAST_LONG}s); on screen: {:?}", app.on_screen().await);
     let app = app.restart(&[("OPEN_CONVERSATION", &copy)]).await; // exiting dismisses the toast: deleted for good
-    let did = format!("{what}, then deleted {source} (header Menu, Delete) and restarted");
+    let did = format!("{what}, then deleted {source} (its row's menu, Delete) and restarted");
     let kept = app.history();
     assert!(kept.iter().all(|e| e["session"] != json!(source)), "CHAT-9: {did}; expected {source} erased from the history; got {kept:#?}");
     let copied = in_copy(&kept);

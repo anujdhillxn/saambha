@@ -185,13 +185,6 @@ pub(super) fn menu_item(strokes: icon::Strokes, label: &str, tooltip: &str) -> g
     button
 }
 
-/// Updates the text label of a button built by [menu_item].
-pub(super) fn set_menu_item_label(button: &gtk::Button, label: &str) {
-    if let Some(widget) = button.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
-        widget.set_label(label);
-    }
-}
-
 pub(super) fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
 }

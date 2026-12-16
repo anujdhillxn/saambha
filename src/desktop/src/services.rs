@@ -222,17 +222,9 @@ impl Services {
         })
     }
 
-    /// Opens a copy of the conversation the chat shows, which the next command continues.
-    pub fn branch(&self) {
-        match self.open.shown() {
-            Some(from) => self.branch_off(&from),
-            None => log::warn!("Can't branch: there's no conversation"),
-        }
-    }
-
     /// Opens a copy of [from], which the next command continues. A harness that can't copy its session
     /// is handed the chat so far instead.
-    fn branch_off(&self, from: &str) {
+    pub fn branch_off(&self, from: &str) {
         let to = (self.new_conversation_id)();
         let (picks, assistant) = self.harnesses.running(from);
         if let Err(why) = assistant.branch(from, &to) {

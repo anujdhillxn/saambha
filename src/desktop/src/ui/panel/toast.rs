@@ -12,8 +12,6 @@ use crate::ui::icon;
 use crate::ui::panel::widgets::icon_button;
 use crate::ui::theme;
 
-const TOAST_DURATION: Duration = Duration::from_secs(5);
-
 /// An action offered on a toast (e.g. Undo).
 pub struct ToastAction {
     pub label: String,
@@ -31,12 +29,15 @@ pub struct Toast {
     container: gtk::Box,
     message: gtk::Label,
     action_button: gtk::Button,
+    /// How long a toast stays up before it dismisses itself.
+    duration: Duration,
     generation: Cell<u64>,
     active: RefCell<Option<Active>>,
 }
 
 impl Toast {
-    pub fn new() -> Rc<Self> {
+    /// A toast that dismisses itself after [duration].
+    pub fn new(duration: Duration) -> Rc<Self> {
         let message = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build();
         let action_button = gtk::Button::builder().css_classes(["toast-action"]).visible(false).build();
         let close_button = icon_button(icon::QUIT, "Dismiss");
@@ -59,6 +60,7 @@ impl Toast {
             container,
             message,
             action_button,
+            duration,
             generation: Cell::new(0),
             active: RefCell::new(None),
         });
@@ -78,17 +80,6 @@ impl Toast {
     /// Shows a toast with [message], optional [action], and optional [on_dismiss] callback.
     /// Any currently visible toast is dismissed first (running its dismiss callback).
     pub fn show(self: &Rc<Self>, message: &str, action: Option<ToastAction>, on_dismiss: Option<Box<dyn FnOnce()>>) {
-        self.show_for(message, action, on_dismiss, TOAST_DURATION);
-    }
-
-    /// Like [Toast::show], with an explicit auto-dismiss [duration].
-    pub fn show_for(
-        self: &Rc<Self>,
-        message: &str,
-        action: Option<ToastAction>,
-        on_dismiss: Option<Box<dyn FnOnce()>>,
-        duration: Duration,
-    ) {
         self.dismiss();
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
@@ -104,7 +95,7 @@ impl Toast {
                 None
             }
         };
-        let timer = glib::timeout_add_local_once(duration, glib::clone!(#[weak(rename_to = toast)] self, move || {
+        let timer = glib::timeout_add_local_once(self.duration, glib::clone!(#[weak(rename_to = toast)] self, move || {
             toast.expire(generation);
         }));
         *self.active.borrow_mut() = Some(Active {

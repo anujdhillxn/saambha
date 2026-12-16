@@ -79,7 +79,7 @@ fn main() {
         ("toast_overlay_shows_replaces_and_dismisses", toast_overlay_shows_replaces_and_dismisses),
         ("pin_and_unpin_conversations", pin_and_unpin_conversations),
         ("delete_conversation_with_undo_and_commit", delete_conversation_with_undo_and_commit),
-        ("the_header_menu_pins_and_deletes_the_open_conversation", the_header_menu_pins_and_deletes_the_open_conversation),
+        ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
         ("task_view_shows_linked_runs_and_opens_a_run_conversation", task_view_shows_linked_runs_and_opens_a_run_conversation),
     ];
     let mut failed = 0;
@@ -467,6 +467,11 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
             problems.push(format!("gap between rail buttons {i} and {} is {gap}, not {toggle_gap}", i + 1));
         }
     }
+    let (logs, gear) = (rail_buttons[3], rail_buttons[4]);
+    let gap = gear.y() - (logs.y() + logs.height());
+    if (gap - toggle_gap).abs() > EPSILON {
+        problems.push(format!("gap between Logs and Settings is {gap}, not {toggle_gap}"));
+    }
     let mut sides = vec![("the conversation", main_side(world)), ("the rail", rail)];
     let sidebar = find(&world.card, "sidebar").unwrap();
     if sidebar.get_visible() {
@@ -563,14 +568,15 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
 }
 
 /// CHAT-10: the rail's buttons, top to bottom, open the sidebar on their section, the active one leaves
-/// it open, and only the header's toggle closes it, opening it again on the section last shown.
+/// it open, and only the header's toggle closes it, opening it again on the section last shown; Logs,
+/// above Settings, changes neither.
 fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
     let listed = find(&world.card, "sidebar").unwrap().get_visible();
     let mut problems = Vec::new();
     let rail = find(&world.card, "rail").unwrap();
     let buttons = shown_children(&rail);
     let names: Vec<String> = buttons.iter().filter_map(|b| b.tooltip_text()).map(|t| t.split(':').next().unwrap().to_string()).collect();
-    if names != ["Conversations", "Tasks", "Agents", "Settings"] {
+    if names != ["Conversations", "Tasks", "Agents", "Logs", "Settings"] {
         problems.push(format!("the rail has {names:?}"));
     }
     let tops: Vec<f32> = buttons.iter().map(|b| bounds(b, &world.card).y()).collect();
@@ -601,7 +607,8 @@ fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
         ("Agents again", &buttons[2], section(2, "Agents")),
         ("the header's toggle", &header_toggle, (false, None, vec![])),
         ("the header's toggle again", &header_toggle, section(2, "Agents")),
-        ("Settings", &buttons[3], section(3, "Settings")),
+        ("Logs", &buttons[3], section(2, "Agents")),
+        ("Settings", &buttons[4], section(4, "Settings")),
         ("Conversations", &buttons[0], section(0, "Conversations")),
     ] {
         click(clicked);
@@ -629,7 +636,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
     let listed = find(&world.card, "sidebar").unwrap().get_visible();
     let mut problems = Vec::new();
     let rail = shown_children(&find(&world.card, "rail").unwrap());
-    rail[3].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    rail[4].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
     show_listing(world, true);
     let sidebar = find(&world.card, "sidebar").unwrap();
     let list = find(&sidebar, "settings-list").unwrap();
@@ -716,7 +723,7 @@ fn in_the_window_the_header_is_its_title_bar(world: &World) -> Result<(), String
         problems.push("the header isn't at the top of the card, moving the window".to_string());
     }
     let tips: Vec<String> = shown_children(&header).iter().filter_map(|item| item.tooltip_text()).map(Into::into).collect();
-    let end = ["Menu", "Back to the card", "Minimize", "Maximize", "Close the window"];
+    let end = ["Back to the card", "Minimize", "Maximize", "Close the window"];
     if !tips.ends_with(&end.map(String::from)) {
         problems.push(format!("the header ends {tips:?}, not {end:?}"));
     }
@@ -1515,14 +1522,28 @@ fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
     report(problems)
 }
 
-/// CHAT-8, CHAT-9: the header menu's own Pin, Unpin and Delete, on the conversation open, with Undo,
-/// and the delete kept once Saambha exits with its toast still up.
-fn the_header_menu_pins_and_deletes_the_open_conversation(_: &World) -> Result<(), String> {
+/// CHAT-6, CHAT-8, CHAT-9: no menu in the header; the open conversation's row menu Pins, Unpins and
+/// Deletes it, with Undo, and the delete is kept once Saambha exits with its toast still up.
+fn a_rows_menu_pins_and_deletes_its_conversation(_: &World) -> Result<(), String> {
     let mut problems = Vec::new();
     let w = world(); // its own, as it deletes the conversation open
     settle(&w);
+    if button(&find(&w.card, "header").unwrap(), "Menu").is_some() {
+        problems.push("  the header has a menu".into());
+    }
+    let list = || all(&w.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+    for row in (0..).map_while(|n| list().row_at_index(n)) {
+        let menus = all(row.upcast_ref(), "row-menu");
+        let tips: Vec<Option<String>> = menus.iter().map(|b| b.tooltip_text().map(Into::into)).collect();
+        let nested = row.child().is_some_and(|c| c.has_css_class("nested"));
+        let expected: Vec<Option<String>> = if nested || row.has_css_class("section-heading") { vec![] } else { vec![Some("Conversation menu".into())] };
+        if tips != expected {
+            problems.push(format!("  row {} has menus with tooltips {tips:?}, not {expected:?}", row.index()));
+        }
+    }
     let click = |tooltip: &str| {
-        let Some(item) = all(&w.card, "item").into_iter().find(|b| b.tooltip_text().as_deref() == Some(tooltip)) else { return false };
+        let Some(row) = list().selected_row() else { return false };
+        let Some(item) = all(row.upcast_ref(), "item").into_iter().find(|b| b.tooltip_text().as_deref() == Some(tooltip)) else { return false };
         item.downcast::<gtk::Button>().unwrap().emit_clicked();
         settle(&w);
         true
@@ -1530,25 +1551,25 @@ fn the_header_menu_pins_and_deletes_the_open_conversation(_: &World) -> Result<(
     let headings = || all(&w.card, "section-label").into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Label>().ok().map(|l| l.label().to_string())).collect::<Vec<_>>();
     let rows = || {
-        let list = all(&w.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+        let list = list();
         (0..).take_while(|n| list.row_at_index(*n).is_some()).count()
     };
     let pinned = || std::fs::read_to_string(w._dir.path().join("pinned.json")).unwrap_or_default().contains("current");
 
     if !click("Pin this conversation to the top") {
-        return Err("  no Pin in the header menu".into());
+        return Err("  no Pin in the row's menu".into());
     }
     if headings() != ["Pinned", "Recent"] || !pinned() {
         problems.push(format!("  pinned from the menu: headings {:?}, kept {}", headings(), pinned()));
     }
-    click("Pin this conversation to the top"); // it reads Unpin now
+    click("Unpin this conversation");
     if !headings().is_empty() || pinned() {
         problems.push(format!("  unpinned from the menu: headings {:?}, kept {}", headings(), pinned()));
     }
 
     let before = rows();
     if !click("Delete this conversation") {
-        return Err("  no Delete in the header menu".into());
+        return Err("  no Delete in the row's menu".into());
     }
     if rows() != before - 1 || !w.panel.toast_visible() {
         problems.push(format!("  deleted from the menu: {} rows of {before}, toast {}", rows(), w.panel.toast_visible()));

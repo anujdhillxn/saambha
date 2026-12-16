@@ -198,15 +198,6 @@ async fn items(app: &App, name: &str) -> usize {
     item_texts(app, name).await.len()
 }
 
-/// Pin, Unpin or Delete offered in the header's menu, opened and closed again.
-async fn header_menu_offers(app: &App) -> Vec<String> {
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let offered = app.on_screen().await.into_iter().filter(|s| ["Pin", "Unpin", "Delete"].contains(&s.as_str())).collect();
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
-    offered
-}
-
 /// Its history, as `saambha history-export` writes it.
 fn exported(app: &App) -> String {
     let out = app.history_export();
@@ -261,6 +252,22 @@ async fn a_subtask_returns_at_once_and_counts_as_running() {
     let status = async || app.descriptions().await.into_iter().find(|d| d == "Ready" || d.ends_with(" running"));
     assert!(eventually(async || status().await.is_some_and(|d| d.ends_with(" · 1 running"))).await,
         "SUBTASK-5: ran {ran}, its subtask {child} still running; expected it counted in Saambha's running status (the dot's status ending \" · 1 running\"); it is {:?}", status().await);
+}
+
+/// CHAT-19
+#[tokio::test]
+async fn a_parents_toggle_shows_unhovered_while_a_nested_subtask_runs() {
+    let app = App::start("claude", &[], &[]).await;
+    let (parent, parent_text) = parent(&app).await;
+    app.write("agent/claude_mode", "hang\n");
+    let task = format!("slow {} {}", word(), word());
+    let (_, ran) = plain_subtask(&app, &parent, &[], &task, "claude").await;
+    show_chat(&app).await;
+    if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
+    app.pointer_away().await;
+    let did = format!("from conversation {parent} ({parent_text:?}) ran {ran}, its run never answering; the accordion collapsed, the pointer off the window");
+    assert!(eventually(async || entry(&app, &[&parent_text], Some(1)).await.is_some()).await,
+        "CHAT-19: {did}; expected the parent's toggle (counting 1 nested subtask, with a running indicator) shown while it runs; on screen: {:?}", app.on_screen().await);
 }
 
 /// SUBTASK-2, CHAT-16
@@ -447,7 +454,7 @@ async fn continuing_a_plain_or_agent_subtask_delivers_its_reply_to_the_parent() 
     }
 }
 
-/// SUBTASK-5, CHAT-19
+/// SUBTASK-5, CHAT-19, CHAT-8
 #[tokio::test]
 async fn plain_subtasks_nest_under_their_parent_and_open_with_a_switcher_and_their_steps() {
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -468,17 +475,35 @@ async fn plain_subtasks_nest_under_their_parent_and_open_with_a_switcher_and_the
 
     show_chat(&app).await;
     if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
-    assert!(eventually(async || entry(&app, &[&parent_text], Some(3)).await.is_some()).await,
-        "CHAT-19: {did}; expected the parent in Conversations with a toggle counting its 3 nested subtasks; on screen: {:?}", app.on_screen().await);
+    // All three finished, collapsed: the toggle shows only while the parent's row is hovered.
+    assert!(eventually(async || items(&app, &parent_text).await > 0).await,
+        "CHAT-19: {did}; expected the parent {parent_text:?} in Conversations; on screen: {:?}", app.on_screen().await);
+    app.pointer_away().await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(entry(&app, &[&parent_text], Some(3)).await.is_none(),
+        "CHAT-19: {did}, all finished, the accordion collapsed, the pointer off the window; expected the parent's toggle hidden; on screen: {:?}", app.on_screen().await);
+    let hovered = async || { app.hover(&parent_text, "0").await; entry(&app, &[&parent_text], Some(3)).await.is_some() };
+    assert!(eventually(hovered).await,
+        "CHAT-19: {did}, then hovered the parent's row; expected a toggle counting its 3 nested subtasks; the row shows {:?}", app.hover(&parent_text, "0").await);
+    let row = app.hover(&parent_text, "0").await.unwrap_or_default();
+    assert!(row.iter().any(|s| s == "Conversation menu"), "CHAT-8: {did}, then hovered the top-level parent's row; expected its Conversation menu button; the row shows {row:?}");
     for t in [&on_agy, &on_claude, &by_agent] {
         assert_eq!(items(&app, t).await, 0, "CHAT-19: {did}; expected nested subtask {t:?} collapsed by default, not listed; on screen: {:?}", app.on_screen().await);
     }
     let toggle = entry(&app, &[&parent_text], Some(3)).await.unwrap();
     let _ = desktop(app.pid(), &["press", &toggle]).await;
+    app.pointer_away().await;
     let shown = async || items(&app, &on_agy).await > 0 && items(&app, &on_claude).await > 0
         && item_texts(&app, &by_agent).await.iter().any(|t| t.contains(&name));
     assert!(eventually(shown).await,
         "CHAT-19: {did}, then pressed the toggle {toggle:?}; expected each nested subtask with its title (and, for the agent's, the agent's name {name:?}); on screen: {:?}", app.on_screen().await);
+    assert!(entry(&app, &[&parent_text], Some(3)).await.is_some(),
+        "CHAT-19: {did}, expanded the parent's accordion, the pointer off the window; expected its toggle still shown while expanded; on screen: {:?}", app.on_screen().await);
+    for t in [&on_agy, &on_claude, &by_agent] {
+        let row = app.hover(t, "0").await.unwrap_or_default();
+        assert!(!row.iter().any(|s| s == "Conversation menu"), "CHAT-19, CHAT-8: {did}, expanded the parent, hovered nested subtask {t:?}'s row; expected no menu button on it; the row shows {row:?}");
+    }
+    app.pointer_away().await;
 
     // A plain subtask on claude keeps its steps with its reply.
     app.pick(&on_claude).await;
@@ -508,9 +533,4 @@ async fn plain_subtasks_nest_under_their_parent_and_open_with_a_switcher_and_the
     assert!(eventually(async || !app.on_screen().await.iter().any(|s| s.contains(" · ") && s.ends_with('▾'))).await,
         "SUBTASK-5: opened agent {name}'s subtask {by_agent:?}; expected the footer's harness and model shown with no switcher; on screen: {:?}", app.on_screen().await);
 
-    // Last, as its menu may hold the next click: a nested plain subtask offers no Pin or Delete.
-    app.pick(&on_claude).await;
-    assert!(eventually(async || app.on_screen().await.iter().any(|t| t.contains("You said: ") && t.contains(&on_claude))).await,
-        "CHAT-19: picked nested plain subtask {on_claude:?} again; expected it open; on screen: {:?}", app.on_screen().await);
-    assert!(header_menu_offers(&app).await.is_empty(), "CHAT-19: opened nested plain subtask {on_claude:?}; expected no Pin or Delete in the header's menu");
 }

@@ -473,9 +473,9 @@ impl Server {
         self.services.resume(conversation);
     }
 
-    /// Opens a copy of the conversation the chat shows, to carry on in apart from it.
-    pub fn branch(&self) {
-        self.services.branch();
+    /// Opens a copy of [conversation], to carry on in apart from it.
+    pub fn branch(&self, conversation: &str) {
+        self.services.branch_off(conversation);
     }
 
     /// Permanently erases [conversation] from Saambha's history without touching the harness session.

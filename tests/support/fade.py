@@ -92,21 +92,28 @@ def main(pid, png, key, *mode):
     ix, iy, iw, ih = box(item)
     lx, ly, lw, lh = box(label)
     ix, iy, lx, ly = ix + at[0], iy + at[1], lx + at[0], ly + at[1]
-    cut = ix + iw
-    for other in inside:
-        if other in (item, label):
-            continue
-        action = other.get_action_iface()
-        named = other.get_name() or (action is not None and action.get_n_actions() > 0)
-        ox, oy, ow, oh = box(other)
-        ox, oy = ox + at[0], oy + at[1]
-        if named and ow > 0 and lx + FIRST_OTHER_PAST < ox < cut and oy < ly + lh and oy + oh > ly:
-            cut = ox
+    def room(cut, nodes):
+        """[cut], brought in to the first named or clickable thing right of the title on its line."""
+        for other in nodes:
+            if other in (item, label):
+                continue
+            action = other.get_action_iface()
+            named = other.get_name() or (action is not None and action.get_n_actions() > 0)
+            ox, oy, ow, oh = box(other)
+            ox, oy = ox + at[0], oy + at[1]
+            if named and ow > 0 and lx + FIRST_OTHER_PAST < ox < cut and oy < ly + lh and oy + oh > ly:
+                cut = ox
+        return cut
+
+    cut = room(ix + iw, inside)
     listed_texts = [t.replace("\n", " ") for n in showing(listed) for t in text_of(n)]
 
     if "hover" in mode:
         Atspi.generate_mouse_event(ix + iw // 3, iy + ih // 2, "abs")
         time.sleep(HOVER_SETTLE)
+        # What shows only while hovered (a menu button, say) narrows the title's room too.
+        item.clear_cache()
+        cut = room(cut, list(showing(item)))
     shot = Shot(png)
     if "hover" in mode:
         Atspi.generate_mouse_event(0, 0, "abs")

@@ -232,13 +232,6 @@ async fn agents_started_by_task_runs_nest_under_their_run_and_open_as_part_of_th
         panic!("TASK-5: {when}; expected a back link to the task; on screen: {:?}", app.on_screen().await)
     };
 
-    // No Pin or Delete in the header menu.
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let offered: Vec<String> = app.on_screen().await.into_iter().filter(|s| ["Pin", "Unpin", "Delete"].contains(&s.as_str())).collect();
-    assert!(offered.is_empty(), "TASK-5: {when}, then opened the header's Menu; expected no Pin or Delete offered; it offers {offered:?}");
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
-
     // The back link returns to the task's view.
     let _ = desktop(app.pid(), &["press", &back]).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Run now")).await,
@@ -311,6 +304,7 @@ async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
     }
     let toggle = std::sync::Mutex::new(None);
     let found = eventually(async || {
+        app.hover(&parent_prompt, "0").await; // the toggle shows while its row is hovered
         let found = entry(&app, &["#2", &parent_prompt]).await;
         let ok = found.is_some();
         if ok { *toggle.lock().unwrap() = found; }
@@ -328,15 +322,13 @@ async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
     assert!(eventually(async || !items(&app, &t1).await.is_empty() && !items(&app, &t2).await.is_empty()).await,
         "CHAT-19: expanded accordion {:?}; expected both nested agents shown; on screen: {:?}", toggle.2, app.on_screen().await);
 
-    // Clicking a nested agent opens it, and the header Menu omits Pin and Delete.
+    // Clicking a nested agent opens it, and its row has no menu.
     app.pick(&t2).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said: ") && s.contains(&t2))).await,
         "CHAT-19: clicked nested agent {t2:?}; expected its conversation open; on screen: {:?}", app.on_screen().await);
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let offered: Vec<String> = app.on_screen().await.into_iter().filter(|s| ["Pin", "Unpin", "Delete"].contains(&s.as_str())).collect();
-    assert!(offered.is_empty(), "CHAT-19: opened Menu on nested agent; expected no Pin or Delete; got {offered:?}");
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
+    let row = app.hover(&t2, "0").await.unwrap_or_default();
+    assert!(!row.iter().any(|s| s == "Conversation menu"), "CHAT-19, CHAT-8: expanded the parent's accordion and hovered nested agent {t2:?}'s row; expected no menu button on it; the row shows {row:?}");
+    app.pointer_away().await;
 
     // Clicking the toggle again collapses the nested agents.
     let _ = desktop(app.pid(), &["press", &toggle.2]).await;
@@ -395,11 +387,6 @@ async fn plain_subtasks_started_by_a_task_run_nest_under_their_run() {
     let selected = items(&app, &task).await;
     assert!(selected.iter().any(|(states, _)| states.iter().any(|s| s == "selected")),
         "TASK-5: {did}, then opened its nested subtask; expected task {task} still selected in the Tasks section; its rows' states: {selected:?}");
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    let offered: Vec<String> = app.on_screen().await.into_iter().filter(|s| ["Pin", "Unpin", "Delete"].contains(&s.as_str())).collect();
-    assert!(offered.is_empty(), "TASK-5: {did}, then opened its nested subtask and the header's Menu; expected no Pin or Delete offered; it offers {offered:?}");
-    let _ = desktop(app.pid(), &["click", "Menu"]).await;
 }
 
 /// TASK-4, TASK-5

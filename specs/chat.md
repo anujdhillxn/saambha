@@ -31,34 +31,39 @@
   running. When switching conversations, live activity and watched-command rows switch together with the
   conversation's messages and never appear under the previous conversation's messages before its messages
   are replaced.
-- **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, menu, pop-out and
-  close buttons) spans the full width of the card and window above both the sidebar and the conversation, at
+- **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, pop-out and close
+  buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
-  rail's icon buttons below it so all five icons share one vertical centre line. The sidebar sits below the
+  rail's icon buttons below it so all six icons share one vertical centre line. The sidebar sits below the
   header bar on the left, separated from the header by a hairline border and from the conversation by a
   vertical hairline border.
 - **CHAT-7** The chat has a generic floating toast overlay at the bottom of the conversation pane (above
   the command bar), available to any chat feature in both the card and the popped-out window. A toast shows
   a message, an optional action button (such as *Undo*), and a close button, and dismisses itself after
-  about five seconds. Showing a new toast replaces any visible toast after running the replaced toast's
+  `SAAMBHA_TOAST_SECONDS` seconds (5 by default). Showing a new toast replaces any visible toast after running the replaced toast's
   dismiss callback.
-- **CHAT-8** The chat header's menu (when a regular conversation is open) and right-clicking a conversation
-  in the sidebar's *Conversations* list both offer *Pin* (or *Unpin* when pinned) and *Delete*. Pinned
+- **CHAT-8** Hovering a top-level conversation's row in the sidebar's *Conversations* list shows a menu
+  button at the row's right edge, also shown while keyboard focus is in the row or its menu is open, and hidden otherwise. The button has a
+  tooltip and accessible name (*Conversation menu*) and supports keyboard activation. Clicking it opens a
+  menu offering *Pin* (or *Unpin* when pinned), *Branch* (which opens a copy of that conversation, with its
+  history, title and picks, and shows it, sending nothing) and *Delete*; picking one acts on that row's conversation
+  without opening it. Right-clicking a row opens no menu. Pinned
   conversations sit at the top of the *Conversations* list under a *Pinned* heading, newest first, with a
   pin icon; when any conversation is pinned, unpinned conversations follow under *Recent*. Pins persist
   across restarts.
-- **CHAT-9** Picking *Delete* (from the header menu or a sidebar row's right-click menu) removes the
+- **CHAT-9** Picking *Delete* from a row's menu (CHAT-8) removes the
   conversation from the list immediately, stops any active run in it, switches the chat to
   *New conversation* if it was open, and shows a toast (`Deleted <title>`) with an *Undo* button. Clicking
   *Undo* before the toast dismisses restores the conversation, its history, and its pinned state. Once the
   toast dismisses (timeout, close button, replaced by another toast, or Saambha exiting), the conversation
   is permanently erased from Saambha's history without touching the underlying harness session.
-  Scheduled-task conversations are not offered *Pin* or *Delete* and cannot be deleted this way.
+  Scheduled-task conversations have no row menu and cannot be deleted this way.
 - **CHAT-10** The left rail stays visible in both the card and the pop-out window, even with the
   sidebar closed. *Conversations*, *Tasks* and *Agents* sit at the top, with 9 pixels between buttons
   and the same gap from the header toggle to *Conversations*. A gear button labelled *Settings* sits
-  at the bottom of the rail, with a tooltip and accessible name. All four buttons support keyboard
-  activation. The sidebar shows one section at a time. *Conversations* shows the conversation list
+  at the bottom of the rail, with a *Logs* button directly above it; each has a tooltip and accessible
+  name. All five buttons support keyboard activation. Clicking *Logs* opens the detailed logs window
+  (*Saambha logs*), or brings it to the front if open, and changes neither the sidebar nor its section. The sidebar shows one section at a time. *Conversations* shows the conversation list
   and *New conversation*, *Tasks* shows scheduled tasks, *Agents* lists named agents (AGENT-6) and
   *Settings* lists the settings pages (CHAT-21). Switching sections keeps the current chat and draft.
   The active section's button is highlighted while the sidebar is open. Clicking a button
@@ -120,12 +125,12 @@
   Replayed readings from earlier turns and cumulative totals never replace the compacted size.
 - **CHAT-19** Subtask conversations (plain or agent) started from a conversation in **Conversations** are
   grouped under their parent conversation in a collapsible accordion, collapsed by default (not shown as
-  top-level items). A parent conversation with subtasks shows a toggle button with the number of nested
-  subtasks (and a running indicator while any nested subtask is running). Clicking the conversation opens the
+  top-level items). A parent conversation with subtasks has a toggle button with the number of nested
+  subtasks (and a running indicator while any nested subtask is running), shown while the row is hovered,
+  while it is expanded, or while any nested subtask is running, and hidden otherwise. Clicking the conversation opens the
   parent; clicking the toggle expands or collapses its nested subtask conversations (indented, in
   chronological order, each showing its title, its state, and—for an agent subtask—the agent's name). Clicking
-  a nested subtask opens it. Nested subtask conversations are not offered *Pin* or *Delete* (in the sidebar
-  right-click menu or header menu). A subtask conversation whose parent is not listed stands on its own.
+  a nested subtask opens it. Nested subtask rows have no menu (CHAT-8). A subtask conversation whose parent is not listed stands on its own.
 - **CHAT-20** In the sidebar's *Conversations* and *Tasks* lists, conversation titles, nested subtask titles,
   and task titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
   row width, its right edge clips and fades smoothly into the row's background (matching its normal, hovered,

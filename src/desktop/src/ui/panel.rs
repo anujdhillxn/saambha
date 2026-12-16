@@ -23,7 +23,7 @@ use settings::SettingsSection;
 use chat_view::{end, rows};
 use sidebar::{ListedTask, Section, SidebarRow, accordion_toggle, mark_on, of_a_task, task_title};
 pub use toast::{Toast, ToastAction};
-use widgets::{bar, clear, context_bar, drag_mark, effort_slider, fitted, harness_segments, icon_button, menu_item, model_list, set_menu_item_label};
+use widgets::{bar, clear, context_bar, drag_mark, effort_slider, fitted, harness_segments, icon_button, model_list};
 
 mod agents;
 mod chat_view;
@@ -118,16 +118,6 @@ pub struct Panel {
     anchor: Rc<std::cell::Cell<Option<f64>>>,
     /// Whether [Panel::show_older] is waiting for the chat to be laid out.
     loading: Rc<std::cell::Cell<bool>>,
-    /// Opens a copy of the conversation: there for one that's said something and isn't a task's.
-    branch: gtk::Button,
-    /// Pins or unpins the open regular conversation.
-    pin_item: gtk::Button,
-    /// Deletes the open regular conversation (with Undo via [toast]).
-    delete_item: gtk::Button,
-    /// Right-click context menu shared across sidebar conversation rows.
-    row_menu: gtk::Popover,
-    row_menu_pin: gtk::Button,
-    row_menu_target: RefCell<Option<(String, String)>>,
     /// Generic floating toast overlay at the bottom of the conversation pane.
     toast: Rc<Toast>,
     /// Pinned conversation session IDs, kept across restarts.
@@ -196,8 +186,6 @@ pub struct Panel {
     current: RefCell<Option<String>>,
     /// The conversation whose messages are rendered in [chat] (None before the first view).
     rendered: RefCell<Option<Option<String>>>,
-    /// Title of the currently shown conversation, for the header menu's Delete toast.
-    current_title: RefCell<String>,
     /// The latest of the views asked for: only it is shown, however they come back.
     refreshes: std::cell::Cell<u64>,
     /// The latest refresh shown.
@@ -242,47 +230,26 @@ impl Panel {
         let tasks_mark = gtk::Box::builder().css_classes(["mark"]).width_request(theme::MARK).height_request(theme::MARK)
             .halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
         let [_, tasks_button, _, settings_button] = &rail;
-        settings_button.set_vexpand(true);
-        settings_button.set_valign(gtk::Align::End);
+        // Above Settings, at the rail's foot: it opens a window of its own rather than a section.
+        let logs_button = icon_button(icon::LOGS, "Logs");
+        logs_button.set_halign(gtk::Align::Center);
+        logs_button.update_property(&[gtk::accessible::Property::Label("Logs")]);
+        logs_button.set_vexpand(true);
+        logs_button.set_valign(gtk::Align::End);
         let marked = gtk::Overlay::builder().child(&icon::new(icon::TASKS)).can_target(false).build();
         marked.add_overlay(&tasks_mark);
         tasks_button.set_child(Some(&marked));
         let rail_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["rail"]).spacing(theme::RAIL_GAP)
             .width_request(theme::RAIL_WIDTH).hexpand(false).build();
         for button in &rail {
+            if button == settings_button {
+                rail_box.append(&logs_button);
+            }
             rail_box.append(button);
         }
 
         let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
         let list_button = icon_button(icon::CONVERSATIONS, "");
-        let menu_button = icon_button(icon::MENU, "Menu");
-        let pin_item = menu_item(icon::PIN, "Pin", "Pin this conversation to the top");
-        pin_item.set_visible(false);
-        let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
-        branch.set_visible(false);
-        let delete_item = menu_item(icon::DELETE, "Delete", "Delete this conversation");
-        delete_item.add_css_class("danger");
-        delete_item.set_visible(false);
-        let logs_button = menu_item(icon::LOGS, "Detailed logs", "");
-        let menu_items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-        menu_items.append(&pin_item);
-        menu_items.append(&branch);
-        menu_items.append(&delete_item);
-        menu_items.append(&logs_button);
-        // Below the button and lined up with its right edge, like the models' popup above the model.
-        let menu = gtk::Popover::builder().child(&menu_items).css_classes(["menu"]).position(gtk::PositionType::Bottom)
-            .halign(gtk::Align::End).has_arrow(false).build();
-        menu.set_parent(&menu_button);
-        menu_button.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
-
-        let row_menu_pin = menu_item(icon::PIN, "Pin", "Pin this conversation to the top");
-        let row_menu_delete = menu_item(icon::DELETE, "Delete", "Delete this conversation");
-        row_menu_delete.add_css_class("danger");
-        let row_menu_items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-        row_menu_items.append(&row_menu_pin);
-        row_menu_items.append(&row_menu_delete);
-        let row_menu = gtk::Popover::builder().child(&row_menu_items).css_classes(["menu"]).has_arrow(false).build();
-        row_menu.set_parent(&sidebar);
         let close_button = icon_button(icon::CLOSE, "Close");
         let pop_button = icon_button(icon::POP_OUT, POP_OUT);
         let doing_state = Rc::new(std::cell::Cell::new((State::Ready, 0)));
@@ -316,8 +283,7 @@ impl Panel {
         named.append(&title);
         named.append(&toggle);
         let controls = [icon_button(icon::MINIMIZE, "Minimize"), icon_button(icon::MAXIMIZE, "Maximize"), icon_button(icon::QUIT, "Close the window")];
-        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), menu_button.upcast(),
-                                               pop_button.clone().upcast(), close_button.clone().upcast()];
+        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), pop_button.clone().upcast(), close_button.clone().upcast()];
         parts.extend(controls.iter().map(|button| button.clone().upcast()));
         let header = bar(&parts);
         let [minimize, maximize, quit] = &controls;
@@ -418,7 +384,7 @@ impl Panel {
 
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
-        let toast = Toast::new();
+        let toast = Toast::new(std::time::Duration::from_secs(server.settings.toast_seconds));
         let pane = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
         pane.add_overlay(toast.widget());
         // The conversation's parts kept a readable width, centred, in a wide window.
@@ -441,8 +407,8 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, settings, views, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, agents, settings, views, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
@@ -455,10 +421,7 @@ impl Panel {
         }
         close_button.connect_clicked(move |_| close());
         panel.pop.connect_clicked(move |_| pop());
-        logs_button.connect_clicked(glib::clone!(#[weak] menu, move |_| {
-            menu.popdown();
-            logs();
-        }));
+        logs_button.connect_clicked(move |_| logs());
         let bar = panel.context.child().and_downcast::<gtk::DrawingArea>().expect("the context bar");
         let dragged = drag_mark(&bar, panel.mark.clone(), glib::clone!(#[weak] panel, move |to| {
             panel.mark.set(to);
@@ -478,41 +441,6 @@ impl Panel {
             }
             panel.collapsed.save(&collapsed);
             panel.fold(&name);
-        }));
-        panel.pin_item.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
-            menu.popdown();
-            let target = panel.current.borrow().clone();
-            if let Some(session) = target {
-                panel.toggle_pin(&session);
-            }
-        }));
-        panel.branch.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
-            menu.popdown();
-            panel.server.branch();
-            panel.show(None);
-            panel.focus();
-        }));
-        panel.delete_item.connect_clicked(glib::clone!(#[weak] panel, #[weak] menu, move |_| {
-            menu.popdown();
-            let target = panel.current.borrow().clone();
-            if let Some(session) = target {
-                let title = panel.current_title.borrow().clone();
-                panel.delete_conversation(session, title);
-            }
-        }));
-        panel.row_menu_pin.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            panel.row_menu.popdown();
-            let target = panel.row_menu_target.borrow().clone();
-            if let Some((session, _)) = target {
-                panel.toggle_pin(&session);
-            }
-        }));
-        row_menu_delete.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            panel.row_menu.popdown();
-            let target = panel.row_menu_target.borrow().clone();
-            if let Some((session, title)) = target {
-                panel.delete_conversation(session, title);
-            }
         }));
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.viewing.replace(None);
@@ -546,24 +474,6 @@ impl Panel {
                 panel.focus();
             }
         }));
-        let right_click = gtk::GestureClick::builder().button(3).build();
-        right_click.connect_pressed(glib::clone!(#[weak] panel, move |_, _, x, y| {
-            let Some(row) = panel.conversations.row_at_y(y as i32) else { return };
-            let target = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
-                SidebarRow::Conversation(c) => Some((c.session.clone(), c.title.clone(), c.pinned)),
-                SidebarRow::Subtask(_) | SidebarRow::Heading(_) => None,
-            });
-            let Some((session, title, is_pinned)) = target else { return };
-            set_menu_item_label(&panel.row_menu_pin, if is_pinned { "Unpin" } else { "Pin" });
-            panel.row_menu_target.replace(Some((session, title)));
-            let point = panel.conversations
-                .compute_point(&panel.sidebar, &gtk::graphene::Point::new(x as f32, y as f32))
-                .map(|p| (p.x() as i32, p.y() as i32))
-                .unwrap_or((x as i32, y as i32));
-            panel.row_menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(point.0, point.1, 1, 1)));
-            panel.row_menu.popup();
-        }));
-        panel.conversations.add_controller(right_click);
         for (button, allowed) in [(allow, true), (deny, false)] {
             let server = panel.server.clone();
             button.connect_clicked(move |_| server.answer_pairing(allowed));
@@ -950,16 +860,6 @@ impl Panel {
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
-        *self.current_title.borrow_mut() = title;
-        let nested_subtask = current.as_deref().is_some_and(|s| listings.iter().any(|l| l.subtasks.iter().any(|a| a.session == s)));
-        let regular = conversation.is_some() && task.is_none() && run_task.is_none() && !nested_subtask;
-        self.pin_item.set_visible(regular);
-        self.delete_item.set_visible(regular);
-        if regular {
-            let is_pinned = current.as_deref().is_some_and(|s| self.pinned_sessions.borrow().contains(s));
-            set_menu_item_label(&self.pin_item, if is_pinned { "Unpin" } else { "Pin" });
-        }
-        self.branch.set_visible(conversation.is_some());
         let footer_was_visible = self.footer.get_visible();
         self.footer.set_visible(task.is_none());
         if !footer_was_visible && task.is_none() {
