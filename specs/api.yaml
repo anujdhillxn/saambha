@@ -63,6 +63,7 @@ paths:
                   name: { type: string, description: "The machine's hostname" }
         "403": { description: Denied on the desktop, now or before }
         "429": { description: Another device is awaiting approval }
+        "500": { description: "Allowed, but the device couldn't be saved, as the devices file can't be read or written" }
   /command:
     post:
       summary: A text command, from a client that does its own speech recognition.
