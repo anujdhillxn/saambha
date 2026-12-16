@@ -43,7 +43,9 @@
   `SAAMBHA_TOAST_SECONDS` seconds (5 by default). Showing a new toast replaces any visible toast after running the replaced toast's
   dismiss callback.
 - **CHAT-8** Hovering a top-level conversation's row in the sidebar's *Conversations* list shows a menu
-  button at the row's right edge, also shown while keyboard focus is in the row or its menu is open, and hidden otherwise. The button has a
+  button, drawn as three vertical dots, on the row's second line at its right end, directly right of the
+  subtask toggle (CHAT-19) where the row has one and with the same height as that toggle. It is also shown
+  while keyboard focus is in the row or its menu is open, and hidden otherwise. The button has a
   tooltip and accessible name (*Conversation menu*) and supports keyboard activation. Clicking it opens a
   menu offering *Pin* (or *Unpin* when pinned), *Branch* (which opens a copy of that conversation, with its
   history, title and picks, and shows it, sending nothing) and *Delete*; picking one acts on that row's conversation

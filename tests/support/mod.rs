@@ -546,3 +546,36 @@ pub fn running(pid: i32) -> bool {
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
+
+/// A node of the accessibility tree as `desktop.py tree` shows it: its role, name and extents
+/// (x, y, width, height, in its window's pixels).
+#[derive(Debug, Clone)]
+pub struct Node { pub role: String, pub name: String, pub at: [i64; 4] }
+
+impl Node {
+    pub fn right(&self) -> i64 { self.at[0] + self.at[2] }
+    pub fn bottom(&self) -> i64 { self.at[1] + self.at[3] }
+    /// Whether it's something shown (a named node, or an icon or image) rather than an unnamed layout box.
+    pub fn shown(&self) -> bool { self.at[2] > 0 && (!self.name.is_empty() || ["icon", "image"].contains(&self.role.as_str())) }
+    /// Whether [other] shares any of this node's rows of pixels.
+    pub fn level_with(&self, other: &Node) -> bool { self.at[1] < other.bottom() && other.at[1] < self.bottom() }
+    /// Whether this node's box holds [other]'s whole box.
+    pub fn holds(&self, other: &Node) -> bool {
+        self.at[0] <= other.at[0] && self.at[1] <= other.at[1] && other.right() <= self.right() && other.bottom() <= self.bottom()
+    }
+}
+
+/// Every node on screen with extents, from the accessibility tree, in tree order.
+pub async fn nodes(app: &App) -> Vec<Node> {
+    let out = desktop(app.pid(), &["tree"]).await;
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        let at: Vec<i64> = c.get(4)?.trim_matches(['(', ')']).split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        Some(Node { role: c[0].to_string(), name: c[1].trim_matches(['\'', '"']).to_string(), at: <[i64; 4]>::try_from(at).ok()? })
+    }).collect()
+}
+
+/// The first of [nodes] named [name] whose role is one of [roles] (any role if empty).
+pub fn named<'a>(nodes: &'a [Node], name: &str, roles: &[&str]) -> Option<&'a Node> {
+    nodes.iter().find(|n| n.name == name && (roles.is_empty() || roles.contains(&n.role.as_str())))
+}
