@@ -6,7 +6,11 @@ mod support;
 use std::hash::{BuildHasher, RandomState};
 
 use serde_json::{Value, json};
-use support::{App, desktop, eventually};
+use support::{App, Node, desktop, eventually, named, nodes};
+
+const BUTTON: &[&str] = &["button", "push button", "toggle button"];
+/// Extents are whole pixels of a scaled layout, so an edge may land 1 px off where it's meant to be.
+const ROUNDING: i64 = 1;
 
 fn word() -> String {
     let mut n = RandomState::new().hash_one(0u8);
@@ -127,6 +131,18 @@ async fn a_rows_menu_button_shows_only_while_hovered_and_right_click_opens_no_me
     let states = String::from_utf8_lossy(&states.stdout).into_owned();
     assert!(states.lines().any(|l| l == "focusable"), "CHAT-8: {did}; expected its Conversation menu button keyboard-activatable (focusable); its states: {states:?}");
     // Its tooltip isn't checked: the toolkit doesn't expose tooltips to the accessibility tree.
+    // Where it's drawn: on the row's second line, below the title, the last thing on that line.
+    let tree = nodes(&app).await;
+    let (Some(menu), Some(title)) = (named(&tree, "Conversation menu", BUTTON), tree.iter().find(|n| n.name == titles[1] && n.role != "list item")) else {
+        panic!("CHAT-8: {did}; expected its Conversation menu button and its title {:?} on screen with extents; the tree has {tree:?}", titles[1]);
+    };
+    let row = tree.iter().filter(|n| n.role == "list item" && n.holds(menu) && n.holds(title)).min_by_key(|n| n.at[2] * n.at[3])
+        .unwrap_or_else(|| panic!("CHAT-8: {did}; expected the Conversation menu button (at {:?}) and the title (at {:?}) in one list item; the tree has {tree:?}", menu.at, title.at));
+    let about = format!("CHAT-8: {did}; its Conversation menu button is at {:?}, its title {:?} at {:?}, its row at {:?} (x, y, width, height)", menu.at, titles[1], title.at, row.at);
+    assert!(menu.at[1] >= title.bottom() - ROUNDING, "{about}; expected the menu button on the row's second line, below the title's line");
+    let after: Vec<&Node> = tree.iter().filter(|n| row.holds(n) && !n.holds(menu) && !menu.holds(n) && n.shown()
+        && n.level_with(menu) && n.right() > menu.right() + ROUNDING).collect();
+    assert!(after.is_empty(), "{about}; expected the menu button the last thing on its line, at its right end; right of it: {after:?}");
     app.pointer_away().await;
     let did = format!("conversations {titles:?} listed; right-clicked {:?}'s row", titles[0]);
     assert!(desktop(app.pid(), &["rightclick", &titles[0]]).await.status.success(), "test setup: {did}; couldn't right-click it");
