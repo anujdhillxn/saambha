@@ -30,6 +30,18 @@
                                      moves in steps to <to> (either may lie outside 0..1) and releases there;
                                      prints its extents {"x", "y", "width", "height"} JSON; exits 1 if there's none
     desktop.py <pid> send <text>     puts <text> in the command field and clicks Send; exits 1 if there's no field
+    desktop.py <pid> hover <name> [n|selected]
+                                     puts the pointer over the list item holding something named <name> (or else containing it; the nth such,
+                                     from 0, or the selected one) and leaves it there; prints that item as `item` does
+                                     while it hovers; exits 1 if there's none
+    desktop.py <pid> rowmenu <name> [n|selected]
+                                     hovers that list item as `hover` does, then clicks the button named
+                                     "Conversation menu" inside it; prints the item as hovered; exits 1 if the item
+                                     or its button isn't there
+    desktop.py <pid> rightclick <name> [n|selected]
+                                     right-clicks, with the mouse, that list item; exits 1 if there's none
+    desktop.py <pid> focus-field     moves keyboard focus to the command field (out of any list row); exits 1 if there's none
+    desktop.py <pid> away            moves the pointer off to the top-left corner, where no app window sits
 """
 import contextlib
 import io
@@ -118,6 +130,44 @@ def line_of(node):
     actions = [action.get_action_name(i) for i in range(action.get_n_actions())] if action else []
     text = [node.get_role_name(), node.get_name() or "", node.get_description() or "", ",".join(actions)]
     return "\t".join(t.replace("\n", " ").replace("\t", " ") for t in text)
+
+
+def list_item(pid, root, name, which):
+    """(window, item, (x, y) its centre on screen) for the list item holding something named [name] (or else, whose name contains it): the nth
+    such (from 0) or, if [which] is "selected", the selected one; or None."""
+    for i in range(root.get_child_count()):
+        window = root.get_child_at_index(i)
+        for node in showing(window):
+            if node.get_role_name() != "list":
+                continue
+            items = [node.get_child_at_index(j) for j in range(node.get_child_count())]
+            # Items holding [name] exactly, or else ones holding a name containing it.
+            holding = [item for item in items if any(inner.get_name() == name for inner in showing(item))] \
+                or [item for item in items if any(name in (inner.get_name() or "") for inner in showing(item))]
+            if which == "selected":
+                holding = [item for item in holding if item.get_state_set().contains(Atspi.StateType.SELECTED)]
+                nth = 0
+            else:
+                nth = int(which)
+            if len(holding) <= nth:
+                continue
+            box = holding[nth].get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            at = x_window(pid, size.width, size.height)
+            if at is None:
+                print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
+                return None
+            return window, holding[nth], (at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2)
+    return None
+
+
+def print_item(item):
+    for state in item.get_state_set().get_states():
+        print(f"state: {state.value_nick}")
+    for inner in showing(item):
+        for text in (inner.get_name(), inner.get_description()):
+            if text:
+                print(text.replace("\n", " "))
 
 
 def main(pid, command, *args):
@@ -356,6 +406,49 @@ def main(pid, command, *args):
                 print(line_of(under))
             return 0 if click_at(x, y) else 1
         return 1
+    if command in ("hover", "rowmenu", "rightclick"):
+        found = list_item(pid, root, args[0], args[1] if len(args) > 1 else "0")
+        if found is None:
+            return 1
+        _, item, (x, y) = found
+        if command == "rightclick":
+            clicked = Atspi.generate_mouse_event(x, y, "b3c")
+            time.sleep(0.5)
+            Atspi.generate_mouse_event(0, 0, "abs")
+            return 0 if clicked else 1
+        Atspi.generate_mouse_event(x, y, "abs")
+        time.sleep(0.7)
+        item.clear_cache()
+        print_item(item)
+        if command == "hover":
+            return 0
+        for inner in showing(item):
+            if inner.get_role_name() in BUTTONS and inner.get_name() == "Conversation menu":
+                return 0 if inner.get_action_iface().do_action(0) else 1
+        return 1
+    if command == "focus-field":
+        for node in everything(root):
+            if node.get_role_name() == "text" and node.get_editable_text_iface() is not None:
+                try:
+                    if node.get_component_iface().grab_focus():
+                        return 0
+                except gi.repository.GLib.Error:
+                    pass
+                # Not every toolkit takes focus over AT-SPI: click into the field instead.
+                window = node
+                while window.get_role_name() not in ("frame", "window"):
+                    window = window.get_parent()
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                at = x_window(pid, size.width, size.height)
+                if at is None:
+                    print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
+                    return 1
+                return 0 if click_at(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2) else 1
+        return 1
+    if command == "away":
+        Atspi.generate_mouse_event(0, 0, "abs")
+        return 0
     raise SystemExit(f"unknown command {command}")
 
 
