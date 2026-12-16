@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, HERE, LAN, STRANGER, desktop, eventually};
+use support::{App, HERE, LAN, Node, STRANGER, desktop, eventually, named, nodes};
+
+const BUTTON: &[&str] = &["button", "push button", "toggle button"];
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 
@@ -487,6 +489,22 @@ async fn plain_subtasks_nest_under_their_parent_and_open_with_a_switcher_and_the
         "CHAT-19: {did}, then hovered the parent's row; expected a toggle counting its 3 nested subtasks; the row shows {:?}", app.hover(&parent_text, "0").await);
     let row = app.hover(&parent_text, "0").await.unwrap_or_default();
     assert!(row.iter().any(|s| s == "Conversation menu"), "CHAT-8: {did}, then hovered the top-level parent's row; expected its Conversation menu button; the row shows {row:?}");
+    // CHAT-8: the menu button sits directly right of the toggle, nothing between them, at the toggle's height.
+    // Its place on the row's second line is checked on a row without subtasks (pins.rs).
+    let toggle = entry(&app, &[&parent_text], Some(3)).await.unwrap();
+    let tree = nodes(&app).await;
+    let (Some(t), Some(m)) = (named(&tree, &toggle, &[]).filter(|n| n.role != "label"), named(&tree, "Conversation menu", BUTTON)) else {
+        panic!("CHAT-8: {did}, then hovered the parent's row; expected both its subtask toggle {toggle:?} and its Conversation menu button on screen with extents; the tree has {tree:?}");
+    };
+    let about = format!("CHAT-8: {did}, then hovered the parent's row; its subtask toggle {toggle:?} is at {:?} and its Conversation menu button at {:?} (x, y, width, height)", t.at, m.at);
+    // ROUNDING: extents are whole pixels of a scaled layout, so an edge may land 1 px off where it's meant to be.
+    const ROUNDING: i64 = 1;
+    assert!(m.at[0] >= t.right() - ROUNDING, "{about}; expected the menu button right of the toggle, not overlapping it");
+    let between: Vec<&Node> = tree.iter().filter(|n| !n.holds(t) && !n.holds(m) && !t.holds(n) && !m.holds(n)
+        && n.shown() && n.at[0] < m.at[0] && n.right() > t.right() && n.level_with(t)).collect();
+    assert!(between.is_empty(), "{about}; expected nothing between the toggle and the menu button; between them: {between:?}");
+    assert!((m.at[3] - t.at[3]).abs() <= ROUNDING, "{about}; expected the menu button the same height as the toggle");
+    assert!((m.at[1] - t.at[1]).abs() <= ROUNDING, "{about}; expected the menu button level with the toggle, its top matching the toggle's");
     for t in [&on_agy, &on_claude, &by_agent] {
         assert_eq!(items(&app, t).await, 0, "CHAT-19: {did}; expected nested subtask {t:?} collapsed by default, not listed; on screen: {:?}", app.on_screen().await);
     }
