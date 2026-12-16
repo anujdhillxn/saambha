@@ -1522,7 +1522,8 @@ fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
     report(problems)
 }
 
-/// CHAT-6, CHAT-8, CHAT-9: no menu in the header; the open conversation's row menu Pins, Unpins and
+/// CHAT-6, CHAT-8, CHAT-9: no menu in the header; a row's menu sits right of its subtask toggle, as tall and
+/// on its centre line; the open conversation's row menu Pins, Unpins and
 /// Deletes it, with Undo, and the delete is kept once Saambha exits with its toast still up.
 fn a_rows_menu_pins_and_deletes_its_conversation(_: &World) -> Result<(), String> {
     let mut problems = Vec::new();
@@ -1539,6 +1540,22 @@ fn a_rows_menu_pins_and_deletes_its_conversation(_: &World) -> Result<(), String
         let expected: Vec<Option<String>> = if nested || row.has_css_class("section-heading") { vec![] } else { vec![Some("Conversation menu".into())] };
         if tips != expected {
             problems.push(format!("  row {} has menus with tooltips {tips:?}, not {expected:?}", row.index()));
+        }
+        if let (Some(menu), Some(toggle)) = (menus.first(), find(row.upcast_ref(), "accordion-toggle")) {
+            let shown = (menu.is_visible(), toggle.is_visible());
+            menu.set_visible(true);
+            toggle.set_visible(true);
+            let (width, height) = w.laid_out.get();
+            w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+            let (m, t) = (bounds(menu, &w.card), bounds(&toggle, &w.card));
+            if m.height() != t.height() || m.y() + m.height() / 2. != t.y() + t.height() / 2. {
+                problems.push(format!("  row {}'s menu {} isn't the height and centre line of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            }
+            if m.x() < t.x() + t.width() {
+                problems.push(format!("  row {}'s menu {} isn't right of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            }
+            menu.set_visible(shown.0);
+            toggle.set_visible(shown.1);
         }
     }
     let click = |tooltip: &str| {
