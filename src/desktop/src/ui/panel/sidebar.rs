@@ -12,7 +12,7 @@ use crate::ui::theme;
 
 use super::Panel;
 use super::faded::Faded;
-use super::widgets::{clear, step, watch_row, working_or_stop};
+use super::widgets::{clear, icon_button, menu_item, step, watch_row, working_or_stop};
 
 /// What the sidebar shows, picked on the rail left of it.
 #[derive(Clone, Copy, PartialEq)]
@@ -238,6 +238,8 @@ impl Panel {
                     }
                     SidebarRow::Conversation(ListedConversation { session, title, agent, time, mark, pinned, subtask_count, subtasks_running, expanded }) => {
                         let row = gtk::Box::builder().spacing(theme::GAP).build();
+                        let listed = gtk::ListBoxRow::builder().child(&row).build();
+                        let reveal = Reveal::on(&listed);
                         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).hexpand(true).build();
                         let named = gtk::Box::builder().spacing(theme::SPACE_XS).build();
                         if let Some(agent) = agent {
@@ -259,6 +261,8 @@ impl Panel {
                                 }
                                 panel.show(None);
                             }));
+                            let (expanded, running) = (*expanded, *subtasks_running);
+                            reveal.then(glib::clone!(#[weak] toggle, move |row| toggle.set_visible(toggle_shown(row, expanded, running))));
                             meta.append(&toggle);
                         }
                         text.append(&meta);
@@ -272,7 +276,8 @@ impl Panel {
                         if let Some(mark) = self.mark(*mark, vec![session.clone()]) {
                             row.append(&mark);
                         }
-                        self.conversations.append(&row);
+                        row.append(&self.row_menu(&reveal, session, title, *pinned));
+                        self.conversations.append(&listed);
                     }
                     SidebarRow::Subtask(ListedSubtask { session, agent, title, running, mark }) => {
                         let row = gtk::Box::builder().spacing(theme::GAP).margin_start(theme::NEST).css_classes(["nested"]).build();
@@ -308,6 +313,54 @@ impl Panel {
             Some(row) => self.conversations.select_row(Some(&row)),
             None => self.conversations.unselect_all(),
         }
+    }
+
+    /// The menu button at the end of the row for [session], shown by [reveal], offering to pin or unpin
+    /// it, branch it or delete it, without opening it.
+    fn row_menu(self: &Rc<Self>, reveal: &Rc<Reveal>, session: &str, title: &str, pinned: bool) -> gtk::Button {
+        let button = icon_button(icon::MENU, ROW_MENU);
+        button.update_property(&[gtk::accessible::Property::Label(ROW_MENU)]);
+        button.set_valign(gtk::Align::Center);
+        button.add_css_class("row-menu");
+        let items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let pin = menu_item(icon::PIN, if pinned { "Unpin" } else { "Pin" },
+                            if pinned { "Unpin this conversation" } else { "Pin this conversation to the top" });
+        let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
+        let delete = menu_item(icon::DELETE, "Delete", "Delete this conversation");
+        delete.add_css_class("danger");
+        for item in [&pin, &branch, &delete] {
+            items.append(item);
+        }
+        // Below the button and lined up with its right edge, like the models' popup above the model.
+        let menu = gtk::Popover::builder().child(&items).css_classes(["menu"]).position(gtk::PositionType::Bottom)
+            .halign(gtk::Align::End).has_arrow(false).build();
+        menu.set_parent(&button);
+        button.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
+        button.connect_clicked(glib::clone!(#[weak] menu, #[weak] reveal, move |_| {
+            reveal.set(|row| row.open = true);
+            menu.popup();
+        }));
+        menu.connect_closed(glib::clone!(#[weak] reveal, move |_| reveal.set(|row| row.open = false)));
+        reveal.then(glib::clone!(#[weak] button, move |row| button.set_visible(menu_shown(row))));
+        let session = session.to_string();
+        self.on_pick(&pin, &menu, glib::clone!(#[strong] session, move |panel| panel.toggle_pin(&session)));
+        self.on_pick(&branch, &menu, glib::clone!(#[strong] session, move |panel| {
+            panel.viewing.replace(None);
+            panel.server.branch(&session);
+            panel.show(None);
+            panel.focus();
+        }));
+        let title = title.to_string();
+        self.on_pick(&delete, &menu, move |panel| panel.delete_conversation(session.clone(), title.clone()));
+        button
+    }
+
+    /// Does [act] when [item] is picked from [menu], closing it first.
+    fn on_pick(self: &Rc<Self>, item: &gtk::Button, menu: &gtk::Popover, act: impl Fn(&Rc<Panel>) + 'static) {
+        item.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, #[weak] menu, move |_| {
+            menu.popdown();
+            act(&panel);
+        }));
     }
 
     /// The widget for [mark] on the sidebar entry for [sessions]; watches are stopped from their own rows.
@@ -380,6 +433,74 @@ pub(super) fn task_title(name: &str) -> String {
         first.make_ascii_uppercase();
     }
     title
+}
+
+const ROW_MENU: &str = "Conversation menu";
+
+/// What's going on with a conversation's row, which decides which of its controls show.
+#[derive(Clone, Copy, Default)]
+struct RowState {
+    hovered: bool,
+    /// Whether the keyboard is on the row or one of its controls.
+    focused: bool,
+    /// Whether the row's menu is open.
+    open: bool,
+}
+
+/// Whether a row's menu button shows: while the row is pointed at or its menu open, and while the
+/// keyboard is on it, so it can be reached without a pointer.
+fn menu_shown(row: RowState) -> bool {
+    row.hovered || row.focused || row.open
+}
+
+/// Whether a parent row's subtask toggle shows: while the row is pointed at, its subtasks are listed
+/// or one of them runs.
+fn toggle_shown(row: RowState, expanded: bool, running: bool) -> bool {
+    row.hovered || expanded || running
+}
+
+type Show = Box<dyn Fn(RowState)>;
+
+/// Follows a row's [RowState], telling its controls whenever it changes.
+#[derive(Default)]
+struct Reveal {
+    state: std::cell::Cell<RowState>,
+    shows: std::cell::RefCell<Vec<Show>>,
+}
+
+impl Reveal {
+    /// Follows [row], as the pointer and keyboard come and go; the row's controllers keep it.
+    fn on(row: &gtk::ListBoxRow) -> Rc<Reveal> {
+        let reveal = Rc::new(Reveal::default());
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_contains_pointer_notify(glib::clone!(#[strong] reveal, move |motion| {
+            let hovered = motion.contains_pointer();
+            reveal.set(|row| row.hovered = hovered);
+        }));
+        row.add_controller(motion);
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_contains_focus_notify(glib::clone!(#[strong] reveal, move |focus| {
+            let focused = focus.contains_focus();
+            reveal.set(|row| row.focused = focused);
+        }));
+        row.add_controller(focus);
+        reveal
+    }
+
+    /// Calls [show] with the row's state, now and whenever it changes.
+    fn then(&self, show: impl Fn(RowState) + 'static) {
+        show(self.state.get());
+        self.shows.borrow_mut().push(Box::new(show));
+    }
+
+    fn set(&self, change: impl FnOnce(&mut RowState)) {
+        let mut state = self.state.get();
+        change(&mut state);
+        self.state.set(state);
+        for show in self.shows.borrow().iter() {
+            show(state);
+        }
+    }
 }
 
 /// Accessible label for an accordion toggle controlling [count] nested agent conversations.
@@ -494,6 +615,26 @@ pub(super) fn mark_on(button: &gtk::Button, on: bool) {
 mod tests {
     use super::*;
     use crate::ui::server::SubtaskRun;
+
+    #[test]
+    fn a_rows_menu_shows_while_pointed_at_focused_or_open() {
+        let row = |hovered, focused, open| RowState { hovered, focused, open };
+        assert!(!menu_shown(row(false, false, false)));
+        assert!(menu_shown(row(true, false, false)));
+        assert!(menu_shown(row(false, true, false)));
+        assert!(menu_shown(row(false, false, true)), "kept while its menu is open, the pointer gone to it");
+    }
+
+    #[test]
+    fn a_parents_subtask_toggle_shows_while_pointed_at_expanded_or_running() {
+        let hovered = RowState { hovered: true, ..RowState::default() };
+        let focused = RowState { focused: true, open: true, ..RowState::default() };
+        assert!(!toggle_shown(RowState::default(), false, false));
+        assert!(!toggle_shown(focused, false, false));
+        assert!(toggle_shown(hovered, false, false));
+        assert!(toggle_shown(RowState::default(), true, false));
+        assert!(toggle_shown(RowState::default(), false, true));
+    }
 
     fn news(subtasks: &[&str]) -> TaskListing {
         let task = crate::tasks::Task { name: "news".into(), on: Some(true), runs: vec!["news-1".into()], running: false, about: Default::default() };

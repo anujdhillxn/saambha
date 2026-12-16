@@ -276,6 +276,8 @@ settings! {
     heavy_min_free_ram_mb: u64 = |_, _| 1500,
     /// A load average above this per core is heavy.
     heavy_cpu_load: f64 = |_, _| 0.75,
+    /// Seconds a toast in the chat stays up before it dismisses itself.
+    toast_seconds: u64 = |_, _| 5,
     /// Milliseconds between the dot's frames while it moves.
     dot_frame_ms: u64 = |_, _| 100,
     /// "error", "warn", "info" or "debug".
@@ -386,6 +388,12 @@ mod tests {
                    PathBuf::from("/home/me/.local/share/saambha/history.sqlite3"));
         assert_eq!(settings(&[("SAAMBHA_HISTORY_FILE", "/tmp/test/history.jsonl")]).unwrap().history_database(home),
                    PathBuf::from("/tmp/test/history.jsonl.sqlite3"));
+    }
+
+    #[test]
+    fn a_toast_stays_up_five_seconds_unless_told_otherwise() {
+        assert_eq!(settings(&[]).unwrap().toast_seconds, 5);
+        assert_eq!(settings(&[("SAAMBHA_TOAST_SECONDS", "8")]).unwrap().toast_seconds, 8);
     }
 
     #[test]
