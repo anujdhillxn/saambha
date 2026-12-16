@@ -3,7 +3,7 @@
 //! past which conversations are compacted. Kept in a file of Saambha's
 //! own, so the settings in .env are only the defaults when unset there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +17,16 @@ pub struct Picks {
     pub effort: String,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// Desktop audio overrides. Empty names follow the system devices and the configured Piper voice.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Voice {
+    pub disabled: bool,
+    pub microphone: String,
+    pub speaker: String,
+    pub model: Option<PathBuf>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Kept {
     harness: Option<String>,
     effort: Option<String>,
@@ -25,6 +34,12 @@ struct Kept {
     /// Each harness's model.
     #[serde(default)]
     models: BTreeMap<String, String>,
+    #[serde(default)]
+    setup: Vec<Picks>,
+    #[serde(default)]
+    hidden: BTreeSet<String>,
+    #[serde(default)]
+    voice: Voice,
     /// By conversation.
     #[serde(default)]
     conversations: BTreeMap<String, Picks>,
@@ -46,6 +61,47 @@ impl Preferences {
             Err(_) => Kept::default(),
         };
         Preferences { path, kept: Mutex::new(kept) }
+    }
+
+    pub fn voice(&self) -> Voice {
+        self.kept.lock().unwrap().voice.clone()
+    }
+
+    pub fn update_voice(&self, update: impl FnOnce(&mut Voice)) {
+        self.change(|kept| update(&mut kept.voice));
+    }
+
+    pub(super) fn offered(&self, name: &str) -> bool {
+        !self.kept.lock().unwrap().hidden.contains(name)
+    }
+
+    pub(super) fn offer(&self, name: &str, enabled: bool) {
+        self.change(|kept| {
+            if enabled { kept.hidden.remove(name); } else { kept.hidden.insert(name.into()); }
+        });
+    }
+
+    pub(super) fn setup(&self) -> Vec<Picks> {
+        self.kept.lock().unwrap().setup.clone()
+    }
+
+    pub(super) fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks], hidden: BTreeSet<String>) -> std::io::Result<()> {
+        let mut kept = self.kept.lock().unwrap();
+        let mut next = kept.clone();
+        next.harness = Some(picks.harness.clone());
+        next.effort = Some(picks.effort.clone());
+        next.setup = selected.to_vec();
+        next.hidden = hidden;
+        for pick in ready {
+            next.models.insert(pick.harness.clone(), pick.model.clone());
+        }
+        let dir = self.path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&file, &next)?;
+        file.persist(&self.path)?;
+        *kept = next;
+        Ok(())
     }
 
     pub fn harness(&self) -> Option<String> {

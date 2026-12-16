@@ -14,6 +14,7 @@ if [ "${1:-}" = models ]; then
     exit 0
 fi
 mode=$(cat agy_mode 2>/dev/null || true)
+if [[ "$*" == "login --status" ]]; then [[ "$mode" != no-auth ]]; exit; fi
 input=$(mktemp)
 trap 'rm -f "$input"' EXIT
 cat > "$input"

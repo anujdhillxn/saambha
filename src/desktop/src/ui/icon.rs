@@ -16,7 +16,12 @@ pub const BRANCH: Strokes = &[&[(7.0, 4.0), (7.0, 20.0)], &[(7.0, 15.0), (17.0, 
 pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 12.0)]];
 pub const CLOSE: Strokes = &[&[(5.5, 12.0), (18.5, 12.0)]];
 pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
-// The sidebar's sections: a speech bubble, a checklist, and a robot's head.
+pub const SETTINGS: Strokes = &[
+    &[(10., 2.), (14., 2.), (15., 5.), (18., 6.), (18., 5.), (20., 9.), (19., 11.), (19., 13.), (20., 15.), (18., 19.),
+      (18., 18.), (15., 19.), (14., 22.), (10., 22.), (9., 19.), (6., 18.), (6., 19.), (4., 15.), (5., 13.), (5., 11.),
+      (4., 9.), (6., 5.), (6., 6.), (9., 5.), (10., 2.)],
+    &[(9., 11.), (11., 9.), (13., 9.), (15., 11.), (15., 13.), (13., 15.), (11., 15.), (9., 13.), (9., 11.)],
+];
 pub const CHATS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 16.0), (10.0, 16.0), (6.0, 20.0), (6.0, 16.0), (4.0, 16.0), (4.0, 5.0)]];
 pub const TASKS: Strokes = &[&[(4.0, 7.0), (6.0, 9.0), (9.5, 5.5)], &[(13.0, 7.0), (20.0, 7.0)], &[(4.0, 16.0), (6.0, 18.0), (9.5, 14.5)], &[(13.0, 16.0), (20.0, 16.0)]];
 pub const AGENTS: Strokes = &[&[(4.0, 9.0), (20.0, 9.0), (20.0, 20.0), (4.0, 20.0), (4.0, 9.0)], &[(12.0, 9.0), (12.0, 4.0)], &[(9.0, 13.5), (9.0, 15.5)], &[(15.0, 13.5), (15.0, 15.5)]];
@@ -80,7 +85,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, CHATS, TASKS, AGENTS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE] {
+        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, CHATS, TASKS, AGENTS, SETTINGS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }

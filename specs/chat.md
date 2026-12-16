@@ -34,7 +34,7 @@
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, menu, pop-out and
   close buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
-  rail's icon buttons below it so all four icons share one vertical centre line. The sidebar sits below the
+  rail's icon buttons below it so all five icons share one vertical centre line. The sidebar sits below the
   header bar on the left, separated from the header by a hairline border and from the conversation by a
   vertical hairline border.
 - **CHAT-7** The chat has a generic floating toast overlay at the bottom of the conversation pane (above
@@ -54,18 +54,19 @@
   toast dismisses (timeout, close button, replaced by another toast, or Saambha exiting), the conversation
   is permanently erased from Saambha's history without touching the underlying harness session.
   Scheduled-task conversations are not offered *Pin* or *Delete* and cannot be deleted this way.
-- **CHAT-10** Below the header bar, a narrow rail of three icon buttons (*Conversations*, *Tasks* and
-  *Agents*, top to bottom) sits on the far left of the card and window, left of the sidebar, whether or
-  not the sidebar is open. The vertical gap between consecutive rail buttons matches the vertical gap
-  between the header's sidebar toggle button and the *Conversations* rail button across the hairline border
-  (9 pixels between buttons). The sidebar shows one section at a time: *Conversations* the
-  conversation list and *New conversation*, *Tasks* the scheduled tasks, *Agents* the defaults for new conversations and the agents
-  main Saambha can hand tasks to (AGENT-4 to AGENT-7). The
-  rail's button for the section shown is marked as active while the sidebar is open. Clicking a button
-  opens the sidebar on its section; clicking the active one closes the sidebar, as does the header's
-  sidebar toggle, which opens it again on the section last shown. The *Tasks* button carries a dot while a
+- **CHAT-10** The left rail stays visible in both the card and the pop-out window, even with the
+  sidebar closed. *Conversations*, *Tasks* and *Agents* sit at the top, with 9 pixels between buttons
+  and the same gap from the header toggle to *Conversations*. A gear button labelled *Settings* sits
+  at the bottom of the rail, with a tooltip and accessible name. All four buttons support keyboard
+  activation. The sidebar shows one section at a time. *Conversations* shows the conversation list
+  and *New conversation*, *Tasks* shows scheduled tasks, *Agents* lists named agents (AGENT-6) and
+  *Settings* lists the settings pages (CHAT-21). Switching sections keeps the current chat and draft.
+  The active section's button is highlighted while the sidebar is open. Clicking a button
+  opens the sidebar on its section, and clicking the active one leaves it open; only the header's
+  sidebar toggle closes it, and opens it again on the section last shown. The *Tasks* button carries a dot while a
   task has something unread. The chat opens on *Conversations*.
-- **CHAT-11** Switching the harness, model, or effort in the chat applies only to the shown conversation and
+- **CHAT-11** The chat offers the same harness segments, model list and effort slider as Defaults (AGENT-4).
+  Switching the harness, model, or effort in the chat applies only to the shown conversation and
   does not change the default picks for new conversations. When an existing conversation is shown, the switch
   is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
   another conversation and back, or restarting keeps the new pick. When *New conversation* is shown, the
@@ -129,3 +130,39 @@
   and task titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
   row width, its right edge clips and fades smoothly into the row's background (matching its normal, hovered,
   and selected states).
+
+## Settings
+
+- **CHAT-21** The *Settings* sidebar lists its pages as rows, like conversations, never as buttons:
+  *Defaults*, *Harnesses*, *Voice*, *Desktop* and *About*. Picking one shows it in place of the
+  conversation, highlighted in the list; Settings opens on the page last picked, *Defaults* at first, and
+  leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
+  *Defaults* holds *Defaults for new conversations* (AGENT-4); *About* shows the running Saambha version
+  with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
+  compact card.
+- **AGENT-4** *Defaults for new conversations* shows the harness, model and effort that
+  *New conversation* starts from (CHAT-11). Both here and in the chat, the harness is a segmented
+  control with one active segment. All models for the selected harness appear in a vertical list,
+  each directly selectable, with the current model highlighted. Effort uses a labelled slider with
+  one stop per supported effort. Changing the harness updates the list and the effort stops.
+- **AGENT-5** Picking a harness, model or effort under *Defaults for new conversations* saves it to the
+  defaults in `preferences.json` at once, so it holds across restarts. Picking a harness shows the default
+  model kept for that harness, and saves that harness's model under it. Conversations already started keep
+  what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
+  from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
+- **CHAT-22** Settings pages show what is set now and change it in place, each change saved as it's
+  made: no steps, *Continue*, *Skip*, *Save* or tests, and nothing from setup (SETUP-1 to SETUP-8)
+  repeated. *Harnesses* has a row for each harness (*Codex CLI*, *Claude Code*, *Antigravity CLI*,
+  *Local model (Ollama)*) showing whether it's installed and signed in, with *Install* or *Sign in* when
+  it isn't, and an on/off switch for offering it in the chat. *Voice* has an on/off switch for voice, the
+  microphone and speaker to use, and the speaking voice. *Desktop* has the *Start on login* switch and
+  the *Voice shortcut* (SETUP-7's picker, bound as soon as it's picked). No page opens a window of its
+  own. Per-agent sandbox switches stay in the rail's *Agents* section (AGENT-11).
+- **CHAT-23** A Settings page lays out like the conversation it stands in for: its content keeps the
+  conversation's readable width and inset from the edges, and its headings, labels, rows, switches,
+  pickers and buttons all start on one left edge (a button or picker by its outline, drawn as a normal
+  button, its text inside its own padding), with the theme's spacing between them and none touching
+  the sidebar or the card's edge. The Settings list's rows are inset and spaced like the conversation
+  list's.
+- **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
+  selection in gray. Other options use the darker menu background, with a lighter shade on hover.

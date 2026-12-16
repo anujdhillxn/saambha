@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets up what Saambha needs on this machine, only what's missing, so start.sh runs it every time.
+# Sets up what Saambha needs on this machine, only what's missing, so dev-setup.sh runs it every time.
 # Installs what the configured harness needs (SAAMBHA_HARNESS in .env, see src/settings.rs).
 set -euo pipefail
 cd "$(dirname "$0")/../src/desktop"

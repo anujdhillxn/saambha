@@ -1,8 +1,7 @@
-//! The sidebar's Agents section (specs/agents.md AGENT-4 to AGENT-7, opened from the rail, CHAT-10), from
+//! The sidebar's Settings and Agents sections (AGENT-4 to AGENT-7, opened from the rail, CHAT-10), from
 //! the desktop: its Defaults for new conversations pickers, read and clicked through the accessibility
 //! tree, checked against preferences.json, the chat's own pickers and a restart; and its agents, from
 //! AGENT.md files written to fresh repos (SAAMBHA_AGENT_REPOS) with random names and settings.
-//! The spec doesn't name the pickers: each is found under the Defaults heading by the pick it shows.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus.
 
 mod support;
@@ -16,7 +15,6 @@ use support::{App, desktop, eventually};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 const DEFAULTS: &str = "Defaults for new conversations";
-/// The heading of the section's agents (AGENT-6), below the defaults.
 const AGENTS: &str = "Agents";
 /// Model ids the fake `agy models` lists, for an agent's AGENT.md to name.
 const AGY_IDS: [&str; 3] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-neon-medium"];
@@ -35,9 +33,9 @@ fn preferences(app: &App) -> Value {
     serde_json::from_str(&app.file(PREFERENCES)).unwrap_or(Value::Null)
 }
 
-/// What the section's defaults show: everything between its Defaults heading and its Agents heading.
+/// What the section's defaults show: between the Defaults and About headings.
 async fn defaults(app: &App) -> String {
-    let out = desktop(app.pid(), &["under", DEFAULTS, AGENTS]).await;
+    let out = desktop(app.pid(), &["under", DEFAULTS, "About"]).await;
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -47,25 +45,19 @@ async fn agents(app: &App) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Opens the sidebar's Agents section from the rail, once its Defaults heading shows.
 async fn open_agents(app: &App) {
     app.click("Agents").await;
-    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == DEFAULTS)).await,
-        "AGENT-4, CHAT-10: clicked the rail's Agents; expected the section to start with {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
 }
 
-/// Under the defaults, opens the picker showing [current] and picks [choice] from what it offers.
-async fn pick_default(app: &App, what: &str, current: &str, choice: &str) -> Vec<String> {
-    // An effort picker's pick ("low") is also in agy's model names: skip those when looking for it.
-    let skip = if what == "effort" { "gemini" } else { "\u{2400}" };
-    let opened = eventually(async || desktop(app.pid(), &["press-under", DEFAULTS, AGENTS, current, skip]).await.status.success()).await;
-    assert!(opened, "AGENT-4: expected a {what} picker showing {current:?} under {DEFAULTS:?}; it shows:\n{}", defaults(app).await);
-    // Its choices show a moment after it opens.
-    eventually(async || app.on_screen().await.iter().any(|s| s == choice)).await;
-    let offered = app.on_screen().await;
-    let picked = eventually(async || desktop(app.pid(), &["pick", choice]).await.status.success()).await;
-    assert!(picked, "AGENT-4: opened the {what} picker under {DEFAULTS:?} (showing {current:?}); expected {choice:?} offered; on screen: {offered:?}");
-    offered
+async fn open_settings(app: &App) {
+    app.click("Settings").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == DEFAULTS)).await,
+        "AGENT-4, CHAT-10: clicked the rail's Settings; expected the section to start with {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
+}
+
+async fn selected(app: &App, name: &str) -> bool {
+    let out = desktop(app.pid(), &["states", name]).await;
+    String::from_utf8_lossy(&out.stdout).lines().any(|s| matches!(s, "pressed" | "checked" | "selected"))
 }
 
 /// The models the chat's own picker (CHAT-11) offers for [harness], read from its popover; [shown] is
@@ -84,6 +76,7 @@ async fn chat_models(app: &App, shown: &str, harness: &str) -> Vec<String> {
         found.borrow().is_some()
     }).await;
     assert!(read, "CHAT-11: opened the chat's picker ({label:?}) and picked harness {harness}; expected it to offer {harness}'s models; on screen: {:?}", app.on_screen().await);
+    assert!(selected(app, harness).await, "CHAT-11: expected {harness} active in the chat segments");
     let text = found.into_inner().unwrap();
     text.split(" Model ").nth(1).unwrap().split(" Effort").next().unwrap().split(' ').map(String::from).collect()
 }
@@ -91,6 +84,31 @@ async fn chat_models(app: &App, shown: &str, harness: &str) -> Vec<String> {
 /// The chat's own pick label for the shown conversation, "<harness> · <model>" (CHAT-11).
 async fn chat_pick(app: &App) -> Option<String> {
     app.on_screen().await.into_iter().find(|s| s.contains(" · ") && !s.contains('▾') && ["claude", "agy", "builtin"].iter().any(|h| s.starts_with(h)))
+}
+
+/// CHAT-21, CHAT-22: settings replace the conversation and return to the last page without losing a draft.
+#[tokio::test]
+async fn settings_keep_the_selected_page_and_the_chat_draft() {
+    let app = App::start("claude", &[], &[]).await;
+    app.click_dot().await;
+    let draft = word();
+    assert!(eventually(async || desktop(app.pid(), &["type", &draft]).await.status.success()).await);
+    open_settings(&app).await;
+    for (page, field) in [("Harnesses", "Codex CLI"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("About", "Copy version")] {
+        app.pick(page).await;
+        assert!(eventually(async || app.on_screen().await.iter().any(|s| s == field)).await,
+            "CHAT-21: expected {field} on {page}, saw {:?}", app.on_screen().await);
+        let shown = app.on_screen().await;
+        assert!(!shown.iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Test connection" | "Test speaker" | "Skip voice")));
+    }
+    app.click("Conversations").await;
+    assert!(eventually(async || {
+        let field = desktop(app.pid(), &["field"]).await;
+        field.status.success() && String::from_utf8_lossy(&field.stdout).trim() == draft
+    }).await, "CHAT-21: the conversation lost its draft");
+    app.click("Settings").await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Copy version")).await,
+        "CHAT-21: Settings did not return to About");
 }
 
 /// AGENT-4, AGENT-5, CHAT-10
@@ -114,54 +132,50 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
         (read.remove(0), read.remove(0))
     };
 
-    open_agents(&app).await;
-    let shown = defaults(&app).await;
-    for (what, value) in [("harness", "claude"), ("model", claude_model.as_str())] {
-        assert!(shown.contains(value),
-            "AGENT-4: with no defaults picked, New conversation starts from claude · {claude_model}; expected the {what} picker under {DEFAULTS:?} to show {value:?}; it shows:\n{shown}");
-    }
-
-    // The harness picker offers agy; picking it saves it at once and shows agy's model.
-    pick_default(&app, "harness", "claude", "agy").await;
+    open_settings(&app).await;
+    assert!(eventually(async || selected(&app, "claude").await && selected(&app, &claude_model).await).await,
+        "AGENT-4: expected the Claude segment selected and {claude_model} selected in the list");
+    app.click("agy").await;
+    assert!(eventually(async || selected(&app, "agy").await && !selected(&app, "claude").await).await,
+        "AGENT-4: only the agy segment should be selected");
     let saved = async || preferences(&app)["harness"] == "agy";
     assert!(eventually(saved).await,
         "AGENT-5: picked harness agy under {DEFAULTS:?}; expected preferences.json's default harness agy at once; it's {}", preferences(&app));
-    assert!(eventually(async || { let s = defaults(&app).await; agy_models.iter().any(|m| s.contains(m.as_str())) && !s.contains(&claude_model) }).await,
-        "AGENT-4, AGENT-5: picked harness agy under {DEFAULTS:?}; expected its model picker to show one of agy's models as the chat's picker offers them {agy_models:?}, not claude's {claude_model:?}; it shows:\n{}", defaults(&app).await);
-    let agy_shown = { let s = defaults(&app).await; agy_models.iter().find(|m| s.contains(m.as_str())).unwrap().clone() };
+    assert!(eventually(async || {
+        let shown = app.on_screen().await;
+        agy_models.iter().all(|m| shown.contains(m))
+            && !claude_models.iter().any(|m| !agy_models.contains(m) && shown.contains(m))
+    }).await, "AGENT-4: expected agy models {agy_models:?} directly in Defaults, without Claude models {claude_models:?}; saw {}", defaults(&app).await);
 
-    // The model picker offers agy's models, as the chat's does, and none of claude's; pick another one.
-    let others: Vec<&String> = agy_models.iter().filter(|m| **m != agy_shown).collect();
-    assert!(!others.is_empty(), "test setup: the chat's picker offers agy only {agy_models:?}; this test needs two");
+    let mut others = Vec::new();
+    for model in &agy_models {
+        if !selected(&app, model).await { others.push(model); }
+    }
+    assert_eq!(others.len() + 1, agy_models.len(), "AGENT-4: expected one active model in {agy_models:?}");
+    assert!(!others.is_empty(), "test setup: expected at least two agy models");
     let model = others[random(1) as usize % others.len()].as_str();
-    let offered = pick_default(&app, "model", &agy_shown, model).await;
-    let missing: Vec<&String> = agy_models.iter().filter(|m| !offered.contains(m)).collect();
-    let foreign: Vec<&String> = claude_models.iter().filter(|m| !agy_models.contains(m) && offered.contains(m)).collect();
-    assert!(missing.is_empty() && foreign.is_empty(),
-        "AGENT-4: opened the model picker under {DEFAULTS:?} with harness agy; expected agy's models as the chat's picker offers them {agy_models:?}, and none of claude's {claude_models:?}; missing {missing:?}, claude's offered {foreign:?}; on screen: {offered:?}");
-    assert!(eventually(async || preferences(&app)["models"]["agy"] == model).await,
+    app.click(model).await;
+    assert!(eventually(async || selected(&app, model).await && preferences(&app)["models"]["agy"] == model).await,
         "AGENT-5: picked model {model} for harness agy under {DEFAULTS:?}; expected preferences.json to keep it as agy's model at once; it's {}", preferences(&app));
 
-    // Effort: a different one from the default.
-    let effort = ["medium", "high"][random(2) as usize % 2];
-    let shown = defaults(&app).await;
-    let current_effort = ["low", "medium", "high"].into_iter()
-        .find(|e| shown.lines().any(|l| !l.contains("gemini") && l.contains(e))).unwrap_or("low");
-    pick_default(&app, "effort", current_effort, effort).await;
+    let step = 1 + random(2) as usize % 2;
+    let effort = ["low", "medium", "high"][step];
+    let slider = desktop(app.pid(), &["slider", &step.to_string()]).await;
+    assert_eq!(String::from_utf8_lossy(&slider.stdout).trim(), format!("0 2 {step}"), "AGENT-4: agy effort slider");
     assert!(eventually(async || preferences(&app)["effort"] == effort).await,
         "AGENT-5: picked effort {effort} under {DEFAULTS:?}; expected preferences.json's default effort {effort} at once; it's {}", preferences(&app));
 
     // Back to claude shows claude's kept model, and agy again shows the one picked for it.
-    pick_default(&app, "harness", "agy", "claude").await;
-    assert!(eventually(async || defaults(&app).await.contains(&claude_model)).await,
+    app.click("claude").await;
+    assert!(eventually(async || selected(&app, &claude_model).await).await,
         "AGENT-5: picked agy with model {model}, then claude again under {DEFAULTS:?}; expected claude's kept model {claude_model:?} shown; it shows:\n{}", defaults(&app).await);
-    pick_default(&app, "harness", "claude", "agy").await;
-    assert!(eventually(async || defaults(&app).await.contains(model)).await,
+    app.click("agy").await;
+    assert!(eventually(async || selected(&app, model).await).await,
         "AGENT-5: picked model {model} for agy, switched to claude and back to agy under {DEFAULTS:?}; expected agy's kept model {model:?} shown; it shows:\n{}", defaults(&app).await);
 
     // The conversation the chat shows keeps what it runs with; the next New conversation starts from the defaults.
     app.click("Conversations").await;
-    assert_eq!(chat_pick(&app).await.as_deref(), Some(shown_before.as_str()),
+    assert!(eventually(async || chat_pick(&app).await.as_deref() == Some(shown_before.as_str())).await,
         "AGENT-5: the chat showed New conversation as {shown_before:?}, then agy · {model} was picked under {DEFAULTS:?}; expected the conversation shown to keep {shown_before:?}");
     app.click("New conversation").await;
     let wanted = format!("agy · {model}");
@@ -180,8 +194,12 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
     // They hold across restarts.
     let app = app.restart(&[]).await;
     app.click_dot().await;
-    open_agents(&app).await;
-    assert!(eventually(async || { let s = defaults(&app).await; s.contains("agy") && s.contains(model) && s.contains(effort) }).await,
+    open_settings(&app).await;
+    assert!(eventually(async || {
+        let slider = desktop(app.pid(), &["slider"]).await;
+        selected(&app, "agy").await && selected(&app, model).await
+            && String::from_utf8_lossy(&slider.stdout).trim() == format!("0 2 {step}")
+    }).await,
         "AGENT-5: picked agy · {model}, {effort} effort under {DEFAULTS:?}, then restarted; expected them still shown there; it shows:\n{}", defaults(&app).await);
 }
 

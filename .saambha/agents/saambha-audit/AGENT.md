@@ -6,7 +6,7 @@ model: sonnet
 tools: Read, Bash, Grep, Glob
 credentials: claude
 network: on
-reads: src, agent, scripts, start.sh, specs, tests, CLAUDE.md, AGENTS.md, README.md, .github, .githooks, .gitignore
+reads: src, agent, scripts, dev-setup.sh, specs, tests, CLAUDE.md, AGENTS.md, README.md, .github, .githooks, .gitignore
 watches: saambha-code, saambha-test
 cpus: 2
 memory: 4G

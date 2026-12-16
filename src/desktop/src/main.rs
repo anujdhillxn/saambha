@@ -77,6 +77,16 @@ fn main() -> glib::ExitCode {
             println!("Saambha restarts once it's idle.");
             return glib::ExitCode::SUCCESS;
         }
+        Some("listen") => {
+            // What the voice shortcut runs: starts recording, or stops and sends it.
+            let dir = glib::user_runtime_dir();
+            let voice = saambha::agent::preferences::Preferences::new(settings.preferences_file.clone()).voice();
+            if let Err(why) = saambha::listen::Recording::in_dir(&dir).toggle(&ca, settings.port, &voice) {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+            return glib::ExitCode::SUCCESS;
+        }
         Some("ask") if args.len() > 1 => {
             // A typed command to the running Saambha, its answer printed here.
             let body = serde_json::json!({ "text": args[1..].join(" "), "speak": "none", "typed": true });
@@ -130,7 +140,7 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::SUCCESS;
         }
         Some(_) => {
-            eprintln!("Usage: saambha [--setting-name value ...] [settings | history-export | ask <command> | task <name> <command> | agents | \
+            eprintln!("Usage: saambha [--setting-name value ...] [settings | history-export | listen | ask <command> | task <name> <command> | agents | \
                        subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task> | continue <subtask's conversation> <text> | watch <command> | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
@@ -151,11 +161,26 @@ fn main() -> glib::ExitCode {
         .enable_all()
         .build()
         .expect("a runtime for the server");
-    let services = runtime.block_on(compose::start(&settings)).unwrap_or_else(|e| {
+    // Judged before the history's database is made.
+    let first_run = !settings.preferences_file.exists() && !settings.history_file.exists() && !settings.history_database(&glib::home_dir()).exists()
+        && std::env::var_os("SAAMBHA_HARNESS").is_none() && settings.open_conversation.is_empty();
+    let services = compose::services(&settings).unwrap_or_else(|e| {
         log::error!("{e}");
         std::process::exit(1);
     });
-    let server = Server::new(services, runtime.handle().clone());
+    let server = Server::new(services.clone(), runtime.handle().clone(), &settings);
+    if first_run {
+        gtk::init().expect("a display");
+        style();
+        if !saambha::ui::setup::first_run(&server) {
+            return glib::ExitCode::SUCCESS;
+        }
+        server.new_conversation();
+    }
+    runtime.block_on(compose::start(&settings, services)).unwrap_or_else(|e| {
+        log::error!("{e}");
+        std::process::exit(1);
+    });
     let state_dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| glib::home_dir().join(".local/state"));
@@ -165,7 +190,7 @@ fn main() -> glib::ExitCode {
         .application_id("dev.saambha.desktop")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_startup(|_| style());
+    if !first_run { app.connect_startup(|_| style()); }
     let desktop = Rc::new(RefCell::new(None)); // held while the app runs
     let (open_conversation, prompt) = (settings.open_conversation.clone(), settings.prompt.clone());
     let dot_frame = std::time::Duration::from_millis(settings.dot_frame_ms);
@@ -178,7 +203,7 @@ fn main() -> glib::ExitCode {
         if open {
             server.resume(&open_conversation);
         }
-        let started = Desktop::start(app, server.clone(), dot, conversations, window, open, dot_frame);
+        let started = Desktop::start(app, server.clone(), dot, conversations, window, open || first_run, dot_frame);
         if !prompt.is_empty() {
             let (server, prompt, conversation) = (server.clone(), prompt.clone(), open.then(|| open_conversation.clone()));
             glib::spawn_future_local(async move { server.send_command(conversation.as_deref(), &prompt, Source::Saambha).await });

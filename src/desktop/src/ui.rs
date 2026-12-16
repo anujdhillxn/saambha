@@ -17,6 +17,7 @@ pub mod panel;
 pub mod pose;
 pub mod saved;
 pub mod server;
+pub mod setup;
 
 pub mod theme;
 pub mod tooltip;

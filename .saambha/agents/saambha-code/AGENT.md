@@ -6,7 +6,7 @@ model: opus
 tools: Read, Edit, Write, Bash, Grep, Glob
 credentials: claude
 network: on
-writes: src, agent, scripts, start.sh, README.md, .gitignore
+writes: src, agent, scripts, dev-setup.sh, README.md, .gitignore
 reads: specs, CLAUDE.md, AGENTS.md
 cpus: 4
 memory: 8G

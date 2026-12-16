@@ -49,8 +49,9 @@ const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
 fn main() {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
+    dropdown_selection_is_gray();
     let world = world();
-    let checks: [(&str, Check); 28] = [
+    let checks: [(&str, Check); 29] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -59,6 +60,7 @@ fn main() {
         ("content_starts_on_the_edge", content_starts_on_the_edge),
         ("the_header_spans_the_card_above_the_sidebar_and_conversation", the_header_spans_the_card_above_the_sidebar_and_conversation),
         ("the_rail_picks_the_sidebars_section", the_rail_picks_the_sidebars_section),
+        ("settings_lists_its_pages_and_shows_the_picked_one", settings_lists_its_pages_and_shows_the_picked_one),
         ("in_the_window_the_header_is_its_title_bar", in_the_window_the_header_is_its_title_bar),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
@@ -105,6 +107,10 @@ fn world() -> World {
     let ollama = runtime.block_on(async {
         let app = axum::Router::new().route("/api/tags", axum::routing::get(|| async {
             Json(json!({"models": [{"name": "saambha-gemma4:e4b"}, {"name": "saambha-gemma4:12b-it-qat"}]}))
+        })).route("/v1/chat/completions", axum::routing::post(|Json(request): Json<serde_json::Value>| async move {
+            assert_eq!(request["messages"], json!([{"role":"user","content":"Reply with just the word Ready."}]));
+            assert!(request.get("tools").is_none());
+            Json(json!({"choices":[{"message":{"content":"Ready"}}]}))
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -167,8 +173,12 @@ fn world() -> World {
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
-    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone());
+    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone(), &settings);
 
+    let mut setup_settings = settings.clone();
+    setup_settings.claude_bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/setup-cli").to_string_lossy().into_owned();
+    let setup = Server::new(compose::services(&setup_settings).unwrap(), runtime.handle().clone(), &setup_settings);
+    check_first_run(&setup, dir.path());
     let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
     let card: gtk::Widget = panel.widget().clone().upcast();
     let window = gtk::Window::builder().child(&card).build();
@@ -188,9 +198,73 @@ fn world() -> World {
     };
     panel.show(Some(&busy));
     panel.focus();
-    wait_for(|| all(&card, "choice").len() == 3, "the harness and models to switch to");
+    wait_for(|| all(&card, "choice").len() == 2, "the models to switch to");
     wait_for(|| panel.settled(), "the conversation to show");
     World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
+}
+
+fn check_first_run(server: &Server, dir: &Path) {
+    fn control<W: IsA<gtk::Widget>>(root: &gtk::Widget, named: &impl Fn(&W) -> bool) -> Option<W> {
+        if let Ok(item) = root.clone().downcast::<W>() && named(&item) { return Some(item); }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = control(&widget, named) { return Some(found); }
+            child = widget.next_sibling();
+        }
+        None
+    }
+    let run = |resume: bool| {
+        glib::idle_add_local_once(move || {
+            let window = gtk::Window::list_toplevels().into_iter().find(|w| w.downcast_ref::<gtk::Window>()
+                .is_some_and(|w| w.title().as_deref() == Some("Set up Saambha"))).unwrap();
+            let button = |name: &str| control(&window, &|b: &gtk::Button| b.label().as_deref() == Some(name)).unwrap();
+            if !resume {
+                button("Set up Saambha").emit_clicked();
+                assert_eq!(all(&window, "setup-card").len(), 4);
+                assert_eq!(all(&window, "setup-step").len(), 4);
+                assert!(!button("Continue").is_sensitive());
+                for name in ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"] {
+                    let pick = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some(name)).unwrap();
+                    if name.starts_with("Local") { pick.set_active(true); }
+                }
+                wait_for(|| button("Test connection").is_sensitive(), "model listing");
+                let test = button("Test connection");
+                let view = test.ancestor(gtk::Viewport::static_type()).unwrap();
+                wait_for(|| test.compute_bounds(&view).is_some_and(|b| b.height() > 0. && b.y() >= 0.
+                    && b.y() + b.height() <= view.height() as f32), "local test button in view");
+                test.emit_clicked();
+                wait_for(|| button("Continue").is_sensitive(), "successful connection");
+                let hosted = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some("Claude Code")).unwrap();
+                hosted.set_active(true);
+                assert!(!button("Continue").is_sensitive());
+                wait_for(|| button("Test connection").is_sensitive(), "hosted model listing");
+                button("Sign in").emit_clicked();
+                wait_for(|| button("Test connection").is_sensitive(), "provider login");
+                assert!(!button("Continue").is_sensitive());
+                button("Test connection").emit_clicked();
+                wait_for(|| button("Continue").is_sensitive(), "both connections ready");
+                button("Make default").emit_clicked();
+                button("Continue").emit_clicked();
+                window.downcast::<gtk::Window>().unwrap().close();
+            } else {
+                assert_eq!(all(&window, "setup-step").len(), 4);
+                assert!(all(&window, "setup-step")[1].has_css_class("current"));
+                button("Skip voice").emit_clicked();
+                button("Continue").emit_clicked();
+                button("Finish").emit_clicked();
+            }
+        });
+        saambha::ui::setup::first_run(server)
+    };
+    assert!(!run(false));
+    assert!(dir.join("setup-draft.json").is_file());
+    assert!(!dir.join("preferences.json").exists());
+    assert!(run(true));
+    assert!(!dir.join("setup-draft.json").exists());
+    let saved = std::fs::read_to_string(dir.join("preferences.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["harness"], "claude");
+    assert_eq!(saved["setup"].as_array().unwrap().len(), 2);
 }
 
 /// Runs the main loop until [done], at most a few seconds.
@@ -387,7 +461,7 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
     if (toggle_gap - theme::RAIL_GAP as f32).abs() > EPSILON {
         problems.push(format!("gap from sidebar toggle to Conversations is {toggle_gap}, not {}", theme::RAIL_GAP));
     }
-    for (i, pair) in rail_buttons.windows(2).enumerate() {
+    for (i, pair) in rail_buttons[..3].windows(2).enumerate() {
         let gap = pair[1].y() - (pair[0].y() + pair[0].height());
         if (gap - toggle_gap).abs() > EPSILON {
             problems.push(format!("gap between rail buttons {i} and {} is {gap}, not {toggle_gap}", i + 1));
@@ -410,18 +484,59 @@ fn the_header_spans_the_card_above_the_sidebar_and_conversation(world: &World) -
     report(problems)
 }
 
-/// The harnesses and models on the left under centred headings, then the efforts on a slider.
+/// CHAT-24: sample the empty space at the centre of each row, away from the label and check.
+fn dropdown_selection_is_gray() {
+    use gtk::cairo::{Context, Format, ImageSurface};
+    let picker = gtk::DropDown::from_strings(&["low", "high"]);
+    let window = gtk::Window::builder().child(&picker).default_width(theme::CONVERSATION_WIDTH).build();
+    window.present();
+    let popover = first_of::<gtk::Popover>(picker.upcast_ref()).unwrap();
+    popover.popup();
+    let list = first_of::<gtk::ListView>(popover.upcast_ref()).unwrap();
+    wait_for(|| shown_children(list.upcast_ref()).len() == 2, "two dropdown rows");
+    let rows = shown_children(list.upcast_ref());
+    for (row, expected) in rows.iter().zip([theme::CONTROL_HOVER, theme::SURFACE_DEEP]) {
+        let (width, height) = (row.width() as f64, row.height() as f64);
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(row)).snapshot(&snapshot, width, height);
+        let mut pixel = ImageSurface::create(Format::ARgb32, 1, 1).unwrap();
+        let cr = Context::new(&pixel).unwrap();
+        cr.translate(-width / 2., -height / 2.);
+        snapshot.to_node().unwrap().draw(&cr);
+        drop(cr);
+        let gray = (expected.red * 255.).round() as u8;
+        assert_eq!(&pixel.data().unwrap()[..3], &[gray; 3]);
+    }
+    window.close();
+}
+
+/// CHAT-11, AGENT-4: the same controls in the conversation menu and Defaults.
+fn check_picks(root: &gtk::Widget) -> Result<(), String> {
+    let segments = find(root, "harness-segments").ok_or("  missing harness segments")?;
+    let segment = first_of::<gtk::ToggleButton>(&segments).ok_or("  missing harness toggle")?;
+    if !segment.is_active() || segment.label().as_deref() != Some("builtin") {
+        return Err("  builtin isn't the active harness segment".into());
+    }
+    let rows = all(root, "choice");
+    let choices: Vec<_> = rows.iter().map(|row| first_of::<gtk::Label>(row).unwrap().label().to_string()).collect();
+    if choices != ["saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
+        return Err(format!("  the model list offers {choices:?}"));
+    }
+    for (index, row) in rows.iter().enumerate() {
+        if first_of::<gtk::Label>(row).unwrap().xalign() != 0.0 {
+            return Err(format!("  the choice {:?} isn't on the left", choices[index]));
+        }
+        if row.downcast_ref::<gtk::ToggleButton>().map(|b| b.is_active()) != Some(index == 0) {
+            return Err(format!("  wrong selected state for {:?}", choices[index]));
+        }
+    }
+    Ok(())
+}
+
 fn the_models_pop_up_over_the_panel(world: &World) -> Result<(), String> {
     let model = find(&world.card, "model").unwrap();
     let popup = first_of::<gtk::Popover>(&model).ok_or("  the models aren't in a popup on the model button")?;
-    let choices: Vec<String> = all(popup.upcast_ref(), "choice").iter()
-        .map(|choice| first_of::<gtk::Label>(choice).unwrap().label().to_string()).collect();
-    if choices != ["builtin", "saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
-        return Err(format!("  the popup offers {choices:?}"));
-    }
-    if let Some(left) = all(popup.upcast_ref(), "choice").iter().map(|c| first_of::<gtk::Label>(c).unwrap()).find(|l| l.xalign() != 0.0) {
-        return Err(format!("  the choice {:?} isn't on the left", left.label()));
-    }
+    check_picks(popup.upcast_ref())?;
     if let Some(off) = all(popup.upcast_ref(), "heading").iter().find(|h| h.halign() != gtk::Align::Center) {
         return Err(format!("  the heading {:?} isn't centred", off.downcast_ref::<gtk::Label>().unwrap().label()));
     }
@@ -447,15 +562,15 @@ fn the_header_names_the_conversation(world: &World) -> Result<(), String> {
     Ok(())
 }
 
-/// CHAT-10: the rail's buttons, top to bottom, open the sidebar on their section, the active one closes
-/// it, as does the header's toggle, which opens it again on the section last shown.
+/// CHAT-10: the rail's buttons, top to bottom, open the sidebar on their section, the active one leaves
+/// it open, and only the header's toggle closes it, opening it again on the section last shown.
 fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
     let listed = find(&world.card, "sidebar").unwrap().get_visible();
     let mut problems = Vec::new();
     let rail = find(&world.card, "rail").unwrap();
     let buttons = shown_children(&rail);
     let names: Vec<String> = buttons.iter().filter_map(|b| b.tooltip_text()).map(|t| t.split(':').next().unwrap().to_string()).collect();
-    if names != ["Conversations", "Tasks", "Agents"] {
+    if names != ["Conversations", "Tasks", "Agents", "Settings"] {
         problems.push(format!("the rail has {names:?}"));
     }
     let tops: Vec<f32> = buttons.iter().map(|b| bounds(b, &world.card).y()).collect();
@@ -483,15 +598,106 @@ fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), String> {
     for (what, clicked, expected) in [
         ("Tasks", &buttons[1], section(1, "Tasks")),
         ("Agents", &buttons[2], section(2, "Agents")),
-        ("Agents again", &buttons[2], (false, None, vec![])),
-        ("the header's toggle", &header_toggle, section(2, "Agents")),
-        ("the header's toggle again", &header_toggle, (false, None, vec![])),
+        ("Agents again", &buttons[2], section(2, "Agents")),
+        ("the header's toggle", &header_toggle, (false, None, vec![])),
+        ("the header's toggle again", &header_toggle, section(2, "Agents")),
+        ("Settings", &buttons[3], section(3, "Settings")),
         ("Conversations", &buttons[0], section(0, "Conversations")),
     ] {
         click(clicked);
         if state() != expected {
             problems.push(format!("after clicking {what}, the sidebar is {:?}, not {expected:?}", state()));
         }
+    }
+    show_listing(world, listed);
+    report(problems)
+}
+
+/// CHAT-21 through CHAT-23: the pages replace the conversation, with their controls on its left edge.
+fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<(), String> {
+    fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() && widget.get_visible() { found.push(label.label().to_string()); }
+        let mut child = widget.first_child();
+        while let Some(c) = child { labels(&c, found); child = c.next_sibling(); }
+    }
+    fn buttons(widget: &gtk::Widget) -> usize {
+        let mut n = usize::from(widget.is::<gtk::Button>());
+        let mut child = widget.first_child();
+        while let Some(c) = child { n += buttons(&c); child = c.next_sibling(); }
+        n
+    }
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let mut problems = Vec::new();
+    let rail = shown_children(&find(&world.card, "rail").unwrap());
+    rail[3].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    show_listing(world, true);
+    let sidebar = find(&world.card, "sidebar").unwrap();
+    let list = find(&sidebar, "settings-list").unwrap();
+    let rows: Vec<gtk::ListBoxRow> = {
+        let mut rows = Vec::new();
+        let mut child = list.first_child();
+        while let Some(c) = child { if let Ok(row) = c.clone().downcast::<gtk::ListBoxRow>() { rows.push(row); } child = c.next_sibling(); }
+        rows
+    };
+    let names: Vec<String> = rows.iter().map(|r| { let mut l = Vec::new(); labels(r.upcast_ref(), &mut l); l.join("") }).collect();
+    if names != ["Defaults", "Harnesses", "Voice", "Desktop", "About"] {
+        problems.push(format!("the Settings sidebar lists {names:?}"));
+    }
+    if buttons(&list) > 0 {
+        problems.push("the Settings sidebar has buttons in its list".to_string());
+    }
+    let view = find(&world.card, "settings-view").unwrap();
+    let shown = || { let mut l = Vec::new(); labels(&view, &mut l); l };
+    if !shown_in(&view, &world.card) || shown().is_empty() {
+        problems.push(format!("opening Settings shows {:?} in place of the conversation", shown()));
+    }
+    for (row, expected) in rows.iter().zip([
+        &["Defaults for new conversations", "Harness", "Model", "Effort"][..],
+        &["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"],
+        &["Voice", "Microphone", "Speaker", "Speaking voice"],
+        &["Start on login", "Voice shortcut"],
+        &["About", "Copy version", concat!("Saambha ", env!("CARGO_PKG_VERSION"))],
+    ]) {
+        if row.index() == 2 {
+            list.downcast_ref::<gtk::ListBox>().unwrap().select_row(Some(row));
+        } else {
+            row.emit_activate();
+        }
+        wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
+        if row.index() == 0 { check_picks(&view)?; }
+        if !row.is_selected() || !all(&view, "setup").is_empty() || shown().iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Skip voice" | "Test connection")) {
+            problems.push(format!("unexpected page for {expected:?}: {:?}", shown()));
+        }
+        for width in [theme::CONVERSATION_WIDTH, theme::CONVERSATION_WIDEST + theme::SIDEBAR_WIDTH] {
+            view.size_allocate(&gtk::Allocation::new(0, 0, width, theme::PANEL_TALLEST), -1);
+            let (offset, span) = saambha::ui::column::span(width);
+            let left = (offset + theme::EDGE) as f32;
+            let right = (offset + span - theme::EDGE) as f32;
+            let page = find(&view, "settings-page").unwrap();
+            let controls: Vec<_> = shown_children(&page).into_iter().flat_map(|group| shown_children(&group)).collect();
+            if controls.len() < expected.len() { problems.push(format!("missing controls on {expected:?}")); }
+            let mut bottom = 0.;
+            for item in controls {
+                let rect = bounds(&item, &view);
+                if rect.y() < bottom + theme::SPACE_M as f32 {
+                    problems.push(format!("{} on {expected:?} crowds the previous item", name(&item)));
+                }
+                bottom = rect.y() + rect.height();
+                if (rect.x() - left).abs() > EPSILON || rect.x() + rect.width() > right + EPSILON {
+                    problems.push(format!("{} on {expected:?} at {} outside {left}..{right}", name(&item), show(&rect)));
+                }
+            }
+        }
+    }
+    show_listing(world, false);
+    if shown_in(&view, &world.card) { problems.push("closing the sidebar left Settings open".into()); }
+    show_listing(world, true);
+    if !rows[4].is_selected() || !shown().iter().any(|s| s == "Copy version") {
+        problems.push("reopening Settings lost the last page".into());
+    }
+    rail[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    if shown_in(&view, &world.card) {
+        problems.push("going back to Conversations still shows the Settings page".to_string());
     }
     show_listing(world, listed);
     report(problems)

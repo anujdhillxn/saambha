@@ -2,7 +2,8 @@
 
 use std::io::Write;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use crate::agent::preferences::Preferences;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +19,10 @@ pub trait Speaker: Send + Sync {
 ///
 /// Each narration is a piper | aplay pipeline in its own process group, so stopping it stops both.
 pub struct Narrator {
-    pipeline: String,
+    preferences: Arc<Preferences>,
+    piper: PathBuf,
+    voice: PathBuf,
+    aplay: String,
     on_speaking: Arc<dyn Fn(bool) + Send + Sync>,
     /// The process group speaking now, and which narration it is.
     speech: Arc<Mutex<Option<(i32, u64)>>>,
@@ -30,10 +34,8 @@ fn quote(word: &str) -> String {
 }
 
 impl Narrator {
-    pub fn new(piper: &Path, voice: &Path, aplay: &str, on_speaking: impl Fn(bool) + Send + Sync + 'static) -> Narrator {
-        let pipeline = format!("{} -m {} --output-raw | {} -r 22050 -f S16_LE -q",
-                               quote(&piper.to_string_lossy()), quote(&voice.to_string_lossy()), quote(aplay));
-        Narrator { pipeline, on_speaking: Arc::new(on_speaking), speech: Arc::default(), narrations: Mutex::new(0) }
+    pub fn new(preferences: Arc<Preferences>, piper: &Path, voice: &Path, aplay: &str, on_speaking: impl Fn(bool) + Send + Sync + 'static) -> Narrator {
+        Narrator { preferences, piper: piper.into(), voice: voice.into(), aplay: aplay.into(), on_speaking: Arc::new(on_speaking), speech: Arc::default(), narrations: Mutex::new(0) }
     }
 
     fn stop_locked(&self, speech: &mut Option<(i32, u64)>) {
@@ -54,8 +56,17 @@ impl Speaker for Narrator {
     fn speak(&self, text: &str) {
         let mut speech = self.speech.lock().unwrap();
         self.stop_locked(&mut speech);
+        let voice = self.preferences.voice();
+        if voice.disabled { return; }
+        let model = voice.model.as_deref().unwrap_or(&self.voice);
+        let play = if voice.speaker.is_empty() {
+            format!("{} -r 22050 -f S16_LE -q", quote(&self.aplay))
+        } else {
+            format!("pw-play --raw --rate 22050 --channels 1 --format s16 --target {} -", quote(&voice.speaker))
+        };
+        let pipeline = format!("{} -m {} --output-raw | {play}", quote(&self.piper.to_string_lossy()), quote(&model.to_string_lossy()));
         // The text goes in on stdin, so the shell never sees it.
-        let child = Command::new("sh").arg("-c").arg(&self.pipeline).stdin(Stdio::piped()).process_group(0).spawn();
+        let child = Command::new("sh").arg("-c").arg(pipeline).stdin(Stdio::piped()).process_group(0).spawn();
         let mut child = match child {
             Ok(child) => child,
             Err(e) => return log::error!("Can't speak: {e}"),
@@ -113,7 +124,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let speaking = Arc::new(Mutex::new(Vec::new()));
             let said = speaking.clone();
-            let narrator = Narrator::new(&PathBuf::from(fake("piper")), &dir.path().join("voice.onnx"), &fake("aplay"),
+            let narrator = Narrator::new(Arc::new(Preferences::new(dir.path().join("preferences.json"))), &PathBuf::from(fake("piper")), &dir.path().join("voice.onnx"), &fake("aplay"),
                                          move |on| said.lock().unwrap().push(on));
             Spoken { dir, narrator, speaking }
         }
@@ -162,6 +173,26 @@ mod tests {
 
         assert!(wait_until(|| spoken.text() == text));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn desktop_voice_changes_apply_to_the_next_reply() {
+        let spoken = Spoken::new();
+        let prefs = &spoken.narrator.preferences;
+        prefs.update_voice(|v| v.disabled = true);
+        spoken.narrator.speak("silent");
+        assert!(spoken.speaking().is_empty());
+        let dir = spoken.dir.path().join("other voice");
+        std::fs::create_dir(&dir).unwrap();
+        prefs.update_voice(|v| {
+            v.disabled = false;
+            v.model = Some(dir.join("selected.onnx"));
+            v.microphone = "desk".into();
+        });
+        let reopened = Preferences::new(spoken.dir.path().join("preferences.json"));
+        assert_eq!(reopened.voice(), prefs.voice());
+        spoken.narrator.speak("spoken");
+        assert!(wait_until(|| std::fs::read_to_string(dir.join("spoken.txt")).is_ok_and(|s| s == "spoken")));
     }
 
     #[test]

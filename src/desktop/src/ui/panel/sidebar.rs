@@ -20,16 +20,18 @@ pub(super) enum Section {
     Conversations,
     Tasks,
     Agents,
+    Settings,
 }
 
 impl Section {
-    pub(super) const ALL: [Section; 3] = [Section::Conversations, Section::Tasks, Section::Agents];
+    pub(super) const ALL: [Section; 4] = [Section::Conversations, Section::Tasks, Section::Agents, Section::Settings];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Section::Conversations => "Conversations",
             Section::Tasks => "Tasks",
             Section::Agents => "Agents",
+            Section::Settings => "Settings",
         }
     }
 
@@ -38,6 +40,7 @@ impl Section {
             Section::Conversations => icon::CHATS,
             Section::Tasks => icon::TASKS,
             Section::Agents => icon::AGENTS,
+            Section::Settings => icon::SETTINGS,
         }
     }
 }
@@ -152,7 +155,7 @@ impl Panel {
         let listed: Vec<_> = tasks.into_iter().map(|task| ListedTask::of(task, &self.activity.borrow())).collect();
         let unread = listed.iter().any(|task| task.last.is_some_and(|last| self.unseen(&task.name, last)));
         self.tasks_mark.set_visible(unread);
-        let [_, tasks_button, _] = &self.rail;
+        let [_, tasks_button, ..] = &self.rail;
         tasks_button.set_tooltip_text(Some(if unread { "Tasks: something new" } else { "Tasks" }));
         if unread {
             tasks_button.update_property(&[gtk::accessible::Property::Description("Has unread tasks")]);

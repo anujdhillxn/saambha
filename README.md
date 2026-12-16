@@ -4,18 +4,30 @@ Because having bloated software is no longer an excuse in the era of AI.
 
 Saambha is an AI agent that runs your Linux desktop. Tell it what you want done, by voice, by typing, or from your phone or watch, and it does it on your computer: opens apps, plays music, changes settings, sets reminders, answers questions. It learns new skills as you go, and turns your phone and watch into a touchpad for the desktop.
 
-## Setup
+## Build and run from source
 
 ```bash
-./start.sh
+./dev-setup.sh
 ```
 
-This installs whatever is missing and starts Saambha. It keeps running in the background and starts again when you log in. Run `./start.sh` again after changing your settings.
+This installs whatever is missing and starts Saambha. It keeps running in the background and starts again when you log in. Run `./dev-setup.sh` again after changing your settings.
+
+## First launch
+
+On a fresh account without an explicitly configured harness, Saambha opens setup before accepting remote commands. Choose one or more installed harnesses, test a connection and choose the default for new conversations. A hosted test sends a short sample prompt to the provider and may count toward usage. You can defer other connections, try the installed voice tools and choose whether to start at login.
+
+After first launch, open the gear at the bottom left. Settings replaces the chat until you close the sidebar or choose another section. Changes apply as you make them.
+
+- **Defaults** sets the harness, model and effort for new conversations.
+- **Harnesses** shows sign-in status and controls which harnesses appear in chat. Change the default before turning it off. **Install** opens the provider’s instructions. Restart Saambha after installing a CLI.
+- **Voice** controls desktop recording and playback. Pick system devices or select a microphone and speaker for Saambha. Speaking voices come from the configured Piper model’s folder.
+- **Desktop** controls login startup and the voice shortcut.
+- **About** shows the running version and lets you copy it.
 
 ## Using it
 
 - **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**. **Pop out** (beside the close button) moves the chat into a window of its own, resizable and in Alt+Tab, with the dot put away until you close it or go **Back to the card**; F11 makes it fullscreen.
-- **Hotkey:** bind `scripts/saambha-trigger.sh` to a keyboard shortcut, press it and speak.
+- **Hotkey:** Super+C by default (set in *Settings → Desktop*, which binds it for you): press it, speak, press it again.
 - **Settings and secrets** go in `src/desktop/.env`; see `src/desktop/.env.sample`.
 - **Chat history** is kept in `~/.local/share/saambha/history.sqlite3` (with a custom `SAAMBHA_HISTORY_FILE`, that path with `.sqlite3` added). It needs SQLite 3.37 or later, which setup checks. The first start after an upgrade imports the older `history.jsonl` once, checks it, and keeps the original as `history.jsonl.pre-sqlite`. If the import fails, Saambha won't start and names the bad line; the original stays as it was, so you can fix it and start again. The archive holds every message up to the import, including ones you delete later. It's readable only by you; delete it once you no longer need it. `saambha history-export` prints the current history as JSON lines without changing it.
 - **Going back to an older Saambha** (one that reads `history.jsonl`) without losing anything since the upgrade:
@@ -43,9 +55,9 @@ This installs whatever is missing and starts Saambha. It keeps running in the ba
 
 ## Choosing the AI
 
-Switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far. New conversations start with what you picked last, and each conversation goes back to what it last ran with when you open it. Both are kept in `~/.local/share/saambha/preferences.json`; `SAAMBHA_HARNESS`, `SAAMBHA_EFFORT` and the `SAAMBHA_*_MODEL`s in `src/desktop/.env` only apply until you first pick.
+Switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far. Set defaults for new conversations under **Settings → Defaults for new conversations**. Changing the picker in chat affects only that conversation. Both are kept in `~/.local/share/saambha/preferences.json`; `SAAMBHA_HARNESS`, `SAAMBHA_EFFORT` and the `SAAMBHA_*_MODEL`s in `src/desktop/.env` only apply until you first pick.
 
-- `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `start.sh` sets it up; switch models from the chat.
+- `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `dev-setup.sh` sets it up; switch models from the chat.
 - `claude` (the default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
 - `agy`: the [Antigravity CLI](https://antigravity.google/docs/cli), with `SAAMBHA_AGY_MODEL` (one of `agy models`, without its effort). Sign in once: run `agy`.
 - `codex`: the [Codex CLI](https://developers.openai.com/codex/cli), with `SAAMBHA_CODEX_MODEL` (one of `SAAMBHA_CODEX_MODELS`). Log in once: run `codex login`; Saambha runs it in a home of its own (`SAAMBHA_CODEX_HOME`), sharing only that login.
@@ -82,4 +94,4 @@ Open the app on the same Wi-Fi and click **Allow** on the desktop the first time
 
 ## Skills
 
-Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `SAAMBHA_SKILLS_DIR` in `src/desktop/.env` at it, and run `./start.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.
+Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `SAAMBHA_SKILLS_DIR` in `src/desktop/.env` at it, and run `./dev-setup.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.

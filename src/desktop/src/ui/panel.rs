@@ -19,14 +19,16 @@ use crate::ui::saved::Saved;
 use crate::ui::server::{Server, SubtaskRun, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
+use settings::SettingsSection;
 use chat_view::{end, rows};
 use sidebar::{ListedTask, Section, SidebarRow, accordion_toggle, mark_on, of_a_task, task_title};
 pub use toast::{Toast, ToastAction};
-use widgets::{bar, clear, context_bar, drag_mark, fitted, icon_button, menu_item, set_menu_item_label};
+use widgets::{bar, clear, context_bar, drag_mark, effort_slider, fitted, harness_segments, icon_button, menu_item, model_list, set_menu_item_label};
 
 mod agents;
 mod chat_view;
 mod drafts;
+mod settings;
 mod faded;
 mod sidebar;
 mod toast;
@@ -68,8 +70,11 @@ pub struct Panel {
     /// The sidebar's sections, one shown at a time; the rail's buttons for them, in [Section::ALL]'s
     /// order; and the one shown, or last shown while the sidebar is put away.
     sections: gtk::Stack,
-    rail: [gtk::Button; 3],
+    rail: [gtk::Button; 4],
     agents: Rc<AgentsSection>,
+    settings: Rc<SettingsSection>,
+    /// The conversation, or the Settings page picked, while the sidebar's on Settings.
+    views: gtk::Stack,
     section: std::cell::Cell<Section>,
     /// On the Tasks button while a task has something unread.
     tasks_mark: gtk::Box,
@@ -216,9 +221,11 @@ impl Panel {
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
         let agents = AgentsSection::new(server.clone());
+        let settings = SettingsSection::new(server.clone());
         let scrolled = |list: &gtk::ListBox| gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build();
         for (section, content, extra) in [(Section::Conversations, scrolled(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None)] {
+                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None),
+                                          (Section::Settings, settings.list.clone(), None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
             page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
@@ -234,7 +241,9 @@ impl Panel {
         });
         let tasks_mark = gtk::Box::builder().css_classes(["mark"]).width_request(theme::MARK).height_request(theme::MARK)
             .halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
-        let [_, tasks_button, _] = &rail;
+        let [_, tasks_button, _, settings_button] = &rail;
+        settings_button.set_vexpand(true);
+        settings_button.set_valign(gtk::Align::End);
         let marked = gtk::Overlay::builder().child(&icon::new(icon::TASKS)).can_target(false).build();
         marked.add_overlay(&tasks_mark);
         tasks_button.set_child(Some(&marked));
@@ -420,7 +429,10 @@ impl Panel {
         let body = gtk::Box::builder().css_classes(["body"]).vexpand(true).build();
         body.append(&rail_box);
         body.append(&sidebar);
-        body.append(&main);
+        let views = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        views.add_named(&main, Some("chat"));
+        views.add_named(&settings.view, Some("settings"));
+        body.append(&views);
         // The header spans the card, above the conversations as well as the conversation.
         header.add_css_class("header");
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
@@ -429,7 +441,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            server, card, sidebar, sections, rail, agents, settings, views, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), branch, pin_item, delete_item, row_menu, row_menu_pin, row_menu_target: RefCell::new(None), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), current_title: RefCell::new(String::new()), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -437,9 +449,8 @@ impl Panel {
         panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.set_listed(!panel.sidebar.get_visible())));
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-                let close = panel.sidebar.get_visible() && panel.section.get() == section;
                 panel.section.set(section);
-                panel.set_listed(!close);
+                panel.set_listed(true);
             }));
         }
         close_button.connect_clicked(move |_| close());
@@ -767,10 +778,16 @@ impl Panel {
     }
 
     /// Opens the sidebar ([listed]) on its section, or puts it away, and keeps that for next time.
-    fn set_listed(&self, listed: bool) {
+    fn set_listed(self: &Rc<Self>, listed: bool) {
         let resized = self.sidebar.get_visible() != listed;
+        if self.views.visible_child_name().as_deref() == Some("settings") && (!listed || self.section.get() != Section::Settings) {
+            self.refresh_choices();
+        }
         if listed && self.section.get() == Section::Agents {
             self.agents.show();
+        } else if listed && self.section.get() == Section::Settings
+            && self.views.visible_child_name().as_deref() != Some("settings") {
+            self.settings.reopen();
         }
         self.sidebar.set_visible(listed);
         self.listing.save(&listed);
@@ -784,6 +801,7 @@ impl Panel {
     fn show_sidebar(&self) {
         let (listed, shown) = (self.sidebar.get_visible(), self.section.get());
         self.sections.set_visible_child_name(shown.name());
+        self.views.set_visible_child_name(if listed && shown == Section::Settings { "settings" } else { "chat" });
         self.list_button.set_tooltip_text(Some(if listed { "Hide the sidebar" } else { "Show the sidebar" }));
         mark_on(&self.list_button, listed);
         for (button, section) in self.rail.iter().zip(Section::ALL) {
@@ -804,11 +822,7 @@ impl Panel {
     /// to switch to up to date.
     pub fn take_keyboard(self: &Rc<Self>) {
         self.text.grab_focus();
-        let panel = self.clone();
-        glib::spawn_future_local(async move {
-            let models = panel.server.models().await;
-            panel.show_choices(models);
-        });
+        self.refresh_choices();
     }
 
     /// Applies [status] to the header indicator and pairing bar without refreshing the full view.
@@ -1188,8 +1202,11 @@ impl Panel {
     fn refresh_choices(self: &Rc<Self>) {
         let panel = self.clone();
         glib::spawn_future_local(async move {
+            let harness = panel.server.harness().0;
             let models = panel.server.models().await;
-            panel.show_choices(models);
+            if panel.server.harness().0 == harness {
+                panel.show_choices(models);
+            }
         });
     }
 
@@ -1217,56 +1234,32 @@ impl Panel {
         self.show_running();
         clear(&self.models);
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
-        type Switch = fn(&Rc<Panel>, &str);
-        let sections: [(&str, Vec<String>, String, Switch); 2] = [
-            // Picking what's already picked changes nothing, so the open popup isn't rebuilt under the pointer.
-            ("Harness", harnesses.iter().map(|h| h.to_string()).collect(), harness.to_string(), |panel, harness| {
-                if harness == panel.server.harness().0 {
-                    return;
-                }
-                panel.server.switch_harness(harness);
-                panel.refresh_choices(); // offering its models and efforts
-            }),
-            ("Model", models, model, |panel, model| {
-                if model == panel.server.model() {
-                    return;
-                }
-                let (panel, model) = (panel.clone(), model.to_string());
-                glib::spawn_future_local(async move {
-                    panel.server.switch_model(&model).await;
+        self.models.append(&heading("Harness"));
+        let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = panel)] self, move |name| {
+            panel.server.switch_harness(name);
+            panel.refresh_choices();
+        }));
+        self.models.append(&segments);
+        self.models.append(&heading("Model"));
+        let list = model_list(models, &model, glib::clone!(#[weak(rename_to = panel)] self, move |name| {
+            let model = name.to_string();
+            glib::spawn_future_local(async move {
+                panel.server.switch_model(&model).await;
+                if panel.server.model() == model {
+                    panel.show_running();
+                } else {
                     panel.refresh_choices();
-                });
-            }),
-        ];
-        for (title, options, current, switch) in sections {
-            if options.is_empty() {
-                continue;
-            }
-            self.models.append(&heading(title));
-            for option in options {
-                let label = gtk::Label::builder().label(&option).xalign(0.0).build();
-                let choice = gtk::Button::builder().child(&label).css_classes(["choice"]).build();
-                if option == current {
-                    choice.add_css_class("current");
                 }
-                choice.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| switch(&panel, &option)));
-                self.models.append(&choice);
-            }
-        }
+            });
+        }));
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true).propagate_natural_height(true)
+            .max_content_width(theme::CONVERSATION_WIDTH).max_content_height(theme::MODEL_LIST_HEIGHT).child(&list).build();
+        self.models.append(&scroll);
         if efforts.len() > 1 {
             self.models.append(&heading("Effort"));
-            let last = (efforts.len() - 1) as f64;
-            let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, last, 1.0);
-            slider.set_draw_value(false);
-            slider.set_round_digits(0);
-            slider.add_css_class("effort");
-            for (at, name) in efforts.iter().enumerate() {
-                slider.add_mark(at as f64, gtk::PositionType::Bottom, Some(name));
-            }
-            slider.set_value(efforts.iter().position(|e| *e == effort).unwrap_or(0) as f64);
-            // Left as it is while it's dragged, so only what's named on the button follows.
-            slider.connect_value_changed(glib::clone!(#[weak(rename_to = panel)] self, move |slider| {
-                let picked = efforts[slider.value().round() as usize];
+            // Keep the slider in place while dragging. Only the button's label follows.
+            let slider = effort_slider(efforts, &effort, glib::clone!(#[weak(rename_to = panel)] self, move |picked| {
                 if picked != panel.server.effort().0 {
                     panel.server.switch_effort(picked);
                     panel.show_running();

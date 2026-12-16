@@ -31,6 +31,7 @@ pub struct Services {
     pub subtasks: crate::subtasks::Subtasks,
     /// The harnesses that can run commands, and the one that runs them now.
     pub harnesses: Harnesses,
+    pub preferences: Arc<crate::agent::preferences::Preferences>,
     pub devices: Arc<DeviceRegistry>,
     pub pairing: Pairing,
     pub speaker: Arc<dyn Speaker>,
