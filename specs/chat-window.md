@@ -2,9 +2,9 @@
 
 The chat can leave its card by the dot for an ordinary window, and come back.
 
-- **WIN-1** The chat's header has a *Pop out* button between the menu and close buttons. Clicking it moves
+- **WIN-1** The chat's header has a *Pop out* button just left of the close button. Clicking it moves
   the chat from the card into an ordinary window titled *Saambha*, with the app's icon: its title bar is
-  the chat's header bar (sidebar toggle and conversation title on the left; status indicator, menu,
+  the chat's header bar (sidebar toggle and conversation title on the left; status indicator,
   *Back to the card*, and the window's minimize, maximize and close controls on the right), can be dragged
   to move, resized and maximized, and shows in Alt+Tab and the dock. It opens on the same conversation, at
   the same scroll position, with any text typed but not sent.
