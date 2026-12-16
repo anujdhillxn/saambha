@@ -16,3 +16,7 @@ How a device other than this machine gets to use the API (specs/api.yaml).
   **Deny**.
 - **PAIR-7** If the waiting device disconnects before anyone answers, its prompt closes, it does not
   count as **Deny**, and a later `POST /pair` from that or another device is asked as usual.
+- **PAIR-8** A paired device's token works on every request while other devices pair, and every
+  device paired with **Allow** stays paired, however close together they pair. The devices file is
+  only readable by its owner. If the devices file exists but can't be read as devices, no token
+  works and pairing is refused with an error rather than replacing the file.
