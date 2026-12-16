@@ -173,3 +173,6 @@
   list's.
 - **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
   selection in gray. Other options use the darker menu background, with a lighter shade on hover.
+- **CHAT-25** If the agent's reply still fails validation after the allowed retries, Saambha shows a
+  short error in chat. Only the error reaches history, speech and the command response. No part of
+  the rejected reply supplies a suggested command or opens a branch.

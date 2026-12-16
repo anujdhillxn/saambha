@@ -168,8 +168,7 @@ pub fn check(text: &str, skills: &Path, refs: &Path) -> Result<Reply, String> {
     Ok(Reply { summary: document.say, details, next: document.next.trim().to_string(), branch: document.branch.trim().to_string() })
 }
 
-/// A reply that's text, not JSON (Saambha's own, like "Stopped.", or the agent's, once it has been told
-/// how to fix it and still didn't): it's said, and shown as text.
+/// Saambha's own messages, shown and spoken as text.
 pub fn plain(text: &str) -> Reply {
     Reply { summary: text.trim().to_string(), details: String::new(), next: String::new(), branch: String::new() }
 }
