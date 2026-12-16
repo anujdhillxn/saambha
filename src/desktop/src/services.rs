@@ -411,7 +411,7 @@ impl Services {
     }
 
     /// The reply [answer] is. One that isn't valid goes back to the agent (in [conversation]) with what's
-    /// wrong, up to reply_tries times; if it's still not valid, it's shown as text.
+    /// wrong, up to reply_tries times.
     async fn checked(&self, agent: &dyn Assistant, conversation: &str, mut answer: Answer, on_event: EventHandler<'_>, run: &Run) -> Reply {
         let mut tries = self.reply_tries;
         loop {
@@ -424,8 +424,8 @@ impl Services {
                 Err(why) => why,
             };
             if tries == 0 {
-                log::warn!("Showing a reply that isn't valid as text: {why}");
-                return reply::plain(&text);
+                log::warn!("Rejecting invalid reply after all retries: {why}");
+                return reply::plain("I couldn't display the agent's reply.");
             }
             tries -= 1;
             log::warn!("The reply isn't valid, asking again: {why}");
