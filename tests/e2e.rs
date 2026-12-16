@@ -116,11 +116,12 @@ async fn a_denied_device_gets_403_and_isnt_asked_about_again() {
     assert_eq!(app.prompt().await, None);
 }
 
-/// PAIR-4
+/// PAIR-4, PAIR-8, PAIR-1, PAIR-2
 #[tokio::test]
 async fn a_device_removed_from_the_devices_file_is_turned_away() {
     let app = App::start("claude", &[], &[]).await;
-    let token = app.pair("Phone").await;
+    let first_name = random_name();
+    let token = app.pair(&first_name).await;
     let kept = app.file("devices.json");
 
     let removed = app.pair("Remove me").await;
@@ -128,6 +129,82 @@ async fn a_device_removed_from_the_devices_file_is_turned_away() {
 
     assert_eq!(app.device(LAN, Some(&removed)).get("/status").await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(app.device(LAN, Some(&token)).get("/status").await.0, StatusCode::OK);
+
+    // PAIR-8: the paired device keeps working, every request, while another pairs.
+    let other_ip = random_lan_address();
+    let other_name = random_name();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let polling = {
+        let (device, done) = (app.device(LAN, Some(&token)), done.clone());
+        tokio::spawn(async move {
+            let (mut polls, mut bad) = (0, Vec::new());
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let (status, reply) = device.get("/status").await;
+                polls += 1;
+                if !status.is_success() {
+                    bad.push(format!("{status} {reply}"));
+                }
+            }
+            (polls, bad)
+        })
+    };
+    let (status, reply, asked) = app.ask_to_pair(other_ip, &other_name, true).await;
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (polls, bad) = polling.await.unwrap();
+    let expected = format!("{other_name} ({}) wants to connect", std::net::Ipv4Addr::from(other_ip));
+    assert_eq!(asked.as_deref(), Some(expected.as_str()),
+        "PAIR-2: sent POST /pair as {other_name:?} from {other_ip:?}, expected the desktop to ask {expected:?}; it showed {asked:?}");
+    assert_eq!(status, StatusCode::OK, "PAIR-2: {other_name:?} was allowed; expected 200 with a token, got {status} {reply}");
+    assert!(bad.is_empty(),
+        "PAIR-8: while {other_name:?} paired, {first_name:?} polled GET /status with its token {polls} times; expected every poll 2xx, {} were not: {bad:?}",
+        bad.len());
+    let other = reply["token"].as_str().unwrap_or_default().to_string();
+    for (name, ip, token) in [(&first_name, LAN, &token), (&other_name, other_ip, &other)] {
+        let (status, reply) = app.device(ip, Some(token)).get("/status").await;
+        assert_eq!(status, StatusCode::OK,
+            "PAIR-8: after {other_name:?} paired, GET /status with {name:?}'s token {token:?}; expected 200, got {status} {reply}");
+    }
+
+    // PAIR-8: devices paired back to back all stay paired.
+    let (third_name, fourth_name) = (random_name(), random_name());
+    let third = app.pair(&third_name).await;
+    let fourth = app.pair(&fourth_name).await;
+    let devices = app.file("devices.json");
+    for (name, token) in [(&third_name, &third), (&fourth_name, &fourth)] {
+        let (status, reply) = app.device(LAN, Some(token)).get("/status").await;
+        assert_eq!(status, StatusCode::OK,
+            "PAIR-8: paired {third_name:?} then {fourth_name:?} back to back, both allowed; GET /status with {name:?}'s token {token:?} expected 200, got {status} {reply}");
+        assert!(devices.contains(name.as_str()),
+            "PAIR-8: paired {third_name:?} then {fourth_name:?} back to back, both allowed; expected {name:?} in the devices file, it holds: {devices}");
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(app.work.path().join("devices.json")).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode & 0o077, 0, "PAIR-8: expected the devices file readable only by its owner; its mode is {mode:o}");
+
+    // PAIR-8: a devices file that isn't devices: no token works, and pairing is refused without replacing it.
+    let garbage = format!("not devices {}", random_name());
+    app.write("devices.json", &garbage);
+    for (name, ip, token) in [(&first_name, LAN, &token), (&other_name, other_ip, &other), (&fourth_name, LAN, &fourth)] {
+        let works = eventually(async || app.device(ip, Some(token)).get("/status").await.0 == StatusCode::UNAUTHORIZED).await;
+        let (status, reply) = app.device(ip, Some(token)).get("/status").await;
+        assert!(works && status == StatusCode::UNAUTHORIZED,
+            "PAIR-8, PAIR-1: with the devices file holding {garbage:?}, GET /status with {name:?}'s token; expected 401, got {status} {reply}");
+    }
+    let (ip, name) = (random_lan_address(), random_name());
+    let device = app.device(ip, None);
+    let body = json!({ "name": name });
+    let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
+    // If it asks anyway, allow it: pairing must still be refused.
+    if app.prompt().await.is_some() {
+        app.click("Allow").await;
+    }
+    let (status, reply) = asking.await.unwrap();
+    assert!(status.is_client_error() || status.is_server_error(),
+        "PAIR-8: with the devices file holding {garbage:?}, {name:?} sent POST /pair (allowed if asked); expected an error status, got {status} {reply}");
+    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS,
+        "PAIR-8: with the devices file holding {garbage:?}, {name:?} sent POST /pair with nobody else waiting; expected an error refusing pairing, got 429 {reply}");
+    let after = app.file("devices.json");
+    assert_eq!(after, garbage, "PAIR-8: POST /pair with the devices file holding {garbage:?} must not replace it; it now holds {after:?}");
 }
 
 /// API-2, API-6
