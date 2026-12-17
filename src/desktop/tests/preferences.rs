@@ -15,9 +15,16 @@ fn setup_imports_only_application_settings_and_preserves_picks() {
     fs::create_dir_all(home.join("target/release")).unwrap();
     symlink(env!("CARGO_BIN_EXE_saambha"), home.join("target/release/saambha")).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/migrate-preferences.py");
-    let result = Command::new("python3").arg(script).current_dir(home)
-        .env_clear().env("HOME", home).status().unwrap();
-    assert!(result.success());
+    let run = |args: &[&str]| Command::new("python3").arg(&script).args(args).current_dir(home)
+        .env_clear().env("HOME", home).output().unwrap();
+    let preview = run(&["--preview"]);
+    assert!(preview.status.success());
+    let shell = String::from_utf8(preview.stdout).unwrap();
+    assert!(shell.contains("AGENT_TIMEOUT='900'") && shell.contains("HARNESS='codex'"));
+    assert!(!shell.contains("private"));
+    assert!(home.join(".env").exists());
+    assert!(!fs::read_to_string(&profile).unwrap().contains("agent_timeout"));
+    assert!(run(&[]).status.success());
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
     assert_eq!(saved, serde_json::json!({
         "harness":"codex", "models":{"claude":"opus"}, "advanced":{"port":4567,"agent_timeout":900}

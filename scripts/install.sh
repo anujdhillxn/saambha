@@ -95,9 +95,10 @@ echo "ok"
 
 # The settings the rest depends on, as the app sees them.
 if [ -f .env ]; then
-    python3 ../../scripts/migrate-preferences.py
+    settings=$(python3 ../../scripts/migrate-preferences.py --preview)
+else
+    settings=$(target/release/saambha settings)
 fi
-settings=$(target/release/saambha settings)
 eval "$settings"
 
 step "Skills ($SKILLS_DIR)"

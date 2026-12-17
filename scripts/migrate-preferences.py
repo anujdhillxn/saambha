@@ -3,10 +3,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
-def migrate(source, path, binary):
+def migrate(source, path, binary, preview):
     previous = source.with_name(".env.pre-preferences")
     if previous.exists():
         raise SystemExit(f"Move {previous} aside before importing {source}")
@@ -30,14 +31,16 @@ def migrate(source, path, binary):
         elif name not in ("prompt", "open_conversation", "preferences_file"):
             prefs.setdefault("advanced", {}).setdefault(name, int(value) if value.isdecimal() else value)
 
-    if prefs:
+    if prefs or preview:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=path.parent) as folder:
             candidate = Path(folder) / "preferences.json"
             candidate.write_text(json.dumps(prefs, indent=2))
             candidate.chmod(0o600)
             subprocess.run([binary, "--preferences-file", candidate, "settings"],
-                           check=True, stdout=subprocess.DEVNULL)
+                           check=True, stdout=None if preview else subprocess.DEVNULL)
+            if preview:
+                return
             os.replace(candidate, path)
     source.chmod(0o600)
     source.rename(previous)
@@ -46,4 +49,5 @@ def migrate(source, path, binary):
 
 if __name__ == "__main__":
     migrate(Path(".env"), Path(os.environ.get("SAAMBHA_PREFERENCES_FILE",
-            "~/.local/share/saambha/preferences.json")).expanduser(), "target/release/saambha")
+            "~/.local/share/saambha/preferences.json")).expanduser(), "target/release/saambha",
+            preview=sys.argv[1:] == ["--preview"])
