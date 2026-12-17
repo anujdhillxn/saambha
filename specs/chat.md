@@ -191,8 +191,7 @@
   the sidebar or the card's edge. Text comes in three sizes only: the page's one title, a field label
   per control (*Model*, *Effort*, a switch's name) smaller than the title, and secondary
   text (notes, statuses, slider marks) smaller and dimmer still. A page never shows its title twice or
-  stacks two headings. On *Harnesses* the harness segments sit directly under the title, with no
-  label of their own. The Settings list's rows are inset and spaced like the conversation
+  stacks two headings. On *Harnesses* the harness segments sit directly under the title. The Settings list's rows are inset and spaced like the conversation
   list's.
 - **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
   selection in gray. Other options use the darker menu background, with a lighter shade on hover.
