@@ -647,7 +647,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         rows
     };
     let names: Vec<String> = rows.iter().map(|r| { let mut l = Vec::new(); labels(r.upcast_ref(), &mut l); l.join("") }).collect();
-    if names != ["Defaults", "Harnesses", "Voice", "Desktop", "About"] {
+    if names != ["Defaults", "Harnesses", "Voice", "Desktop", "Advanced", "About"] {
         problems.push(format!("the Settings sidebar lists {names:?}"));
     }
     if buttons(&list) > 0 {
@@ -663,6 +663,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         &["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
+        &["Skills directory", "Agent timeout (seconds)", "Ollama context (tokens)", "Claude models", "Codex models"],
         &["About", "Copy version", concat!("Saambha ", env!("CARGO_PKG_VERSION"))],
     ]) {
         if row.index() == 2 {
@@ -672,6 +673,23 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         }
         wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
         if row.index() == 0 { check_picks(&view)?; }
+        if names[row.index() as usize] == "Advanced" {
+            let entry = find(&view, "agent-timeout").unwrap().downcast::<gtk::Entry>().unwrap();
+            let path = world._dir.path().join("preferences.json");
+            let saved = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+            let context = find(&view, "ollama-context").unwrap().downcast::<gtk::Entry>().unwrap();
+            context.grab_focus();
+            context.set_text("32768");
+            entry.grab_focus();
+            if saved()["advanced"]["ollama_context"] != 32768 { problems.push("leaving the context field did not save it".into()); }
+            entry.set_text("901");
+            entry.emit_activate();
+            if saved()["advanced"]["agent_timeout"] != 901 { problems.push("timeout was not saved".into()); }
+            entry.set_text("0");
+            entry.emit_activate();
+            if saved()["advanced"]["agent_timeout"] != 901 { problems.push("invalid timeout replaced saved value".into()); }
+            if !shown().iter().any(|s| s.contains("whole number")) { problems.push("invalid timeout had no explanation".into()); }
+        }
         if !row.is_selected() || !all(&view, "setup").is_empty() || shown().iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Skip voice" | "Test connection")) {
             problems.push(format!("unexpected page for {expected:?}: {:?}", shown()));
         }
@@ -699,7 +717,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
     show_listing(world, false);
     if shown_in(&view, &world.card) { problems.push("closing the sidebar left Settings open".into()); }
     show_listing(world, true);
-    if !rows[4].is_selected() || !shown().iter().any(|s| s == "Copy version") {
+    if !rows.last().unwrap().is_selected() || !shown().iter().any(|s| s == "Copy version") {
         problems.push("reopening Settings lost the last page".into());
     }
     rail[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked();

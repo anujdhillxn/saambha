@@ -173,9 +173,22 @@ impl Preferences {
         self.kept.lock().unwrap().auto_compact
     }
 
+    pub(crate) fn set_advanced(&self, key: &str, value: serde_json::Value) -> std::io::Result<()> {
+        let mut kept = self.kept.lock().unwrap();
+        let mut next = read(&self.path)?;
+        next.advanced.insert(key.into(), value);
+        self.write(&next)?;
+        kept.advanced = next.advanced;
+        Ok(())
+    }
+
     fn save(&self, next: &mut Kept) -> std::io::Result<()> {
         // An edit made while the app runs must survive until the next startup.
         next.advanced = read(&self.path)?.advanced;
+        self.write(next)
+    }
+
+    fn write(&self, next: &Kept) -> std::io::Result<()> {
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(dir)?;
         let file = tempfile::NamedTempFile::new_in(dir)?;
