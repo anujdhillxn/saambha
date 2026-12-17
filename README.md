@@ -29,29 +29,7 @@ After first launch, open the gear at the bottom left. Settings replaces the chat
 - **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**. **Pop out** (beside the close button) moves the chat into a window of its own, resizable and in Alt+Tab, with the dot put away until you close it or go **Back to the card**; F11 makes it fullscreen.
 - **Hotkey:** Super+C by default (set in *Settings → Desktop*, which binds it for you): press it, speak, press it again.
 - **Settings and secrets** go in `src/desktop/.env`; see `src/desktop/.env.sample`.
-- **Chat history** is kept in `~/.local/share/saambha/history.sqlite3` (with a custom `SAAMBHA_HISTORY_FILE`, that path with `.sqlite3` added). It needs SQLite 3.37 or later, which setup checks. The first start after an upgrade imports the older `history.jsonl` once, checks it, and keeps the original as `history.jsonl.pre-sqlite`. If the import fails, Saambha won't start and names the bad line; the original stays as it was, so you can fix it and start again. The archive holds every message up to the import, including ones you delete later. It's readable only by you; delete it once you no longer need it. `saambha history-export` prints the current history as JSON lines without changing it.
-- **Going back to an older Saambha** (one that reads `history.jsonl`) without losing anything since the upgrade:
-
-  ```bash
-  (
-  set -euo pipefail
-  systemctl --user stop saambha
-  cd ~/.local/share/saambha
-  [ ! -e history.jsonl ] || { echo "history.jsonl already exists: move it aside first" >&2; exit 1; }
-  stamp=$(date +%Y%m%d-%H%M%S)
-  for kept in "history.sqlite3.$stamp" "history.jsonl.pre-sqlite.$stamp"; do
-      [ ! -e "$kept" ] || { echo "$kept already exists" >&2; exit 1; }
-  done
-  export=$(mktemp history.export.XXXXXX)   # new, and readable only by you
-  trap 'rm -f "$export"' EXIT
-  saambha history-export > "$export"   # stops here if the export fails
-  mv -n history.sqlite3 "history.sqlite3.$stamp"   # the current history, kept
-  [ ! -e history.jsonl.pre-sqlite ] || mv -n history.jsonl.pre-sqlite "history.jsonl.pre-sqlite.$stamp"   # the archive, if there is one
-  ln "$export" history.jsonl   # fails, changing nothing, if history.jsonl appeared meanwhile
-  )
-  ```
-
-  If any step fails, the script stops, and your database and archive are kept where they were or under the new names. Then start the older Saambha. When you upgrade again, it imports `history.jsonl` afresh. Keep the moved files until you've checked the history, then delete them, as they hold private messages. If Saambha finds `history.jsonl` beside its database, or the archive without its database, it won't start: it won't overwrite or combine either history. Move the one you don't want aside.
+- **Chat history** is kept in `~/.local/share/saambha/history.sqlite3` (`SAAMBHA_HISTORY_DATABASE` to move it). It needs SQLite 3.37 or later, which setup checks.
 
 ## Choosing the AI
 

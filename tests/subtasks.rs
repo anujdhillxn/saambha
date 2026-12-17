@@ -200,11 +200,9 @@ async fn items(app: &App, name: &str) -> usize {
     item_texts(app, name).await.len()
 }
 
-/// Its history, as `saambha history-export` writes it.
+/// Its history, one exchange's JSON per line.
 fn exported(app: &App) -> String {
-    let out = app.history_export();
-    assert!(out.status.success(), "HIST-3: `saambha history-export` failed on a running app's history: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    app.history().iter().map(|e| format!("{e}\n")).collect()
 }
 
 /// SUBTASK-1

@@ -82,8 +82,8 @@ async fn hand_task(app: &App, repo: &Path, name: &str, text: &str, parent: &str,
 /// What the app kept of agent [name]'s conversation [conversation]: its history entries and its log's lines
 /// naming either, for failure messages.
 fn evidence(app: &App, name: &str, conversation: &str) -> String {
-    let kept = String::from_utf8_lossy(&app.history_export().stdout).into_owned();
-    let history: Vec<&str> = kept.lines().filter(|l| l.contains(conversation)).collect();
+    let kept = app.history();
+    let history: Vec<String> = kept.iter().map(Value::to_string).filter(|l| l.contains(conversation)).collect();
     let log = app.file("saambha.log");
     let lines: Vec<&str> = log.lines().collect();
     let near: Vec<&str> = lines.iter().enumerate().filter(|(_, l)| l.contains(name) || l.contains(conversation))
