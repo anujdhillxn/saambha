@@ -179,9 +179,10 @@
   pickers and buttons all start on one left edge (a button or picker by its outline, drawn as a normal
   button, its text inside its own padding), with the theme's spacing between them and none touching
   the sidebar or the card's edge. Text comes in three sizes only: the page's one title, a field label
-  per control (*Harness*, *Model*, *Effort*, a switch's name) smaller than the title, and secondary
+  per control (*Model*, *Effort*, a switch's name) smaller than the title, and secondary
   text (notes, statuses, slider marks) smaller and dimmer still. A page never shows its title twice or
-  stacks two headings. The Settings list's rows are inset and spaced like the conversation
+  stacks two headings. On *Harnesses* the harness segments sit directly under the title, with no
+  label of their own. The Settings list's rows are inset and spaced like the conversation
   list's.
 - **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
   selection in gray. Other options use the darker menu background, with a lighter shade on hover.
