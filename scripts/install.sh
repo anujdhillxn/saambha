@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sets up what Saambha needs on this machine, only what's missing, so dev-setup.sh runs it every time.
-# Installs what the configured harness needs (SAAMBHA_HARNESS in .env, see src/settings.rs).
+# Installs what the configured harness needs.
 set -euo pipefail
 cd "$(dirname "$0")/../src/desktop"
 
@@ -30,14 +30,6 @@ if dpkg --compare-versions "$sqlite" ge 3.37; then
 else
     echo "SQLite $sqlite is too old: upgrade libsqlite3-0 to 3.37 or later" >&2
     exit 1
-fi
-
-step ".env"
-if [ -f .env ]; then
-    echo "exists"
-else
-    cp .env.sample .env
-    echo "created from .env.sample: add your secrets and settings"
 fi
 
 step "Git hooks (the quick checks before each commit)"
@@ -102,14 +94,18 @@ step "Speech (whisper.cpp, piper and their models)"
 echo "ok"
 
 # The settings the rest depends on, as the app sees them.
-eval "$(target/release/saambha settings)"
+if [ -f .env ]; then
+    python3 ../../scripts/migrate-preferences.py
+fi
+settings=$(target/release/saambha settings)
+eval "$settings"
 
 step "Skills ($SKILLS_DIR)"
 if [ -d "$SKILLS_DIR" ]; then
     echo "found"
 else
     mkdir -p "$SKILLS_DIR"
-    echo "created (empty): put your skills repo here, or set SAAMBHA_SKILLS_DIR in .env"
+    echo "created (empty): put your skills repo here, or set advanced.skills_dir in preferences.json"
 fi
 
 setup_agy() {

@@ -1,11 +1,10 @@
 //! Settings: every tunable value and external endpoint, in one place.
 //!
-//! Any of them can be overridden per user as SAAMBHA_<NAME> in src/desktop/.env (e.g. SAAMBHA_AGENT_TIMEOUT=300),
-//! which also holds secrets (e.g. the Spotify keys) for the agent's skills. See .env.sample.
+//! Advanced preferences use these field names. Command-line and environment overrides are temporary.
 
 use std::path::{Path, PathBuf};
 
-/// The app's folder (src/desktop/): its certificates, approved devices, log and .env live here.
+/// The app's folder (src/desktop/): its certificates, approved devices and log live here.
 pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -15,26 +14,13 @@ pub fn repo(root: &Path) -> PathBuf {
     root.ancestors().nth(2).expect("the repo").to_path_buf()
 }
 
-/// The KEY=value lines of the env file at [path].
-pub fn env_file(path: &Path) -> Vec<(String, String)> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(|line| line.split_once('='))
-        .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
-        .collect()
-}
-
-/// The variables this run set itself, from its command line, src/desktop/.env and its defaults: left out
-/// when Saambha restarts itself, so the new run sets them afresh (with its new flags, and .env as it is now).
+/// Clear the variables set by this run before restarting with fresh flags.
 pub static OWN_VARS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// SAAMBHA_<NAME>s and their values.
 pub type Overrides = Vec<(String, String)>;
 
-/// Sets [overrides] (the command line's, which win), then each of [defaults] (.env's and the app's
-/// own) that isn't set yet: the names it set, for OWN_VARS.
+/// Flags win over inherited variables, which win over renderer defaults.
 pub fn set_vars(overrides: Overrides, defaults: Overrides, is_set: impl Fn(&str) -> bool, mut set: impl FnMut(&str, &str)) -> Vec<String> {
     let mut own = Vec::new();
     for (name, value) in overrides {
@@ -141,6 +127,27 @@ macro_rules! settings {
                 Ok(Settings { $($name,)* })
             }
 
+            /// Read the selected profile only after resolving its location from flags or the environment.
+            pub fn load(root: &Path, home: &Path, var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+                let path = var("SAAMBHA_PREFERENCES_FILE").map(|raw| Value::parse(&raw, home).unwrap())
+                    .unwrap_or_else(|| preferences_path(home));
+                let advanced = crate::agent::preferences::advanced(&path)?;
+                for key in advanced.keys() {
+                    if !matches!(key.as_str(), $(stringify!($name))|*)
+                        || matches!(key.as_str(), "preferences_file" | "prompt" | "open_conversation" | "harness" | "effort"
+                            | "auto_compact" | "claude_model" | "agy_model" | "codex_model" | "builtin_model") {
+                        return Err(format!("{}: unknown advanced setting {key}", path.display()));
+                    }
+                }
+                Self::new(root, home, |key| var(key).or_else(|| {
+                    let name = key.strip_prefix("SAAMBHA_")?.to_ascii_lowercase();
+                    advanced.get(&name).map(|value| match value {
+                        serde_json::Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    })
+                }))
+            }
+
             /// Every setting as a shell variable (NAME='value'), for scripts/install.sh.
             pub fn shell(&self) -> String {
                 let mut lines = String::new();
@@ -163,6 +170,10 @@ fn which(name: &str, home: &Path) -> String {
         .unwrap_or_else(|| home.join(".local/bin").join(name))
         .to_string_lossy()
         .into_owned()
+}
+
+fn preferences_path(home: &Path) -> PathBuf {
+    home.join(".local/share/saambha/preferences.json")
 }
 
 settings! {
@@ -188,7 +199,7 @@ settings! {
     history_cache_kib: u64 = |_, _| 2048,
     /// The harness, model and effort picked in the chat: what new conversations start with, and what each
     /// conversation last ran with.
-    preferences_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/preferences.json"),
+    preferences_file: PathBuf = |_, home: &Path| preferences_path(home),
     /// Each plain subtask's conversation and the one that started it, told its replies.
     subtasks_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/subtasks.json"),
     /// The agent harness that runs commands until one is picked in the chat: "builtin" (Saambha's own, with a local model), "agy"
@@ -342,15 +353,15 @@ mod tests {
     }
 
     /// set_vars on an environment of [outside]: what it ends up as, and the names it set.
-    fn set_on(outside: &[(&str, &str)], flags: &[(&str, &str)], env_file: &[(&str, &str)]) -> (HashMap<String, String>, Vec<String>) {
+    fn set_on(outside: &[(&str, &str)], flags: &[(&str, &str)], defaults: &[(&str, &str)]) -> (HashMap<String, String>, Vec<String>) {
         let env = std::cell::RefCell::new(pairs(outside).into_iter().collect::<HashMap<_, _>>());
-        let own = set_vars(pairs(flags), pairs(env_file), |name| env.borrow().contains_key(name),
+        let own = set_vars(pairs(flags), pairs(defaults), |name| env.borrow().contains_key(name),
                            |name, value| { env.borrow_mut().insert(name.into(), value.into()); });
         (env.into_inner(), own)
     }
 
     #[test]
-    fn flags_win_and_env_file_fills_in_what_the_environment_lacks() {
+    fn flags_win_and_defaults_fill_in_what_the_environment_lacks() {
         let (env, own) = set_on(&[("SAAMBHA_PORT", "1"), ("SAAMBHA_HARNESS", "agy")], &[("SAAMBHA_PORT", "2")],
                                 &[("SAAMBHA_PORT", "3"), ("SAAMBHA_HARNESS", "claude"), ("SAAMBHA_AGENT_TIMEOUT", "900")]);
 
@@ -359,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_without_its_own_vars_reads_the_env_file_afresh() {
+    fn a_restart_without_its_own_vars_reads_defaults_afresh() {
         let (mut env, own) = set_on(&[], &[], &[("SAAMBHA_AGENT_TIMEOUT", "900")]);
         env.retain(|name, _| !own.contains(name)); // as restarting leaves them out
 
@@ -418,13 +429,38 @@ mod tests {
         assert!(shell.contains(r"SKILLS_DIR='/it'\''s here'"), "{shell}");
     }
 
+    // CHAT-26
     #[test]
-    fn the_env_file_holds_its_settings_lines() {
+    fn advanced_preferences_follow_the_selected_profile_and_survive_picker_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".env");
-        std::fs::write(&path, "# secrets\nSPOTIFY_ID = abc\n\nSAAMBHA_HARNESS=agy\nnot a setting\n").unwrap();
+        let path = dir.path().join("profile.json");
+        std::fs::write(&path, r#"{"advanced":{"agent_timeout":900,"skills_dir":"~/skills","port":1234}}"#).unwrap();
+        let load = || Settings::load(dir.path(), dir.path(), |key| match key {
+            "SAAMBHA_PREFERENCES_FILE" => Some("~/profile.json".into()),
+            "SAAMBHA_PORT" => Some("5678".into()),
+            _ => None,
+        }).unwrap();
+        let settings = load();
+        assert_eq!(settings.port, 5678);
+        assert_eq!(settings.agent_timeout, 900);
+        assert_eq!(settings.skills_dir, dir.path().join("skills"));
+        let prefs = crate::agent::preferences::Preferences::new(path.clone());
+        prefs.set_effort("low");
+        assert_eq!(load(), settings);
+        std::fs::write(&path, r#"{"advanced":{"agent_timeout":600}}"#).unwrap();
+        prefs.set_effort("high");
+        assert_eq!(load().agent_timeout, 600);
+    }
 
-        assert_eq!(env_file(&path), [("SPOTIFY_ID".into(), "abc".into()), ("SAAMBHA_HARNESS".into(), "agy".into())]);
+    #[test]
+    fn invalid_advanced_preferences_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = preferences_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for invalid in [r#"{"advanced":{"port":-1}}"#, r#"{"advanced":{"prompt":"run"}}"#, r#"{"advanced":{"typo":1}}"#, "{"] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(Settings::load(dir.path(), dir.path(), |_| None).is_err());
+        }
     }
 
     #[test]
@@ -446,10 +482,5 @@ mod tests {
         assert_eq!(overrides, [("SAAMBHA_PORT".to_string(), "8765".to_string())]);
         assert_eq!(crate::subtasks::request(&rest[1..], "p").unwrap(),
                    serde_json::json!({"parent": "p", "agent": "saambha-code", "harness": "agy", "text": "Fix it"}));
-    }
-
-    #[test]
-    fn no_env_file_sets_nothing() {
-        assert_eq!(env_file(Path::new("/nowhere/.env")), []);
     }
 }
