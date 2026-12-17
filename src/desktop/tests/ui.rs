@@ -659,7 +659,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         problems.push(format!("opening Settings shows {:?} in place of the conversation", shown()));
     }
     for (row, expected) in rows.iter().zip([
-        &["Harnesses", "Harness", "Model", "Effort"][..],
+        &["Harnesses", "Model", "Effort"][..],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
         &["Skills directory", "Agent timeout (seconds)", "Ollama context (tokens)", "Claude models", "Codex models"],
@@ -673,8 +673,8 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
         if row.index() == 0 {
             check_picks(&view)?;
-            if first_of::<gtk::Switch>(&view).is_some() || shown().iter().any(|s| matches!(s.as_str(), "Codex CLI" | "Claude Code" | "Antigravity CLI" | "Local model (Ollama)")) {
-                problems.push(format!("Harnesses has per-harness rows or switches: {:?}", shown()));
+            if first_of::<gtk::Switch>(&view).is_some() || shown().iter().any(|s| matches!(s.as_str(), "Harness" | "Codex CLI" | "Claude Code" | "Antigravity CLI" | "Local model (Ollama)")) {
+                problems.push(format!("Harnesses has a Harness label, per-harness rows or switches: {:?}", shown()));
             }
         }
         let title = names[row.index() as usize].as_str();

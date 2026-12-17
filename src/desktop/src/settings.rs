@@ -230,6 +230,8 @@ settings! {
     builtin_model: String = |_, _| "saambha-gemma4:e4b".to_string(),
     builtin_session_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/sessions"),
     agy_bin: String = |_, home: &Path| which("agy", home),
+    /// The command Settings shows and runs to install agy, in place of the provider's own; empty for that.
+    agy_install: String = |_, _| String::new(),
     /// One of `agy models`, without its effort (see effort).
     agy_model: String = |_, _| "gemini-4-hydrogen".to_string(),
     /// agy's own working folder, outside this repo (see agent/agy.rs).
@@ -240,6 +242,8 @@ settings! {
     /// is "low"; Codex also runs "xhigh").
     effort: String = |_, _| "off".to_string(),
     claude_bin: String = |_, home: &Path| which("claude", home),
+    /// The command Settings shows and runs to install Claude Code, in place of the provider's own; empty for that.
+    claude_install: String = |_, _| String::new(),
     claude_model: String = |_, _| "claude-haiku-5-5".to_string(),
     /// A conversation to resume, with the chat panel open, at start: e.g.
     /// `saambha --open-conversation <id>`, or set in the service's environment across a restart.
@@ -250,6 +254,8 @@ settings! {
     /// The Claude models the chat panel can switch to, comma-separated (aliases like "sonnet" work too).
     claude_models: String = |_, _| "claude-haiku-5-5,sonnet,opus".to_string(),
     codex_bin: String = |_, home: &Path| which("codex", home),
+    /// The command Settings shows and runs to install Codex, in place of the provider's own; empty for that.
+    codex_install: String = |_, _| String::new(),
     codex_model: String = |_, _| "gpt-6-luna".to_string(),
     /// The Codex models the chat panel can switch to, comma-separated.
     codex_models: String = |_, _| "gpt-6-luna,gpt-5.6-luna".to_string(),
