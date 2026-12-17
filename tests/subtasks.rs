@@ -1,4 +1,4 @@
-//! Subtasks, from the outside (specs/subtasks.md SUBTASK-1 to SUBTASK-6; specs/chat.md CHAT-16, CHAT-19).
+//! Subtasks, from the outside (specs/subtasks.md SUBTASK-1 to SUBTASK-6; specs/chat.md CHAT-8, CHAT-16, CHAT-19).
 //! A parent conversation is started with POST /command from this machine; the conversation it runs in is
 //! what the app hands the harness as SAAMBHA_CONVERSATION, which the fake CLIs log with each run (their
 //! args, working directory and input), as `saambha subtask` run from it would pass on. Subtasks are started
@@ -551,4 +551,54 @@ async fn plain_subtasks_nest_under_their_parent_and_open_with_a_switcher_and_the
     assert!(eventually(async || !app.on_screen().await.iter().any(|s| s.contains(" · ") && s.ends_with('▾'))).await,
         "SUBTASK-5: opened agent {name}'s subtask {by_agent:?}; expected the footer's harness and model shown with no switcher; on screen: {:?}", app.on_screen().await);
 
+}
+
+/// The list item (a sidebar row) holding a node whose name holds [text], with its extents.
+async fn row(app: &App, text: &str) -> Option<Node> {
+    let tree = nodes(app).await;
+    // The title shows in the open conversation's header too: look at every node holding it.
+    tree.iter().filter(|n| n.role != "list item" && n.name.contains(text))
+        .find_map(|inner| tree.iter().filter(|n| n.role == "list item" && n.holds(inner)).min_by_key(|n| n.at[3]))
+        .cloned()
+}
+
+/// CHAT-8, CHAT-19
+#[tokio::test]
+async fn a_rows_height_stays_the_same_when_hovered_with_and_without_subtasks() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let app = App::start("claude", &[("CONVERSATION_TTL", "0")], &[]).await;
+    // Each command a conversation of its own (CHAT-1: a spoken command starts one once the last has gone
+    // unused SAAMBHA_CONVERSATION_TTL seconds), so each parent is a row of its own.
+    let (plain, plain_text) = parent(&app).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (with, with_text) = parent(&app).await;
+    assert_ne!(plain, with, "test setup: sent {plain_text:?}, then, SAAMBHA_CONVERSATION_TTL=0, sent {with_text:?}; expected them run in two conversations");
+    let task = format!("nested {} {}", word(), word());
+    plain_subtask(&app, &with, &[], &task, "claude").await;
+    assert!(eventually(async || woken(&app, "claude", &with, &task, 0)).await,
+        "test setup: from conversation {with} ({with_text:?}) started subtask {task:?}; expected it to finish and wake the parent");
+    show_chat(&app).await;
+    if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
+    for (id, text, kind) in [(&plain, &plain_text, "without subtasks"), (&with, &with_text, "with 1 finished subtask")] {
+        let did = format!("conversation {id} ({text:?}, {kind}) in Conversations");
+        assert!(eventually(async || row(&app, text).await.is_some()).await,
+            "CHAT-8: {did}; expected its row listed as a list item; on screen: {:?}", app.on_screen().await);
+        app.pointer_away().await;
+        let unhovered = async || !String::from_utf8_lossy(&desktop(app.pid(), &["rowbuttons"]).await.stdout).lines().any(|l| l == text.as_str());
+        assert!(app.until(&format!("CHAT-8: {did}"), unhovered).await, "CHAT-8: {did}, the pointer off the window; expected its menu button hidden");
+        let away = row(&app, text).await.unwrap();
+        let shown = app.hover(text, "0").await.unwrap_or_default();
+        let hovered = row(&app, text).await;
+        assert!(shown.iter().any(|s| s == "Conversation menu"),
+            "CHAT-8: {did}, hovered its row; expected its Conversation menu button shown (to compare the row's height with it); the row shows {shown:?}");
+        if kind.starts_with("with ") {
+            assert!(entry(&app, &[text], Some(1)).await.is_some(),
+                "CHAT-19: {did}, hovered its row; expected its subtask toggle (counting 1 nested subtask) shown; the row shows {shown:?}");
+        }
+        let Some(hovered) = hovered else { panic!("CHAT-8: {did}, hovered its row; expected the row still listed; on screen: {:?}", app.on_screen().await) };
+        app.pointer_away().await;
+        assert_eq!(hovered.at[3], away.at[3],
+            "CHAT-8: {did}; expected the row's height exactly the same with the pointer away (row at {:?}) and hovered, showing its menu button{} (row at {:?}) (x, y, width, height)",
+            away.at, if kind.starts_with("with ") { " and subtask toggle" } else { "" }, hovered.at);
+    }
 }
