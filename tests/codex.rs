@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use support::{App, HERE, desktop, eventually, fake_codex};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
-const DEFAULTS: &str = "Defaults for new conversations";
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 /// The context window of a codex model with none advertised (CHAT-3).
 const FALLBACK: f64 = 272_000.0;
@@ -201,7 +200,7 @@ async fn default_harnesses(app: &App) -> Vec<String> {
     app.click("Settings").await;
     assert!(eventually(async || {
         let shown = app.on_screen().await;
-        shown.iter().any(|s| s == DEFAULTS) && shown.iter().any(|s| s == "agy")
+        shown.iter().any(|s| s == "Harness") && shown.iter().any(|s| s == "agy")
     }).await, "AGENT-4: expected harness segments on Defaults, saw {:?}", app.on_screen().await);
     app.on_screen().await
 }
@@ -242,9 +241,10 @@ async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() 
     assert!(harnesses.iter().any(|s| s == "codex"), "CHAT-18, AGENT-4: {given}; opened Defaults; expected codex offered; on screen: {harnesses:?}");
 }
 
-/// CHAT-18: with no Codex CLI installed, codex isn't offered, unless SAAMBHA_HARNESS is codex; its default models.
+/// CHAT-18: with no Codex CLI installed, codex isn't offered in the chat, unless SAAMBHA_HARNESS is codex, but is
+/// under Defaults; its default models.
 #[tokio::test]
-async fn codex_is_offered_only_when_installed_or_configured_with_its_default_models() {
+async fn codex_is_offered_in_the_chat_only_when_installed_or_configured_with_its_default_models() {
     let app = App::start("claude", &[], &[]).await;
     app.click_dot().await;
     app.click("New conversation").await;
@@ -256,7 +256,7 @@ async fn codex_is_offered_only_when_installed_or_configured_with_its_default_mod
     let app = app.restart(&[]).await;
     show_chat(&app).await;
     let harnesses = default_harnesses(&app).await;
-    assert!(!harnesses.iter().any(|s| s == "codex"), "CHAT-18: SAAMBHA_CODEX_BIN not installed; opened Defaults; expected no codex; on screen: {harnesses:?}");
+    assert!(harnesses.iter().any(|s| s == "codex"), "CHAT-18: SAAMBHA_CODEX_BIN not installed; opened Defaults; expected codex offered there all the same (dimmed); on screen: {harnesses:?}");
     drop(app);
 
     // Configured as SAAMBHA_HARNESS: offered, with the default models.

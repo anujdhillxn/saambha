@@ -15,6 +15,8 @@ use support::{App, desktop, eventually};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 const DEFAULTS: &str = "Defaults for new conversations";
+/// The Harnesses page's first field label (CHAT-23): the page is the defaults (CHAT-21), under its one title.
+const HARNESS: &str = "Harness";
 const AGENTS: &str = "Agents";
 /// Model ids the fake `agy models` lists, for an agent's AGENT.md to name.
 const AGY_IDS: [&str; 3] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-neon-medium"];
@@ -35,7 +37,7 @@ fn preferences(app: &App) -> Value {
 
 /// What the section's defaults show: between the Defaults and About headings.
 async fn defaults(app: &App) -> String {
-    let out = desktop(app.pid(), &["under", DEFAULTS, "About"]).await;
+    let out = desktop(app.pid(), &["under", HARNESS, "About"]).await;
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -51,8 +53,8 @@ async fn open_agents(app: &App) {
 
 async fn open_settings(app: &App) {
     app.click("Settings").await;
-    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == DEFAULTS)).await,
-        "AGENT-4, CHAT-10: clicked the rail's Settings; expected the section to start with {DEFAULTS:?}; on screen: {:?}", app.on_screen().await);
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == HARNESS)).await,
+        "AGENT-4, CHAT-21: clicked the rail's Settings; expected {DEFAULTS:?} on Harnesses, starting with its {HARNESS:?} field; on screen: {:?}", app.on_screen().await);
 }
 
 async fn selected(app: &App, name: &str) -> bool {
@@ -94,7 +96,7 @@ async fn settings_keep_the_selected_page_and_the_chat_draft() {
     let draft = word();
     assert!(eventually(async || desktop(app.pid(), &["type", &draft]).await.status.success()).await);
     open_settings(&app).await;
-    for (page, field) in [("Harnesses", "Codex CLI"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("Advanced", "Skills directory"), ("About", "Copy version")] {
+    for (page, field) in [("Harnesses", "Effort"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("Advanced", "Skills directory"), ("About", "Copy version")] {
         app.pick(page).await;
         assert!(eventually(async || app.on_screen().await.iter().any(|s| s == field)).await,
             "CHAT-21: expected {field} on {page}, saw {:?}", app.on_screen().await);
