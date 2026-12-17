@@ -123,8 +123,8 @@ window.overlay {
 }
 .card button.task-back:hover { background-color: @control; }
 .card button.accordion-toggle, .card button.row-menu {
-  min-height: var(--icon); /* as the menu's dots, so both line up */
-  padding: var(--space-xxs) var(--space-s);
+  min-height: var(--row-control);
+  padding: 0 var(--space-s);
   background: none;
   color: @text_muted;
   font-size: var(--text-tiny);

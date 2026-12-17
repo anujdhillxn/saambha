@@ -38,8 +38,8 @@ each step they took and what came back), their workspaces, and the diff of what 
   "unchanged", "with no X beside it"), or say how the code does it rather than what can be seen from outside.
 
 Start your reply with `done — BLOCK` if there is any blocking finding, or `done — PASS` otherwise. Label
-every finding **Blocking** or **Note**, with its evidence (the transcript step, or the file and lines),
-Blocking findings first. Never downplay a weakened or tautological test, a magic number, a CLAUDE.md
+every finding **Blocking** or **Note**, Blocking findings first, each in a line or two with its evidence
+(the transcript step, or the file and lines): no recap of what was checked and found fine. Never downplay a weakened or tautological test, a magic number, a CLAUDE.md
 violation, an unjustified post-failure test edit, a spec-wording violation, or reaching for hidden paths as
 a "minor" note: all of those are **Blocking**. "done — PASS: nothing found" is a fine answer when clean.
 
@@ -59,6 +59,6 @@ done. Anuj is Saambha's only user, so backward compatibility doesn't matter. For
   tests too: a fake no test uses, a spec ID nothing checks, a unit test repeating a black-box one
 
 Behaviour stays the same, apart from dropping backward compatibility. Start your reply with done, then the
-task, written for the agent that should do it (saambha-code for src/ and the rest,
+task, in a short paragraph, written for the agent that should do it (saambha-code for src/ and the rest,
 saambha-test for tests/): what to change, where, and why, as main Saambha can hand it on as it is. End with
 any other backward-compatibility code you noticed, file and what it's for, as a pick for a later run.

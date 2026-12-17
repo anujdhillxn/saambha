@@ -109,24 +109,12 @@ async fn pin_from_a_rows_menu_lists_it_first_across_a_restart_and_unpin_undoes_i
 async fn a_rows_menu_button_shows_only_while_hovered_and_right_click_opens_no_menu() {
     let (titles, history) = three();
     let app = App::start("claude", &[], &history).await;
-    show_chat(&app).await;
-    let did = format!("conversations {titles:?} listed, the pointer off the window");
-    assert!(app.until(&format!("CHAT-8: {did}"), async || { let s = sidebar(&app).await; titles.iter().all(|t| s.contains(t)) }).await,
-        "test setup: {did}; expected all three listed; the sidebar shows {:?}", sidebar(&app).await);
-    app.pointer_away().await;
-    // Keyboard focus in a row shows its button too: keep it in the command field.
-    let focused = desktop(app.pid(), &["focus-field"]).await;
-    assert!(focused.status.success(), "test setup: {did}; couldn't move keyboard focus to the command field: {}; on screen: {:?}", String::from_utf8_lossy(&focused.stderr), app.on_screen().await);
-    let did = format!("{did}, keyboard focus in the command field");
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let did = listed_unhovered(&app, &titles).await;
     let shown = app.on_screen().await;
-    assert!(!shown.iter().any(|s| s == "Conversation menu"), "CHAT-8: {did}; expected no row's Conversation menu button shown while no row is hovered or focused; on screen: {shown:?}");
-
     let hovered = app.hover(&titles[1], "0").await.unwrap_or_else(|| panic!("CHAT-8: {did}; no row holding {:?} to hover; on screen: {:?}", titles[1], shown));
     let did = format!("{did}; hovered {:?}'s row", titles[1]);
     assert!(hovered.iter().any(|s| s == "Conversation menu"), "CHAT-8: {did}; expected a button named Conversation menu in that row; it showed {hovered:?}");
-    let all = app.on_screen().await;
-    assert_eq!(all.iter().filter(|s| *s == "Conversation menu").count(), 1, "CHAT-8: {did}; expected the menu button shown on the hovered row only; on screen: {all:?}");
+    assert_eq!(rows_with_button(&app).await, vec![titles[1].clone()], "CHAT-8: {did}; expected the menu button shown on the hovered row only (left: the rows showing one)");
     let states = desktop(app.pid(), &["states", "Conversation menu"]).await;
     let states = String::from_utf8_lossy(&states.stdout).into_owned();
     assert!(states.lines().any(|l| l == "focusable"), "CHAT-8: {did}; expected its Conversation menu button keyboard-activatable (focusable); its states: {states:?}");
@@ -146,7 +134,8 @@ async fn a_rows_menu_button_shows_only_while_hovered_and_right_click_opens_no_me
     app.pointer_away().await;
     let did = format!("conversations {titles:?} listed; right-clicked {:?}'s row", titles[0]);
     assert!(desktop(app.pid(), &["rightclick", &titles[0]]).await.status.success(), "test setup: {did}; couldn't right-click it");
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    // By the time a row hovered after shows its button, the app has handled the right-click.
+    hidden_by_then(&app, &titles[2], &[], &did, "no row's menu button but the hovered one's").await;
     let shown = app.on_screen().await;
     let offered: Vec<&String> = shown.iter().filter(|s| ["Pin", "Unpin", "Branch", "Delete"].contains(&s.as_str())).collect();
     assert!(offered.is_empty(), "CHAT-8: {did}; expected no menu opened; it shows {offered:?}; on screen: {shown:?}");
@@ -281,4 +270,241 @@ async fn delete_undo_erase(pinned: bool) {
     assert!(app.history().iter().all(|e| e["session"] != json!(open)), "CHAT-9: {did}; expected it erased from the history; history: {:#?}", app.history());
     assert!(eventually(async || { let s = sidebar(&app).await; !s.contains(&title) && s.contains(&titles[0]) }).await,
         "CHAT-9: {did}; expected it gone from the list, the others kept; the sidebar shows {:?}", sidebar(&app).await);
+}
+
+/// Presses [key] on the keyboard in the app's window; panics, in [did]'s terms, if it couldn't.
+async fn key(app: &App, key: &str, did: &str) {
+    let out = desktop(app.pid(), &["key", key]).await;
+    assert!(out.status.success(), "test setup: {did}; couldn't press {key}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// What holds keyboard focus (its role and name) and, if it's in a list row, every name in that row.
+async fn focus(app: &App) -> (String, Option<Vec<String>>) {
+    let out = String::from_utf8_lossy(&desktop(app.pid(), &["focus"]).await.stdout).into_owned();
+    let mut lines = out.lines();
+    let what = lines.next().unwrap_or("").split('\t').take(2).collect::<Vec<_>>().join(" ");
+    let row = (lines.next() == Some("in row:")).then(|| lines.map(String::from).collect());
+    (what, row)
+}
+
+/// Presses Tab and waits for keyboard focus to move; where it went. Panics, in [did]'s terms, if it didn't move.
+async fn tab(app: &App, did: &str) -> (String, Option<Vec<String>>) {
+    let before = focus(app).await;
+    key(app, "Tab", did).await;
+    assert!(app.until(&format!("CHAT-8: {did}"), async || focus(app).await != before).await,
+        "CHAT-8: {did}; pressed Tab and expected keyboard focus to move (the menu button supports keyboard activation); it stayed on {before:?}");
+    focus(app).await
+}
+
+/// Presses Tab until keyboard focus is in [target]'s row (any of [titles]' rows if None; up to 60 times); that
+/// row's title. Wherever Tab lands in a row on the way, that row alone shows its menu button (CHAT-8: focus in
+/// it moved there by keyboard; the pointer is to be off the window).
+async fn tab_into_row(app: &App, titles: &[String], target: Option<&String>, did: &str) -> String {
+    let mut path = Vec::new();
+    for _ in 0..60 {
+        let (what, row) = tab(app, did).await;
+        path.push(what.clone());
+        let Some(landed) = row.and_then(|r| titles.iter().find(|t| r.contains(t)).cloned()) else { continue };
+        let did = format!("{did}; pressed Tab, focus going through {path:?}, landing in {landed:?}'s row");
+        buttons_on(app, &[&landed], &did, "it shown on the row Tab moved focus to").await;
+        if target.is_none_or(|t| *t == landed) { return landed; }
+    }
+    panic!("CHAT-8: {did}; pressed Tab 60 times and expected keyboard focus to reach {}; focus went through {path:?}",
+        target.map_or("a conversation's row".to_string(), |t| format!("{t:?}'s row")));
+}
+
+/// The titles of the rows showing a Conversation menu button: buttons in list rows only, since the button's
+/// tooltip shows the same text elsewhere on screen.
+async fn rows_with_button(app: &App) -> Vec<String> {
+    String::from_utf8_lossy(&desktop(app.pid(), &["rowbuttons"]).await.stdout).lines().map(String::from).collect()
+}
+
+/// Waits for exactly [want]'s rows to show a menu button; panics with [did] and [expected] otherwise.
+async fn buttons_on(app: &App, want: &[&String], did: &str, expected: &str) {
+    let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+    let same = |rows: &[String]| { let mut a = rows.to_vec(); let mut b = want.clone(); a.sort(); b.sort(); a == b };
+    if !app.until(&format!("CHAT-8: {did}"), async || same(&rows_with_button(app).await)).await {
+        panic!("CHAT-8: {did}; expected {expected}: the menu button shown on {want:?}' rows only; rows showing one: {:?}; focus on {:?}", rows_with_button(app).await, focus(app).await);
+    }
+}
+
+/// Hidden, without waiting a while: hovers [other]'s row and waits for its button, by which time the app has handled
+/// the change before; then exactly [other]'s and [also]'s rows must show one.
+async fn hidden_by_then(app: &App, other: &String, also: &[&String], did: &str, expected: &str) {
+    let hovered = app.hover(other, "0").await;
+    assert!(hovered.is_some(), "test setup: {did}; no row holding {other:?} to hover");
+    if !app.until(&format!("CHAT-8: {did}"), async || rows_with_button(app).await.contains(other)).await {
+        panic!("CHAT-8: {did}, then hovered {other:?}'s row; expected its menu button shown; rows showing one: {:?}", rows_with_button(app).await);
+    }
+    let mut want: Vec<String> = also.iter().map(|s| s.to_string()).chain([other.clone()]).collect();
+    let mut rows = rows_with_button(app).await;
+    want.sort();
+    rows.sort();
+    assert_eq!(rows, want, "CHAT-8: {did}, then hovered {other:?}'s row and it showed its menu button; expected {expected} by then (left: the rows showing one; focus on {:?})", focus(app).await);
+}
+
+/// Whether a row's menu shows (offers Branch and Delete).
+async fn menu_open(app: &App) -> bool {
+    let shown = app.on_screen().await;
+    shown.iter().any(|s| s == "Branch") && shown.iter().any(|s| s == "Delete")
+}
+
+/// Clicks, with the mouse, [title]'s Conversation menu button, as hovered, and waits for its menu.
+async fn click_menu(app: &App, title: &str, did: &str) {
+    let out = desktop(app.pid(), &["rowclick", title, "0"]).await;
+    assert!(out.status.success(), "CHAT-8: {did}; hovered {title:?}'s row and expected a Conversation menu button to click; the row showed {:?}", String::from_utf8_lossy(&out.stdout));
+    assert!(app.until(&format!("CHAT-8: {did}"), async || menu_open(app).await).await,
+        "CHAT-8: {did}; expected its menu opened (Pin, Branch, Delete); on screen: {:?}", app.on_screen().await);
+}
+
+/// Waits for the row menu to close after [did].
+async fn menu_closed(app: &App, did: &str) {
+    assert!(app.until(&format!("CHAT-8: {did}"), async || !menu_open(app).await).await, "CHAT-8: {did}; expected the menu closed; on screen: {:?}", app.on_screen().await);
+}
+
+/// Three conversations listed, the pointer off the window, keyboard focus in the command field, no row showing
+/// its menu button.
+async fn listed_unhovered(app: &App, titles: &[String]) -> String {
+    show_chat(app).await;
+    let did = format!("conversations {titles:?} listed, the pointer off the window");
+    assert!(app.until(&format!("CHAT-8: {did}"), async || { let s = sidebar(app).await; titles.iter().all(|t| s.contains(t)) }).await,
+        "test setup: {did}; expected all three listed; the sidebar shows {:?}", sidebar(app).await);
+    app.pointer_away().await;
+    // The field's accessible may be replaced as it's found: try again.
+    let focused = eventually(async || desktop(app.pid(), &["focus-field"]).await.status.success()).await;
+    assert!(focused, "test setup: {did}; couldn't move keyboard focus to the command field: {}", String::from_utf8_lossy(&desktop(app.pid(), &["focus-field"]).await.stderr));
+    app.pointer_away().await;
+    let did = format!("{did}, keyboard focus in the command field");
+    let rows = rows_with_button(app).await;
+    assert!(rows.is_empty(), "CHAT-8: {did}; expected no row's Conversation menu button shown while no row is hovered, focused or has its menu open; rows showing one: {rows:?}");
+    did
+}
+
+/// CHAT-8
+#[tokio::test]
+async fn after_a_click_that_takes_no_focus_tabbing_into_a_row_shows_its_button_which_opens_the_menu_from_the_keyboard() {
+    let (titles, history) = three();
+    let app = App::start("claude", &[], &history).await;
+    let mut did = listed_unhovered(&app, &titles).await;
+    // A click that takes no focus first: on the empty chat's placeholder.
+    let placeholder = "Your commands and Saambha's replies show up here";
+    let before = focus(&app).await;
+    assert!(desktop(app.pid(), &["clicknode", placeholder]).await.status.success(), "test setup: {did}; couldn't click {placeholder:?}; on screen: {:?}", app.on_screen().await);
+    assert_eq!(focus(&app).await, before, "test setup: {did}, then clicked {placeholder:?}; expected it to take no focus");
+    did = format!("{did}; clicked {placeholder:?} (which takes no focus)");
+    let title = tab_into_row(&app, &titles, None, &did).await;
+    did = format!("{did}, then pressed Tab until focus was in {title:?}'s row, the pointer off the window");
+    buttons_on(&app, &[&title], &did, "it shown while keyboard focus, moved there by keyboard, is in the row").await;
+
+    // On to the button itself, and open the menu with the keyboard.
+    let mut on = focus(&app).await;
+    for _ in 0..10 {
+        if on.0.ends_with(" Conversation menu") { break; }
+        on = tab(&app, &did).await;
+    }
+    assert!(on.0.ends_with(" Conversation menu") && on.1.as_ref().is_some_and(|r| r.contains(&title)),
+        "CHAT-8: {did}, then pressed Tab on; expected keyboard focus to reach the row's Conversation menu button; focus is on {on:?}");
+    did = format!("{did}, Tabbed on to its Conversation menu button and pressed Return");
+    key(&app, "Return", &did).await;
+    assert!(app.until(&format!("CHAT-8: {did}"), async || menu_open(&app).await).await,
+        "CHAT-8: {did}; expected its menu opened (Pin, Branch, Delete); on screen: {:?}", app.on_screen().await);
+    buttons_on(&app, &[&title], &did, "it kept shown while its menu is open").await;
+
+    did = format!("{did}, then pressed Escape and moved keyboard focus to the command field");
+    key(&app, "Escape", &did).await;
+    menu_closed(&app, &did).await;
+    let focused = desktop(app.pid(), &["focus-field"]).await;
+    assert!(focused.status.success(), "test setup: {did}; couldn't move keyboard focus to the command field: {}", String::from_utf8_lossy(&focused.stderr));
+    let other = titles.iter().find(|t| **t != title).unwrap();
+    hidden_by_then(&app, other, &[], &did, &format!("{title:?}'s hidden, no longer hovered, focused or with its menu open")).await;
+}
+
+/// CHAT-8
+#[tokio::test]
+async fn after_a_click_opens_a_rows_menu_its_button_shows_while_open_and_hides_once_closed_with_the_pointer_off() {
+    let (titles, history) = three();
+    let app = App::start("claude", &[], &history).await;
+    let base = listed_unhovered(&app, &titles).await;
+    let did = format!("{base}; clicked {:?}'s Conversation menu button with the mouse, then moved the pointer off the window", titles[1]);
+    click_menu(&app, &titles[1], &did).await;
+    app.pointer_away().await;
+    assert!(menu_open(&app).await, "CHAT-8: {did}; expected the menu still open; on screen: {:?}", app.on_screen().await);
+    buttons_on(&app, &[&titles[1]], &did, "it kept shown while its menu is open").await;
+    let did = format!("{did}, then pressed Escape to close the menu");
+    key(&app, "Escape", &did).await;
+    menu_closed(&app, &did).await;
+    hidden_by_then(&app, &titles[2], &[], &did,
+        &format!("{:?}'s hidden, its menu closed with the pointer off the row (focus left there by a click doesn't keep it shown)", titles[1])).await;
+
+    // Closed with the pointer still on the row: shown while hovered, hidden once the pointer leaves.
+    app.pointer_away().await;
+    let did = format!("{base}; clicked {:?}'s Conversation menu button with the mouse, then pressed Escape with the pointer still on it", titles[0]);
+    click_menu(&app, &titles[0], &did).await;
+    key(&app, "Escape", &did).await;
+    menu_closed(&app, &did).await;
+    buttons_on(&app, &[&titles[0]], &did, "it shown while the row is hovered").await;
+    hidden_by_then(&app, &titles[2], &[], &format!("{did}, then moved the pointer off the row"),
+        &format!("{:?}'s hidden as soon as the pointer left the row", titles[0])).await;
+}
+
+/// CHAT-8
+#[tokio::test]
+async fn tabbing_into_a_row_then_clicking_its_menu_hides_the_button_once_closed_by_mouse_with_the_pointer_off() {
+    let (titles, history) = three();
+    let app = App::start("claude", &[], &history).await;
+    let base = listed_unhovered(&app, &titles).await;
+    let title = tab_into_row(&app, &titles, None, &base).await;
+    let did = format!("{base}; pressed Tab until focus was in {title:?}'s row, then clicked its Conversation menu button with the mouse");
+    click_menu(&app, &title, &did).await;
+    let did = format!("{did}, then closed the menu with a mouse click outside the window, leaving the pointer there");
+    assert!(desktop(app.pid(), &["clickaway"]).await.status.success(), "test setup: {did}; couldn't click");
+    menu_closed(&app, &did).await;
+    let other = titles.iter().find(|t| **t != title).unwrap();
+    hidden_by_then(&app, other, &[], &did,
+        &format!("{title:?}'s hidden, the pointer off it: focus last moved there by a click, not the keyboard")).await;
+}
+
+/// CHAT-8
+#[tokio::test]
+async fn clicking_a_rows_menu_button_then_tabbing_shows_the_button_where_focus_lands() {
+    let (titles, history) = three();
+    let app = App::start("claude", &[], &history).await;
+    let base = listed_unhovered(&app, &titles).await;
+    // Focus into the row by a click: on its menu button; the menu closed with Escape, focus stays in the row.
+    let did = format!("{base}; clicked {:?}'s Conversation menu button with the mouse, pressed Escape", titles[1]);
+    click_menu(&app, &titles[1], &did).await;
+    key(&app, "Escape", &did).await;
+    menu_closed(&app, &did).await;
+    let in_row = async || focus(&app).await.1.is_some_and(|r| r.contains(&titles[1]));
+    let left = app.until(&format!("CHAT-8: {did}"), in_row).await;
+    let (what, row) = focus(&app).await;
+    assert!(left, "test setup: {did}; expected keyboard focus left in the row by the click; focus is on {what:?}, in a row showing {row:?}");
+    let did = format!("{did} (focus left on {what:?} in the row by the click)");
+    hidden_by_then(&app, &titles[2], &[], &format!("{did}, then moved the pointer off the row"),
+        &format!("{:?}'s hidden: focus moved there by a click, the pointer off it", titles[1])).await;
+    app.pointer_away().await;
+    // Tab from the row: its button, hidden, is no Tab stop, so focus can't move within the row; Tab on round
+    // until it's back in the clicked row, each row it lands in showing its button.
+    let did = format!("{did}, moved the pointer off the window, then pressed Tab until focus was back in that row");
+    tab_into_row(&app, &titles, Some(&titles[1]), &did).await;
+}
+
+/// CHAT-8
+#[tokio::test]
+async fn a_click_inside_a_row_that_takes_no_focus_then_tabbing_back_into_it_shows_its_button() {
+    let (titles, history) = three();
+    let app = App::start("claude", &[], &history).await;
+    let base = listed_unhovered(&app, &titles).await;
+    // Inside the row: its date, a label.
+    let item = String::from_utf8_lossy(&desktop(app.pid(), &["item", &titles[1]]).await.stdout).into_owned();
+    let date = item.lines().filter(|l| !l.starts_with("state: ") && *l != "--").find(|l| *l != titles[1] && *l != "Conversation menu").map(String::from)
+        .unwrap_or_else(|| panic!("test setup: {base}; expected {:?}'s row to show a date beside its title; it shows {item:?}", titles[1]));
+    let before = focus(&app).await;
+    assert!(desktop(app.pid(), &["clicknode", &date]).await.status.success(), "test setup: {base}; couldn't click {date:?} in {:?}'s row", titles[1]);
+    let after = focus(&app).await;
+    let did = format!("{base}; clicked {date:?} inside {:?}'s row with the mouse, the pointer then off the window (focus went from {before:?} to {after:?})", titles[1]);
+    hidden_by_then(&app, &titles[2], &[], &did, &format!("{:?}'s hidden: no focus moved into it by keyboard, the pointer off it", titles[1])).await;
+    app.pointer_away().await;
+    let did = format!("{did}; then pressed Tab until focus was in that row");
+    tab_into_row(&app, &titles, Some(&titles[1]), &did).await;
 }

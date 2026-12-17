@@ -85,7 +85,8 @@ fn cached_certs() -> &'static Path {
         .path()
 }
 
-/// A fresh profile's files, [history] its legacy chat history (JSON lines) at `history.jsonl`.
+/// A fresh profile's files, [history] its chat history (see [seed_history]) at `history.sqlite3`, if any:
+/// with none, no database, as on a fresh profile.
 pub fn prepare_work(history: &[Value]) -> tempfile::TempDir {
     let work = tempfile::tempdir().unwrap();
     let dir = work.path();
@@ -98,12 +99,14 @@ pub fn prepare_work(history: &[Value]) -> tempfile::TempDir {
     }
     std::fs::write(dir.join("agent/system-prompt.md"), "Reply to the user.").unwrap();
     std::fs::write(dir.join("agent/.agy/hooks.json"), "{}").unwrap();
-    std::fs::write(dir.join("history.jsonl"), history.iter().map(|entry| format!("{entry}\n")).collect::<String>()).unwrap();
+    if !history.is_empty() {
+        seed_history(&dir.join(HISTORY_DATABASE), history);
+    }
     work
 }
 
 impl App {
-    /// The app with [harness] and [extra] settings, [history] its chat history (JSON lines), on its own
+    /// The app with [harness] and [extra] settings, [history] its chat history (see [seed_history]), on its own
     /// isolated virtual display, once it answers.
     pub async fn start(harness: &'static str, extra: &[(&str, &str)], history: &[Value]) -> App {
         let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
@@ -181,7 +184,7 @@ impl App {
             ("CERT_FILE", path("cert.pem")),
             ("KEY_FILE", path("key.pem")),
             ("DEVICES_FILE", path("devices.json")),
-            ("HISTORY_FILE", path("history.jsonl")),
+            ("HISTORY_DATABASE", path(HISTORY_DATABASE)),
             ("LOG_FILE", path("saambha.log")),
             ("WORKSPACE", path("agent")),
             ("SKILLS_DIR", path("skills")),
@@ -259,16 +262,9 @@ impl App {
         format!("stderr: {:?}; log: {:?}", self.file("stderr.txt"), self.file("saambha.log"))
     }
 
-    /// `saambha history-export` on this app's history file, as its user would run it: its output.
-    pub fn history_export(&self) -> std::process::Output {
-        history_export(self.work.path(), Some(&self.work.path().join("history.jsonl")))
-    }
-
-    /// Its history now, as `saambha history-export` writes it: one exchange per line, in insertion order.
+    /// Its history now, read from its database (see [read_history]): its exchanges, in insertion order.
     pub fn history(&self) -> Vec<Value> {
-        let out = self.history_export();
-        assert!(out.status.success(), "HIST-3: `saambha history-export` failed on a running app's history: {}", String::from_utf8_lossy(&out.stderr));
-        exchanges(&out.stdout)
+        read_history(&self.work.path().join(HISTORY_DATABASE))
     }
 
     /// Applies this app's display environment (DISPLAY, AT_SPI_BUS_ADDRESS) to [cmd].
@@ -388,18 +384,18 @@ impl App {
     pub async fn row_menu(&self, name: &str, which: &str, item: &str) -> Result<(), String> {
         let seen = std::cell::RefCell::new(String::new());
         let opened = eventually(async || {
-            let out = desktop(self.pid(), &["rowmenu", name, which]).await;
-            *seen.borrow_mut() = String::from_utf8_lossy(&out.stdout).replace('\n', " | ");
+            let out = desktop(self.pid(), &["rowclick", name, which]).await;
+            *seen.borrow_mut() = format!("{}{}", String::from_utf8_lossy(&out.stdout).replace('\n', " | "), String::from_utf8_lossy(&out.stderr).trim());
             out.status.success()
         }).await;
         if !opened {
             let seen = seen.into_inner();
-            return Err(format!("no Conversation menu button in the hovered row holding {name:?}; the row showed: [{seen}]"));
+            return Err(format!("no Conversation menu button in the hovered row holding {name:?}; the row showed: [{seen}]; on screen: {:?}", self.on_screen().await));
         }
         let offered = eventually(async || self.on_screen().await.iter().any(|s| s == item)).await;
         if !offered {
             let shown = self.on_screen().await;
-            let _ = desktop(self.pid(), &["rowmenu", name, which]).await; // close it again
+            let _ = desktop(self.pid(), &["rowclick", name, which]).await; // close it again
             self.pointer_away().await;
             return Err(format!("its menu offered no {item:?}; on screen with it open: {shown:?}"));
         }
@@ -462,26 +458,88 @@ pub struct StartFailure {
     pub work: tempfile::TempDir,
 }
 
-/// `saambha history-export` with HOME [home] and SAAMBHA_HISTORY_FILE [file] (its default when None),
-/// on no display: its output.
-pub fn history_export(home: &Path, file: Option<&Path>) -> std::process::Output {
-    let mut cmd = Command::new(binary());
-    for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("SAAMBHA_")) {
-        cmd.env_remove(name);
+/// Where a profile's history database is, in its files (SAAMBHA_HISTORY_DATABASE).
+pub const HISTORY_DATABASE: &str = "history.sqlite3";
+
+/// The text of [v], a string as it is, anything else as JSON; empty for none.
+fn text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
-    cmd.arg("history-export").env("HOME", home).env("XDG_STATE_HOME", home.join("state"))
-        .env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("AT_SPI_BUS_ADDRESS").stdin(Stdio::null());
-    if let Some(file) = file {
-        cmd.env("SAAMBHA_HISTORY_FILE", file);
-    }
-    cmd.output().unwrap()
 }
 
-/// The JSON lines in [out], each an exchange.
-pub fn exchanges(out: &[u8]) -> Vec<Value> {
-    String::from_utf8_lossy(out).lines().filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("HIST-3: `saambha history-export` wrote a line that isn't JSON ({e}): {l:?}")))
-        .collect()
+/// Writes [history] to a new database at [path] in the schema of specs/history.sql (HIST-1). Each entry is
+/// an exchange, in insertion order: session, time (Unix seconds), said, reply, details, next, steps, usage,
+/// automatic, origin, and title (its conversation's, from the first entry that gives one).
+pub fn seed_history(path: &Path, history: &[Value]) {
+    let schema = std::fs::read_to_string(repo().join("specs/history.sql")).expect("specs/history.sql, the history database's schema (HIST-1)");
+    let mut db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(&schema).unwrap();
+    db.execute_batch("PRAGMA user_version = 1;").unwrap();
+    let tx = db.transaction().unwrap();
+    for e in history {
+        let session = text(&e["session"]);
+        let time = e["time"].as_f64().unwrap_or(0.0);
+        tx.execute(
+            "INSERT INTO conversations (session, first_at, last_at) VALUES (?1, ?2, ?2)
+             ON CONFLICT(session) DO UPDATE SET first_at = min(first_at, ?2), last_at = max(last_at, ?2)",
+            rusqlite::params![session, time],
+        ).unwrap();
+        let title = text(&e["title"]);
+        if !title.is_empty() {
+            tx.execute("UPDATE conversations SET title = ?2 WHERE session = ?1 AND title = ''", rusqlite::params![session, title]).unwrap();
+        }
+        let id: i64 = tx.query_row("SELECT id FROM conversations WHERE session = ?1", [&session], |r| r.get(0)).unwrap();
+        if !text(&e["reply"]).is_empty() {
+            tx.execute("UPDATE conversations SET first_answered = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM exchanges WHERE conversation_id = ?1)", [id]).unwrap();
+        }
+        let steps = match &e["steps"] { Value::Null => "[]".to_string(), v => v.to_string() };
+        let usage = match &e["usage"] { Value::Null => None, v => Some(v.to_string()) };
+        tx.execute(
+            "INSERT INTO exchanges (conversation_id, asked_at, automatic, said, reply, details, next_command, steps_json, usage_json, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![id, time, e["automatic"].as_bool().unwrap_or(false) as i64, text(&e["said"]), text(&e["reply"]),
+                text(&e["details"]), text(&e["next"]), steps, usage, text(&e["origin"])],
+        ).unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+/// The history in the database at [path] (none if there's none), each exchange in insertion order in the
+/// fields [seed_history] takes, empty ones left out; a conversation's title is on its first exchange.
+pub fn read_history(path: &Path) -> Vec<Value> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let mut rows = db.prepare(
+        "SELECT c.session, c.title, e.asked_at, e.automatic, e.said, e.reply, e.details, e.next_command, e.steps_json, e.usage_json, e.origin,
+                e.id = (SELECT min(id) FROM exchanges WHERE conversation_id = c.id)
+         FROM exchanges e JOIN conversations c ON c.id = e.conversation_id ORDER BY e.id",
+    ).unwrap_or_else(|e| panic!("HIST-1: reading the history database {} in the specs/history.sql schema failed: {e}", path.display()));
+    rows.query_map([], |r| {
+        let mut e = serde_json::Map::new();
+        e.insert("session".into(), json!(r.get::<_, String>(0)?));
+        e.insert("time".into(), json!(r.get::<_, f64>(2)?));
+        let first: bool = r.get(11)?;
+        let title: String = r.get(1)?;
+        if first && !title.is_empty() { e.insert("title".into(), json!(title)); }
+        if r.get::<_, i64>(3)? != 0 { e.insert("automatic".into(), json!(true)); }
+        for (i, k) in [(4, "said"), (5, "reply"), (6, "details"), (7, "next"), (10, "origin")] {
+            let v: String = r.get(i)?;
+            if !v.is_empty() { e.insert(k.into(), json!(v)); }
+        }
+        let steps: String = r.get(8)?;
+        let steps: Value = serde_json::from_str(&steps).unwrap_or(Value::String(steps));
+        if steps.as_array().is_none_or(|a| !a.is_empty()) { e.insert("steps".into(), steps); }
+        if let Some(usage) = r.get::<_, Option<String>>(9)? {
+            e.insert("usage".into(), serde_json::from_str(&usage).unwrap_or(Value::String(usage)));
+        }
+        Ok(Value::Object(e))
+    }).unwrap().map(Result::unwrap).collect()
 }
 
 pub async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {
