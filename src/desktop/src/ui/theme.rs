@@ -99,6 +99,8 @@ pub const NEST: i32 = SPACE_L;
 /// How far from its right edge a sidebar title too long for its row fades out.
 pub const TITLE_FADE: i32 = 2 * SPACE_XL;
 pub const ICON: i32 = 16;
+/// A sidebar row's time line, as tall as the controls revealed on it, so revealing them keeps the row's height.
+pub const ROW_CONTROL: i32 = ICON + 2 * SPACE_XXS;
 /// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
 /// nothing more between them: any two side by side are twice this apart.
 pub const ICON_PAD: i32 = SPACE_S;
@@ -165,9 +167,9 @@ pub const TEXT_SMALL: i32 = 12;
 pub const TEXT_TINY: i32 = 11;
 
 /// The lengths, by the names the stylesheet uses them by.
-const LENGTHS: [(&str, i32); 33] = [
+const LENGTHS: [(&str, i32); 34] = [
     ("space-xxs", SPACE_XXS), ("space-xs", SPACE_XS), ("space-s", SPACE_S), ("space-m", SPACE_M), ("space-l", SPACE_L),
-    ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("icon-pad", ICON_PAD), ("bar", BAR),
+    ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("row-control", ROW_CONTROL), ("icon-pad", ICON_PAD), ("bar", BAR),
     ("bar-inset", BAR_INSET), ("list-inset", LIST_INSET), ("row-inset", ROW_INSET), ("field-x", FIELD_X), ("field-y", FIELD_Y),
     ("sidebar-width", SIDEBAR_WIDTH), ("conversation-width", CONVERSATION_WIDTH), ("panel-tallest", PANEL_TALLEST),
     ("radius-card", RADIUS_CARD), ("radius-bubble", RADIUS_BUBBLE), ("radius-field", RADIUS_FIELD),
