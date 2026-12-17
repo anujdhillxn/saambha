@@ -11,6 +11,7 @@ name: CI
 on:
   push:
     branches: [master]
+    tags: ['v[0-9]*']
   pull_request:
 
 concurrency:
@@ -96,6 +97,16 @@ jobs:
           workspaces: src/desktop
       - run: cargo build --release
         working-directory: src/desktop
+      - name: Package and smoke-test both Linux distributions
+        run: |
+          .github/release/package.sh src/desktop/target/release/saambha /usr/local/lib/libgtk4-layer-shell.so.0
+          .github/release/check.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
       # The fakes go beside the binary, where the black-box tests look for them with SAAMBHA_BIN set.
       - run: mkdir -p build/fakes && cp src/desktop/target/release/saambha build/ && cp src/desktop/tests/fakes/* build/fakes/
       - uses: actions/upload-artifact@v4
@@ -155,3 +166,23 @@ jobs:
         run: scripts/gen_certs.sh src/desktop
       - run: ./gradlew :core:testDebugUnitTest
         working-directory: src/android
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [desktop, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64
+          path: dist
+      - name: Publish the tested packages and changelog
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Saambha $GITHUB_REF_NAME" --notes-file notes.md ./*.deb ./*.tar.gz SHA256SUMS
