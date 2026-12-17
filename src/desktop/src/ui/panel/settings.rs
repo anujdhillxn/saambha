@@ -391,7 +391,6 @@ fn shortened() -> gtk::SignalListItemFactory {
     factory
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
