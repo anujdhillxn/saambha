@@ -1,5 +1,5 @@
-//! The desktop's history (specs/history.md): importing a legacy JSON-lines history into its database,
-//! refusing to lose or combine histories, `saambha history-export`, and long histories in the chat.
+//! The desktop's history (specs/history.md): its SQLite database (specs/history.sql), refusing a database
+//! it can't use, and long histories in the chat.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus. HIST-5 measures memory, so it runs
 //! on demand: `cargo test --test history -- --ignored`.
 
@@ -14,8 +14,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
-use support::model::{Answer, Model};
-use support::{App, HERE, desktop, eventually, exchanges, history_export, prepare_work};
+use support::{App, HERE, HISTORY_DATABASE, desktop, eventually, prepare_work, read_history, seed_history};
 
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
@@ -27,8 +26,8 @@ fn number(below: u64) -> u64 {
     RandomState::new().hash_one(1u8) % below
 }
 
-/// [n] legacy exchanges across two fresh conversations, every few sharing a timestamp.
-fn legacy(n: usize) -> Vec<Value> {
+/// [n] exchanges across two fresh conversations, every few sharing a timestamp.
+fn exchanges(n: usize) -> Vec<Value> {
     let sessions = [format!("hist-{}", word()), format!("hist-{}", word())];
     let start = 1_700_000_000 + number(1_000_000);
     (0..n).map(|i| json!({
@@ -37,14 +36,10 @@ fn legacy(n: usize) -> Vec<Value> {
     })).collect()
 }
 
-fn lines(history: &[Value]) -> String {
-    history.iter().map(|e| format!("{e}\n")).collect()
-}
-
-/// [exchange] without its empty optional fields, which an export may omit.
+/// [exchange] without its empty optional fields.
 fn trimmed(exchange: &Value) -> Value {
     let empty = |v: &Value| match v {
-        Value::Null => true,
+        Value::Null | Value::Bool(false) => true,
         Value::String(s) => s.is_empty(),
         Value::Array(a) => a.is_empty(),
         Value::Object(o) => o.is_empty(),
@@ -61,16 +56,16 @@ fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// Whether [exported] holds every field of [seeded], with the same value.
-fn keeps(exported: &Value, seeded: &Value) -> bool {
-    trimmed(seeded).as_object().unwrap().iter().all(|(k, v)| same(&exported[k], v))
+/// Whether [kept] holds every field of [seeded], with the same value.
+fn keeps(kept: &Value, seeded: &Value) -> bool {
+    trimmed(seeded).as_object().unwrap().iter().all(|(k, v)| same(&kept[k], v))
 }
 
-/// HIST-3's preserving of [seeded] in [exported], in order: why not, if it doesn't.
-fn check_kept(id: &str, what: &str, seeded: &[Value], exported: &[Value]) {
-    assert_eq!(exported.len(), seeded.len(), "{id}: {what}; expected `saambha history-export` to write its {} exchanges; it wrote {}: {exported:#?}", seeded.len(), exported.len());
-    for (i, (s, e)) in seeded.iter().zip(exported).enumerate() {
-        assert!(keeps(e, s), "{id}: {what}; expected exchange {} of the export (in insertion order) to be {s}; it was {e}", i + 1);
+/// [id]'s keeping of [seeded] in the database's exchanges [kept], in order: why not, if it doesn't.
+fn check_kept(id: &str, what: &str, seeded: &[Value], kept: &[Value]) {
+    assert_eq!(kept.len(), seeded.len(), "{id}: {what}; expected its database to hold its {} exchanges; it holds {}: {kept:#?}", seeded.len(), kept.len());
+    for (i, (s, e)) in seeded.iter().zip(kept).enumerate() {
+        assert!(keeps(e, s), "{id}: {what}; expected exchange {} of the database (in insertion order) to be {s}; it was {e}", i + 1);
     }
 }
 
@@ -82,237 +77,162 @@ fn bytes(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// HIST-1, HIST-3
-#[tokio::test]
-async fn a_legacy_history_is_imported_in_order_archived_and_never_duplicated() {
-    let seeded = legacy(12);
-    let work = prepare_work(&seeded);
-    let file = work.path().join("history.jsonl");
-    // Legacy profiles may pad a line's edges with NULs before its LF or CRLF: one of each, at random.
-    let (lf, crlf) = (1 + number(5) as usize, 6 + number(5) as usize);
-    let mut original = Vec::new();
-    for (i, e) in seeded.iter().enumerate() {
-        let pad = |n: usize| vec![0u8; n];
-        match i {
-            _ if i == lf => { original.extend(pad(2)); original.extend(e.to_string().bytes()); original.extend(pad(3)); original.extend(b"\n"); }
-            _ if i == crlf => { original.extend(pad(1)); original.extend(e.to_string().bytes()); original.extend(pad(2)); original.extend(b"\r\n"); }
-            _ => { original.extend(e.to_string().bytes()); original.extend(b"\n"); }
+/// Why the database at [path] isn't in specs/history.sql's schema version 1, if it isn't.
+fn schema_problem(path: &Path) -> Option<String> {
+    let db = match rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(db) => db,
+        Err(e) => return Some(format!("it doesn't open as SQLite: {e}")),
+    };
+    match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+        Ok(1) => {}
+        Ok(v) => return Some(format!("its user_version is {v}, not 1")),
+        Err(e) => return Some(format!("it isn't SQLite: {e}")),
+    }
+    let columns = |table: &str| -> Vec<String> {
+        db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')")).unwrap()
+            .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    for (table, wanted) in [
+        ("conversations", &["id", "session", "title", "first_at", "last_at", "first_answered"][..]),
+        ("exchanges", &["id", "conversation_id", "asked_at", "automatic", "said", "reply", "details", "next_command", "steps_json", "usage_json", "origin"][..]),
+    ] {
+        let has = columns(table);
+        let missing: Vec<&&str> = wanted.iter().filter(|c| !has.iter().any(|h| h == *c)).collect();
+        if !missing.is_empty() {
+            return Some(format!("its table {table} lacks columns {missing:?} (it has {has:?})"));
         }
     }
-    std::fs::write(&file, &original).unwrap();
-    let what = format!("first start with SAAMBHA_HISTORY_FILE={} holding {} legacy exchanges, line {} NUL-padded at both edges before LF and line {} before CRLF",
-        file.display(), seeded.len(), lf + 1, crlf + 1);
-    let app = start(work, &[], &what).await;
-
-    let db = app.work.path().join("history.jsonl.sqlite3");
-    assert!(db.is_file(), "HIST-1: {what}; expected its database at {} (the custom path with .sqlite3 appended); not there", db.display());
-    let archive = app.work.path().join("history.jsonl.pre-sqlite");
-    assert!(bytes(&archive).as_deref() == Some(&original[..]),
-        "HIST-1: {what}; expected the original archived byte for byte at {}; it holds {:?}", archive.display(), bytes(&archive).map(|b| String::from_utf8_lossy(&b).into_owned()));
-    check_kept("HIST-1", &what, &seeded, &app.history());
-
-    let typed = format!("{} {}", word(), word());
-    let (status, reply) = app.device(HERE, None).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
-    assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {typed:?}; got {status} {reply}");
-    assert!(eventually(async || app.history().len() == seeded.len() + 1).await,
-        "HIST-1: {what}, then sent {typed:?}; expected {} exchanges in the export; got {:#?}", seeded.len() + 1, app.history());
-    let before = app.history();
-    assert!(before.last().unwrap().to_string().contains(&typed), "HIST-3: sent {typed:?} last; expected it the export's last exchange; got {}", before.last().unwrap());
-
-    let mut app = app;
-    for n in 1..=2 {
-        app = app.restart(&[]).await;
-        assert_eq!(app.history(), before, "HIST-1: {what}, sent {typed:?}, then restarted {n} time(s); expected the same history, nothing lost or duplicated");
-    }
-}
-
-/// HIST-1, HIST-3
-#[tokio::test]
-async fn the_default_history_file_is_imported_beside_itself() {
-    let seeded = legacy(5);
-    let work = prepare_work(&[]);
-    std::fs::remove_file(work.path().join("history.jsonl")).unwrap();
-    let dir = work.path().join(".local/share/saambha");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("history.jsonl"), lines(&seeded)).unwrap();
-    let what = format!("first start with no SAAMBHA_HISTORY_FILE and {} legacy exchanges at ~/.local/share/saambha/history.jsonl", seeded.len());
-    let app = start(work, &[("HISTORY_FILE", "")], &what).await;
-
-    assert!(dir.join("history.sqlite3").is_file(), "HIST-1: {what}; expected its database at ~/.local/share/saambha/history.sqlite3; not there");
-    assert_eq!(bytes(&dir.join("history.jsonl.pre-sqlite")).as_deref(), Some(lines(&seeded).as_bytes()),
-        "HIST-1: {what}; expected the original archived byte for byte at ~/.local/share/saambha/history.jsonl.pre-sqlite");
-    let out = history_export(app.work.path(), None);
-    assert!(out.status.success(), "HIST-3: {what}; `saambha history-export` with the default file failed: {}", String::from_utf8_lossy(&out.stderr));
-    check_kept("HIST-1", &what, &seeded, &exchanges(&out.stdout));
+    None
 }
 
 /// HIST-1
 #[tokio::test]
-async fn a_fresh_profile_needs_no_history_file() {
+async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_changes() {
     let work = prepare_work(&[]);
-    std::fs::remove_file(work.path().join("history.jsonl")).unwrap();
-    let what = "first start with no history file at SAAMBHA_HISTORY_FILE";
-    let app = start(work, &[], what).await;
-    assert_eq!(app.history(), Vec::<Value>::new(), "HIST-1: {what}; expected an empty history");
+    let db = work.path().join(".local/share/saambha/history.sqlite3");
+    let what = "a fresh profile, no SAAMBHA_HISTORY_DATABASE set";
+    let app = start(work, &[("HISTORY_DATABASE", "")], what).await;
+    assert!(eventually(async || db.is_file()).await, "HIST-1: {what}; expected it to make its database at ~/.local/share/saambha/history.sqlite3; not there");
+    if let Some(why) = schema_problem(&db) {
+        panic!("HIST-1: {what}; expected the database it made in specs/history.sql's schema (user_version 1); {why}");
+    }
+    assert_eq!(read_history(&db), Vec::<Value>::new(), "HIST-1: {what}; expected an empty history");
     let typed = format!("{} {}", word(), word());
     let (status, reply) = app.device(HERE, None).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
-    assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {typed:?}; got {status} {reply}");
-    assert!(eventually(async || app.history().len() == 1).await, "HIST-1: {what}, then sent {typed:?}; expected 1 exchange; got {:#?}", app.history());
-    let app = app.restart(&[]).await;
-    let kept = app.history();
-    assert!(kept.len() == 1 && kept[0].to_string().contains(&typed), "HIST-1: {what}, sent {typed:?}, restarted; expected just that exchange; got {kept:#?}");
+    assert_eq!(status, StatusCode::OK, "sent POST /command {typed:?}; expected 200; got {status} {reply}");
+    let kept = async || { let h = read_history(&db); h.len() == 1 && h[0]["said"] == json!(typed) };
+    assert!(eventually(kept).await, "HIST-1: {what}, then sent POST /command {typed:?}; expected it as the database's one exchange (said {typed:?}); it holds {:#?}", read_history(&db));
+    let before = read_history(&db);
+    let app = app.restart(&[("HISTORY_DATABASE", "")]).await;
+    assert_eq!(read_history(&db), before, "HIST-1: {what}, sent {typed:?}, then restarted; expected the same history, nothing lost or duplicated");
+    drop(app);
 }
 
-/// Whether [report] names line [n] as such ("line 4", "line: 4", "line #4"), not just any 4.
-fn names_line(report: &str, n: usize) -> bool {
-    let report = report.to_lowercase();
-    report.match_indices("line").any(|(at, _)| {
-        let rest = report[at + 4..].trim_start_matches([' ', ':', '#']);
-        rest.starts_with(&n.to_string()) && !rest[n.to_string().len()..].starts_with(|c: char| c.is_ascii_digit())
-    })
-}
-
-/// HIST-2
+/// HIST-1
 #[tokio::test]
-async fn a_bad_line_stops_the_import_names_its_number_and_can_be_retried() {
-    let seeded = legacy(8);
-    let bad = 2 + number(6) as usize; // 1-based, not the first
-    let secret = format!("secret-{}-{}", word(), word());
-    let mut text: Vec<String> = seeded.iter().map(Value::to_string).collect();
-    text[bad - 1] = format!("{{\"said\": \"{secret}\", \"reply\": ");
-    let broken = text.iter().map(|l| format!("{l}\n")).collect::<String>();
-    let work = prepare_work(&[]);
-    let file = work.path().join("history.jsonl");
-    std::fs::write(&file, &broken).unwrap();
-    let what = format!("first start with a legacy history whose line {bad} of {} is cut-off JSON holding {secret:?}", seeded.len());
-
-    let failed = match App::try_start(work, "claude", &[]).await {
-        Ok(app) => panic!("HIST-2: {what}; expected startup to report it couldn't import every exchange; it started, with history {:#?}; {}", app.history(), app.report()),
-        Err(failed) => failed,
-    };
-    assert!(names_line(&failed.report, bad), "HIST-2: {what}; expected startup to name line {bad}; it reported {}", failed.report);
-    assert!(!failed.report.contains(&secret), "HIST-2: {what}; expected the report not to expose the line's contents; it reported {}", failed.report);
-    let dir = failed.work.path();
-    assert_eq!(std::fs::read_to_string(dir.join("history.jsonl")).ok().as_deref(), Some(broken.as_str()), "HIST-2: {what}; expected the original left intact");
-    assert!(!dir.join("history.jsonl.pre-sqlite").exists(), "HIST-2: {what}; expected no archive of an import that failed");
-
-    std::fs::write(dir.join("history.jsonl"), lines(&seeded)).unwrap();
-    let app = start(failed.work, &[], &format!("{what}, then line {bad} corrected")).await;
-    check_kept("HIST-2", &format!("{what}, then line {bad} corrected and started again"), &seeded, &app.history());
-}
-
-/// Whether the failed start itself said why: its own stderr or log lines (none from earlier starts), in
-/// whatever words.
-fn reported(failed: &support::StartFailure) -> bool {
-    failed.report.chars().any(char::is_alphabetic)
-}
-
-/// A profile that has imported [seeded] and quit: its files.
-async fn imported(seeded: &[Value]) -> tempfile::TempDir {
-    start(prepare_work(seeded), &[], "first start with a legacy history").await.stop()
-}
-
-/// Every file in [dir] and its bytes.
-fn snapshot(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
-    let mut all: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file())
-        .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap_or_default())).collect();
-    all.sort();
-    all
-}
-
-/// HIST-2
-#[tokio::test]
-async fn a_missing_database_beside_its_archive_is_an_error() {
-    let work = imported(&legacy(4)).await;
-    std::fs::remove_file(work.path().join("history.jsonl.sqlite3")).unwrap();
-    let archive = std::fs::read(work.path().join("history.jsonl.pre-sqlite")).unwrap();
-    let what = "imported a legacy history, quit, deleted history.jsonl.sqlite3 (its archive history.jsonl.pre-sqlite still there) and started again";
-    match App::try_start(work, "claude", &[]).await {
-        Ok(app) => panic!("HIST-2: {what}; expected an explicit error; it started with history {:#?}", app.history()),
-        Err(failed) => {
-            assert!(reported(&failed), "HIST-2: {what}; expected an explicit error; it reported {:?}", failed.report);
-            assert_eq!(bytes(&failed.work.path().join("history.jsonl.pre-sqlite")), Some(archive), "HIST-2: {what}; expected the archive left intact");
-        }
-    }
-}
-
-/// HIST-2
-#[tokio::test]
-async fn a_second_legacy_history_beside_a_database_is_an_error() {
-    let (first, second) = (legacy(3), legacy(3));
-    let work = imported(&first).await;
-    std::fs::write(work.path().join("history.jsonl"), lines(&second)).unwrap();
-    let db = bytes(&work.path().join("history.jsonl.sqlite3"));
-    let what = "imported a legacy history, quit, put a different legacy history at SAAMBHA_HISTORY_FILE and started again";
-    match App::try_start(work, "claude", &[]).await {
-        Ok(app) => panic!("HIST-2: {what}; expected an explicit error, not a replaced or combined history; it started with {:#?}", app.history()),
-        Err(failed) => {
-            let dir = failed.work.path();
-            assert!(reported(&failed), "HIST-2: {what}; expected an explicit error; it reported {:?}", failed.report);
-            assert_eq!(std::fs::read_to_string(dir.join("history.jsonl")).ok(), Some(lines(&second)), "HIST-2: {what}; expected the new legacy file left intact");
-            assert_eq!(bytes(&dir.join("history.jsonl.sqlite3")), db, "HIST-2: {what}; expected the database left as it was");
-        }
-    }
-}
-
-/// HIST-3
-#[tokio::test]
-async fn export_without_a_database_fails_and_explains() {
-    let home = tempfile::tempdir().unwrap();
-    let file = home.path().join(format!("{}.jsonl", word()));
-    let out = history_export(home.path(), Some(&file));
-    assert!(!out.status.success() && !String::from_utf8_lossy(&out.stderr).trim().is_empty(),
-        "HIST-3: ran `saambha history-export` with SAAMBHA_HISTORY_FILE={} and no database; expected it to fail with an explanatory error; got {:?}, stdout {:?}, stderr {:?}",
-        file.display(), out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(!Path::new(&format!("{}.sqlite3", file.display())).exists(), "HIST-3: ran `saambha history-export` with no database; expected it to create none");
-}
-
-/// HIST-3, HIST-1
-#[tokio::test]
-async fn export_leaves_history_alone_and_seeds_a_fresh_profile() {
-    // An exchange as the app makes it: titled, with steps and usage; the steps' and usage's field names are
-    // the app's, read back from its export.
+async fn a_seeded_database_is_shown_and_kept_across_restarts() {
+    let mut seeded = exchanges(12);
+    let session = seeded[0]["session"].as_str().unwrap().to_string();
+    let other = seeded[1]["session"].as_str().unwrap().to_string();
     let title = format!("{} {}", word(), word());
-    let model = Model::start(Answer::Text(title.clone())).await;
-    let builtin = format!("model-{}", word());
-    let app = start(prepare_work(&[]), &[("OLLAMA_URL", &model.url), ("BUILTIN_MODEL", &builtin)], "a fresh profile").await;
+    seeded[0]["title"] = json!(title);
+    // Steps and usage as the app writes them (specs/history.sql leaves their JSON to it): the fake agent's
+    // Skill step and usage, from an exchange it keeps.
+    let (steps, usage) = steps_and_usage().await;
+    seeded[2]["steps"] = steps;
+    seeded[2]["usage"] = usage;
+    seeded[4]["next"] = json!(format!("{} {}", word(), word()));
+    seeded[6]["automatic"] = json!(true);
+    seeded[8]["details"] = json!(json!({"type": "text", "text": word()}).to_string());
+    seeded[10]["origin"] = json!(other);
+    // steps_json and usage_json in shapes the app doesn't write (an object, not its steps list; a list, not its usage).
+    let odd = 4;
+    seeded[odd]["steps"] = json!({"unreadable": word(), "n": number(1000)});
+    seeded[odd]["usage"] = json!([word(), number(1000)]);
+    let last = seeded.iter().rev().find(|e| e["session"] == json!(session)).unwrap()["reply"].as_str().unwrap().to_string();
+    let what = format!("started on a database in specs/history.sql's schema holding {} exchanges in 2 conversations, written by the test, opening {session}", seeded.len());
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &seeded).await;
+    show_chat(&app).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
+        "HIST-1: {what}; expected its latest reply {last:?} on screen; on screen: {:?}", app.on_screen().await);
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&title))).await,
+        "HIST-1: {what}; expected its title {title:?} listed; on screen: {:?}", app.on_screen().await);
+    let wanted: Vec<String> = seeded.iter().enumerate().filter(|(_, e)| e["session"] == json!(session))
+        .flat_map(|(i, e)| { let mut w = vec![e["reply"].as_str().unwrap().to_string()]; if i == odd { w.push(e["said"].as_str().unwrap().to_string()); } w })
+        .collect();
+    let missing = async || { let s = app.on_screen().await; wanted.iter().filter(|w| !s.iter().any(|x| x.contains(w.as_str()))).cloned().collect::<Vec<_>>() };
+    assert!(eventually(async || missing().await.is_empty()).await,
+        "HIST-1: {what}, its exchange {} (said {:?}) holding steps_json {} and usage_json {} in shapes Saambha doesn't write; expected that exchange shown (said and reply) without its steps or usage, and the rest of {session} as usual; missing from screen: {:?}; on screen: {:?}",
+        odd + 1, seeded[odd]["said"], seeded[odd]["steps"], seeded[odd]["usage"], missing().await, app.on_screen().await);
+    check_kept("HIST-1", &what, &seeded, &app.history());
+
+    let typed = format!("{} {}", word(), word());
+    let (status, reply) = app.device(HERE, None).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
+    assert_eq!(status, StatusCode::OK, "sent POST /command {typed:?}; expected 200; got {status} {reply}");
+    assert!(eventually(async || app.history().len() == seeded.len() + 1).await,
+        "HIST-1: {what}, then sent {typed:?}; expected {} exchanges in the database; got {:#?}", seeded.len() + 1, app.history());
+    let before = app.history();
+    assert!(before.last().unwrap()["said"] == json!(typed), "HIST-1: sent {typed:?} last; expected it the database's last exchange; got {}", before.last().unwrap());
+    let mut app = app;
+    for n in 1..=2 {
+        app = app.restart(&[("OPEN_CONVERSATION", &session)]).await;
+        assert_eq!(app.history(), before, "HIST-1: {what}, sent {typed:?}, then restarted {n} time(s); expected the same history, nothing lost or duplicated");
+    }
+}
+
+/// The steps and usage the app keeps of a command the fake agent answers (with a Skill step and usage).
+async fn steps_and_usage() -> (Value, Value) {
+    let app = start(prepare_work(&[]), &[], "a fresh profile").await;
     let command = json!({"text": format!("{} {}", word(), word()), "speak": "none", "typed": true});
     let (status, reply) = app.device(HERE, None).post("/command", Some(command.clone())).await;
     assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {command}; got {status} {reply}");
-    let done = async || { let h = app.history(); h.len() == 1 && h[0]["title"] == json!(title) };
-    assert!(eventually(done).await, "HIST-3, CHAT-12: sent POST /command {command} (the model titling it {title:?}); expected it kept with title {title:?}; history: {:#?}", app.history());
-    let made = app.history();
-    let what = format!("sent POST /command {command} (titled {title:?}, the fake agent taking a Skill step and reporting usage)");
-    let text = made[0].to_string();
-    assert!(text.contains("spotify") && text.contains("3000"), "HIST-3: {what}; expected its export to keep the steps (the Skill spotify) and the usage (3000 cache-read tokens); it wrote {}", made[0]);
-    drop(app);
+    let made = async || app.history().first().is_some_and(|e| e["reply"].is_string());
+    assert!(eventually(made).await, "HIST-1: sent POST /command {command}; expected it kept, answered, in the database; it holds {:#?}", app.history());
+    let e = app.history().remove(0);
+    let text = e.to_string();
+    assert!(text.contains("spotify") && text.contains("3000"), "HIST-1: sent POST /command {command}, the fake agent taking a Skill (spotify) step and reporting 3000 cache-read tokens; expected its steps and usage kept in the database (steps_json, usage_json); it holds {e}");
+    (e["steps"].clone(), e["usage"].clone())
+}
 
-    // Seeded back with fractional, equal and integer-or-float timestamps, and an automatic prompt.
-    let t = 1_600_000_000 + number(1_000_000);
-    let mut seeded = made.clone();
-    seeded[0]["time"] = json!(t as f64 + 0.25);
-    let origin = format!("hist-source-{}", word());
-    seeded.push(json!({"time": t + 1, "said": format!("{} {}", word(), word()), "reply": format!("{}.", word()),
-        "session": made[0]["session"], "origin": origin}));
-    seeded.push(json!({"time": (t + 1) as f64, "said": format!("{} {}", word(), word()), "reply": format!("{}.", word()),
-        "session": made[0]["session"], "automatic": true}));
-    let work = imported(&seeded).await;
-    let before = snapshot(work.path());
-    let out = history_export(work.path(), Some(&work.path().join("history.jsonl"))); // with no display
-    let seeding = format!("{what}; exported, then seeded a fresh profile with that, times {}, {} and {} (equal, integer vs float), an exchange copied from conversation {origin} (its origin) and an automatic prompt; quit; exported again",
-        seeded[0]["time"], seeded[1]["time"], seeded[2]["time"]);
-    assert!(out.status.success(), "HIST-3: {seeding}; `saambha history-export` failed: {}", String::from_utf8_lossy(&out.stderr));
-    let after = snapshot(work.path());
-    let changed: Vec<_> = before.iter().chain(&after).filter(|f| !(before.contains(f) && after.contains(f))).map(|f| f.0.clone()).collect();
-    assert!(changed.is_empty(), "HIST-3: {seeding}, the app quit and no display; expected `saambha history-export` to leave its files as they were; it changed or made {changed:?}");
-    let again = exchanges(&out.stdout);
-    check_kept("HIST-3", &seeding, &seeded, &again);
+/// HIST-2: [contents] at the history database stop startup with an error naming the file, left byte for byte.
+async fn refused(what: &str, contents: Vec<u8>) {
+    let work = prepare_work(&[]);
+    let db = work.path().join(HISTORY_DATABASE);
+    std::fs::write(&db, &contents).unwrap();
+    match App::try_start(work, "claude", &[]).await {
+        Ok(app) => panic!("HIST-2: {what}; expected startup stopped with an error naming {}; it started; {}", db.display(), app.report()),
+        Err(failed) => {
+            assert!(failed.exited.is_some(), "HIST-2: {what}; expected startup stopped with an error; it kept running without answering; it reported {:?}", failed.report);
+            assert!(failed.report.contains(&db.to_string_lossy().into_owned()),
+                "HIST-2: {what}; expected its error to name the file {}; it reported {:?}", db.display(), failed.report);
+            assert!(bytes(&failed.work.path().join(HISTORY_DATABASE)) == Some(contents),
+                "HIST-2: {what}; expected {} left byte for byte as it was; it changed", db.display());
+        }
+    }
+}
+
+/// HIST-2
+#[tokio::test]
+async fn a_history_file_that_isnt_sqlite_stops_startup() {
+    let text = format!("{{\"said\": \"{}\", \"reply\": \"{}\"}}\n", word(), word());
+    refused(&format!("started with a history database holding JSON text ({text:?}), not SQLite"), text.into_bytes()).await;
+}
+
+/// HIST-2
+#[tokio::test]
+async fn a_database_of_another_schema_version_stops_startup() {
+    let version = 2 + number(1000) as i64;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    seed_history(&path, &exchanges(3));
+    rusqlite::Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA user_version = {version};")).unwrap();
+    refused(&format!("started with a history database in specs/history.sql's tables but user_version {version}"), std::fs::read(&path).unwrap()).await;
 }
 
 /// HIST-4, CHAT-8, CHAT-9, CHAT-14
 #[tokio::test]
 async fn a_branch_outlives_its_deleted_source_across_restarts() {
-    let seeded = legacy(4);
+    let seeded = exchanges(4);
     let source = seeded[0]["session"].as_str().unwrap().to_string();
     let seeded: Vec<Value> = seeded.into_iter().map(|mut e| { e["session"] = json!(source); e }).collect();
     let app = App::start("claude", &[("OPEN_CONVERSATION", &source)], &seeded).await;
@@ -351,7 +271,7 @@ async fn a_branch_outlives_its_deleted_source_across_restarts() {
     let copied = in_copy(&kept);
     for e in &seeded {
         assert!(copied.iter().any(|c| c["said"] == e["said"] && c["reply"] == e["reply"] && c["origin"] == json!(source)),
-            "HIST-4, HIST-3: {did}; expected the branch {copy} to keep its own copy of {e}, its origin {source}; it holds {copied:#?}");
+            "HIST-4: {did}; expected the branch {copy} to keep its own copy of {e}, its origin {source}; it holds {copied:#?}");
     }
     show_chat(&app).await;
     let last = seeded.last().unwrap()["reply"].as_str().unwrap().to_string();
