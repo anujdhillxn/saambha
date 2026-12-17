@@ -285,6 +285,16 @@ impl App {
         self.lease.as_ref().map(|lease| lease.slot().ensure_wm())
     }
 
+    /// Takes keyboard focus away from the app's window, then gives it back (`support/focus.py`), as when the
+    /// user switches to another window and back.
+    pub async fn refocus(&self) {
+        let mut cmd = Command::new("python3");
+        cmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("support").join("focus.py")).arg(self.pid().to_string());
+        self.apply_display_env(&mut cmd);
+        let out = tokio::task::spawn_blocking(move || cmd.output()).await.unwrap().expect("run focus.py");
+        assert!(out.status.success(), "test setup: couldn't move focus away from the app's window and back: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
     pub fn pid(&self) -> u32 {
         self.process.id()
     }

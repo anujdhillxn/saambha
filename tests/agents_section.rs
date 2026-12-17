@@ -15,8 +15,10 @@ use support::{App, desktop, eventually};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 const DEFAULTS: &str = "Defaults for new conversations";
-/// The Harnesses page's first field label (CHAT-23): the page is the defaults (CHAT-21), under its one title.
-const HARNESS: &str = "Harness";
+/// The Harnesses page's title; its harness segments sit directly under it, unlabelled (CHAT-23).
+const HARNESSES: &str = "Harnesses";
+/// The Harnesses page's first field label (CHAT-23): the page is the defaults (CHAT-21).
+const MODEL: &str = "Model";
 const AGENTS: &str = "Agents";
 /// Model ids the fake `agy models` lists, for an agent's AGENT.md to name.
 const AGY_IDS: [&str; 3] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "gemini-4-neon-medium"];
@@ -35,9 +37,9 @@ fn preferences(app: &App) -> Value {
     serde_json::from_str(&app.file(PREFERENCES)).unwrap_or(Value::Null)
 }
 
-/// What the section's defaults show: between the Defaults and About headings.
+/// What the section's defaults show: between the Harnesses title and the About heading.
 async fn defaults(app: &App) -> String {
-    let out = desktop(app.pid(), &["under", HARNESS, "About"]).await;
+    let out = desktop(app.pid(), &["under", HARNESSES, "About"]).await;
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -53,8 +55,8 @@ async fn open_agents(app: &App) {
 
 async fn open_settings(app: &App) {
     app.click("Settings").await;
-    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == HARNESS)).await,
-        "AGENT-4, CHAT-21: clicked the rail's Settings; expected {DEFAULTS:?} on Harnesses, starting with its {HARNESS:?} field; on screen: {:?}", app.on_screen().await);
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == MODEL)).await,
+        "AGENT-4, CHAT-21: clicked the rail's Settings; expected {DEFAULTS:?} on Harnesses, with its {MODEL:?} field; on screen: {:?}", app.on_screen().await);
 }
 
 async fn selected(app: &App, name: &str) -> bool {
