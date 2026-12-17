@@ -1,5 +1,4 @@
--- Saambha history v1. Run once in the import transaction, with foreign_keys ON.
--- The caller sets user_version = 1 only after verifying the imported data.
+-- Saambha history, user_version 1 (specs/history.sql). Made with foreign_keys ON.
 CREATE TABLE conversations (
     id             INTEGER PRIMARY KEY,
     session        TEXT NOT NULL UNIQUE,

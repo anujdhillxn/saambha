@@ -34,13 +34,22 @@
                                      puts the pointer over the list item holding something named <name> (or else containing it; the nth such,
                                      from 0, or the selected one) and leaves it there; prints that item as `item` does
                                      while it hovers; exits 1 if there's none
-    desktop.py <pid> rowmenu <name> [n|selected]
-                                     hovers that list item as `hover` does, then clicks the button named
-                                     "Conversation menu" inside it; prints the item as hovered; exits 1 if the item
-                                     or its button isn't there
     desktop.py <pid> rightclick <name> [n|selected]
                                      right-clicks, with the mouse, that list item; exits 1 if there's none
     desktop.py <pid> focus-field     moves keyboard focus to the command field (out of any list row); exits 1 if there's none
+    desktop.py <pid> rowclick <name> [n|selected]
+                                     puts the pointer over that list item, waits (up to 10 s) for its "Conversation menu"
+                                     button to show and clicks it with the mouse, leaving the pointer on it; prints the
+                                     item as hovered; exits 1 if the item or its button isn't there
+    desktop.py <pid> clicknode <name>
+                                     clicks, with the mouse, the middle of whatever on screen is named <name> (a label,
+                                     say); then moves the pointer off every window; exits 1 if there's none
+    desktop.py <pid> key <key>       presses and releases <key> on the keyboard: Tab, Escape, Return or space
+    desktop.py <pid> focus           the node holding keyboard focus, as `listed` prints it; then, if it's inside a
+                                     list item, "in row:" and every name in that item, one per line; exits 1 if none
+    desktop.py <pid> clickaway       clicks the mouse at the top-left corner, where no app window sits (closing an open menu), and leaves it there
+    desktop.py <pid> rowbuttons      for each list item showing a "Conversation menu" button, its first name (a row's title), one
+                                     per line: buttons only, not the button's tooltip, which shows the same text elsewhere
     desktop.py <pid> away            moves the pointer off to the top-left corner, where no app window sits
 """
 import contextlib
@@ -101,7 +110,7 @@ def is_status_line(description):
 
 
 def x_window(pid, width, height):
-    """Where on screen [pid]'s X window of [width]x[height] is, or None."""
+    """Where on screen [pid]'s X window of [width]x[height] is, and its id: (x, y, id); or None."""
     tree = subprocess.run(["xwininfo", "-root", "-tree"], capture_output=True, text=True).stdout
     for line in tree.splitlines():
         found = re.match(r"\s*(0x[0-9a-f]+) .*?\s(\d+)x(\d+)\+-?\d+\+-?\d+\s+\+(-?\d+)\+(-?\d+)", line)
@@ -109,7 +118,7 @@ def x_window(pid, width, height):
             continue
         owner = subprocess.run(["xprop", "-id", found[1], "_NET_WM_PID"], capture_output=True, text=True).stdout
         if owner.strip().endswith(f"= {pid}"):
-            return int(found[4]), int(found[5])
+            return int(found[4]), int(found[5]), int(found[1], 16)
     return None
 
 
@@ -159,6 +168,40 @@ def list_item(pid, root, name, which):
                 return None
             return window, holding[nth], (at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2)
     return None
+
+
+def rows_with_menu_button(root):
+    """The first name (a row's title) of every list item showing a "Conversation menu" button."""
+    rows = []
+    for i in range(root.get_child_count()):
+        for lst in showing(root.get_child_at_index(i)):
+            if lst.get_role_name() != "list":
+                continue
+            for j in range(lst.get_child_count()):
+                inside = list(showing(lst.get_child_at_index(j)))
+                if any(n.get_role_name() in BUTTONS and n.get_name() == "Conversation menu" for n in inside):
+                    rows.append(next((n.get_name() for n in inside if n.get_name()), "?"))
+    return rows
+
+
+def activate(pid, root):
+    """Gives X's input focus to the app's window holding the sidebar (or else its first), as a window manager would
+    to the window in front, without moving the pointer, if none of its windows is active: keys go there, and only
+    an active window tells which of its nodes has keyboard focus."""
+    windows = [root.get_child_at_index(i) for i in range(root.get_child_count())]
+    windows = [w for w in windows if w is not None and w.get_state_set().contains(Atspi.StateType.SHOWING)]
+    windows.sort(key=lambda w: not any(n.get_role_name() == "list" for n in showing(w)))
+    if not windows or any(w.get_state_set().contains(Atspi.StateType.ACTIVE) for w in windows):
+        return
+    size = windows[0].get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+    found = x_window(pid, size.width, size.height)
+    if found is None:
+        return
+    from Xlib import X, display as xdisplay
+    d = xdisplay.Display()
+    d.create_resource_object("window", found[2]).set_input_focus(X.RevertToParent, X.CurrentTime)
+    d.sync()
+    d.close()
 
 
 def print_item(item):
@@ -406,7 +449,7 @@ def main(pid, command, *args):
                 print(line_of(under))
             return 0 if click_at(x, y) else 1
         return 1
-    if command in ("hover", "rowmenu", "rightclick"):
+    if command in ("hover", "rightclick"):
         found = list_item(pid, root, args[0], args[1] if len(args) > 1 else "0")
         if found is None:
             return 1
@@ -420,12 +463,7 @@ def main(pid, command, *args):
         time.sleep(0.7)
         item.clear_cache()
         print_item(item)
-        if command == "hover":
-            return 0
-        for inner in showing(item):
-            if inner.get_role_name() in BUTTONS and inner.get_name() == "Conversation menu":
-                return 0 if inner.get_action_iface().do_action(0) else 1
-        return 1
+        return 0
     if command == "focus-field":
         for node in everything(root):
             if node.get_role_name() == "text" and node.get_editable_text_iface() is not None:
@@ -446,6 +484,69 @@ def main(pid, command, *args):
                     return 1
                 return 0 if click_at(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2) else 1
         return 1
+    if command == "rowclick":
+        found = list_item(pid, root, args[0], args[1] if len(args) > 1 else "0")
+        if found is None:
+            return 1
+        window, item, (x, y) = found
+        Atspi.generate_mouse_event(x, y, "abs")
+        # Hovered: wait for its button to show (up to 10 s), then click it.
+        size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+        at = x_window(pid, size.width, size.height)
+        for _ in range(100):
+            item.clear_cache()
+            button = next((n for n in showing(item) if n.get_role_name() in BUTTONS and n.get_name() == "Conversation menu"), None)
+            if button is not None or at is None:
+                break
+            time.sleep(0.1)
+        print_item(item)
+        if button is None or at is None:
+            return 1
+        box = button.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        return 0 if Atspi.generate_mouse_event(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2, "b1c") else 1
+    if command == "clicknode":
+        # A mouse click on the middle of whatever's on screen named args[0] (a label, say), leaving the pointer off
+        # every window after.
+        for i in range(root.get_child_count()):
+            window = root.get_child_at_index(i)
+            for node in showing(window):
+                if node.get_name() != args[0]:
+                    continue
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                at = x_window(pid, size.width, size.height)
+                if at is None:
+                    return 1
+                return 0 if click_at(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2) else 1
+        return 1
+    if command == "key":
+        keys = {"Tab": 0xff09, "Escape": 0xff1b, "Return": 0xff0d, "space": 0x20}
+        if args[0] not in keys:
+            raise SystemExit(f"unknown key {args[0]}")
+        activate(pid, root)
+        return 0 if Atspi.generate_keyboard_event(keys[args[0]], None, Atspi.KeySynthType.SYM) else 1
+    if command == "focus":
+        activate(pid, root)
+        for node in everything(root):
+            if not node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                continue
+            print(line_of(node))
+            up = node
+            while up is not None and up.get_role_name() not in ("list item", "frame", "window"):
+                up = up.get_parent()
+            if up is not None and up.get_role_name() == "list item":
+                print("in row:")
+                for inner in showing(up):
+                    if inner.get_name():
+                        print(inner.get_name().replace("\n", " "))
+            return 0
+        return 1
+    if command == "clickaway":
+        return 0 if Atspi.generate_mouse_event(0, 0, "b1c") else 1
+    if command == "rowbuttons":
+        for title in rows_with_menu_button(root):
+            print(title)
+        return 0
     if command == "away":
         Atspi.generate_mouse_event(0, 0, "abs")
         return 0

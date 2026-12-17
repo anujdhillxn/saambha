@@ -155,8 +155,8 @@ fn world() -> World {
     ].into_iter()
         // a long conversation, the last in the sidebar, an hour between exchanges, so each has its time
         .chain((0..LONG).map(|i| said(1_700_000_000.0 + 3600.0 * f64::from(i), &format!("long {i}"), "ok", "", "long")))
-        .collect::<Vec<_>>().join("\n");
-    std::fs::write(dir.path().join("history.jsonl"), history + "\n").unwrap();
+        .collect::<Vec<_>>();
+    seed_history(&dir.path().join("history.sqlite3"), &history);
     std::fs::write(dir.path().join("conversation"), "current").unwrap();
     // a task that has run twice, with a long name, to list in the sidebar too
     std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
@@ -167,7 +167,7 @@ fn world() -> World {
     std::fs::write(dir.path().join("subtasks.json"), json!({"plain-subtask": "current"}).to_string()).unwrap();
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
-        ("HISTORY_FILE", path("history.jsonl")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
+        ("HISTORY_DATABASE", path("history.sqlite3")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("DEVICES_FILE", path("devices.json")), ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")), ("SUBTASKS_FILE", path("subtasks.json")),
         ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
@@ -1155,7 +1155,7 @@ fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) -> Result<(
         wait_for(|| frames.get() >= n, "scroll frames to tick");
     };
     // Kept in the history as Saambha keeps them, behind the panel's back.
-    let history = rusqlite::Connection::open(world._dir.path().join("history.jsonl.sqlite3")).unwrap();
+    let history = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
     let (current, last_at): (i64, f64) = history.query_row("SELECT id, last_at FROM conversations WHERE session = 'current'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
     let ask = |time: f64, said: &str| -> i64 {
         history.execute("UPDATE conversations SET last_at = ?1 WHERE id = ?2", (time, current)).unwrap();
@@ -1543,8 +1543,16 @@ fn a_rows_menu_pins_and_deletes_its_conversation(_: &World) -> Result<(), String
         }
         if let (Some(menu), Some(toggle)) = (menus.first(), find(row.upcast_ref(), "accordion-toggle")) {
             let shown = (menu.is_visible(), toggle.is_visible());
-            menu.set_visible(true);
-            toggle.set_visible(true);
+            // Measured at the row's width rather than laid out again, so the card is laid out once.
+            let height_with = |revealed: bool| {
+                menu.set_visible(revealed);
+                toggle.set_visible(revealed);
+                row.measure(gtk::Orientation::Vertical, row.width()).1
+            };
+            let (hidden, revealed) = (height_with(false), height_with(true));
+            if hidden != revealed {
+                problems.push(format!("  row {} is {hidden}px tall with its menu and toggle hidden, {revealed}px shown", row.index()));
+            }
             let (width, height) = w.laid_out.get();
             w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
             let (m, t) = (bounds(menu, &w.card), bounds(&toggle, &w.card));
@@ -1602,7 +1610,7 @@ fn a_rows_menu_pins_and_deletes_its_conversation(_: &World) -> Result<(), String
     click("Delete this conversation");
     w.panel.quitting(); // as Saambha does when it exits
     settle(&w);
-    let history = rusqlite::Connection::open(w._dir.path().join("history.jsonl.sqlite3")).unwrap();
+    let history = rusqlite::Connection::open(w._dir.path().join("history.sqlite3")).unwrap();
     let kept: i64 = history.query_row("SELECT count(*) FROM conversations WHERE session = 'current'", [], |row| row.get(0)).unwrap();
     if kept != 0 {
         problems.push("  exiting with the toast up didn't erase the conversation".into());
@@ -1750,4 +1758,24 @@ fn labels_in(widget: &gtk::Widget) -> Vec<String> {
         child = c.next_sibling();
     }
     out
+}
+
+/// Writes [exchanges] (each as JSON: time, said, reply, details, session, automatic, steps, usage) into
+/// a new history database at [path], as any program in its schema could.
+fn seed_history(path: &Path, exchanges: &[String]) {
+    drop(saambha::history::open(path, &saambha::history::Tuning { busy: std::time::Duration::from_secs(5), cache_kib: 64 }, || 0.0).unwrap());
+    let db = rusqlite::Connection::open(path).unwrap();
+    for exchange in exchanges {
+        let e: serde_json::Value = serde_json::from_str(exchange).unwrap();
+        let text = |key: &str| e[key].as_str().unwrap_or_default().to_string();
+        let time = e["time"].as_f64().unwrap();
+        db.execute("INSERT INTO conversations(session, first_at, last_at) VALUES (?1, ?2, ?2) \
+                    ON CONFLICT(session) DO UPDATE SET first_at = min(first_at, ?2), last_at = max(last_at, ?2)", rusqlite::params![text("session"), time]).unwrap();
+        db.execute("INSERT INTO exchanges(conversation_id, asked_at, automatic, said, reply, details, steps_json, usage_json) \
+                    VALUES ((SELECT id FROM conversations WHERE session = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                   rusqlite::params![text("session"), time, e["automatic"].as_bool().unwrap_or(false), text("said"), text("reply"), text("details"),
+                                     e.get("steps").unwrap_or(&json!([])).to_string(), e.get("usage").map(|usage| usage.to_string())]).unwrap();
+    }
+    db.execute_batch("UPDATE conversations SET first_answered = (SELECT reply <> '' OR details <> '' FROM exchanges \
+                      WHERE conversation_id = conversations.id ORDER BY id LIMIT 1)").unwrap();
 }

@@ -1114,7 +1114,7 @@ mod tests {
             titled.sort();
             titled
         };
-        soon(|| w.services.history.entries().iter().filter(|e| !e.title.is_empty()).count() >= n).await;
+        soon(|| w.services.history.summaries().iter().filter(|c| !c.title.is_empty()).count() >= n).await;
         titled()
     }
 

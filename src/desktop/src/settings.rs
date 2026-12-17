@@ -191,8 +191,8 @@ settings! {
     task_timers: String = |_, _| "saambha-task-".to_string(),
     /// Seconds without use before the next command starts a new conversation.
     conversation_ttl: u64 = |_, _| 3600,
-    /// The legacy chat history, imported once into its database (see history_database).
-    history_file: PathBuf = |_, home: &Path| home.join(DEFAULT_HISTORY),
+    /// Every command and reply, shown in the chat panel: the chat history's SQLite database.
+    history_database: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.sqlite3"),
     /// Of the chat history's database: how long a change waits for another, in milliseconds, and how
     /// much of it SQLite keeps in memory, in KiB.
     history_busy_ms: u64 = |_, _| 5000,
@@ -307,22 +307,7 @@ pub const HISTORY_PAGE: usize = 30;
 /// what's in view are let go, and read again if scrolled back to.
 pub const HISTORY_KEPT_PAGES: usize = 3;
 
-/// Where the legacy chat history is, in the home folder, unless history_file says otherwise.
-const DEFAULT_HISTORY: &str = ".local/share/saambha/history.jsonl";
-
 impl Settings {
-    /// Every command and reply, shown in the chat panel: history.sqlite3 beside the default
-    /// history_file, else beside the one given, named after it, so each profile keeps its own.
-    pub fn history_database(&self, home: &Path) -> PathBuf {
-        if self.history_file == home.join(DEFAULT_HISTORY) {
-            self.history_file.with_file_name("history.sqlite3")
-        } else {
-            let mut name = self.history_file.as_os_str().to_owned();
-            name.push(".sqlite3");
-            name.into()
-        }
-    }
-
     /// How the chat history's database is used.
     pub fn history_tuning(&self) -> crate::history::Tuning {
         crate::history::Tuning { busy: std::time::Duration::from_millis(self.history_busy_ms), cache_kib: self.history_cache_kib }
@@ -392,13 +377,9 @@ mod tests {
     }
 
     #[test]
-    fn the_history_database_is_beside_the_legacy_history() {
-        let home = Path::new("/home/me");
-        assert_eq!(settings(&[]).unwrap().history_database(home), PathBuf::from("/home/me/.local/share/saambha/history.sqlite3"));
-        assert_eq!(settings(&[("SAAMBHA_HISTORY_FILE", "~/.local/share/saambha/history.jsonl")]).unwrap().history_database(home),
-                   PathBuf::from("/home/me/.local/share/saambha/history.sqlite3"));
-        assert_eq!(settings(&[("SAAMBHA_HISTORY_FILE", "/tmp/test/history.jsonl")]).unwrap().history_database(home),
-                   PathBuf::from("/tmp/test/history.jsonl.sqlite3"));
+    fn the_history_database_is_in_the_data_folder_unless_given() {
+        assert_eq!(settings(&[]).unwrap().history_database, PathBuf::from("/home/me/.local/share/saambha/history.sqlite3"));
+        assert_eq!(settings(&[("SAAMBHA_HISTORY_DATABASE", "/tmp/test/chats.sqlite3")]).unwrap().history_database, PathBuf::from("/tmp/test/chats.sqlite3"));
     }
 
     #[test]

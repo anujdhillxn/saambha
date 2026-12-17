@@ -3,7 +3,6 @@
 //! that grows out of it.
 //!     saambha            runs it
 //!     saambha settings   prints the settings as shell variables, for scripts/install.sh
-//!     saambha history-export   prints the chat history as JSON lines
 
 use std::cell::RefCell;
 use std::os::unix::process::CommandExt;
@@ -57,14 +56,6 @@ fn main() -> glib::ExitCode {
             settings.agy_model = saved.model("agy").unwrap_or(settings.agy_model);
             settings.codex_model = saved.model("codex").unwrap_or(settings.codex_model);
             print!("{}", settings.shell());
-            return glib::ExitCode::SUCCESS;
-        }
-        Some("history-export") => {
-            let exported = saambha::history::export(&settings.history_database(&glib::home_dir()), &settings.history_tuning(), &mut std::io::stdout().lock());
-            if let Err(why) = exported {
-                eprintln!("{why}");
-                std::process::exit(1);
-            }
             return glib::ExitCode::SUCCESS;
         }
         Some("restart") => {
@@ -146,7 +137,7 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::SUCCESS;
         }
         Some(_) => {
-            eprintln!("Usage: saambha [--setting-name value ...] [settings | history-export | listen | ask <command> | task <name> <command> | agents | \
+            eprintln!("Usage: saambha [--setting-name value ...] [settings | listen | ask <command> | task <name> <command> | agents | \
                        subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task> | continue <subtask's conversation> <text> | watch <command> | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
@@ -168,7 +159,7 @@ fn main() -> glib::ExitCode {
         .build()
         .expect("a runtime for the server");
     // Judged before the history's database is made.
-    let first_run = !settings.preferences_file.exists() && !settings.history_file.exists() && !settings.history_database(&glib::home_dir()).exists()
+    let first_run = !settings.preferences_file.exists() && !settings.history_database.exists()
         && std::env::var_os("SAAMBHA_HARNESS").is_none() && settings.open_conversation.is_empty();
     let services = compose::services(&settings).unwrap_or_else(|e| {
         log::error!("{e}");

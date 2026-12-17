@@ -274,7 +274,7 @@ fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Set
 fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.to_path_buf()];
-    let history = settings.history_database(&glib::home_dir()).into_os_string();
+    let history = settings.history_database.clone().into_os_string();
     while let Some(dir) = folders.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -336,7 +336,7 @@ fn main() {
         None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("agy".into(), user.agy_model.clone())],
     };
     let only = option("--only");
-    let data = user.history_file.parent().unwrap().to_path_buf();
+    let data = user.history_database.parent().unwrap().to_path_buf();
     let dir = tempfile::tempdir().unwrap();
     let workspace = bench_workspace(dir.path());
     let runtime = tokio::runtime::Runtime::new().unwrap();
