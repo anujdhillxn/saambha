@@ -550,8 +550,9 @@ const RAIL: [&str; 4] = ["Conversations", "Tasks", "Agents", "Settings"];
 const LOGS: &str = "Logs";
 /// The detailed logs window's title (CHAT-10).
 const LOGS_TITLE: &str = "Saambha logs";
-/// What the Settings section starts with (AGENT-4).
-const DEFAULTS_HEADING: &str = "Defaults for new conversations";
+/// What marks the Settings section: Harnesses, the page it opens on, is the defaults for new conversations,
+/// starting with its Harness field (CHAT-21, CHAT-23).
+const SETTINGS_MARK: &str = "Harness";
 const ANY_BUTTON: &[&str] = &["button", "push button", "toggle button", "radio button"];
 
 /// The states of the button named [name] and its description, or None if it's not on screen.
@@ -651,13 +652,13 @@ async fn open_section(app: &App, name: &str, where_: &str, had: &str, task: &str
         let shown = app.on_screen().await;
         let new = shown.iter().any(|s| s == "New conversation");
         let listed = shown.iter().any(|s| s.contains(task));
-        match name { "Conversations" => new, "Tasks" => !new && listed, "Agents" => !new && !listed && !shown.iter().any(|s| s == DEFAULTS_HEADING), _ => !new && !listed && shown.iter().any(|s| s == DEFAULTS_HEADING) }
+        match name { "Conversations" => new, "Tasks" => !new && listed, "Agents" => !new && !listed && !shown.iter().any(|s| s == SETTINGS_MARK), _ => !new && !listed && shown.iter().any(|s| s == SETTINGS_MARK) }
     };
     let wanted = match name {
         "Conversations" => "the conversation list and New conversation".to_string(),
         "Tasks" => format!("the scheduled tasks (task {task:?}), and not New conversation"),
         "Agents" => "the named agents".into(),
-        _ => format!("the Settings section ({DEFAULTS_HEADING:?}), neither New conversation nor task {task:?}"),
+        _ => format!("the Settings section (Harnesses, with its {SETTINGS_MARK:?} field), neither New conversation nor task {task:?}"),
     };
     assert!(eventually(section).await,
         "CHAT-10: with the chat in its {where_} ({had}), clicked the rail's {name}; expected the sidebar to show {wanted}; on screen: {:?}", app.on_screen().await);
@@ -681,7 +682,7 @@ async fn sidebar_toggle(app: &App, where_: &str) -> String {
 async fn sidebar_closed(app: &App, task: &str) -> bool {
     for name in RAIL { if marked_active(app, name).await { return false; } }
     let shown = app.on_screen().await;
-    !shown.iter().any(|s| s == "New conversation" || s == DEFAULTS_HEADING || s.contains(task))
+    !shown.iter().any(|s| s == "New conversation" || s == SETTINGS_MARK || s.contains(task))
 }
 
 /// The rail, its sections, its active marks and the toggle, wherever the chat shows; [task] a task that's run.
@@ -731,7 +732,7 @@ async fn rail_works(app: &App, where_: &str, task: &str) {
         let shown = app.on_screen().await;
         let new = shown.iter().any(|s| s == "New conversation");
         let listed = shown.iter().any(|s| s.contains(task));
-        marked_active(app, pick).await && match pick { "Conversations" => new, "Tasks" => !new && listed, "Agents" => !new && !listed && !shown.iter().any(|s| s == DEFAULTS_HEADING), _ => !new && !listed && shown.iter().any(|s| s == DEFAULTS_HEADING) }
+        marked_active(app, pick).await && match pick { "Conversations" => new, "Tasks" => !new && listed, "Agents" => !new && !listed && !shown.iter().any(|s| s == SETTINGS_MARK), _ => !new && !listed && shown.iter().any(|s| s == SETTINGS_MARK) }
     };
     assert!(eventually(section).await,
         "CHAT-10: with the chat in its {where_}, closed the sidebar on {pick} with the header's toggle, then clicked the toggle ({toggle:?}) again; expected the sidebar open again on {pick}, {pick} marked active; on screen: {:?}; the rail's states: {:?}", app.on_screen().await, rail_marks(app).await);
@@ -775,7 +776,7 @@ async fn sidebar_state(app: &App, task: &str) -> (Vec<(&'static str, bool)>, boo
     let mut marks = Vec::new();
     for name in RAIL { marks.push((name, marked_active(app, name).await)); }
     let shown = app.on_screen().await;
-    (marks, shown.iter().any(|s| s == "New conversation"), shown.iter().any(|s| s.contains(task)), shown.iter().any(|s| s == DEFAULTS_HEADING))
+    (marks, shown.iter().any(|s| s == "New conversation"), shown.iter().any(|s| s.contains(task)), shown.iter().any(|s| s == SETTINGS_MARK))
 }
 
 /// CHAT-10
