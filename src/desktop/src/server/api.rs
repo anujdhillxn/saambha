@@ -451,14 +451,19 @@ pub mod tests {
     #[tokio::test]
     async fn a_reply_that_isnt_valid_goes_back_to_the_agent_with_why() {
         let w = world();
-        *w.assistant.reply.lock().unwrap() = Some("Just text.".into());
+        *w.assistant.reply.lock().unwrap() = Some(r#"{"say":"Playing.","reply":{"type":"text","text":"Playing."}},"next":"Stop","branch":""}"#.into());
 
         let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local(), None).await;
 
         let asked = w.assistant.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 3); // the command, then twice told what's wrong
         assert!(asked[1].contains("couldn't be shown: it isn't a valid reply"), "{}", asked[1]);
-        assert_eq!(reply["text"], "Just text."); // kept as text in the end
+        let message = "I couldn't display the agent's reply.";
+        assert_eq!(reply, json!({"input": "hi", "text": message, "details": "", "ui": null, "next": ""}));
+        assert_eq!(*w.speaker.spoken.lock().unwrap(), [message]);
+        let history = w.services.history.entries();
+        assert_eq!(history[0].reply, message);
+        assert!(history[0].details.is_empty());
     }
 
     #[tokio::test]
