@@ -515,7 +515,7 @@ fn dropdown_selection_is_gray() {
     window.close();
 }
 
-/// CHAT-11, AGENT-4: the same controls in the conversation menu and Defaults.
+/// CHAT-11, AGENT-4: the same controls in the conversation menu and Settings → Harnesses.
 fn check_picks(root: &gtk::Widget) -> Result<(), String> {
     let segments = find(root, "harness-segments").ok_or("  missing harness segments")?;
     let segment = first_of::<gtk::ToggleButton>(&segments).ok_or("  missing harness toggle")?;
@@ -647,7 +647,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         rows
     };
     let names: Vec<String> = rows.iter().map(|r| { let mut l = Vec::new(); labels(r.upcast_ref(), &mut l); l.join("") }).collect();
-    if names != ["Defaults", "Harnesses", "Voice", "Desktop", "Advanced", "About"] {
+    if names != ["Harnesses", "Voice", "Desktop", "Advanced", "About"] {
         problems.push(format!("the Settings sidebar lists {names:?}"));
     }
     if buttons(&list) > 0 {
@@ -659,8 +659,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         problems.push(format!("opening Settings shows {:?} in place of the conversation", shown()));
     }
     for (row, expected) in rows.iter().zip([
-        &["Defaults for new conversations", "Harness", "Model", "Effort"][..],
-        &["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"],
+        &["Defaults for new conversations", "Harness", "Model", "Effort", "Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"][..],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
         &["Skills directory", "Agent timeout (seconds)", "Ollama context (tokens)", "Claude models", "Codex models"],
