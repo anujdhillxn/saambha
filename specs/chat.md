@@ -114,9 +114,9 @@
   belong to the shown conversation. Switching to another conversation shows that one's unsent text and
   pictures (none if it has none), and switching back shows the first one's again, for as long as Saambha
   runs. *New conversation* has its own. Sending clears only the shown conversation's.
-- **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, offered in the chat and under
-  *Defaults for new conversations* whenever `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as
-  `SAAMBHA_HARNESS`, with models from `SAAMBHA_CODEX_MODELS` (default `gpt-6-luna,gpt-5.6-luna`), default
+- **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, always offered under
+  *Defaults for new conversations* (dimmed while not ready, CHAT-22), and offered in the chat whenever
+  `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as `SAAMBHA_HARNESS`, with models from `SAAMBHA_CODEX_MODELS` (default `gpt-6-luna,gpt-5.6-luna`), default
   model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
   Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
   in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
