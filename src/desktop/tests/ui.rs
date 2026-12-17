@@ -659,7 +659,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         problems.push(format!("opening Settings shows {:?} in place of the conversation", shown()));
     }
     for (row, expected) in rows.iter().zip([
-        &["Defaults for new conversations", "Harness", "Model", "Effort", "Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"][..],
+        &["Harnesses", "Harness", "Model", "Effort"][..],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
         &["Skills directory", "Agent timeout (seconds)", "Ollama context (tokens)", "Claude models", "Codex models"],
@@ -671,7 +671,16 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
             row.emit_activate();
         }
         wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
-        if row.index() == 0 { check_picks(&view)?; }
+        if row.index() == 0 {
+            check_picks(&view)?;
+            if first_of::<gtk::Switch>(&view).is_some() || shown().iter().any(|s| matches!(s.as_str(), "Codex CLI" | "Claude Code" | "Antigravity CLI" | "Local model (Ollama)")) {
+                problems.push(format!("Harnesses has per-harness rows or switches: {:?}", shown()));
+            }
+        }
+        let title = names[row.index() as usize].as_str();
+        if all(&view, "settings-title").len() != 1 || shown().iter().filter(|s| *s == title).count() != 1 {
+            problems.push(format!("{title} doesn't show its one title once: {:?}", shown()));
+        }
         if names[row.index() as usize] == "Advanced" {
             let entry = find(&view, "agent-timeout").unwrap().downcast::<gtk::Entry>().unwrap();
             let path = world._dir.path().join("preferences.json");

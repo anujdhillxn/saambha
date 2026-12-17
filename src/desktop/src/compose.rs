@@ -79,9 +79,14 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
             context_window: settings.ollama_context as usize,
             auto_compact: auto_compact.clone(),
         })),
-        "agy" => Ok(Arc::new(Agy::new(Harness { workspace: settings.agy_workspace.clone(), ..base("agy") }, settings.agy_bin.clone(),
-                                      settings.skills_dir.clone(), settings.agy_guard(), &settings.agy_settings)?)),
-        "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir, Box::new(sessions::uuid))?)),
+        "agy" => Ok(Arc::new(Agy {
+            base: Harness { workspace: settings.agy_workspace.clone(), ..base("agy") },
+            binary: settings.agy_bin.clone(),
+            skills_dir: settings.skills_dir.clone(),
+            guard: settings.agy_guard(),
+            settings: settings.agy_settings.clone(),
+        })),
+        "claude" => Ok(Arc::new(ClaudeCode::new(base("claude"), settings.claude_bin.clone(), &settings.skills_dir, Box::new(sessions::uuid)))),
         "codex" => Ok(Arc::new(Codex {
             base: base("codex"),
             structured_reply: true,
@@ -164,16 +169,16 @@ pub fn configured_harness(settings: &Settings) -> Result<Arc<dyn Assistant>, Str
     harness(settings, &settings.harness, fixed(picks(settings, &settings.harness)), &auto_compact)
 }
 
-/// The harnesses the chat can switch between: those installed (builtin's is), and the one in settings.
+/// Every harness, each knowing the program it runs, so the chat offers those installed and Settings all.
 fn harnesses(settings: &Settings, preferences: Arc<Preferences>, auto_compact: &Arc<AutoCompact>) -> Result<Harnesses, String> {
-    let installed = |name: &str| match name {
-        "claude" => Path::new(&settings.claude_bin).is_file(),
-        "agy" => Path::new(&settings.agy_bin).is_file(),
-        "codex" => Path::new(&settings.codex_bin).is_file(),
-        _ => true,
-    };
     let mut agents = Vec::new();
-    for name in ["builtin", "agy", "claude", "codex"].into_iter().filter(|name| installed(name) || *name == settings.harness) {
+    for name in ["builtin", "agy", "claude", "codex"] {
+        let binary = match name {
+            "claude" => Some(&settings.claude_bin),
+            "agy" => Some(&settings.agy_bin),
+            "codex" => Some(&settings.codex_bin),
+            _ => None,
+        }.map(PathBuf::from);
         let (models, efforts): (Models, &'static [&'static str]) = match name {
             "builtin" => (Models::Local(Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10)))), &["off", "low", "medium", "high"]),
             "agy" => (Models::Agy(vec![settings.agy_bin.clone(), "models".into()]), &["low", "medium", "high"]),
@@ -181,7 +186,7 @@ fn harnesses(settings: &Settings, preferences: Arc<Preferences>, auto_compact: &
             _ => (Models::Listed(list(&settings.claude_models)), &["low", "medium", "high"]),
         };
         let picks = picks(settings, name);
-        agents.push(Agent { name, assistant: harness(settings, name, preferences.picked(picks.clone()), auto_compact)?, model: picks.model, models, efforts });
+        agents.push(Agent { name, assistant: harness(settings, name, preferences.picked(picks.clone()), auto_compact)?, model: picks.model, models, efforts, binary });
     }
     Harnesses::new(agents, &settings.harness, &settings.effort, preferences)
 }
@@ -345,19 +350,22 @@ mod tests {
         assert!(agent_assistant(&settings, &agent("agy"), &workspace, "You code.", &state).err().unwrap().contains("agents run in \"claude\" or \"codex\""));
     }
 
-    #[test]
-    fn claude_code_finds_the_skills_setting() {
+    #[tokio::test]
+    async fn claude_code_finds_the_skills_setting_once_it_runs() {
         let dir = tempfile::tempdir().unwrap();
         let skills = dir.path().join("my-skills");
+        let claude = crate::agent::tests::fake("claude");
 
-        let settings = settings(&dir, &[("HARNESS", "claude"), ("SKILLS_DIR", skills.to_str().unwrap())]);
-        harness(&settings, "claude", fixed(picks(&settings, "claude")), &auto_compact(&settings)).unwrap();
+        let settings = settings(&dir, &[("HARNESS", "claude"), ("SKILLS_DIR", skills.to_str().unwrap()), ("CLAUDE_BIN", &claude)]);
+        let assistant = harness(&settings, "claude", fixed(picks(&settings, "claude")), &auto_compact(&settings)).unwrap();
+        assert!(std::fs::symlink_metadata(dir.path().join(".claude/skills")).is_err());
+        assistant.ask("c1", "hi", &|_| {}).await;
 
         assert_eq!(std::fs::read_link(dir.path().join(".claude/skills")).unwrap(), PathBuf::from("../my-skills"));
     }
 
     #[test]
-    fn the_harnesses_to_switch_between_are_those_installed_and_the_one_set() {
+    fn the_chat_offers_harnesses_installed_or_set_and_the_defaults_all() {
         let dir = tempfile::tempdir().unwrap();
         let (missing, agy, codex) = (dir.path().join("missing").to_string_lossy().into_owned(), crate::agent::tests::fake("agy"), crate::agent::tests::fake("codex"));
         let names = |overrides: &[(&str, &str)]| {
@@ -370,6 +378,18 @@ mod tests {
         // CHAT-18
         assert_eq!(names(&[("HARNESS", "builtin"), ("AGY_BIN", &missing), ("CODEX_BIN", &codex)]), ["builtin", "codex"]);
         assert_eq!(names(&[("HARNESS", "codex"), ("AGY_BIN", &missing), ("CODEX_BIN", &missing)]), ["builtin", "codex"]);
+        let settings = settings(&dir, &[("HARNESS", "builtin"), ("CLAUDE_BIN", &missing), ("AGY_BIN", &missing), ("CODEX_BIN", &missing)]);
+        assert_eq!(services(&settings).unwrap().harnesses.all(), ["builtin", "agy", "claude", "codex"]);
+    }
+
+    #[test]
+    fn offering_every_harness_sets_none_of_them_up() {
+        let dir = tempfile::tempdir().unwrap();
+        services(&settings(&dir, &[("HARNESS", "builtin")])).unwrap();
+
+        for path in ["agy", "agy-settings.json", ".claude"] {
+            assert!(std::fs::symlink_metadata(dir.path().join(path)).is_err(), "{path}");
+        }
     }
 
     #[test]

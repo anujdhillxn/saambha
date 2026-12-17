@@ -4,6 +4,7 @@ mod advanced;
 mod voice;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk::glib;
@@ -79,34 +80,130 @@ impl SettingsSection {
     }
 
     fn harnesses(&self, body: &gtk::Box) {
-        let harnesses = &self.server.services.harnesses;
-        let choices = group(body);
-        choices.append(&label("Defaults for new conversations", "settings-title"));
-        let harness = group(&choices);
+        let harness = group(body);
         harness.append(&label("Harness", "setting-name"));
         let segments = gtk::Box::new(gtk::Orientation::Vertical, 0);
         harness.append(&segments);
-        let fields = group(&choices);
+        let why = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
+        harness.append(&why);
+        let fields = group(body);
         model_and_effort(&self.server, &fields);
-        let rows: Rc<RefCell<Vec<Provider>>> = Rc::default();
-        let defaults = Defaults { server: self.server.clone(), segments: segments.downgrade(), fields: fields.downgrade(), rows: rows.clone() };
-        defaults.show_segments();
-        for (name, title, _) in setup::PROVIDERS {
-            let row = group(body);
-            row.append(&label(title, "setting-name"));
-            let installed = setup::probe::installed(&self.server.settings, name);
-            let available = installed && harnesses.get(name).is_some();
-            let status = label("", "setting-note");
-            row.append(&status);
-            let toggle = switch(title, available && harnesses.names().contains(&name));
+        let defaults = Defaults {
+            server: self.server.clone(),
+            segments: segments.downgrade(),
+            why: why.downgrade(),
+            fields: fields.downgrade(),
+            readiness: Rc::default(),
+        };
+        for name in self.server.services.harnesses.all() { defaults.find_out(name); }
+        // Installing or signing in happens in other windows: coming back finds out again.
+        body.connect_map(glib::clone!(#[strong] defaults, move |body| {
+            let Some(window) = body.root().and_downcast::<gtk::Window>() else { return };
             let defaults = defaults.clone();
-            toggle.connect_active_notify(move |toggle| {
-                defaults.server.services.harnesses.offer(name, toggle.is_active());
-                defaults.show_segments();
+            let focus = window.connect_is_active_notify(move |window| {
+                if window.is_active() { defaults.find_out_again(); }
             });
-            row.append(&toggle);
-            if !installed {
-                status.set_text("Not installed. Restart Saambha after installation.");
+            let focus = RefCell::new(Some(focus));
+            body.connect_unmap(move |_| {
+                if let Some(focus) = focus.take() { window.disconnect(focus); }
+            });
+        }));
+        defaults.show_segments();
+    }
+}
+
+/// How often, and how many times, Settings looks for a harness being installed: ten minutes in all.
+const INSTALL_LOOK_SECONDS: u32 = 2;
+const INSTALL_LOOKS: u32 = 300;
+
+/// Whether a harness can run a command now, as far as Settings has found out.
+#[derive(Clone, Copy, PartialEq)]
+enum Readiness { Missing, Checking, SigningIn, SignedOut, Unknown, Ready }
+
+/// The harnesses to find out about again: those not ready, unless already being found out about.
+fn stale(readiness: &HashMap<&'static str, Readiness>) -> Vec<&'static str> {
+    let mut stale: Vec<_> = readiness.iter()
+        .filter(|(_, r)| matches!(r, Readiness::Missing | Readiness::SignedOut | Readiness::Unknown))
+        .map(|(name, _)| *name).collect();
+    stale.sort_unstable();
+    stale
+}
+
+/// The default picks, with each harness's readiness on its segment and, for the selected one, why it
+/// isn't ready. It holds the widgets weakly, as their own handlers hold it.
+#[derive(Clone)]
+struct Defaults {
+    server: Server,
+    segments: glib::WeakRef<gtk::Box>,
+    why: glib::WeakRef<gtk::Box>,
+    fields: glib::WeakRef<gtk::Box>,
+    readiness: Rc<RefCell<HashMap<&'static str, Readiness>>>,
+}
+
+impl Defaults {
+    /// Finds out whether [name] is installed and signed in.
+    fn find_out(&self, name: &'static str) {
+        let readiness = if !setup::probe::installed(&self.server.settings, name) { Readiness::Missing }
+            else if name == "builtin" { Readiness::Ready }
+            else { Readiness::Checking };
+        self.readiness.borrow_mut().insert(name, readiness);
+        if readiness == Readiness::Checking { self.check(name, false); }
+    }
+
+    /// Finds out again for the harnesses that weren't ready, nor being checked.
+    fn find_out_again(&self) {
+        let stale = stale(&self.readiness.borrow());
+        for name in stale { self.find_out(name); }
+        self.show_readiness();
+    }
+
+    fn show_segments(&self) {
+        let Some(segments) = self.segments.upgrade() else { return };
+        let current = self.server.services.harnesses.defaults().harness;
+        let this = self.clone();
+        let picker = harness_segments(&self.server.services.harnesses.all(), &current, move |name| {
+            this.server.set_default_harness(name);
+            if let Some(fields) = this.fields.upgrade() { model_and_effort(&this.server, &fields); }
+            this.show_why();
+        });
+        picker.add_css_class("readiness");
+        segments.append(&picker);
+        self.show_readiness();
+    }
+
+    /// Dims the segments of harnesses that aren't ready and says why the selected one isn't.
+    fn show_readiness(&self) {
+        let Some(picker) = self.segments.upgrade().and_then(|s| s.first_child()) else { return };
+        let mut next = picker.first_child();
+        while let Some(segment) = next {
+            let name = segment.downcast_ref::<gtk::Button>().and_then(|b| b.label()).unwrap_or_default();
+            let ready = self.readiness.borrow().get(name.as_str()) == Some(&Readiness::Ready);
+            if ready { segment.remove_css_class("unready") } else { segment.add_css_class("unready") }
+            next = segment.next_sibling();
+        }
+        self.show_why();
+    }
+
+    fn show_why(&self) {
+        let Some(why) = self.why.upgrade() else { return };
+        clear(&why);
+        why.set_visible(false);
+        let name = self.server.services.harnesses.defaults().harness;
+        let Some(&readiness) = self.readiness.borrow().get(name.as_str()) else { return };
+        let Some(name) = self.server.services.harnesses.all().into_iter().find(|n| *n == name) else { return };
+        let note = match readiness {
+            Readiness::Ready => return,
+            Readiness::Missing => "Not installed.",
+            Readiness::Checking => "Checking sign-in…",
+            Readiness::SigningIn => "Complete sign-in in your browser…",
+            Readiness::SignedOut => "Not signed in.",
+            Readiness::Unknown => "Couldn’t check sign-in.",
+        };
+        let note = label(note, "setting-note");
+        why.append(&note);
+        why.set_visible(true);
+        match readiness {
+            Readiness::Missing => {
                 let url = match name {
                     "codex" => "https://developers.openai.com/codex/cli",
                     "claude" => "https://claude.com/claude-code",
@@ -114,89 +211,64 @@ impl SettingsSection {
                 };
                 let install = button("Install");
                 install.set_tooltip_text(Some("Open installation instructions in Chrome"));
-                install.connect_clicked(glib::clone!(#[weak] status, move |_| {
+                let this = self.clone();
+                install.connect_clicked(glib::clone!(#[weak] note, move |_| {
                     if std::process::Command::new("google-chrome").arg(url).spawn().is_err() {
-                        status.set_text(&format!("Open {url} to install."));
+                        note.set_text(&format!("Open {url} to install."));
                     }
+                    this.watch_install(name);
                 }));
-                row.append(&install);
-            } else if !available {
-                status.set_text("Installed. Restart Saambha to load it.");
-            } else if name == "builtin" {
-                status.set_text("Built in · No sign-in required");
-            } else {
-                let login = button("Sign in");
-                row.append(&login);
-                let server = self.server.clone();
-                login.connect_clicked(glib::clone!(#[weak] status, move |login| account(&server, name, &status, login, true)));
-                account(&self.server, name, &status, &login, false);
+                why.append(&install);
             }
-            let protected = label("Choose another default before turning this off.", "setting-note");
-            row.append(&protected);
-            rows.borrow_mut().push(Provider { name, available, toggle: toggle.downgrade(), protected: protected.downgrade() });
+            Readiness::SignedOut | Readiness::Unknown => {
+                let sign_in = button("Sign in");
+                let this = self.clone();
+                sign_in.connect_clicked(move |_| this.check(name, true));
+                why.append(&sign_in);
+            }
+            _ => {}
         }
-        defaults.show_protection();
     }
-}
 
-/// A harness's row: its switch, and the note on why the default's is locked on.
-struct Provider {
-    name: &'static str,
-    available: bool,
-    toggle: glib::WeakRef<gtk::Switch>,
-    protected: glib::WeakRef<gtk::Label>,
-}
-
-/// The default picks and the provider rows they lock, kept in step as either changes.
-/// It holds the widgets weakly, as their own handlers hold it.
-#[derive(Clone)]
-struct Defaults {
-    server: Server,
-    segments: glib::WeakRef<gtk::Box>,
-    fields: glib::WeakRef<gtk::Box>,
-    rows: Rc<RefCell<Vec<Provider>>>,
-}
-
-impl Defaults {
-    fn show_segments(&self) {
-        let Some(segments) = self.segments.upgrade() else { return };
-        clear(&segments);
-        let current = self.server.services.harnesses.defaults().harness;
+    /// Looks for [name]'s program every few seconds for a while after *Install*, while the page is
+    /// open, finding out about it once it's there.
+    fn watch_install(&self, name: &'static str) {
         let this = self.clone();
-        segments.append(&harness_segments(&self.server.harness().1, &current, move |name| {
-            this.server.set_default_harness(name);
-            if let Some(fields) = this.fields.upgrade() { model_and_effort(&this.server, &fields); }
-            this.show_protection();
-        }));
-    }
-
-    fn show_protection(&self) {
-        let default = self.server.services.harnesses.defaults().harness;
-        for row in self.rows.borrow().iter() {
-            let (Some(toggle), Some(protected)) = (row.toggle.upgrade(), row.protected.upgrade()) else { continue };
-            toggle.set_sensitive(row.available && row.name != default);
-            protected.set_visible(row.name == default);
-        }
-    }
-}
-
-fn account(server: &Server, name: &'static str, status: &gtk::Label, login: &gtk::Button, sign_in: bool) {
-    login.set_visible(false);
-    status.set_text(if sign_in { "Complete sign-in in your browser…" } else { "Installed · Checking sign-in…" });
-    let settings = server.settings.clone();
-    let job = server.runtime.spawn(async move {
-        if sign_in { Some(setup::probe::sign_in(&settings, name).await.is_ok()) }
-        else { setup::probe::signed_in(&settings, name).await }
-    });
-    glib::spawn_future_local(glib::clone!(#[weak] status, #[weak] login, async move {
-        let signed_in = job.await.unwrap_or(None);
-        status.set_text(match signed_in {
-            Some(true) => "Installed · Signed in",
-            Some(false) => "Installed · Signed out",
-            None => "Installed · Couldn’t check sign-in",
+        let mut looks = INSTALL_LOOKS;
+        glib::timeout_add_seconds_local(INSTALL_LOOK_SECONDS, move || {
+            looks -= 1;
+            if this.why.upgrade().is_none() { return glib::ControlFlow::Break; }
+            if setup::probe::installed(&this.server.settings, name) {
+                this.find_out(name);
+                this.show_readiness();
+                return glib::ControlFlow::Break;
+            }
+            if looks == 0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
         });
-        login.set_visible(signed_in != Some(true));
-    }));
+    }
+
+    /// Finds out whether [name] is signed in, signing in first if [sign_in], and shows what it finds.
+    fn check(&self, name: &'static str, sign_in: bool) {
+        if sign_in {
+            self.readiness.borrow_mut().insert(name, Readiness::SigningIn);
+            self.show_why();
+        }
+        let settings = self.server.settings.clone();
+        let job = self.server.runtime.spawn(async move {
+            if sign_in && setup::probe::sign_in(&settings, name).await.is_err() { return Some(false) }
+            setup::probe::signed_in(&settings, name).await
+        });
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let readiness = match job.await.unwrap_or(None) {
+                Some(true) => Readiness::Ready,
+                Some(false) => Readiness::SignedOut,
+                None => Readiness::Unknown,
+            };
+            this.readiness.borrow_mut().insert(name, readiness);
+            this.show_readiness();
+        });
+    }
 }
 
 fn model_and_effort(server: &Server, fields: &gtk::Box) {
@@ -319,3 +391,18 @@ fn shortened() -> gtk::SignalListItemFactory {
     factory
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // CHAT-22
+    #[test]
+    fn coming_back_finds_out_again_about_harnesses_not_ready() {
+        let readiness = HashMap::from([
+            ("builtin", Readiness::Ready), ("agy", Readiness::Missing), ("claude", Readiness::SignedOut),
+            ("codex", Readiness::Unknown), ("other", Readiness::Checking), ("more", Readiness::SigningIn),
+        ]);
+        assert_eq!(stale(&readiness), ["agy", "claude", "codex"]);
+    }
+}
