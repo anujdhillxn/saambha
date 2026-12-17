@@ -50,6 +50,10 @@
     desktop.py <pid> clickaway       clicks the mouse at the top-left corner, where no app window sits (closing an open menu), and leaves it there
     desktop.py <pid> rowbuttons      for each list item showing a "Conversation menu" button, its first name (a row's title), one
                                      per line: buttons only, not the button's tooltip, which shows the same text elsewhere
+    desktop.py <pid> switch <name> [click]
+                                     the on/off switch (switch, check box or toggle button) named <name>: "on" or "off",
+                                     then "disabled" if it isn't sensitive (can't be changed); with click, does its action instead and
+                                     prints nothing (exits 1 if the action is refused); exits 1 if there's none
     desktop.py <pid> away            moves the pointer off to the top-left corner, where no app window sits
 """
 import contextlib
@@ -547,6 +551,20 @@ def main(pid, command, *args):
         for title in rows_with_menu_button(root):
             print(title)
         return 0
+    if command == "switch":
+        for node in everything(root):
+            if node.get_role_name() not in ("switch", "check box", "toggle button") or node.get_name() != args[0]:
+                continue
+            states = node.get_state_set()
+            if len(args) > 1 and args[1] == "click":
+                action = node.get_action_iface()
+                return 0 if action is not None and action.get_n_actions() > 0 and action.do_action(0) else 1
+            on = states.contains(Atspi.StateType.CHECKED) or states.contains(Atspi.StateType.PRESSED)
+            print("on" if on else "off")
+            if not states.contains(Atspi.StateType.SENSITIVE):
+                print("disabled")
+            return 0
+        return 1
     if command == "away":
         Atspi.generate_mouse_event(0, 0, "abs")
         return 0

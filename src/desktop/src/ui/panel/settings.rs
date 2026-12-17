@@ -3,6 +3,7 @@
 mod advanced;
 mod voice;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::glib;
@@ -15,14 +16,13 @@ use crate::ui::server::Server;
 use crate::ui::{setup, theme};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Defaults, Harnesses, Voice, Desktop, Advanced, About }
+enum Page { Harnesses, Voice, Desktop, Advanced, About }
 
 impl Page {
-    const ALL: [Self; 6] = [Self::Defaults, Self::Harnesses, Self::Voice, Self::Desktop, Self::Advanced, Self::About];
+    const ALL: [Self; 5] = [Self::Harnesses, Self::Voice, Self::Desktop, Self::Advanced, Self::About];
 
     fn name(self) -> &'static str {
         match self {
-            Self::Defaults => "Defaults",
             Self::Harnesses => "Harnesses",
             Self::Voice => "Voice",
             Self::Desktop => "Desktop",
@@ -62,10 +62,8 @@ impl SettingsSection {
             .css_classes(["settings-page"]).build();
         self.view.set_child(Some(&Column::new(&body)));
         self.view.vadjustment().set_value(0.);
-        let title = if page == Page::Defaults { "Defaults for new conversations" } else { page.name() };
-        group(&body).append(&label(title, "settings-title"));
+        group(&body).append(&label(page.name(), "settings-title"));
         match page {
-            Page::Defaults => defaults(&self.server, &body),
             Page::Harnesses => self.harnesses(&body),
             Page::Voice => voice::show(&self.server, &body),
             Page::Desktop => desktop(&body),
@@ -82,8 +80,17 @@ impl SettingsSection {
 
     fn harnesses(&self, body: &gtk::Box) {
         let harnesses = &self.server.services.harnesses;
-        let default = harnesses.defaults().harness;
-        let offered = harnesses.names();
+        let choices = group(body);
+        choices.append(&label("Defaults for new conversations", "settings-title"));
+        let harness = group(&choices);
+        harness.append(&label("Harness", "setting-name"));
+        let segments = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        harness.append(&segments);
+        let fields = group(&choices);
+        model_and_effort(&self.server, &fields);
+        let rows: Rc<RefCell<Vec<Provider>>> = Rc::default();
+        let defaults = Defaults { server: self.server.clone(), segments: segments.downgrade(), fields: fields.downgrade(), rows: rows.clone() };
+        defaults.show_segments();
         for (name, title, _) in setup::PROVIDERS {
             let row = group(body);
             row.append(&label(title, "setting-name"));
@@ -91,10 +98,12 @@ impl SettingsSection {
             let available = installed && harnesses.get(name).is_some();
             let status = label("", "setting-note");
             row.append(&status);
-            let toggle = switch(title, available && offered.contains(&name));
-            toggle.set_sensitive(available && name != default);
-            let services = self.server.services.clone();
-            toggle.connect_active_notify(move |toggle| services.harnesses.offer(name, toggle.is_active()));
+            let toggle = switch(title, available && harnesses.names().contains(&name));
+            let defaults = defaults.clone();
+            toggle.connect_active_notify(move |toggle| {
+                defaults.server.services.harnesses.offer(name, toggle.is_active());
+                defaults.show_segments();
+            });
             row.append(&toggle);
             if !installed {
                 status.set_text("Not installed. Restart Saambha after installation.");
@@ -122,9 +131,51 @@ impl SettingsSection {
                 login.connect_clicked(glib::clone!(#[weak] status, move |login| account(&server, name, &status, login, true)));
                 account(&self.server, name, &status, &login, false);
             }
-            if name == default {
-                row.append(&label("Choose another default before turning this off.", "setting-note"));
-            }
+            let protected = label("Choose another default before turning this off.", "setting-note");
+            row.append(&protected);
+            rows.borrow_mut().push(Provider { name, available, toggle: toggle.downgrade(), protected: protected.downgrade() });
+        }
+        defaults.show_protection();
+    }
+}
+
+/// A harness's row: its switch, and the note on why the default's is locked on.
+struct Provider {
+    name: &'static str,
+    available: bool,
+    toggle: glib::WeakRef<gtk::Switch>,
+    protected: glib::WeakRef<gtk::Label>,
+}
+
+/// The default picks and the provider rows they lock, kept in step as either changes.
+/// It holds the widgets weakly, as their own handlers hold it.
+#[derive(Clone)]
+struct Defaults {
+    server: Server,
+    segments: glib::WeakRef<gtk::Box>,
+    fields: glib::WeakRef<gtk::Box>,
+    rows: Rc<RefCell<Vec<Provider>>>,
+}
+
+impl Defaults {
+    fn show_segments(&self) {
+        let Some(segments) = self.segments.upgrade() else { return };
+        clear(&segments);
+        let current = self.server.services.harnesses.defaults().harness;
+        let this = self.clone();
+        segments.append(&harness_segments(&self.server.harness().1, &current, move |name| {
+            this.server.set_default_harness(name);
+            if let Some(fields) = this.fields.upgrade() { model_and_effort(&this.server, &fields); }
+            this.show_protection();
+        }));
+    }
+
+    fn show_protection(&self) {
+        let default = self.server.services.harnesses.defaults().harness;
+        for row in self.rows.borrow().iter() {
+            let (Some(toggle), Some(protected)) = (row.toggle.upgrade(), row.protected.upgrade()) else { continue };
+            toggle.set_sensitive(row.available && row.name != default);
+            protected.set_visible(row.name == default);
         }
     }
 }
@@ -146,19 +197,6 @@ fn account(server: &Server, name: &'static str, status: &gtk::Label, login: &gtk
         });
         login.set_visible(signed_in != Some(true));
     }));
-}
-
-fn defaults(server: &Server, body: &gtk::Box) {
-    let harness = group(body);
-    harness.append(&label("Harness", "setting-name"));
-    let fields = group(body);
-    let current = server.services.harnesses.defaults();
-    let segments = harness_segments(&server.harness().1, &current.harness, glib::clone!(#[strong] server, #[weak] fields, move |name| {
-        server.set_default_harness(name);
-        model_and_effort(&server, &fields);
-    }));
-    harness.append(&segments);
-    model_and_effort(server, &fields);
 }
 
 fn model_and_effort(server: &Server, fields: &gtk::Box) {
