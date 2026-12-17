@@ -113,6 +113,12 @@ impl App {
         App::start_in(prepare_work(history), harness, extra, Some(lease)).await
     }
 
+    /// Like [start], on [work] (from [prepare_work], changed as a test needs before the first start).
+    pub async fn start_with_files(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> App {
+        let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
+        App::start_in(work, harness, extra, Some(lease)).await
+    }
+
     /// Like [start], with `support/wm.py` managing the virtual display before the app starts.
     pub async fn start_with_wm(harness: &'static str, extra: &[(&str, &str)], history: &[Value]) -> App {
         let lease = tokio::task::spawn_blocking(|| {
