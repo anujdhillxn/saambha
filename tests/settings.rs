@@ -145,8 +145,8 @@ async fn harness_segments_show_readiness_with_install_or_sign_in_for_the_selecte
 }
 
 /// CHAT-23: Harnesses' text comes in three sizes: one title, field labels (Model, Effort) smaller,
-/// and secondary text (the readiness line) smaller and dimmer still; the title shows once, and the harness
-/// segments have no label of their own.
+/// and secondary text (the readiness line) smaller and dimmer still; the title shows once, with the harness
+/// segments directly under it.
 #[tokio::test]
 async fn harnesses_text_comes_in_three_sizes() {
     let (app, did) = on_harnesses().await;
