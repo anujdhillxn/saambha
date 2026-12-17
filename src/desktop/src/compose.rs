@@ -231,7 +231,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
     let auto_compact = Arc::new(AutoCompact::new(preferences.clone(), settings.auto_compact));
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact)?;
-    let history = crate::history::open(&settings.history_file, &settings.history_database(&glib::home_dir()), &settings.history_tuning(), now)?;
+    let history = crate::history::open(&settings.history_database, &settings.history_tuning(), now)?;
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
     Ok(Arc::new(Services {
         team: team(settings),
