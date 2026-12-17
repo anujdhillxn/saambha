@@ -551,8 +551,8 @@ const LOGS: &str = "Logs";
 /// The detailed logs window's title (CHAT-10).
 const LOGS_TITLE: &str = "Saambha logs";
 /// What marks the Settings section: Harnesses, the page it opens on, is the defaults for new conversations,
-/// starting with its Harness field (CHAT-21, CHAT-23).
-const SETTINGS_MARK: &str = "Harness";
+/// with its Model field (CHAT-21, CHAT-23).
+const SETTINGS_MARK: &str = "Model";
 const ANY_BUTTON: &[&str] = &["button", "push button", "toggle button", "radio button"];
 
 /// The states of the button named [name] and its description, or None if it's not on screen.

@@ -1,6 +1,7 @@
 //! First launch runs before the HTTPS listener.
 
 mod ai;
+pub(super) mod install;
 pub(super) mod probe;
 
 use std::cell::{Cell, RefCell};

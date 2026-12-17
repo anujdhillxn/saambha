@@ -81,7 +81,6 @@ impl SettingsSection {
 
     fn harnesses(&self, body: &gtk::Box) {
         let harness = group(body);
-        harness.append(&label("Harness", "setting-name"));
         let segments = gtk::Box::new(gtk::Orientation::Vertical, 0);
         harness.append(&segments);
         let why = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
@@ -94,6 +93,7 @@ impl SettingsSection {
             why: why.downgrade(),
             fields: fields.downgrade(),
             readiness: Rc::default(),
+            install_said: Rc::default(),
         };
         for name in self.server.services.harnesses.all() { defaults.find_out(name); }
         // Installing or signing in happens in other windows: coming back finds out again.
@@ -112,18 +112,14 @@ impl SettingsSection {
     }
 }
 
-/// How often, and how many times, Settings looks for a harness being installed: ten minutes in all.
-const INSTALL_LOOK_SECONDS: u32 = 2;
-const INSTALL_LOOKS: u32 = 300;
-
 /// Whether a harness can run a command now, as far as Settings has found out.
 #[derive(Clone, Copy, PartialEq)]
-enum Readiness { Missing, Checking, SigningIn, SignedOut, Unknown, Ready }
+enum Readiness { Missing, Confirming, Installing, InstallFailed, Checking, SigningIn, SignedOut, Unknown, Ready }
 
 /// The harnesses to find out about again: those not ready, unless already being found out about.
 fn stale(readiness: &HashMap<&'static str, Readiness>) -> Vec<&'static str> {
     let mut stale: Vec<_> = readiness.iter()
-        .filter(|(_, r)| matches!(r, Readiness::Missing | Readiness::SignedOut | Readiness::Unknown))
+        .filter(|(_, r)| matches!(r, Readiness::Missing | Readiness::InstallFailed | Readiness::SignedOut | Readiness::Unknown))
         .map(|(name, _)| *name).collect();
     stale.sort_unstable();
     stale
@@ -138,12 +134,17 @@ struct Defaults {
     why: glib::WeakRef<gtk::Box>,
     fields: glib::WeakRef<gtk::Box>,
     readiness: Rc<RefCell<HashMap<&'static str, Readiness>>>,
+    /// What an install last said: its latest output line while it runs, its last error once it fails.
+    install_said: Rc<RefCell<String>>,
 }
 
 impl Defaults {
-    /// Finds out whether [name] is installed and signed in.
+    /// Finds out whether [name] is installed and signed in; a failed install stays said until it is.
     fn find_out(&self, name: &'static str) {
-        let readiness = if !setup::probe::installed(&self.server.settings, name) { Readiness::Missing }
+        let failed = self.readiness.borrow().get(name) == Some(&Readiness::InstallFailed);
+        let readiness = if !setup::probe::installed(&self.server.settings, name) {
+                if failed { Readiness::InstallFailed } else { Readiness::Missing }
+            }
             else if name == "builtin" { Readiness::Ready }
             else { Readiness::Checking };
         self.readiness.borrow_mut().insert(name, readiness);
@@ -191,9 +192,13 @@ impl Defaults {
         let name = self.server.services.harnesses.defaults().harness;
         let Some(&readiness) = self.readiness.borrow().get(name.as_str()) else { return };
         let Some(name) = self.server.services.harnesses.all().into_iter().find(|n| *n == name) else { return };
+        let said = self.install_said.borrow().clone();
         let note = match readiness {
             Readiness::Ready => return,
-            Readiness::Missing => "Not installed.",
+            Readiness::Missing | Readiness::Confirming => "Not installed.",
+            Readiness::Installing if said.is_empty() => "Installing…",
+            Readiness::Installing => &said,
+            Readiness::InstallFailed => &format!("Install failed: {said}"),
             Readiness::Checking => "Checking sign-in…",
             Readiness::SigningIn => "Complete sign-in in your browser…",
             Readiness::SignedOut => "Not signed in.",
@@ -203,22 +208,27 @@ impl Defaults {
         why.append(&note);
         why.set_visible(true);
         match readiness {
-            Readiness::Missing => {
-                let url = match name {
-                    "codex" => "https://developers.openai.com/codex/cli",
-                    "claude" => "https://claude.com/claude-code",
-                    _ => "https://antigravity.google/docs/cli",
-                };
+            Readiness::Missing | Readiness::InstallFailed => {
                 let install = button("Install");
-                install.set_tooltip_text(Some("Open installation instructions in Chrome"));
                 let this = self.clone();
-                install.connect_clicked(glib::clone!(#[weak] note, move |_| {
-                    if std::process::Command::new("google-chrome").arg(url).spawn().is_err() {
-                        note.set_text(&format!("Open {url} to install."));
-                    }
-                    this.watch_install(name);
-                }));
+                install.connect_clicked(move |_| this.set(name, Readiness::Confirming));
                 why.append(&install);
+            }
+            Readiness::Confirming => {
+                let Some(command) = setup::install::command(&self.server.settings, name) else { return };
+                let shown = label(&command, "setting-note");
+                shown.set_selectable(true);
+                why.append(&shown);
+                let run = button("Run");
+                let this = self.clone();
+                run.connect_clicked(move |_| this.install(name, command.clone()));
+                let cancel = button("Cancel");
+                let this = self.clone();
+                cancel.connect_clicked(move |_| this.set(name, Readiness::Missing));
+                let choices = gtk::Box::builder().spacing(theme::SPACE_M).build();
+                choices.append(&run);
+                choices.append(&cancel);
+                why.append(&choices);
             }
             Readiness::SignedOut | Readiness::Unknown => {
                 let sign_in = button("Sign in");
@@ -230,20 +240,34 @@ impl Defaults {
         }
     }
 
-    /// Looks for [name]'s program every few seconds for a while after *Install*, while the page is
-    /// open, finding out about it once it's there.
-    fn watch_install(&self, name: &'static str) {
+    fn set(&self, name: &'static str, readiness: Readiness) {
+        self.readiness.borrow_mut().insert(name, readiness);
+        self.show_why();
+    }
+
+    /// Runs [command] to install [name], showing its latest line, then finds out about it again.
+    fn install(&self, name: &'static str, command: String) {
+        self.install_said.borrow_mut().clear();
+        self.set(name, Readiness::Installing);
+        let (lines, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let job = self.server.runtime.spawn(async move { setup::install::run(&command, lines).await });
         let this = self.clone();
-        let mut looks = INSTALL_LOOKS;
-        glib::timeout_add_seconds_local(INSTALL_LOOK_SECONDS, move || {
-            looks -= 1;
-            if this.why.upgrade().is_none() { return glib::ControlFlow::Break; }
-            if setup::probe::installed(&this.server.settings, name) {
-                this.find_out(name);
-                this.show_readiness();
-                return glib::ControlFlow::Break;
+        glib::spawn_future_local(async move {
+            while let Some(line) = said.recv().await {
+                *this.install_said.borrow_mut() = line;
+                this.show_why();
             }
-            if looks == 0 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+            match job.await.unwrap_or_else(|e| Err(e.to_string())) {
+                Ok(()) => {
+                    this.readiness.borrow_mut().remove(name);
+                    this.find_out(name);
+                }
+                Err(error) => {
+                    *this.install_said.borrow_mut() = error;
+                    this.readiness.borrow_mut().insert(name, Readiness::InstallFailed);
+                }
+            }
+            this.show_readiness();
         });
     }
 
@@ -395,13 +419,14 @@ fn shortened() -> gtk::SignalListItemFactory {
 mod tests {
     use super::*;
 
-    // CHAT-22
+    // CHAT-22, HARN-1
     #[test]
-    fn coming_back_finds_out_again_about_harnesses_not_ready() {
+    fn coming_back_finds_out_again_about_harnesses_not_ready_nor_being_installed() {
         let readiness = HashMap::from([
             ("builtin", Readiness::Ready), ("agy", Readiness::Missing), ("claude", Readiness::SignedOut),
             ("codex", Readiness::Unknown), ("other", Readiness::Checking), ("more", Readiness::SigningIn),
+            ("failed", Readiness::InstallFailed), ("asked", Readiness::Confirming), ("busy", Readiness::Installing),
         ]);
-        assert_eq!(stale(&readiness), ["agy", "claude", "codex"]);
+        assert_eq!(stale(&readiness), ["agy", "claude", "codex", "failed"]);
     }
 }

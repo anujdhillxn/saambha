@@ -200,7 +200,7 @@ async fn default_harnesses(app: &App) -> Vec<String> {
     app.click("Settings").await;
     assert!(eventually(async || {
         let shown = app.on_screen().await;
-        shown.iter().any(|s| s == "Harness") && shown.iter().any(|s| s == "agy")
+        shown.iter().any(|s| s == "Model") && shown.iter().any(|s| s == "agy")
     }).await, "AGENT-4: expected harness segments on Defaults, saw {:?}", app.on_screen().await);
     app.on_screen().await
 }

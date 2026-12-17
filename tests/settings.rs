@@ -17,7 +17,7 @@ const PAGES: [&str; 5] = ["Harnesses", "Voice", "Desktop", "Advanced", "About"];
 const ROWS: [&str; 4] = ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"];
 const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
 const SWITCHES: [&str; 2] = ["switch", "check box"];
-const FIELDS: [&str; 3] = ["Harness", "Model", "Effort"];
+const FIELDS: [&str; 2] = ["Model", "Effort"];
 
 /// Whether the harness segment [segment] is the active one.
 async fn active(app: &App, segment: &str) -> bool {
@@ -76,7 +76,7 @@ async fn on_harnesses() -> (App, &'static str) {
     (app, did)
 }
 
-/// CHAT-18, CHAT-21, CHAT-22, AGENT-4: Harnesses is the defaults and readiness: the segments dim the harnesses that
+/// CHAT-18, CHAT-21, CHAT-22, AGENT-4, HARN-1: Harnesses is the defaults and readiness: the segments dim the harnesses that
 /// aren't ready, all still selectable; no per-harness rows or switches; a line under the segments says why the
 /// selected one isn't ready with Install or Sign in, and goes, its segment brightening, once it's ready.
 #[tokio::test]
@@ -131,8 +131,8 @@ async fn harness_segments_show_readiness_with_install_or_sign_in_for_the_selecte
     let uninstalled = shade(&app, &["codex"]).await.get("codex").copied();
     assert!(uninstalled.is_some(), "CHAT-22: {did}, then picked codex; expected its segment on screen to measure");
     std::fs::copy(fake("codex"), app.work.path().join("no-codex")).unwrap();
-    app.click("Install").await;
-    let did = format!("{did}; picked codex, then installed a signed-in Codex CLI at SAAMBHA_CODEX_BIN and clicked Install");
+    app.refocus().await;
+    let did = format!("{did}; picked codex, then installed a signed-in Codex CLI at SAAMBHA_CODEX_BIN (outside Saambha), and the window lost and regained focus");
     expect(&app, async || {
         readiness_line(&app).await.is_none() && !shows_button(&app, "Install").await && harnesses_selected(&app).await
             && shade(&app, &["codex"]).await.get("codex").zip(uninstalled).is_some_and(|(now, before)| *now >= BRIGHTER * before)
@@ -144,8 +144,9 @@ async fn harness_segments_show_readiness_with_install_or_sign_in_for_the_selecte
         format!("CHAT-22: {did}, then picked claude (ready); expected no readiness line, Install or Sign in")).await;
 }
 
-/// CHAT-23: Harnesses' text comes in three sizes: one title, field labels (Harness, Model, Effort) smaller,
-/// and secondary text (the readiness line) smaller and dimmer still; the title shows once.
+/// CHAT-23: Harnesses' text comes in three sizes: one title, field labels (Model, Effort) smaller,
+/// and secondary text (the readiness line) smaller and dimmer still; the title shows once, with the harness
+/// segments directly under it.
 #[tokio::test]
 async fn harnesses_text_comes_in_three_sizes() {
     let (app, did) = on_harnesses().await;
@@ -154,6 +155,9 @@ async fn harnesses_text_comes_in_three_sizes() {
     expect(&app, async || { let shown = app.on_screen().await; readiness_line(&app).await.is_some()
         && FIELDS.iter().all(|f| shown.iter().any(|s| s == f)) },
         format!("CHAT-22, CHAT-23: {did}; expected the field labels {FIELDS:?} and the readiness line on Harnesses")).await;
+    let shown = app.on_screen().await;
+    assert!(!shown.iter().any(|s| s == "Harness"),
+        "CHAT-23: {did}; expected the harness segments directly under the title with no \"Harness\" label of their own; on screen: {shown:?}");
     let line = readiness_line(&app).await.unwrap();
     let tree = nodes(&app).await;
 
@@ -181,7 +185,7 @@ async fn harnesses_text_comes_in_three_sizes() {
     for s in sizes { if !kinds.iter().any(|k| (k - s).abs() <= 2) { kinds.push(s); } }
     assert!(kinds.len() <= 3, "CHAT-23: {did}; expected text in three sizes only; found heights {kinds:?}; {report}");
 
-    let s = shade(&app, &["Harness", &line]).await;
-    assert!(s.get(line.as_str()).zip(s.get("Harness")).is_some_and(|(l, h)| l < h),
-        "CHAT-23: {did}; expected the readiness line {line:?} dimmer than the Harness label; contrasts {s:?}");
+    let s = shade(&app, &["Model", &line]).await;
+    assert!(s.get(line.as_str()).zip(s.get("Model")).is_some_and(|(l, h)| l < h),
+        "CHAT-23: {did}; expected the readiness line {line:?} dimmer than the Model label; contrasts {s:?}");
 }

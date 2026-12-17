@@ -169,19 +169,29 @@
   in): ready ones in normal text, the others dimmed, all still selectable. *Harnesses* has no per-harness
   rows, switches or other enabled indicators. When the selected harness isn't ready, a line under the
   segments says why (not installed, or not signed in) with *Install* or *Sign in*; when it becomes ready,
-  its segment brightens and the line goes, without leaving the page.
+  its segment brightens and the line goes, without leaving the page (HARN-1).
   *Voice* has an on/off switch for voice, the
   microphone and speaker to use, and the speaking voice. *Desktop* has the *Start on login* switch and
   the *Voice shortcut* (SETUP-7's picker, bound as soon as it's picked). No page opens a window of its
   own. Per-agent sandbox switches stay in the rail's *Agents* section (AGENT-11).
+- **HARN-1** *Install* installs the selected harness from within Saambha, for this account only (no
+  administrator prompt, npm or Node.js, nothing written outside the user's home). Clicking it first shows,
+  under the line, the exact command it will run (the provider's own installer for *Claude Code* and
+  *Antigravity CLI*; the standalone `codex` binary from OpenAI's releases into `~/.local/bin` for *Codex
+  CLI*) with *Run* and *Cancel*. *Cancel* leaves everything as it was. *Run* runs that command and shows
+  its latest output line while it runs. On success the harness is checked again in place: ready, or on to
+  *Sign in*. On failure the line says it failed with the command's last error line, and *Install* is
+  offered again. The setting `SAAMBHA_CLAUDE_INSTALL`, `SAAMBHA_AGY_INSTALL` or `SAAMBHA_CODEX_INSTALL`,
+  when set, is the command shown and run in place of the built-in one. A harness installed outside
+  Saambha is noticed when the Saambha window next gains focus.
 - **CHAT-23** A Settings page lays out like the conversation it stands in for: its content keeps the
   conversation's readable width and inset from the edges, and its headings, labels, rows, switches,
   pickers and buttons all start on one left edge (a button or picker by its outline, drawn as a normal
   button, its text inside its own padding), with the theme's spacing between them and none touching
   the sidebar or the card's edge. Text comes in three sizes only: the page's one title, a field label
-  per control (*Harness*, *Model*, *Effort*, a switch's name) smaller than the title, and secondary
+  per control (*Model*, *Effort*, a switch's name) smaller than the title, and secondary
   text (notes, statuses, slider marks) smaller and dimmer still. A page never shows its title twice or
-  stacks two headings. The Settings list's rows are inset and spaced like the conversation
+  stacks two headings. On *Harnesses* the harness segments sit directly under the title. The Settings list's rows are inset and spaced like the conversation
   list's.
 - **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
   selection in gray. Other options use the darker menu background, with a lighter shade on hover.

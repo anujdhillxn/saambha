@@ -91,3 +91,7 @@ path = "pins.rs"
 [[test]]
 name = "settings"
 path = "settings.rs"
+
+[[test]]
+name = "install"
+path = "install.rs"
