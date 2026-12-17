@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The tests' own fake Claude CLI (`claude -p`, stream-json), for usage on resumed sessions (CHAT-26): it
+# The tests' own fake Claude CLI (`claude -p`, stream-json), for usage on resumed sessions (CHAT-27): it
 # reads the prompt on stdin and replies "You said: <prompt>" as the reply JSON document, and its result's
 # total_cost_usd is, as the real CLI's on a resumed session, the session's running total: the sum of every
 # turn's cost so far in that session (--resume <id> or --session-id <id>).

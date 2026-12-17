@@ -619,7 +619,7 @@ async fn codex_context_bar_shows_a_turns_combined_input_without_a_request_size_e
     exchange(&app, home.path(), &format!("{} {}", word(), word())).await;
     assert!(bar_reads(&app, measured, window).await, "CHAT-3: ran a turn whose request used {measured} of {window}; expected the bar to show it; got {:?}", context_bar(&app).await);
 
-    // No fresh token_count. The CLI's cumulative total (CHAT-26) increases by more than a window.
+    // No fresh token_count. The CLI's cumulative total (CHAT-27) increases by more than a window.
     std::fs::remove_file(home.path().join("codex_requests")).unwrap();
     let combined = between(300_000, 500_000, 17);
     std::fs::write(home.path().join("codex_usage"), format!("{} 0 0", measured + combined)).unwrap();
@@ -817,7 +817,7 @@ async fn exchange_with_usage(app: &App, home: &Path, message: &str) -> String {
     thread
 }
 
-/// CHAT-14, CHAT-26: the fake reports running thread totals with cached tokens included in input.
+/// CHAT-14, CHAT-27: the fake reports running thread totals with cached tokens included in input.
 #[tokio::test]
 async fn codex_usage_is_per_message_and_a_branch_copies_the_thread() {
     let home = tempfile::tempdir().unwrap();
@@ -829,7 +829,7 @@ async fn codex_usage_is_per_message_and_a_branch_copies_the_thread() {
     let source = exchange_with_usage(&app, home, &first).await;
     for message in [word(), word()] {
         let current = exchange_with_usage(&app, home, &message).await;
-        assert_eq!(current, source, "CHAT-26: typed {message:?}; expected thread {source}; got {current}");
+        assert_eq!(current, source, "CHAT-27: typed {message:?}; expected thread {source}; got {current}");
     }
     let original_id = app.history()[0]["session"].as_str().unwrap().to_owned();
 

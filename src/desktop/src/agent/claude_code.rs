@@ -392,7 +392,7 @@ mod tests {
         assert_eq!((first.after("--session-id"), second.after("--session-id")), ("sess-1", "sess-2"));
     }
 
-    // CHAT-26
+    // CHAT-27
     #[tokio::test]
     async fn only_the_cumulative_cost_is_subtracted_on_resume_and_after_branching() {
         let fakes = Fakes::default();

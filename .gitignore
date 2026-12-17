@@ -1,4 +1,5 @@
 .env
+.env.pre-preferences
 *.pem
 saambha.log*
 devices.json

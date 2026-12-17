@@ -26,7 +26,7 @@ use saambha::agent::sessions;
 use saambha::compose;
 use saambha::agent::Answer;
 use saambha::agent::reply::{self as replies, as_text, plain};
-use saambha::settings::{self, Settings};
+use saambha::settings::Settings;
 use serde_json::Value;
 
 /// Words: about 15 seconds spoken.
@@ -259,15 +259,14 @@ fn bench_workspace(dir: &Path) -> PathBuf {
 
 /// The user's settings, for [harness] with [model], in [workspace], with a fresh session in [dir].
 fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Settings {
-    let env: HashMap<String, String> = settings::env_file(&app().join(".env")).into_iter().collect();
-    let mut vars: HashMap<String, String> = std::env::vars().chain(env).collect();
+    let mut vars: HashMap<String, String> = std::env::vars().collect();
     for (name, value) in [("HARNESS", harness.to_string()), (&format!("{harness}_MODEL").to_uppercase(), model.to_string()),
                           ("WORKSPACE", workspace.to_string_lossy().into()), ("SKILLS_DIR", workspace.join("skills").to_string_lossy().into()),
                           ("HARNESS_SESSIONS_DIR", dir.join("harness-sessions").to_string_lossy().into()),
                           ("BUILTIN_SESSION_DIR", dir.join("sessions").to_string_lossy().into())] {
         vars.insert(format!("SAAMBHA_{name}"), value);
     }
-    Settings::new(&app(), &glib::home_dir(), |name| vars.get(name).cloned()).unwrap()
+    Settings::load(&app(), &glib::home_dir(), |name| vars.get(name).cloned()).unwrap()
 }
 
 /// Every file under [folder], but the chat history (its database, with its journal and lock), the picks, the harnesses' sessions (the live server's) and agy's
@@ -331,9 +330,7 @@ fn main() {
         return;
     }
     let runs: usize = option("--runs").map_or(3, |n| n.parse().unwrap());
-    let user = Settings::new(&app(), &glib::home_dir(), |name| {
-        std::env::var(name).ok().or_else(|| settings::env_file(&app().join(".env")).into_iter().find(|(k, _)| k == name).map(|(_, v)| v))
-    }).unwrap();
+    let user = Settings::load(&app(), &glib::home_dir(), |name| std::env::var(name).ok()).unwrap();
     let models: Vec<(String, String)> = match option("--models") {
         Some(chosen) => chosen.split(',').map(|pair| pair.split_once(':').map(|(h, m)| (h.into(), m.into())).unwrap()).collect(),
         None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("agy".into(), user.agy_model.clone())],

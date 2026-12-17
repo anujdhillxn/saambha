@@ -181,7 +181,12 @@
 - **CHAT-25** If the agent's reply still fails validation after the allowed retries, Saambha shows a
   short error in chat. Only the error reaches history, speech and the command response. No part of
   the rejected reply supplies a suggested command or opens a branch.
-- **CHAT-26** The usage shown under each reply and saved in history covers that message alone in every
+
+- **CHAT-26** Desktop preferences share one `preferences.json`. The optional `advanced` object
+  holds application overrides and survives changes to regular settings. Flags override environment
+  variables, which override advanced values. On upgrade, setup imports legacy application settings
+  without replacing saved choices. The app leaves credential management to each skill.
+- **CHAT-27** The usage shown under each reply and saved in history covers that message alone in every
   harness. This includes cost, time, turns, input, output, cache reads and cache writes. For running
   totals (Claude session cost and Codex thread tokens), each reply accounts for the increase during
   that message. Codex cached input counts only as cache reads.

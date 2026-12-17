@@ -644,7 +644,7 @@ async fn a_threshold_dragged_below_the_context_used_compacts_builtin_before_the_
         "CHAT-15, CHAT-4: dragged the threshold to {threshold:.2}, under the 60% of the context used, then sent {third:?}; expected the conversation compacted before it, so its request no longer carries the earlier message {first:?} whole; it was {request}");
 }
 
-/// CHAT-14, CHAT-26: Claude's cost is cumulative, while its duration, turns and tokens are already per message.
+/// CHAT-14, CHAT-27: Claude's cost is cumulative, while its duration, turns and tokens are already per message.
 #[tokio::test]
 async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
     let bin = support::fake_claude();
@@ -660,7 +660,7 @@ async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
             app = app.restart(&settings).await;
             app.click_dot().await;
             assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&first))).await,
-                "CHAT-26: restarted after two messages; expected the conversation starting with {first:?}; got {:?}", app.on_screen().await);
+                "CHAT-27: restarted after two messages; expected the conversation starting with {first:?}; got {:?}", app.on_screen().await);
         }
         let cost = number(10_u64) as f64 / 100.0;
         let seconds = number(10_u64) % 8 + 1;
@@ -671,10 +671,10 @@ async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
         app.type_in_chat(&message).await;
         let sent = format!("sent {message:?} on Claude turn {turn}, adding {counts} (cost, ms, turns, input, output, read, write)");
         assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&message))).await,
-            "CHAT-26: {sent}; expected its reply; got {:?}", app.on_screen().await);
+            "CHAT-27: {sent}; expected its reply; got {:?}", app.on_screen().await);
         let calls = runs(&app);
         let current = &calls.last().unwrap()["session"];
-        assert_eq!(session.get_or_insert(current.clone()), current, "CHAT-26: {sent}; expected the same session; got {calls:?}");
+        assert_eq!(session.get_or_insert(current.clone()), current, "CHAT-27: {sent}; expected the same session; got {calls:?}");
         let expected = json!({"cost_usd":cost, "seconds":seconds, "turns":turns, "input_tokens":input,
             "output_tokens":output, "cache_read_tokens":read, "cache_write_tokens":write});
         support::check_usage(&app, &message, &sent, expected).await;

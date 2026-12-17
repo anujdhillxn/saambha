@@ -643,11 +643,11 @@ pub fn named<'a>(nodes: &'a [Node], name: &str, roles: &[&str]) -> Option<&'a No
     nodes.iter().find(|n| n.name == name && (roles.is_empty() || roles.contains(&n.role.as_str())))
 }
 
-/// CHAT-26 checks the same turn in the exported history and the reply tooltip.
+/// CHAT-27 checks the same turn in saved history and the reply tooltip.
 pub async fn check_usage(app: &App, message: &str, sent: &str, expected: Value) {
     let history = app.history();
     let item = history.iter().find(|e| e["said"] == message)
-        .unwrap_or_else(|| panic!("CHAT-26: {sent}; expected the exchange in history; got {history:?}"));
+        .unwrap_or_else(|| panic!("CHAT-27: {sent}; expected the exchange in history; got {history:?}"));
     let usage = &item["usage"];
     let shown = app.descriptions().await;
     // Match the numeric fields in display order, independent of labels, punctuation and decimal precision.
@@ -661,7 +661,7 @@ pub async fn check_usage(app: &App, message: &str, sent: &str, expected: Value) 
     };
     assert!(expected.as_object().unwrap().iter().all(|(key, value)| same_number(value, &usage[key]))
         && shown.iter().any(matches),
-        "CHAT-26: {sent}; expected {expected} in history and under the reply; got {usage} and {shown:?}");
+        "CHAT-27: {sent}; expected {expected} in history and under the reply; got {usage} and {shown:?}");
 }
 
 fn same_number(expected: &Value, got: &Value) -> bool {

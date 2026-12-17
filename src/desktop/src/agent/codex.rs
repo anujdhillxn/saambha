@@ -715,7 +715,7 @@ mod tests {
         assert_eq!(codex.context("c1"), Some(Context { used: 3010, window: DEFAULT_WINDOW }));
     }
 
-    // CHAT-14, CHAT-26
+    // CHAT-14, CHAT-27
     #[tokio::test]
     async fn a_fork_resumes_a_separate_thread_with_its_own_copy_of_the_usage_baseline() {
         let fakes = Fakes::default();
@@ -741,7 +741,7 @@ mod tests {
         }
     }
 
-    // CHAT-26
+    // CHAT-27
     #[tokio::test]
     async fn a_resume_without_saved_usage_uses_the_rollout_before_the_turn() {
         let fakes = Fakes::default();
@@ -754,7 +754,7 @@ mod tests {
         assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 5, cache_read_tokens: 3000, .. }))));
     }
 
-    // CHAT-26
+    // CHAT-27
     #[tokio::test]
     async fn the_next_turn_excludes_work_done_by_compaction() {
         let fakes = Fakes::default();

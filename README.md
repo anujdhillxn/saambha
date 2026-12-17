@@ -28,12 +28,13 @@ After first launch, open the gear at the bottom left. Settings replaces the chat
 
 - **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**. **Pop out** (beside the close button) moves the chat into a window of its own, resizable and in Alt+Tab, with the dot put away until you close it or go **Back to the card**; F11 makes it fullscreen.
 - **Hotkey:** Super+C by default (set in *Settings → Desktop*, which binds it for you): press it, speak, press it again.
-- **Settings and secrets** go in `src/desktop/.env`; see `src/desktop/.env.sample`.
+- **Preferences** live in `~/.local/share/saambha/preferences.json`. Use Settings for everyday choices. For advanced overrides, close Saambha, edit the `advanced` object, then start it again. For example, `"advanced": {"agent_timeout": 300, "skills_dir": "~/projects/my-skills"}`. Omitted keys use the defaults in `src/desktop/src/settings.rs`. Command-line flags take precedence over environment variables such as `SAAMBHA_AGENT_TIMEOUT`, which take precedence over advanced preferences.
+- **Credentials** belong to each skill. Keep secrets out of preferences. On upgrade, setup imports legacy settings without replacing your saved choices and archives `src/desktop/.env` as `.env.pre-preferences` with owner-only access. Move any remaining secrets into their skills before deleting the archive.
 - **Chat history** is kept in `~/.local/share/saambha/history.sqlite3` (`SAAMBHA_HISTORY_DATABASE` to move it). It needs SQLite 3.37 or later, which setup checks.
 
 ## Choosing the AI
 
-Switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far. Set defaults for new conversations under **Settings → Defaults for new conversations**. Changing the picker in chat affects only that conversation. Both are kept in `~/.local/share/saambha/preferences.json`; `SAAMBHA_HARNESS`, `SAAMBHA_EFFORT` and the `SAAMBHA_*_MODEL`s in `src/desktop/.env` only apply until you first pick.
+Switch the harness, its model and the effort from the chat (under the model's name): a switch applies from the next command, and a conversation switched to another harness carries on there, given its chat so far. Set defaults for new conversations under **Settings → Defaults for new conversations**. Changing the picker in chat affects only that conversation. Both are kept in `preferences.json`.
 
 - `builtin`: Saambha's own agent, built into the app, with a local model through Ollama. `dev-setup.sh` sets it up; switch models from the chat.
 - `claude` (the default): [Claude Code](https://claude.com/claude-code). Log in once: run `claude`, then `/login`.
@@ -72,4 +73,4 @@ Open the app on the same Wi-Fi and click **Allow** on the desktop the first time
 
 ## Skills
 
-Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `SAAMBHA_SKILLS_DIR` in `src/desktop/.env` at it, and run `./dev-setup.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.
+Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `advanced.skills_dir` in `preferences.json` at it, and run `./dev-setup.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.
