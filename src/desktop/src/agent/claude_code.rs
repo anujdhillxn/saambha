@@ -28,27 +28,30 @@ pub struct ClaudeCode {
     /// The only tools it has, and those of them that run without asking.
     pub tools: String,
     pub allowed: String,
+    /// The skills it's given, linked into its workspace once it runs: an agent's has none.
+    pub skills_dir: Option<PathBuf>,
 }
 
 impl ClaudeCode {
-    /// Fails if the workspace's .claude/skills is a real folder rather than the link to [skills_dir].
-    pub fn new(base: Harness, binary: String, skills_dir: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>)
-               -> Result<ClaudeCode, String> {
-        link_skills(&base.workspace, skills_dir)?;
+    pub fn new(base: Harness, binary: String, skills_dir: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>) -> ClaudeCode {
         let config = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude");
         let transcripts = transcripts(&config, &base.workspace);
-        Ok(ClaudeCode { base, binary, transcripts, new_session_id, tools: TOOLS.into(), allowed: ALLOWED.into() })
+        ClaudeCode { base, binary, transcripts, new_session_id, tools: TOOLS.into(), allowed: ALLOWED.into(), skills_dir: Some(skills_dir.into()) }
     }
 
     /// An agent's: only [tools], each run without asking, and no skills; Claude Code's own files in
     /// [config] (its CLAUDE_CONFIG_DIR).
     pub fn agent(base: Harness, binary: String, tools: &[String], config: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>) -> ClaudeCode {
         let transcripts = transcripts(config, &base.workspace);
-        ClaudeCode { base, binary, transcripts, new_session_id, tools: tools.join(","), allowed: tools.join(",") }
+        ClaudeCode { base, binary, transcripts, new_session_id, tools: tools.join(","), allowed: tools.join(","), skills_dir: None }
     }
 
     /// Runs [text] in [conversation], in its session of it.
     async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
+        if let Some(Err(why)) = self.skills_dir.as_deref().map(|skills| link_skills(&self.base.workspace, skills)) {
+            log::error!("Can't give Claude Code its skills: {why}");
+            return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
+        }
         let session = self.base.sessions.get(conversation);
         let mut outcome = self.run(conversation, text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
@@ -262,7 +265,7 @@ mod tests {
     fn claude_with(fakes: &Fakes, base: Harness) -> ClaudeCode {
         let n = std::sync::atomic::AtomicUsize::new(0);
         let new_session_id = Box::new(move || format!("sess-{}", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1));
-        let mut agent = ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills"), new_session_id).unwrap();
+        let mut agent = ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills"), new_session_id);
         agent.transcripts = transcripts(&fakes.workspace.join("claude_config"), &fakes.workspace);
         agent
     }

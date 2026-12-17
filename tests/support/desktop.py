@@ -55,7 +55,12 @@
                                      then "disabled" if it isn't sensitive (can't be changed); with click, does its action instead and
                                      prints nothing (exits 1 if the action is refused); exits 1 if there's none
     desktop.py <pid> away            moves the pointer off to the top-left corner, where no app window sits
+    desktop.py <pid> shade <name>... how strongly each named node's text stands out from its own background, from
+                                     a screenshot: {"<name>": <n>} JSON, <n> the summed RGB difference from the
+                                     box's commonest colour of its most different tenth of pixels (dimmed text scores
+                                     lower), for the last node on screen with that name (content, past the sidebar)
 """
+import collections
 import contextlib
 import io
 import json
@@ -565,6 +570,37 @@ def main(pid, command, *args):
                 print("disabled")
             return 0
         return 1
+    if command == "shade":
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk
+        found = {}
+        for i in range(root.get_child_count()):
+            window = root.get_child_at_index(i)
+            for node in showing(window):
+                if node.get_name() in args:
+                    found[node.get_name()] = (window, node.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
+        screen = Gdk.get_default_root_window()
+        shot = Gdk.pixbuf_get_from_window(screen, 0, 0, screen.get_width(), screen.get_height())
+        data, stride, n = shot.get_pixels(), shot.get_rowstride(), shot.get_n_channels()
+        out = {}
+        for name, (window, box) in found.items():
+            size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            at = x_window(pid, size.width, size.height)
+            if at is None or box.width <= 0:
+                continue
+            pixels = []
+            for y in range(at[1] + box.y, min(at[1] + box.y + box.height, shot.get_height())):
+                for x in range(at[0] + box.x, min(at[0] + box.x + box.width, shot.get_width())):
+                    i = y * stride + x * n
+                    pixels.append((data[i], data[i + 1], data[i + 2]))
+            if not pixels:
+                continue
+            bg = collections.Counter(pixels).most_common(1)[0][0]
+            diffs = sorted((sum(abs(a - b) for a, b in zip(p, bg)) for p in pixels), reverse=True)
+            top = diffs[:max(1, len(diffs) // 10)]
+            out[name] = sum(top) / len(top)
+        print(json.dumps(out))
+        return 0 if len(out) == len(set(args)) else 1
     if command == "away":
         Atspi.generate_mouse_event(0, 0, "abs")
         return 0

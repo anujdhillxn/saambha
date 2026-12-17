@@ -4,6 +4,7 @@
 //! when *New conversation* is shown), leaving the default picks for new conversations untouched.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::agent::Assistant;
@@ -33,6 +34,14 @@ pub struct Agent {
     pub models: Models,
     /// The efforts it can run at, least first.
     pub efforts: &'static [&'static str],
+    /// The program it runs, if it runs one: offered in the chat only while that's installed.
+    pub binary: Option<PathBuf>,
+}
+
+impl Agent {
+    pub fn installed(&self) -> bool {
+        self.binary.as_deref().is_none_or(Path::is_file)
+    }
 }
 
 /// What a subtask is asked to run with instead of its parent's picks.
@@ -58,6 +67,8 @@ struct Defaults {
 
 pub struct Harnesses {
     agents: Vec<Agent>,
+    /// The harness settings name, offered in the chat even while it isn't installed.
+    configured: String,
     defaults: Mutex<Defaults>,
     preferences: Arc<Preferences>,
     /// What the conversation the next message starts runs with, while *New conversation* is shown.
@@ -85,7 +96,7 @@ impl Harnesses {
             models,
         };
         let mut harnesses = Harnesses {
-            agents, defaults: Mutex::new(defaults), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), listed: Mutex::default(),
+            agents, configured: harness.into(), defaults: Mutex::new(defaults), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), listed: Mutex::default(),
         };
         harnesses.local = Arc::new(Choice::new(&harnesses.default_model("builtin")));
         harnesses.new = Mutex::new(harnesses.default_picks());
@@ -256,16 +267,18 @@ impl Harnesses {
         self.local.clone()
     }
 
+    /// The harnesses the chat offers: those installed or configured, and not hidden at setup unless the default.
     pub fn names(&self) -> Vec<&'static str> {
         let defaults = self.defaults.lock().unwrap();
-        self.agents.iter().filter(|agent| agent.name == defaults.harness || self.preferences.offered(agent.name))
+        self.agents.iter()
+            .filter(|agent| agent.installed() || agent.name == self.configured)
+            .filter(|agent| agent.name == defaults.harness || self.preferences.offered(agent.name))
             .map(|agent| agent.name).collect()
     }
 
-    pub fn offer(&self, name: &str, enabled: bool) {
-        if self.get(name).is_some() && self.defaults.lock().unwrap().harness != name {
-            self.preferences.offer(name, enabled);
-        }
+    /// Every harness, as *Defaults for new conversations* offers them, ready or not.
+    pub fn all(&self) -> Vec<&'static str> {
+        self.agents.iter().map(|agent| agent.name).collect()
     }
 
     pub fn get(&self, name: &str) -> Option<&Agent> {
@@ -398,10 +411,11 @@ mod tests {
         let agent = |name: &'static str, model: &str, models: Models, efforts: &'static [&'static str]| Agent {
             name,
             assistant: Arc::new(crate::agent::claude_code::ClaudeCode::new(crate::agent::tests::harness(fakes, name, model, "off"),
-                crate::agent::tests::fake("claude"), &fakes.workspace.join("skills"), Box::new(crate::agent::sessions::uuid)).unwrap()),
+                crate::agent::tests::fake("claude"), &fakes.workspace.join("skills"), Box::new(crate::agent::sessions::uuid))),
             model: model.into(),
             models,
             efforts,
+            binary: None,
         };
         let models = |list: &[&str]| Models::Listed(list.iter().map(|m| m.to_string()).collect());
         Harnesses::new(vec![
@@ -436,21 +450,16 @@ mod tests {
     }
 
     #[test]
-    fn hiding_a_harness_preserves_conversations_and_always_offers_the_default() {
+    fn setup_hides_untested_harnesses_but_keeps_their_conversations() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        let old = h.defaults();
-        h.ran_with("old", &old);
-        h.offer(&old.harness, false);
-        assert!(h.names().contains(&old.harness.as_str()));
-        let other = if old.harness == "builtin" { "claude" } else { "builtin" };
-        h.set_default_harness(other);
-        h.offer(&old.harness, false);
+        h.ran_with("old", &picks("builtin", "saambha-big", "medium"));
+        let hosted = picks("claude", "opus", "high");
+        h.finish_setup(&hosted, std::slice::from_ref(&hosted), std::slice::from_ref(&hosted)).unwrap();
         let h = harnesses(&fakes, dir.path());
-        assert!(!h.names().contains(&old.harness.as_str()));
-        assert_eq!(h.picks_for("old"), old);
-        h.offer(&old.harness, true);
-        assert!(h.names().contains(&old.harness.as_str()));
+        assert_eq!(h.names(), ["claude"]);
+        assert!(h.all().contains(&"builtin"));
+        assert_eq!(h.picks_for("old"), picks("builtin", "saambha-big", "medium"));
     }
 
     #[test]

@@ -1,45 +1,23 @@
-//! Settings' Harnesses page (CHAT-21, CHAT-22, AGENT-4), from the desktop: the page it opens on, its
-//! Defaults for new conversations above the provider rows, and the rows' switches, read and flipped
-//! through the accessibility tree, against the default harness choices beside them, across a restart.
-//! Needs a desktop session (or xvfb-run) with its accessibility bus.
+//! Settings' Harnesses page (CHAT-21, CHAT-22, CHAT-23, AGENT-4), from the desktop: the page it opens on,
+//! the harness segments showing which harnesses are ready (dimmed when not, read from a screenshot), the line
+//! under them with Install or Sign in for the selected one, and the page's text sizes, read through the
+//! accessibility tree. Needs a desktop session (or xvfb-run) with its accessibility bus.
 
 mod support;
 
-use support::{App, desktop, eventually, named, nodes};
+use std::collections::HashMap;
 
-const DEFAULTS: &str = "Defaults for new conversations";
+use support::{App, Node, desktop, fake, nodes, prepare_work};
+
+/// How much more a segment's text must stand out once its harness is ready than it did, the same segment,
+/// while it wasn't (CHAT-22: dimmed, then brightened).
+const BRIGHTER: f64 = 1.25;
+
 const PAGES: [&str; 5] = ["Harnesses", "Voice", "Desktop", "Advanced", "About"];
 const ROWS: [&str; 4] = ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"];
-const BUTTONS: [&str; 3] = ["button", "push button", "toggle button"];
-
-/// What a row's on/off switch (named as the row) shows.
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum Switch { On, Off, Locked }
-
-/// The switch named [row]: on, off, or on and not changeable (Locked); None if there's none.
-async fn switch(app: &App, row: &str) -> Option<Switch> {
-    let out = desktop(app.pid(), &["switch", row]).await;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let disabled = text.lines().any(|l| l == "disabled");
-    out.status.success().then(|| match (text.lines().next(), disabled) {
-        (Some("on"), true) => Switch::Locked,
-        (Some("on"), false) => Switch::On,
-        _ => Switch::Off,
-    })
-}
-
-/// Flips the switch named [row] once it's there and changeable.
-async fn flip(app: &App, row: &str, did: &str) {
-    assert!(eventually(async || matches!(switch(app, row).await, Some(Switch::On | Switch::Off))).await,
-        "CHAT-22: {did}; expected {row:?}'s switch on Harnesses, changeable; it's {:?}", switch(app, row).await);
-    assert!(desktop(app.pid(), &["switch", row, "click"]).await.status.success(),
-        "CHAT-22: {did}; {row:?}'s switch refused a click");
-}
-
-/// Whether the harness segment [segment] is offered under Defaults.
-async fn offered(app: &App, segment: &str) -> bool {
-    desktop(app.pid(), &["states", segment]).await.status.success()
-}
+const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
+const SWITCHES: [&str; 2] = ["switch", "check box"];
+const FIELDS: [&str; 3] = ["Harness", "Model", "Effort"];
 
 /// Whether the harness segment [segment] is the active one.
 async fn active(app: &App, segment: &str) -> bool {
@@ -52,96 +30,158 @@ async fn harnesses_selected(app: &App) -> bool {
     String::from_utf8_lossy(&out.stdout).lines().any(|l| l == "state: selected")
 }
 
-/// Waits until [condition] holds, failing with [message] and what the switches and segments show.
+/// How strongly each named thing's text stands out on screen (lower is dimmer); empty if any isn't shown.
+async fn shade(app: &App, names: &[&str]) -> HashMap<String, f64> {
+    let mut args = vec!["shade"];
+    args.extend_from_slice(names);
+    let out = desktop(app.pid(), &args).await;
+    if !out.status.success() { return HashMap::new(); }
+    serde_json::from_slice(&out.stdout).unwrap_or_default()
+}
+
+/// The readiness line under the segments: what's on screen saying a harness isn't installed or signed in.
+async fn readiness_line(app: &App) -> Option<String> {
+    app.on_screen().await.into_iter().find(|s| {
+        let s = s.to_lowercase();
+        s.contains("not installed") || s.contains("not signed in")
+    })
+}
+
+async fn shows_button(app: &App, name: &str) -> bool {
+    nodes(app).await.iter().any(|n| n.name == name && BUTTONS.contains(&n.role.as_str()))
+}
+
+/// Waits until [condition] holds, failing with [message] and what's on screen.
 async fn expect(app: &App, condition: impl AsyncFn() -> bool, message: String) {
     if app.until(&message, condition).await { return; }
-    let mut seen = Vec::new();
-    for row in ROWS { seen.push(format!("{row}: {:?}", switch(app, row).await)); }
-    for segment in ["claude", "agy", "builtin"] {
-        seen.push(format!("{segment}: {}", if !offered(app, segment).await { "not offered" } else if active(app, segment).await { "active" } else { "offered" }));
+    panic!("{message}; on screen: {:?}; segment shades: {:?}", app.on_screen().await, shade(app, &["codex", "claude", "agy"]).await);
+}
+
+/// The app with SAAMBHA_HARNESS=claude, no Codex CLI installed and agy not signed in, on Settings' Harnesses.
+async fn on_harnesses() -> (App, &'static str) {
+    // agy signed out from the start, before Saambha first checks it.
+    let work = prepare_work(&[]);
+    for dir in ["agent", "agy"] {
+        std::fs::create_dir_all(work.path().join(dir)).unwrap();
+        std::fs::write(work.path().join(dir).join("agy_mode"), "no-auth").unwrap();
     }
-    panic!("{message}; switches and segments: {seen:?}");
-}
-
-/// Clicks [row]'s switch while it's locked as the default's, and checks it stays on and offered.
-async fn stays_on(app: &App, row: &str, segment: &str, did: &str) {
-    let _ = desktop(app.pid(), &["switch", row, "click"]).await;
-    expect(app, async || switch(app, row).await == Some(Switch::Locked) && offered(app, segment).await,
-        format!("CHAT-22: {did}, then clicked {row}'s switch; expected it still on and unchangeable, {segment} still offered (the default harness cannot be switched off)")).await;
-}
-
-/// CHAT-21, CHAT-22, AGENT-4: Settings opens on Harnesses, its defaults above a row per harness; the switches
-/// and the default choices reflect each other in place, the default's switch can't go off, and a switch holds
-/// across a restart.
-#[tokio::test]
-async fn harnesses_page_shows_defaults_and_provider_switches_that_track_each_other() {
-    let app = App::start("claude", &[], &[]).await;
+    let app = App::start_with_files(work, "claude", &[]).await;
     app.click_dot().await;
     app.click("Settings").await;
-    let did = "SAAMBHA_HARNESS=claude, no Codex CLI installed; opened Settings for the first time";
-    expect(&app, async || {
-        let shown = app.on_screen().await;
-        shown.iter().any(|s| s == DEFAULTS) && ROWS.iter().all(|r| shown.iter().any(|s| s == r)) && harnesses_selected(&app).await
-    }, format!("CHAT-21, CHAT-22: {did}; expected Harnesses highlighted in the list, showing {DEFAULTS:?} and the rows {ROWS:?}; on screen: {:?}", app.on_screen().await)).await;
+    let did = "SAAMBHA_HARNESS=claude (ready), no Codex CLI installed, agy not signed in; opened Settings";
+    expect(&app, async || harnesses_selected(&app).await
+        && desktop(app.pid(), &["states", "codex"]).await.status.success()
+        && desktop(app.pid(), &["states", "claude"]).await.status.success() && desktop(app.pid(), &["states", "agy"]).await.status.success(),
+        format!("CHAT-21, AGENT-4: {did}; expected Harnesses highlighted in the list, with the harness segments codex (offered though not installed, CHAT-18), claude and agy")).await;
+    (app, did)
+}
+
+/// CHAT-18, CHAT-21, CHAT-22, AGENT-4: Harnesses is the defaults and readiness: the segments dim the harnesses that
+/// aren't ready, all still selectable; no per-harness rows or switches; a line under the segments says why the
+/// selected one isn't ready with Install or Sign in, and goes, its segment brightening, once it's ready.
+#[tokio::test]
+async fn harness_segments_show_readiness_with_install_or_sign_in_for_the_selected_one() {
+    let (app, did) = on_harnesses().await;
 
     let tree = nodes(&app).await;
     for page in PAGES {
         assert!(tree.iter().any(|n| n.name == page && !BUTTONS.contains(&n.role.as_str())),
             "CHAT-21: {did}; expected {page:?} listed as a row, not a button; tree: {tree:?}");
     }
-    let heading = named(&tree, DEFAULTS, &[]).expect("the Defaults heading was on screen");
-    for row in ROWS {
-        assert!(tree.iter().any(|n| n.name == row && n.at[1] >= heading.bottom()),
-            "CHAT-21: {did}; expected the {row:?} row below {DEFAULTS:?} (at {:?}); found {:?}",
-            heading.at, tree.iter().filter(|n| n.name == row).collect::<Vec<_>>());
-    }
-    let codex = named(&tree, "Codex CLI", &[]).unwrap();
-    let claude = named(&tree, "Claude Code", &[]).unwrap();
-    let codex_row = tree.iter().find(|p| p.role == "panel" && p.holds(codex) && !p.holds(claude));
-    assert!(codex_row.is_some_and(|r| tree.iter().any(|n| n.name == "Install" && r.holds(n))),
-        "CHAT-22: {did}; expected Install on the Codex CLI row, as it isn't installed; tree: {tree:?}");
+    let switches: Vec<&Node> = tree.iter().filter(|n| SWITCHES.contains(&n.role.as_str())).collect();
+    assert!(switches.is_empty(), "CHAT-22: {did}; expected no switches on Harnesses (no per-harness switches); found {switches:?}");
     let shown = app.on_screen().await;
-    for no in ["Save", "Continue", "Skip", "Test connection"] {
-        assert!(!shown.iter().any(|s| s == no), "CHAT-22: {did}; expected no {no:?} on Harnesses; on screen: {shown:?}");
-    }
-    for row in ROWS {
-        assert!(switch(&app, row).await.is_some(), "CHAT-22: {did}; expected an on/off switch on the {row:?} row");
+    for no in ROWS.iter().chain(&["Save", "Continue", "Skip", "Test connection"]) {
+        assert!(!shown.iter().any(|s| s == no), "CHAT-22: {did}; expected no {no:?} on Harnesses (no per-harness rows, no steps); on screen: {shown:?}");
     }
 
-    // claude is the default: its switch is on and locked; agy's is on and changeable.
-    expect(&app, async || active(&app, "claude").await && offered(&app, "agy").await
-        && switch(&app, "Claude Code").await == Some(Switch::Locked) && switch(&app, "Antigravity CLI").await == Some(Switch::On),
-        format!("AGENT-4, CHAT-22: {did}; expected claude the active default with Claude Code's switch on and unchangeable, and agy offered with Antigravity CLI's switch on")).await;
-    stays_on(&app, "Claude Code", "claude", "with claude the default harness").await;
+    // claude, the selected default, is ready: no line.
+    expect(&app, async || active(&app, "claude").await && readiness_line(&app).await.is_none() && !shows_button(&app, "Install").await && !shows_button(&app, "Sign in").await,
+        format!("CHAT-22: {did}; expected claude the selected segment and, as it's ready, no readiness line, Install or Sign in")).await;
 
-    // Switching agy off takes it out of the default choices at once, on the same page.
-    flip(&app, "Antigravity CLI", "with claude the default, switching Antigravity CLI off").await;
-    expect(&app, async || switch(&app, "Antigravity CLI").await == Some(Switch::Off) && !offered(&app, "agy").await && harnesses_selected(&app).await,
-        "CHAT-22: switched Antigravity CLI off on Harnesses; expected its switch off and agy gone from the defaults' choices without leaving Harnesses".into()).await;
+    // codex, dimmed, can still be selected: the line says it isn't installed, with Install.
+    app.click("codex").await;
+    expect(&app, async || active(&app, "codex").await
+        && readiness_line(&app).await.is_some_and(|l| l.to_lowercase().contains("not installed")) && shows_button(&app, "Install").await
+        && !shows_button(&app, "Sign in").await,
+        format!("CHAT-18, CHAT-22: {did}, then picked the dimmed codex segment; expected it selected and a line under the segments saying it's not installed, with Install (no Sign in)")).await;
 
-    // It's saved as made: after a restart Settings opens on Harnesses again, agy still off.
-    let app = app.restart(&[]).await;
-    app.click_dot().await;
-    app.click("Settings").await;
-    expect(&app, async || harnesses_selected(&app).await && switch(&app, "Antigravity CLI").await == Some(Switch::Off)
-        && !offered(&app, "agy").await && switch(&app, "Claude Code").await == Some(Switch::Locked),
-        "CHAT-21, CHAT-22: switched Antigravity CLI off on Harnesses, then restarted and opened Settings; expected Harnesses again, Antigravity CLI's switch still off, no agy choice, Claude Code still the locked default".into()).await;
-
-    // Switching it back on offers it again at once.
-    flip(&app, "Antigravity CLI", "after the restart, switching Antigravity CLI back on").await;
-    expect(&app, async || switch(&app, "Antigravity CLI").await == Some(Switch::On) && offered(&app, "agy").await,
-        "CHAT-22: switched Antigravity CLI back on; expected its switch on and agy offered among the defaults' choices at once".into()).await;
-
-    // Picking agy as the default moves the lock from Claude Code to Antigravity CLI at once.
+    // agy, dimmed, can still be selected: its line says it's not signed in, with Sign in.
     app.click("agy").await;
-    let did = "picked agy as the default harness under Defaults";
-    expect(&app, async || active(&app, "agy").await && !active(&app, "claude").await
-        && switch(&app, "Antigravity CLI").await == Some(Switch::Locked) && switch(&app, "Claude Code").await == Some(Switch::On),
-        format!("AGENT-4, CHAT-22: {did}; expected agy the active segment, Antigravity CLI's switch on and unchangeable, Claude Code's on and changeable, without leaving the page")).await;
-    stays_on(&app, "Antigravity CLI", "agy", did).await;
+    expect(&app, async || active(&app, "agy").await
+        && readiness_line(&app).await.is_some_and(|l| l.to_lowercase().contains("not signed in")) && shows_button(&app, "Sign in").await
+        && !shows_button(&app, "Install").await,
+        format!("CHAT-22: {did}, then picked the dimmed agy segment; expected it selected and the line saying it's not signed in, with Sign in (no Install)")).await;
 
-    // Now claude can go off, leaving the default choices at once.
-    flip(&app, "Claude Code", &format!("{did}, switching Claude Code off")).await;
-    expect(&app, async || switch(&app, "Claude Code").await == Some(Switch::Off) && !offered(&app, "claude").await && active(&app, "agy").await,
-        format!("CHAT-22: {did}, then switched Claude Code off; expected its switch off, claude gone from the defaults' choices and agy still the default")).await;
+    // Once agy is signed in, its segment brightens against how it looked signed out, and the line goes, on the same page.
+    let signed_out = shade(&app, &["agy"]).await.get("agy").copied();
+    assert!(signed_out.is_some(), "CHAT-22: {did}, then picked agy; expected its segment on screen to measure");
+    for dir in ["agent", "agy"] { let _ = std::fs::remove_file(app.work.path().join(dir).join("agy_mode")); }
+    app.click("Sign in").await;
+    let did = format!("{did}; picked agy, then signed agy in (its login status now succeeds) and clicked Sign in");
+    expect(&app, async || {
+        readiness_line(&app).await.is_none() && !shows_button(&app, "Sign in").await && harnesses_selected(&app).await
+            && shade(&app, &["agy"]).await.get("agy").zip(signed_out).is_some_and(|(now, before)| *now >= BRIGHTER * before)
+    }, format!("CHAT-22: {did}; expected the line and Sign in gone and agy's segment brightened (its text contrast at least {BRIGHTER} times the {signed_out:?} it had signed out), without leaving Harnesses")).await;
+
+    // Once codex is installed (and signed in), its segment brightens against how it looked uninstalled.
+    app.click("codex").await;
+    expect(&app, async || active(&app, "codex").await && shows_button(&app, "Install").await,
+        format!("CHAT-22: {did}, then picked codex again; expected it selected, still not installed, with Install")).await;
+    let uninstalled = shade(&app, &["codex"]).await.get("codex").copied();
+    assert!(uninstalled.is_some(), "CHAT-22: {did}, then picked codex; expected its segment on screen to measure");
+    std::fs::copy(fake("codex"), app.work.path().join("no-codex")).unwrap();
+    app.click("Install").await;
+    let did = format!("{did}; picked codex, then installed a signed-in Codex CLI at SAAMBHA_CODEX_BIN and clicked Install");
+    expect(&app, async || {
+        readiness_line(&app).await.is_none() && !shows_button(&app, "Install").await && harnesses_selected(&app).await
+            && shade(&app, &["codex"]).await.get("codex").zip(uninstalled).is_some_and(|(now, before)| *now >= BRIGHTER * before)
+    }, format!("CHAT-18, CHAT-22: {did}; expected the line and Install gone and codex's segment brightened (its text contrast at least {BRIGHTER} times the {uninstalled:?} it had uninstalled), without leaving Harnesses")).await;
+
+    // A ready harness selected: no line.
+    app.click("claude").await;
+    expect(&app, async || active(&app, "claude").await && readiness_line(&app).await.is_none() && !shows_button(&app, "Install").await,
+        format!("CHAT-22: {did}, then picked claude (ready); expected no readiness line, Install or Sign in")).await;
+}
+
+/// CHAT-23: Harnesses' text comes in three sizes: one title, field labels (Harness, Model, Effort) smaller,
+/// and secondary text (the readiness line) smaller and dimmer still; the title shows once.
+#[tokio::test]
+async fn harnesses_text_comes_in_three_sizes() {
+    let (app, did) = on_harnesses().await;
+    app.click("codex").await;
+    let did = format!("{did}, then picked codex (not installed)");
+    expect(&app, async || { let shown = app.on_screen().await; readiness_line(&app).await.is_some()
+        && FIELDS.iter().all(|f| shown.iter().any(|s| s == f)) },
+        format!("CHAT-22, CHAT-23: {did}; expected the field labels {FIELDS:?} and the readiness line on Harnesses")).await;
+    let line = readiness_line(&app).await.unwrap();
+    let tree = nodes(&app).await;
+
+    // The page's content: what's right of the Settings list's Harnesses row.
+    let sidebar = tree.iter().filter(|n| n.name == "Harnesses").min_by_key(|n| n.at[0]).unwrap().right();
+    let holders: Vec<&Node> = tree.iter().filter(|n| BUTTONS.contains(&n.role.as_str()) || n.role == "list item").collect();
+    let text: Vec<&Node> = tree.iter().filter(|n| n.role == "label" && n.at[0] >= sidebar && n.at[2] > 0 && n.at[3] > 0
+        && !holders.iter().any(|h| h.holds(n))).collect();
+    let height = |name: &str| text.iter().find(|n| n.name == name).map(|n| n.at[3]);
+    let fields: Vec<(&str, Option<i64>)> = FIELDS.iter().map(|f| (*f, height(f))).collect();
+    let status = height(&line);
+    let title = text.iter().map(|n| n.at[3]).max().unwrap_or(0);
+    let titles: Vec<&&Node> = text.iter().filter(|n| n.at[3] + 2 >= title).collect();
+    let sizes: Vec<i64> = text.iter().map(|n| n.at[3]).collect();
+    let report = format!("text on the page (label, height): {:?}", text.iter().map(|n| (&n.name, n.at[3])).collect::<Vec<_>>());
+
+    assert!(titles.len() == 1, "CHAT-23: {did}; expected one title, the page's largest text, shown once; found {:?} at the largest height {title}; {report}",
+        titles.iter().map(|n| &n.name).collect::<Vec<_>>());
+    let field = fields.iter().map(|(_, h)| h.unwrap_or(0)).max().unwrap_or(0);
+    assert!(fields.iter().all(|(_, h)| h.is_some_and(|h| (h - field).abs() <= 2 && h + 2 < title)),
+        "CHAT-23: {did}; expected the field labels one size, smaller than the title ({title}); field label heights {fields:?}; {report}");
+    assert!(status.is_some_and(|s| s + 1 < field),
+        "CHAT-23: {did}; expected the readiness line {line:?} (secondary text) smaller than the field labels ({field}); its height {status:?}; {report}");
+    let mut kinds: Vec<i64> = Vec::new();
+    for s in sizes { if !kinds.iter().any(|k| (k - s).abs() <= 2) { kinds.push(s); } }
+    assert!(kinds.len() <= 3, "CHAT-23: {did}; expected text in three sizes only; found heights {kinds:?}; {report}");
+
+    let s = shade(&app, &["Harness", &line]).await;
+    assert!(s.get(line.as_str()).zip(s.get("Harness")).is_some_and(|(l, h)| l < h),
+        "CHAT-23: {did}; expected the readiness line {line:?} dimmer than the Harness label; contrasts {s:?}");
 }

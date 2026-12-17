@@ -21,19 +21,17 @@ pub struct Agy {
     pub skills_dir: PathBuf,
     /// The hooks.json with the guard.
     pub guard: PathBuf,
+    /// agy's settings, where it's told to trust its folder.
+    pub settings: PathBuf,
 }
 
 impl Agy {
-    /// Makes agy's folder, and has agy trust it in its settings at [agy_settings].
-    pub fn new(base: Harness, binary: String, skills_dir: PathBuf, guard: PathBuf, agy_settings: &Path) -> Result<Agy, String> {
-        std::fs::create_dir_all(&base.workspace).map_err(|e| format!("Can't make {}: {e}", base.workspace.display()))?;
-        trust(agy_settings, &base.workspace)?;
-        Ok(Agy { base, binary, skills_dir, guard })
-    }
-
-    /// Writes the prompt, guard and skills into agy's folder, as they are now.
+    /// Makes agy's folder, has agy trust it, and writes the prompt, guard and skills into it, as they
+    /// are now: only once it runs, so an agy that's never used leaves no trace.
     fn prepare(&self) -> Result<(), String> {
         let folder = &self.base.workspace;
+        std::fs::create_dir_all(folder).map_err(|e| format!("Can't make {}: {e}", folder.display()))?;
+        trust(&self.settings, folder)?;
         let write = |path: &Path, text: &str| {
             std::fs::create_dir_all(path.parent().expect("a folder")).and_then(|_| std::fs::write(path, text))
                 .map_err(|e| format!("can't write {}: {e}", path.display()))
@@ -255,8 +253,8 @@ mod tests {
     use crate::agent::tests::{Fakes, fake, harness, real_workspace};
 
     fn agy(fakes: &Fakes) -> Agy {
-        Agy::new(harness(fakes, "agy", "gemini-test", "off"), fake("agy"), fakes.workspace.join("skills"),
-                 real_workspace().join(".agy/hooks.json"), &fakes.dir.path().join("agy-settings.json")).unwrap()
+        Agy { base: harness(fakes, "agy", "gemini-test", "off"), binary: fake("agy"), skills_dir: fakes.workspace.join("skills"),
+              guard: real_workspace().join(".agy/hooks.json"), settings: fakes.dir.path().join("agy-settings.json") }
     }
 
     async fn ask(agy: &Agy, text: &str) -> (Answer, Vec<Event>) {

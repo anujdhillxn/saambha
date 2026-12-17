@@ -57,9 +57,9 @@ window.overlay {
 .agents-section .agent-about { font-size: var(--text-small); }
 .agents-section .agent-repo, .agents-section .agent-setting { font-size: var(--text-tiny); color: @text_muted; }
 .settings-page { padding: var(--edge); }
-.settings-title { font-size: var(--setup-body); font-weight: bold; }
+.settings-title { font-size: var(--text-title); font-weight: bold; }
 .setting-name { font-weight: 600; }
-.setting-note { color: @text_muted; font-size: var(--text-small); }
+.setting-note { color: @text_muted; font-size: var(--text-tiny); }
 .conversations {
   padding: 0 var(--list-inset) var(--list-inset);
   background: none;
@@ -164,6 +164,8 @@ window.overlay {
 }
 .card .harness-segments button:hover { background: @control; color: @text; }
 .card .harness-segments button:checked { background: @control_hover; color: @text; font-weight: 600; }
+.card .harness-segments.readiness button { color: @text; }
+.card .harness-segments.readiness button.unready { color: @text_faint; }
 .card .model-list button:focus-visible, .card .harness-segments button:focus-visible { outline: var(--hairline) solid @accent; }
 .card button.primary { background: @accent; color: @on_accent; }
 .card button.primary:hover { background: @accent_hover; }

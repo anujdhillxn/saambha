@@ -91,12 +91,6 @@ impl Preferences {
         !self.kept.lock().unwrap().hidden.contains(name)
     }
 
-    pub(super) fn offer(&self, name: &str, enabled: bool) {
-        self.change(|kept| {
-            if enabled { kept.hidden.remove(name); } else { kept.hidden.insert(name.into()); }
-        });
-    }
-
     pub(super) fn setup(&self) -> Vec<Picks> {
         self.kept.lock().unwrap().setup.clone()
     }
