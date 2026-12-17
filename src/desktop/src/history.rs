@@ -3,65 +3,47 @@
 //! (title, times, whether it was answered) is kept apart from its exchanges, so the sidebar never
 //! reads them and a chat reads only the page it shows.
 
-use std::collections::HashSet;
-use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
 
 use crate::agent::Usage;
 use crate::agent::reply::Reply;
 
 mod startup;
 
-pub use startup::{export, open};
+pub use startup::open;
 
-/// A command and its reply (none yet while it runs), as the legacy history kept it, one JSON object a
-/// line: what's imported and exported.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A command and its reply (none yet while it runs).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     /// Where it is in the history, which its reply and changes find it by.
-    #[serde(skip)]
     pub id: i64,
     pub time: f64,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub said: String,
     /// What was spoken.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reply: String,
     /// Only shown in the chat.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub details: String,
     pub session: String,
     /// Whether Saambha sent it itself (a task's timer, the prompt it restarted with), not the user: then
     /// only its reply is shown.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic: bool,
     /// The command offered next (see reply::Reply).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub next: String,
     /// The steps the agent took on the way to the reply.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
     /// What the run took, if the harness said.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// The title the model gave the conversation, on its first exchange (only in JSON lines: the
-    /// database keeps it with the conversation).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub title: String,
     /// The conversation this exchange was had in, if it's a copy made by branching.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub origin: String,
 }
 
 impl Entry {
     pub fn exchange(time: f64, said: &str, reply: &str, details: &str, session: &str) -> Entry {
-        Entry { id: 0, time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), usage: None, title: String::new(), origin: String::new() }
+        Entry { id: 0, time, said: said.into(), reply: reply.into(), details: details.into(), session: session.into(), automatic: false, next: String::new(), steps: Vec::new(), usage: None, origin: String::new() }
     }
 }
 
@@ -313,15 +295,14 @@ impl ChatHistory {
         })
     }
 
-    /// Every exchange, oldest first, as export() writes them.
+    /// Every exchange, oldest first.
     #[cfg(test)]
     pub fn entries(&self) -> Vec<Entry> {
-        let mut entries = Vec::new();
-        each(&self.db.lock().unwrap(), |entry| {
-            entries.push(entry);
-            Ok(())
-        }).unwrap();
-        entries
+        let db = self.db.lock().unwrap();
+        let mut query = db.prepare(
+            "SELECT e.id, e.asked_at, e.automatic, e.said, e.reply, e.details, e.next_command, e.steps_json, e.usage_json, e.origin, c.session \
+             FROM exchanges e JOIN conversations c ON c.id = e.conversation_id ORDER BY e.id").unwrap();
+        query.query_map([], |row| entry(row, &row.get::<_, String>(10)?)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
     }
 
     fn read<T>(&self, query: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
@@ -376,45 +357,17 @@ fn entry(row: &rusqlite::Row, session: &str) -> rusqlite::Result<Entry> {
         reply: row.get(4)?,
         details: row.get(5)?,
         next: row.get(6)?,
-        steps: json(7, &row.get::<_, String>(7)?)?,
-        usage: row.get::<_, Option<String>>(8)?.map(|usage| json(8, &usage)).transpose()?,
+        steps: json(&row.get::<_, String>(7)?, "steps").unwrap_or_default(),
+        usage: row.get::<_, Option<String>>(8)?.and_then(|usage| json(&usage, "usage")),
         origin: row.get(9)?,
         session: session.into(),
-        title: String::new(),
     })
 }
 
-/// What the JSON in column [at] holds.
-fn json<T: serde::de::DeserializeOwned>(at: usize, text: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(text).map_err(|e| rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, Box::new(e)))
-}
-
-/// Hands each exchange in [db] to [take], in the order they were kept, as the legacy history had them:
-/// a conversation's title on its first.
-fn each(db: &Connection, mut take: impl FnMut(Entry) -> Result<(), String>) -> Result<(), String> {
-    let mut read = || -> rusqlite::Result<Result<(), String>> {
-        let mut query = db.prepare(
-            "SELECT e.id, e.asked_at, e.automatic, e.said, e.reply, e.details, e.next_command, e.steps_json, e.usage_json, e.origin, c.session, c.title \
-             FROM exchanges e JOIN conversations c ON c.id = e.conversation_id ORDER BY e.id")?;
-        let mut rows = query.query([])?;
-        let mut begun = HashSet::new();
-        while let Some(row) = rows.next()? {
-            let session: String = row.get(10)?;
-            let title = if begun.insert(session.clone()) { row.get(11)? } else { String::new() };
-            let mut entry = entry(row, &session)?;
-            entry.title = title;
-            if let Err(why) = take(entry) {
-                return Ok(Err(why));
-            }
-        }
-        Ok(Ok(()))
-    };
-    read().map_err(|e| e.to_string())?
-}
-
-/// Writes [entry] to [out] as a line of the legacy history.
-fn write_line(out: &mut dyn Write, entry: &Entry) -> std::io::Result<()> {
-    writeln!(out, "{}", serde_json::to_string(entry).expect("an entry as JSON"))
+/// What [text], an exchange's [what] as JSON, holds; none if it isn't in the shape Saambha writes, as
+/// another program may have kept it, which costs that exchange its [what], not its conversation.
+fn json<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Option<T> {
+    serde_json::from_str(text).inspect_err(|e| log::warn!("Can't read an exchange's {what} in the chat history, so it's shown without: {e}")).ok()
 }
 
 #[cfg(test)]
@@ -423,6 +376,28 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+
+    // HIST-1
+    #[test]
+    fn steps_or_usage_it_cant_read_cost_only_their_exchange_them() {
+        for (steps, usage) in [("{\"not\":\"a list\"}", None), ("[1, 2]", None), ("not json", None),
+                               ("[\"skill spotify\"]", Some("[\"not usage\"]")), ("[\"skill spotify\"]", Some("{\"cost_usd\":\"free\"}"))] {
+            let dir = tempfile::tempdir().unwrap();
+            let (history, _) = history(&dir);
+            let odd = history.asked("odd", false, "a");
+            history.answered("a", odd, &reply("Odd", ""), vec!["skill spotify".into()], None);
+            let fine = history.asked("fine", false, "a");
+            history.answered("a", fine, &reply("Fine", ""), vec!["skill spotify".into()], None);
+            history.db.lock().unwrap().execute("UPDATE exchanges SET steps_json = ?1, usage_json = ?2 WHERE id = ?3", params![steps, usage, odd]).unwrap();
+
+            let shown = history.page("a", None, 10).entries;
+
+            assert_eq!(shown.iter().map(|e| e.reply.as_str()).collect::<Vec<_>>(), ["Odd", "Fine"], "{steps} {usage:?}");
+            let expected_steps: &[&str] = if usage.is_some() { &["skill spotify"] } else { &[] };
+            assert_eq!((shown[0].steps.as_slice(), &shown[0].usage), (&expected_steps.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..], &None));
+            assert_eq!(shown[1].steps, ["skill spotify"]);
+        }
+    }
 
     #[test]
     fn an_exchanges_details_are_changed_in_place() {
@@ -501,9 +476,9 @@ mod tests {
         history.branch("a", "c");
         history.branch("c", "e");
 
-        let titles: Vec<(String, String)> = history.entries().into_iter().filter(|e| !e.title.is_empty()).map(|e| (e.session, e.said)).collect();
-        let first = |session: &str| (session.to_string(), "play some music".to_string());
-        assert_eq!(titles, [first("a"), first("b"), first("c"), first("e")]);
+        let mut titled: Vec<_> = history.summaries().into_iter().filter(|s| s.title == "Music playback").map(|s| s.session).collect();
+        titled.sort();
+        assert_eq!(titled, ["a", "b", "c", "e"]);
         assert!(history.summaries().iter().all(|s| (s.session == "d") == s.title.is_empty()));
     }
 
@@ -603,7 +578,7 @@ mod tests {
         let now = Arc::new(AtomicU64::new(1000));
         let clock = now.clone();
         let tuning = Tuning { busy: Duration::from_secs(1), cache_kib: 64 };
-        let history = open(&dir.path().join("history.jsonl"), &dir.path().join("history.jsonl.sqlite3"), &tuning,
+        let history = open(&dir.path().join("history.sqlite3"), &tuning,
                            move || clock.load(Ordering::SeqCst) as f64).unwrap();
         (history, now)
     }
