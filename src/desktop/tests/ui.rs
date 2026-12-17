@@ -1543,8 +1543,16 @@ fn a_rows_menu_pins_and_deletes_its_conversation(_: &World) -> Result<(), String
         }
         if let (Some(menu), Some(toggle)) = (menus.first(), find(row.upcast_ref(), "accordion-toggle")) {
             let shown = (menu.is_visible(), toggle.is_visible());
-            menu.set_visible(true);
-            toggle.set_visible(true);
+            // Measured at the row's width rather than laid out again, so the card is laid out once.
+            let height_with = |revealed: bool| {
+                menu.set_visible(revealed);
+                toggle.set_visible(revealed);
+                row.measure(gtk::Orientation::Vertical, row.width()).1
+            };
+            let (hidden, revealed) = (height_with(false), height_with(true));
+            if hidden != revealed {
+                problems.push(format!("  row {} is {hidden}px tall with its menu and toggle hidden, {revealed}px shown", row.index()));
+            }
             let (width, height) = w.laid_out.get();
             w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
             let (m, t) = (bounds(menu, &w.card), bounds(&toggle, &w.card));
