@@ -146,10 +146,11 @@
 ## Settings
 
 - **CHAT-21** The *Settings* sidebar lists its pages as rows, like conversations, never as buttons:
-  *Defaults*, *Harnesses*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place of the
-  conversation, highlighted in the list; Settings opens on the page last picked, *Defaults* at first, and
+  *Harnesses*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place of the
+  conversation, highlighted in the list; Settings opens on the page last picked, *Harnesses* at first, and
   leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
-  *Defaults* holds *Defaults for new conversations* (AGENT-4); *About* shows the running Saambha version
+  *Harnesses* shows *Defaults for new conversations* (AGENT-4) above the provider rows (CHAT-22).
+  *About* shows the running Saambha version
   with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
   compact card.
 - **AGENT-4** *Defaults for new conversations* shows the harness, model and effort that
@@ -166,7 +167,9 @@
   made: no steps, *Continue*, *Skip*, *Save* or tests, and nothing from setup (SETUP-1 to SETUP-8)
   repeated. *Harnesses* has a row for each harness (*Codex CLI*, *Claude Code*, *Antigravity CLI*,
   *Local model (Ollama)*) showing whether it's installed and signed in, with *Install* or *Sign in* when
-  it isn't, and an on/off switch for offering it in the chat. *Voice* has an on/off switch for voice, the
+  it isn't, and an on/off switch for offering it in the chat. The default harness cannot be switched off.
+  The switches and the available default choices reflect each other immediately without leaving the page.
+  *Voice* has an on/off switch for voice, the
   microphone and speaker to use, and the speaking voice. *Desktop* has the *Start on login* switch and
   the *Voice shortcut* (SETUP-7's picker, bound as soon as it's picked). No page opens a window of its
   own. Per-agent sandbox switches stay in the rail's *Agents* section (AGENT-11).
