@@ -1,10 +1,9 @@
 //! The harness, model and effort kept across restarts: the default picks for new conversations, and
 //! what each conversation runs with (which it goes back to when opened); and the share of the context
-//! past which conversations are compacted. Kept in a file of Saambha's
-//! own, so the settings in .env are only the defaults when unset there.
+//! past which conversations are compacted. Advanced overrides share the same file.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +42,8 @@ struct Kept {
     /// By conversation.
     #[serde(default)]
     conversations: BTreeMap<String, Picks>,
+    #[serde(default)]
+    advanced: serde_json::Map<String, serde_json::Value>,
 }
 
 pub struct Preferences {
@@ -50,16 +51,31 @@ pub struct Preferences {
     kept: Mutex<Kept>,
 }
 
+fn read(path: &Path) -> std::io::Result<Kept> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn advanced(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let values = read(path).map_err(|e| format!("{}: {e}", path.display()))?.advanced;
+    for (key, value) in &values {
+        if !value.is_string() && !value.is_number() {
+            return Err(format!("{}: advanced.{key} must be a string or number", path.display()));
+        }
+    }
+    Ok(values)
+}
+
 impl Preferences {
     /// Those kept at [path]: none if there's no file there yet.
     pub fn new(path: PathBuf) -> Preferences {
-        let kept = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                log::warn!("Can't read the preferences in {}, starting afresh: {e}", path.display());
-                Kept::default()
-            }),
-            Err(_) => Kept::default(),
-        };
+        let kept = read(&path).unwrap_or_else(|e| {
+            log::warn!("Can't read the preferences in {}: {e}", path.display());
+            Kept::default()
+        });
         Preferences { path, kept: Mutex::new(kept) }
     }
 
@@ -95,11 +111,7 @@ impl Preferences {
         for pick in ready {
             next.models.insert(pick.harness.clone(), pick.model.clone());
         }
-        let dir = self.path.parent().unwrap_or_else(|| std::path::Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&file, &next)?;
-        file.persist(&self.path)?;
+        self.save(&mut next)?;
         *kept = next;
         Ok(())
     }
@@ -160,12 +172,22 @@ impl Preferences {
     fn auto_compact(&self) -> Option<f64> {
         self.kept.lock().unwrap().auto_compact
     }
+
+    fn save(&self, next: &mut Kept) -> std::io::Result<()> {
+        // An edit made while the app runs must survive until the next startup.
+        next.advanced = read(&self.path)?.advanced;
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&file, next)?;
+        file.persist(&self.path)?;
+        Ok(())
+    }
+
     fn change(&self, change: impl FnOnce(&mut Kept)) {
         let mut kept = self.kept.lock().unwrap();
         change(&mut kept);
-        let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&self.path, serde_json::to_string_pretty(&*kept).expect("plain data")));
-        if let Err(e) = written {
+        if let Err(e) = self.save(&mut kept) {
             log::error!("Can't keep the preferences in {}: {e}", self.path.display());
         }
     }

@@ -26,22 +26,20 @@ fn main() -> glib::ExitCode {
     // Drawn on the CPU: its few small changes cost about the same as on the GPU. GDK would still
     // set up GL, loading drivers that take two thirds of its memory, unless told not to (by
     // GDK_DEBUG before GTK 4.16, GDK_DISABLE after).
-    let mut environment: Vec<(String, String)> =
+    let environment: Vec<(String, String)> =
         [("GSK_RENDERER", "cairo"), ("GDK_DEBUG", "gl-disable"), ("GDK_DISABLE", "gl")].map(|(k, v)| (k.into(), v.into())).into();
-    // Settings and secrets, in the environment for the agent's tools (e.g. the Spotify skill) too.
     let root = settings::root();
-    // Settings on the command line win over the environment and .env.
+    // Settings on the command line win over the environment.
     let (overrides, args) = settings::from_args(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
     });
-    environment.extend(settings::env_file(&root.join(".env")));
     let own = settings::set_vars(overrides, environment, |name| std::env::var_os(name).is_some(), |name, value| {
         // SAFETY: no other threads yet.
         unsafe { std::env::set_var(name, value) };
     });
     let _ = settings::OWN_VARS.set(own);
-    let settings = Settings::new(&root, &glib::home_dir(), |name| std::env::var(name).ok()).unwrap_or_else(|e| {
+    let settings = Settings::load(&root, &glib::home_dir(), |name| std::env::var(name).ok()).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
     });
@@ -49,6 +47,14 @@ fn main() -> glib::ExitCode {
     match args.first().map(String::as_str) {
         None => {}
         Some("settings") => {
+            let mut settings = settings;
+            let saved = saambha::agent::preferences::Preferences::new(settings.preferences_file.clone());
+            settings.harness = saved.harness().unwrap_or(settings.harness);
+            settings.effort = saved.effort().unwrap_or(settings.effort);
+            settings.builtin_model = saved.model("builtin").unwrap_or(settings.builtin_model);
+            settings.claude_model = saved.model("claude").unwrap_or(settings.claude_model);
+            settings.agy_model = saved.model("agy").unwrap_or(settings.agy_model);
+            settings.codex_model = saved.model("codex").unwrap_or(settings.codex_model);
             print!("{}", settings.shell());
             return glib::ExitCode::SUCCESS;
         }
