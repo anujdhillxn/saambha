@@ -32,10 +32,12 @@ pub fn system_prompt(definition: &Definition, workspace: &Path, state: &Path, in
     prompt.push_str(
         "## Finishing\n\n\
          Main Saambha reads your last reply, not your steps. Start it with one word, then say what it needs to know:\n\
-         - done: the task is done. Say what you changed and how you checked it.\n\
+         - done: the task is done. Say what the change does in a sentence or two and how you checked it (which commands passed).\n\
          - question: you need an answer to carry on. Ask it.\n\
          - blocked: something outside your reach stops you. Say what.\n\
          - dispute: what you were given contradicts itself (say, a check and the spec). Say where.\n\
+         Keep it short: the word, then only what main Saambha needs to act on, as a few plain lines or bullets. \
+         No recap of your steps, no restating the task, no code or diffs, no lists of files unless asked.\n\
          You may be continued later in this same conversation, with an answer or more to do.\n");
     prompt
 }
@@ -57,6 +59,8 @@ mod tests {
         assert!(prompt.contains("You can read, but not change:\n- specs\n"));
         assert!(prompt.find("You can change").unwrap() < prompt.find("You implement changes to match the specs.").unwrap());
         assert!(prompt.contains("- done:"));
+        assert!(prompt.contains("Keep it short"));
+        assert!(prompt.contains("No recap of your steps"));
         assert!(prompt.contains("is in /agents/saambha-code/inbox/conv-1."));
         assert!(prompt.contains("never on processes found by name (pgrep, ps, pidof)"));
     }
