@@ -22,13 +22,14 @@ After first launch, open the gear at the bottom left. Settings replaces the chat
 - **Harnesses** shows sign-in status and controls which harnesses appear in chat. Change the default before turning it off. **Install** opens the provider’s instructions. Restart Saambha after installing a CLI.
 - **Voice** controls desktop recording and playback. Pick system devices or select a microphone and speaker for Saambha. Speaking voices come from the configured Piper model’s folder.
 - **Desktop** controls login startup and the voice shortcut.
+- **Advanced** sets the skills directory, agent timeout, Ollama context size and Claude and Codex model lists. Press Enter or leave a field to save. Restart Saambha to apply changes.
 - **About** shows the running version and lets you copy it.
 
 ## Using it
 
 - **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**. **Pop out** (beside the close button) moves the chat into a window of its own, resizable and in Alt+Tab, with the dot put away until you close it or go **Back to the card**; F11 makes it fullscreen.
 - **Hotkey:** Super+C by default (set in *Settings → Desktop*, which binds it for you): press it, speak, press it again.
-- **Preferences** live in `~/.local/share/saambha/preferences.json`. Use Settings for everyday choices. For advanced overrides, close Saambha, edit the `advanced` object, then start it again. For example, `"advanced": {"agent_timeout": 300, "skills_dir": "~/projects/my-skills"}`. Omitted keys use the defaults in `src/desktop/src/settings.rs`. Command-line flags take precedence over environment variables such as `SAAMBHA_AGENT_TIMEOUT`, which take precedence over advanced preferences.
+- **Preferences** live in `~/.local/share/saambha/preferences.json`. Use Settings for everyday choices. For other overrides, close Saambha, edit the `advanced` object, then start it again. For example, `"advanced": {"agent_timeout": 300, "skills_dir": "~/projects/my-skills"}`. Omitted keys use the defaults in `src/desktop/src/settings.rs`. Command-line flags take precedence over environment variables such as `SAAMBHA_AGENT_TIMEOUT`, which take precedence over advanced preferences.
 - **Credentials** belong to each skill. Keep secrets out of preferences. On upgrade, setup imports legacy settings without replacing your saved choices and archives `src/desktop/.env` as `.env.pre-preferences` with owner-only access. Move any remaining secrets into their skills before deleting the archive.
 - **Chat history** is kept in `~/.local/share/saambha/history.sqlite3` (`SAAMBHA_HISTORY_DATABASE` to move it). It needs SQLite 3.37 or later, which setup checks.
 
@@ -73,4 +74,4 @@ Open the app on the same Wi-Fi and click **Allow** on the desktop the first time
 
 ## Skills
 
-Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, point `advanced.skills_dir` in `preferences.json` at it, and run `./dev-setup.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.
+Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, choose it in **Settings → Advanced → Skills directory**, and run `./dev-setup.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.

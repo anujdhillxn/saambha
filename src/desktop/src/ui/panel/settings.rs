@@ -1,5 +1,6 @@
 //! In-place preferences. Each field changes its own setting without replacing the open chat.
 
+mod advanced;
 mod voice;
 
 use std::rc::Rc;
@@ -14,10 +15,10 @@ use crate::ui::server::Server;
 use crate::ui::{setup, theme};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Defaults, Harnesses, Voice, Desktop, About }
+enum Page { Defaults, Harnesses, Voice, Desktop, Advanced, About }
 
 impl Page {
-    const ALL: [Self; 5] = [Self::Defaults, Self::Harnesses, Self::Voice, Self::Desktop, Self::About];
+    const ALL: [Self; 6] = [Self::Defaults, Self::Harnesses, Self::Voice, Self::Desktop, Self::Advanced, Self::About];
 
     fn name(self) -> &'static str {
         match self {
@@ -25,6 +26,7 @@ impl Page {
             Self::Harnesses => "Harnesses",
             Self::Voice => "Voice",
             Self::Desktop => "Desktop",
+            Self::Advanced => "Advanced",
             Self::About => "About",
         }
     }
@@ -67,6 +69,7 @@ impl SettingsSection {
             Page::Harnesses => self.harnesses(&body),
             Page::Voice => voice::show(&self.server, &body),
             Page::Desktop => desktop(&body),
+            Page::Advanced => advanced::show(&self.server, &body),
             Page::About => {
                 let about = group(&body);
                 about.append(&label(concat!("Saambha ", env!("CARGO_PKG_VERSION")), "setting-name"));

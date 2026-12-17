@@ -94,7 +94,7 @@ async fn settings_keep_the_selected_page_and_the_chat_draft() {
     let draft = word();
     assert!(eventually(async || desktop(app.pid(), &["type", &draft]).await.status.success()).await);
     open_settings(&app).await;
-    for (page, field) in [("Harnesses", "Codex CLI"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("About", "Copy version")] {
+    for (page, field) in [("Harnesses", "Codex CLI"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("Advanced", "Skills directory"), ("About", "Copy version")] {
         app.pick(page).await;
         assert!(eventually(async || app.on_screen().await.iter().any(|s| s == field)).await,
             "CHAT-21: expected {field} on {page}, saw {:?}", app.on_screen().await);

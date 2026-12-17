@@ -146,7 +146,7 @@
 ## Settings
 
 - **CHAT-21** The *Settings* sidebar lists its pages as rows, like conversations, never as buttons:
-  *Defaults*, *Harnesses*, *Voice*, *Desktop* and *About*. Picking one shows it in place of the
+  *Defaults*, *Harnesses*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place of the
   conversation, highlighted in the list; Settings opens on the page last picked, *Defaults* at first, and
   leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
   *Defaults* holds *Defaults for new conversations* (AGENT-4); *About* shows the running Saambha version
@@ -183,7 +183,10 @@
   the rejected reply supplies a suggested command or opens a branch.
 
 - **CHAT-26** Desktop preferences share one `preferences.json`. The optional `advanced` object
-  holds application overrides and survives changes to regular settings. Flags override environment
+  holds application overrides and survives changes to regular settings. *Advanced* lets users edit
+  the skills directory, agent timeout in seconds, Ollama context in tokens and comma-separated
+  Claude and Codex model lists. Enter or leaving a field stores a valid edit for the next start.
+  Invalid edits show an explanation and leave the saved value intact. Flags override environment
   variables, which override advanced values. On upgrade, setup imports legacy application settings
   without replacing saved choices. The app leaves credential management to each skill.
 - **CHAT-27** The usage shown under each reply and saved in history covers that message alone in every
