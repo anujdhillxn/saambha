@@ -56,6 +56,8 @@ pub struct Activity {
     pub pairing: Option<String>,
     /// How many titles conversations have been given, so the chat shows each as it comes.
     pub titled: u64,
+    /// A new failure should show one toast even if activity changes again before the panel draws.
+    pub branch_failures: u64,
 }
 
 impl Activity {
@@ -182,6 +184,10 @@ impl Status {
         self.activity.send_modify(|a| a.titled += 1);
     }
 
+    pub fn branch_failed(&self) {
+        self.activity.send_modify(|a| a.branch_failures += 1);
+    }
+
     pub fn set_speaking(&self, speaking: bool) {
         self.activity.send_modify(|a| a.speaking = speaking);
     }
@@ -239,6 +245,7 @@ mod tests {
             watching: Vec::new(),
             pairing: None,
             titled: 0,
+            branch_failures: 0,
         };
 
         assert_eq!(busy.look(), (State::Working, "Running skill spotify".into()));

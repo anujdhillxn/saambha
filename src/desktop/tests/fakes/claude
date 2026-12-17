@@ -6,6 +6,7 @@
 #   fail         fails every time, as when not logged in
 #   fail-resume  when asked to --resume, fails as the real CLI does: an error result, then exit 1
 # and, if there, replies with claude_reply (a reply JSON document) instead.
+# Unit tests supply claude_config in the throwaway workspace to keep transcripts out of the user's home.
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
 if [[ "$*" == "auth status" ]]; then [[ "$mode" != fail ]]; exit; fi
@@ -43,8 +44,18 @@ if [ -f claude_reply ]; then
 else
     jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson' > "$reply" # a reply as the system prompt asks: JSON
 fi
+session=${resume:-$new}
+price=$(cat claude_price 2>/dev/null || echo 0.0123)
+config=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}
+if [ -d claude_config ]; then config=$PWD/claude_config; fi
+transcripts="$config/projects/${PWD//[^a-zA-Z0-9]/-}"
+mkdir -p "$transcripts"
+jq -nc --arg s "$session" --rawfile p "$input" --slurpfile r "$reply" --argjson price "$price" '
+    {type:"user", sessionId:$s, message:{role:"user",content:$p}},
+    {type:"assistant", sessionId:$s, message:{role:"assistant",content:$r[0]}},
+    {type:"cost-state", sessionId:$s, totalCostUSD:$price}' >> "$transcripts/$session.jsonl"
 echo '{"type": "system", "subtype": "init"}'
 echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "spotify"}}]}}'
 jq -nc --slurpfile r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r[0]}]}}'
-jq -nc --slurpfile r "$reply" --arg s "${resume:-$new}" '{type: "result", result: $r[0], session_id: $s, total_cost_usd: 0.0123, duration_ms: 2500, num_turns: 2,
+jq -nc --slurpfile r "$reply" --arg s "$session" --argjson price "$price" '{type: "result", result: $r[0], session_id: $s, total_cost_usd: $price, duration_ms: 2500, num_turns: 2,
   usage: {input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3000, cache_creation_input_tokens: 400}}'

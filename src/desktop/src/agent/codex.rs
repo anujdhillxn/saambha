@@ -1,14 +1,14 @@
 //! The Codex CLI harness: `codex exec --json` in the workspace, with a CODEX_HOME of its own.
 //!
-//! Codex reads its rules (AGENTS.md), skills, login and settings from CODEX_HOME, so Saambha gives it its
-//! own: before each command it writes there the system prompt as AGENTS.md and each skill's SKILL.md (copies,
+//! Codex reads its skills, login and settings from CODEX_HOME, so Saambha gives it its
+//! own: before each command it writes there the system prompt and each skill's SKILL.md (copies,
 //! so a removed skill goes too), and links the user's login (auth.json) into it. It's told to ignore the
 //! user's config.toml, so none of their own setup (MCP servers, profiles) comes along.
 //!
-//! Compacting a conversation resumes its thread in `codex app-server`, with the same home and workspace,
-//! and runs Codex's own compaction there.
+//! Forking and compaction use `codex app-server` in the same home and workspace.
 
 mod app_server;
+mod schema;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ use app_server::AppServer;
 /// The context window of a model models_cache.json doesn't list.
 const DEFAULT_WINDOW: usize = 272_000;
 
+const SCHEMA_INSTRUCTIONS: &str = "\n\nFor the strict output schema, use empty strings and arrays for omitted values, null for an absent reply or card check, and name/value pairs for fields. Files used by ref keep the original format.";
+
 pub struct Codex {
     pub base: Harness,
     pub binary: String,
@@ -34,16 +36,33 @@ pub struct Codex {
     pub skills_dir: Option<PathBuf>,
     /// The login it links to, if it's given one.
     pub auth: Option<PathBuf>,
+    /// The desktop speaks and draws structured replies. Named agents return plain text.
+    pub structured_reply: bool,
 }
 
 impl Codex {
+    fn instructions(&self) -> String {
+        format!("model_instructions_file={}", self.home.join("system-prompt.md").display())
+    }
+
     /// Writes the prompt and skills into its home, as they are now, and links its login.
     fn prepare(&self) -> Result<(), String> {
         let write = |path: &Path, text: &str| {
             std::fs::create_dir_all(path.parent().expect("a folder")).and_then(|_| std::fs::write(path, text))
                 .map_err(|e| format!("can't write {}: {e}", path.display()))
         };
-        write(&self.home.join("AGENTS.md"), &self.base.system_prompt())?;
+        let mut prompt = self.base.system_prompt();
+        // Codex reads home instructions even with project docs disabled. Remove only a duplicate prompt.
+        let agents = self.home.join("AGENTS.md");
+        if !prompt.is_empty() && agents.symlink_metadata().is_ok_and(|m| m.is_file())
+            && std::fs::read_to_string(&agents).is_ok_and(|text| text == prompt) {
+            std::fs::remove_file(&agents).map_err(|e| format!("can't remove duplicate {}: {e}", agents.display()))?;
+        }
+        if self.structured_reply {
+            prompt.push_str(SCHEMA_INSTRUCTIONS);
+            write(&self.home.join("reply.json"), &schema::schema())?;
+        }
+        write(&self.home.join("system-prompt.md"), &prompt)?;
         if let Some(skills_dir) = &self.skills_dir {
             let skills = self.home.join("skills");
             let _ = std::fs::remove_dir_all(&skills); // the folder is only ever these copies
@@ -93,9 +112,13 @@ impl Codex {
             "--skip-git-repo-check",
             "--ignore-user-config",
             "--dangerously-bypass-approvals-and-sandbox", // nobody is there to ask; an agent's own sandbox holds it
+            "-c", &self.instructions(),
             "-m", &model,
             "-c", &format!("model_reasoning_effort={effort}"),
         ].map(String::from));
+        if self.structured_reply {
+            cmd.extend(["-c".into(), "project_doc_max_bytes=0".into(), "--output-schema".into(), self.home.join("reply.json").display().to_string()]);
+        }
         if let Some(thread) = thread {
             log::info!("Resuming thread {thread}");
             cmd.push(thread.into());
@@ -106,6 +129,15 @@ impl Codex {
         let mut shown = HashSet::new();
         let before = thread.and_then(|thread| self.rollout(thread))
             .and_then(|path| Some((path.clone(), std::fs::metadata(path).ok()?.len())));
+        let sessions = &self.base.sessions;
+        let previous = thread.and_then(|id| sessions.totals(conversation, id)).or_else(|| {
+            // Read the rollout before exec appends this turn’s totals.
+            let rollout = std::fs::read_to_string(&before.as_ref()?.0).ok()?;
+            rollout.lines().rev().find_map(|line| {
+                let event: Value = serde_json::from_str(line).ok()?;
+                totals(&event["payload"]["info"]["total_token_usage"])
+            })
+        }).unwrap_or_default();
         let started = std::time::Instant::now();
         let home = self.home.to_string_lossy().into_owned();
         let run = self.base.run(&cmd, conversation, text, &[("CODEX_HOME", &home)], &mut |event: &Value| {
@@ -133,9 +165,16 @@ impl Codex {
                 }
                 (Some("turn.completed"), _) => {
                     succeeded = true;
-                    let usage = usage(&event["usage"], started.elapsed().as_secs_f64());
-                    used = Some(usage.input_tokens as usize);
-                    on_event(Event::Usage(usage));
+                    if let Some(total) = totals(&event["usage"]) {
+                        let id = sessions.get(conversation);
+                        if let Some(id) = &id {
+                            sessions.save_totals(conversation, id, &total);
+                        }
+                        let baseline = (thread == id.as_deref()).then_some(&previous);
+                        let usage = turn_usage(total, baseline, started.elapsed().as_secs_f64());
+                        used = Some((usage.input_tokens + usage.cache_read_tokens) as usize);
+                        on_event(Event::Usage(usage));
+                    }
                 }
                 (Some("turn.failed"), _) => error = event["error"]["message"].as_str().map(String::from),
                 (Some("error"), _) => error = error.take().or(event["message"].as_str().map(String::from)),
@@ -149,30 +188,57 @@ impl Codex {
             if let Some(used) = used && let Some(thread) = self.base.sessions.get(conversation) {
                 self.save_context(conversation, self.turn_context(&thread, before.as_ref(), used, &model));
             }
-            return Ok(Answer::Agent(reply.or(said).unwrap_or_default()));
+            let text = reply.or(said).unwrap_or_default();
+            return Ok(Answer::Agent(if self.structured_reply { schema::reply(text) } else { text }));
         }
         Err(error.unwrap_or_else(|| why_it_failed("codex", &run))) // e.g. not logged in
     }
 
-    /// Compacts [thread], [conversation]'s, with [model] through Codex's app server, and keeps the context
-    /// it reports after (else the last known one). Fails unless the compacting turn completes.
-    async fn compact_thread(&self, conversation: &str, thread: &str, model: &str) -> Result<(), String> {
+    async fn app_server(&self, conversation: &str) -> Result<AppServer, String> {
         self.prepare()?;
         let home = self.home.to_string_lossy().into_owned();
-        let cmd = [self.binary.clone(), "app-server".into()];
+        let mut cmd = vec![self.binary.clone(), "app-server".into(), "-c".into(), self.instructions()];
+        if self.structured_reply {
+            cmd.extend(["-c".into(), "project_doc_max_bytes=0".into()]);
+        }
         let child = self.base.spawn(&cmd, conversation, &[("CODEX_HOME", &home)]).map_err(|e| format!("can't run {}: {e}", self.binary))?;
-        let mut server = AppServer::start(child).await?;
-        log::info!("Compacting thread {thread}");
-        server.request("thread/resume", json!({
+        AppServer::start(child).await
+    }
+
+    fn thread_params(&self, thread: &str, model: &str) -> Value {
+        json!({
             "threadId": thread,
             "model": model,
             "cwd": self.base.workspace,
             "approvalPolicy": "never",
             "sandbox": "danger-full-access", // as exec runs: an agent's own sandbox holds it
-        })).await?;
+        })
+    }
+
+    async fn fork_thread(&self, from: &str, to: &str) -> Result<(), String> {
+        let sessions = &self.base.sessions;
+        let thread = sessions.get(from).ok_or("there's no thread to fork")?;
+        let model = (self.base.picks)(from).model;
+        let mut server = self.app_server(to).await?;
+        let result = server.request("thread/fork", self.thread_params(&thread, &model)).await?;
+        let fork = result["thread"]["id"].as_str().filter(|id| !id.is_empty() && *id != thread)
+            .ok_or("Codex didn't return a new thread")?;
+        sessions.fork(from, &thread, to, fork)?;
+        if let Some(context) = self.context(from) {
+            self.save_context(to, context);
+        }
+        Ok(())
+    }
+
+    /// Compacts [thread], [conversation]'s, with [model] through Codex's app server, and keeps the context
+    /// it reports after (else the last known one). Fails unless the compacting turn completes.
+    async fn compact_thread(&self, conversation: &str, thread: &str, model: &str) -> Result<(), String> {
+        let mut server = self.app_server(conversation).await?;
+        log::info!("Compacting thread {thread}");
+        server.request("thread/resume", self.thread_params(thread, model)).await?;
         server.request("thread/compact/start", json!({"threadId": thread})).await?;
         // Resuming replays earlier turns' usage: only the compacting turn's counts.
-        let (mut turn, mut context) = (None::<String>, None);
+        let (mut turn, mut context, mut cumulative) = (None::<String>, None, None);
         loop {
             let (method, params) = server.notification().await?;
             if params["threadId"] != thread {
@@ -183,6 +249,7 @@ impl Codex {
                 "turn/started" => turn = turn.or(id),
                 "thread/tokenUsage/updated" if turn.is_some() && id == turn => {
                     let usage = &params["tokenUsage"];
+                    cumulative = totals(&usage["total"]).or(cumulative);
                     if let Some(used) = last_request_size(&usage["last"]) {
                         let window = usage["modelContextWindow"].as_u64().filter(|&n| n > 0)
                             .map_or_else(|| self.context_window(model), |n| n as usize);
@@ -193,6 +260,9 @@ impl Codex {
                     let turn = &params["turn"];
                     if turn["status"] != "completed" {
                         return Err(turn["error"]["message"].as_str().map_or_else(|| format!("compaction ended {}", turn["status"]), String::from));
+                    }
+                    if let Some(total) = cumulative {
+                        self.base.sessions.save_totals(conversation, thread, &total);
                     }
                     if let Some(context) = context {
                         self.save_context(conversation, context);
@@ -270,8 +340,11 @@ impl Assistant for Codex {
         Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
     }
 
-    fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {
-        Err("codex can't copy a conversation".to_string())
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(self.base.one_at_a_time(from, async move {
+            tokio::time::timeout(self.base.timeout, self.fork_thread(from, to)).await
+                .unwrap_or_else(|_| Err(format!("fork took over {}s", self.base.timeout.as_secs())))
+        }))
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -299,18 +372,27 @@ fn last_request_size(last: &Value) -> Option<usize> {
     positive("inputTokens").or_else(|| positive("totalTokens")).map(|n| n as usize)
 }
 
-/// What a turn took, from its [usage]; [seconds] is this run's own elapsed time.
-fn usage(usage: &Value, seconds: f64) -> Usage {
-    let tokens = |name: &str| usage[name].as_u64().unwrap_or(0);
-    Usage {
-        cost_usd: 0.0, // a subscription's, unpriced
-        seconds,
-        turns: 1,
-        input_tokens: tokens("input_tokens"),
-        output_tokens: tokens("output_tokens"),
-        cache_read_tokens: tokens("cached_input_tokens"),
-        cache_write_tokens: tokens("cache_write_input_tokens"),
+/// Codex counts cached input in both fields. Exec and rollouts use snake case, app-server uses camel case.
+fn totals(usage: &Value) -> Option<Usage> {
+    let tokens = |name: &str, camel: &str| usage[name].as_u64().or_else(|| usage[camel].as_u64());
+    Some(Usage {
+        input_tokens: tokens("input_tokens", "inputTokens")?,
+        output_tokens: tokens("output_tokens", "outputTokens").unwrap_or_default(),
+        cache_read_tokens: tokens("cached_input_tokens", "cachedInputTokens").unwrap_or_default(),
+        cache_write_tokens: tokens("cache_write_input_tokens", "cacheWriteInputTokens").unwrap_or_default(),
+        ..Usage::default()
+    })
+}
+
+fn turn_usage(mut total: Usage, previous: Option<&Usage>, seconds: f64) -> Usage {
+    if let Some(old) = previous.filter(|old| old.input_tokens <= total.input_tokens) {
+        total.input_tokens -= old.input_tokens;
+        total.output_tokens = total.output_tokens.saturating_sub(old.output_tokens);
+        total.cache_read_tokens = total.cache_read_tokens.saturating_sub(old.cache_read_tokens);
+        total.cache_write_tokens = total.cache_write_tokens.saturating_sub(old.cache_write_tokens);
     }
+    total.input_tokens = total.input_tokens.saturating_sub(total.cache_read_tokens);
+    Usage { turns: 1, seconds, ..total }
 }
 
 #[cfg(test)]
@@ -332,6 +414,7 @@ mod tests {
             user_home: fakes.dir.path().join("user-codex"),
             skills_dir: Some(fakes.workspace.join("skills")),
             auth: Some(auth),
+            structured_reply: true,
         }
     }
 
@@ -356,7 +439,7 @@ mod tests {
         assert_eq!(&events[..2], [Event::ToolUse("bash: ls skills".into()), Event::Text("Looking at the skills.".into())]);
         let [_, _, Event::Usage(got)] = &events[..] else { panic!("expected one step, commentary and usage: {events:?}") };
         assert_eq!(Usage { seconds: 0.0, ..got.clone() },
-            Usage { turns: 1, input_tokens: 3010, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 5, ..Usage::default() });
+            Usage { turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 5, ..Usage::default() });
     }
 
     // CHAT-18
@@ -370,7 +453,9 @@ mod tests {
         assert_eq!(reply, Answer::Agent(json!({"say": format!("You said: {text}")}).to_string()));
         let [call] = fakes.calls("codex").try_into().unwrap();
         assert_eq!(call.args, ["exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--dangerously-bypass-approvals-and-sandbox",
-                               "-m", "gpt-test", "-c", "model_reasoning_effort=low", "-"]); // its least, for "off"
+                               "-c", &format!("model_instructions_file={}/system-prompt.md", call.codex_home),
+                               "-m", "gpt-test", "-c", "model_reasoning_effort=low", "-c", "project_doc_max_bytes=0",
+                               "--output-schema", &format!("{}/reply.json", call.codex_home), "-"]); // its least, for "off"
         assert_eq!((call.cwd, call.conversation.as_str()), (fakes.workspace.clone(), "c1"));
         assert_eq!(PathBuf::from(&call.codex_home), fakes.dir.path().join("codex-home"));
     }
@@ -381,23 +466,44 @@ mod tests {
         let fakes = Fakes::default();
         let codex = codex(&fakes);
         std::fs::create_dir_all(codex.home.join("skills/gone")).unwrap();
+        std::fs::write(codex.home.join("AGENTS.md"), codex.base.system_prompt()).unwrap();
 
         ask(&codex, "c1", "hi").await;
 
-        assert_eq!(std::fs::read_to_string(codex.home.join("AGENTS.md")).unwrap(), "Be Saambha in /workspace.");
+        assert_eq!(std::fs::read_to_string(codex.home.join("system-prompt.md")).unwrap(), format!("Be Saambha in /workspace.{SCHEMA_INSTRUCTIONS}"));
+        assert!(!codex.home.join("AGENTS.md").exists());
         assert_eq!(std::fs::read(codex.home.join("skills/spotify/SKILL.md")).unwrap(), std::fs::read(fakes.workspace.join("skills/spotify/SKILL.md")).unwrap());
         assert!(!codex.home.join("skills/gone").exists());
         assert_eq!(std::fs::read_link(codex.home.join("auth.json")).ok(), codex.auth.clone());
         ask(&codex, "c1", "again").await; // the link is kept
     }
 
-    #[tokio::test]
-    async fn without_a_login_or_skills_it_has_neither() {
+    #[test]
+    fn preserves_home_instructions_and_symlinks() {
         let fakes = Fakes::default();
-        let codex = Codex { skills_dir: None, auth: None, ..codex(&fakes) };
+        let codex = codex(&fakes);
+        std::fs::create_dir_all(&codex.home).unwrap();
+        let agents = codex.home.join("AGENTS.md");
+        std::fs::write(&agents, "Custom instructions").unwrap();
+        codex.prepare().unwrap();
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), "Custom instructions");
+
+        std::fs::remove_file(&agents).unwrap();
+        let target = codex.home.join("mine.md");
+        std::fs::write(&target, codex.base.system_prompt()).unwrap();
+        std::os::unix::fs::symlink(&target, &agents).unwrap();
+        codex.prepare().unwrap();
+        assert_eq!(std::fs::read_link(agents).unwrap(), target);
+    }
+
+    #[tokio::test]
+    async fn named_agents_without_a_login_or_skills_reply_in_plain_text() {
+        let fakes = Fakes::default();
+        let codex = Codex { skills_dir: None, auth: None, structured_reply: false, ..codex(&fakes) };
 
         ask(&codex, "c1", "hi").await;
 
+        assert!(!fakes.calls("codex")[0].args.iter().any(|arg| arg == "--output-schema"));
         assert!(!codex.home.join("skills").exists() && !codex.home.join("auth.json").exists());
     }
 
@@ -413,6 +519,10 @@ mod tests {
         ask(&codex, "c2", "third").await;
 
         let calls = fakes.calls("codex");
+        for call in &calls {
+            assert!(call.args.contains(&codex.instructions()));
+            assert_eq!(std::fs::read_to_string(call.after("--output-schema")).unwrap(), schema::schema());
+        }
         assert_eq!(&calls[1].args[..2], ["exec", "resume"]);
         assert_eq!(&calls[1].args[calls[1].args.len() - 2..], ["thread-1", "-"]);
         assert!(!calls[2].args.contains(&"resume".to_string()));
@@ -477,18 +587,18 @@ mod tests {
 
         let (_, events) = ask(&agent, "c1", "hi").await;
 
-        assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 3010, .. }))));
+        assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 10, .. }))));
         assert_eq!(codex(&fakes).context("c1"), Some(Context { used: 700, window: 2000 }));
     }
 
     // CHAT-3
     #[tokio::test]
     async fn a_turn_with_no_request_size_shows_its_combined_input_never_an_earlier_turns_size() {
-        let fakes = Fakes::default();
-        let agent = codex(&fakes);
-        let cache = json!({"models": [{"slug": "gpt-test", "context_window": 2000}]}).to_string();
-        std::fs::write(agent.user_home.join("models_cache.json"), cache).unwrap();
         for (turn, what) in [("", "nothing"), (&token_count(None) as &str, "no info"), (&token_count(Some(0)), "zero input")] {
+            let fakes = Fakes::default();
+            let agent = codex(&fakes);
+            let cache = json!({"models": [{"slug": "gpt-test", "context_window": 2000}]}).to_string();
+            std::fs::write(agent.user_home.join("models_cache.json"), cache).unwrap();
             with_rollout(&agent, &token_count(Some(700)));
             std::fs::write(fakes.workspace.join("codex_turn_rollout"), turn).unwrap();
 
@@ -510,6 +620,7 @@ mod tests {
 
         let cache = json!({"models": [{"slug": "other", "context_window": 1}, {"slug": "gpt-test", "context_window": 400_000}]}).to_string();
         std::fs::write(codex.user_home.join("models_cache.json"), &cache).unwrap();
+        std::fs::write(fakes.workspace.join("codex_usage"), r#"{"input_tokens":6020,"cached_input_tokens":6000}"#).unwrap();
         ask(&codex, "c1", "again").await;
         assert_eq!(super::tests::codex(&fakes).context("c1"), Some(Context { used: 3010, window: 400_000 }));
 
@@ -541,7 +652,8 @@ mod tests {
 
         compacted.unwrap();
         let call = fakes.calls("codex").pop().unwrap();
-        assert_eq!((call.args, call.cwd, call.conversation.as_str()), (vec!["app-server".to_string()], fakes.workspace.clone(), "c1"));
+        assert_eq!(call.args, ["app-server", "-c", &codex.instructions(), "-c", "project_doc_max_bytes=0"]);
+        assert_eq!((call.cwd, call.conversation.as_str()), (fakes.workspace.clone(), "c1"));
         assert_eq!(PathBuf::from(&call.codex_home), codex.home);
         let rpc = rpc(&fakes);
         let methods: Vec<_> = rpc.iter().map(|m| m["method"].as_str().unwrap()).collect();
@@ -603,8 +715,73 @@ mod tests {
         assert_eq!(codex.context("c1"), Some(Context { used: 3010, window: DEFAULT_WINDOW }));
     }
 
-    #[test]
-    fn it_cant_branch() {
-        assert!(codex(&Fakes::default()).branch("c1", "c2").is_err());
+    // CHAT-14, CHAT-27
+    #[tokio::test]
+    async fn a_fork_resumes_a_separate_thread_with_its_own_copy_of_the_usage_baseline() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        ask(&agent, "c1", "first").await;
+        agent.branch("c1", "c2").await.unwrap();
+
+        let messages = rpc(&fakes);
+        assert_eq!(messages[2]["method"], "thread/fork");
+        assert_eq!(messages[2]["params"]["threadId"], "thread-1");
+        assert_eq!(agent.context("c2"), agent.context("c1"));
+        let restarted = codex(&fakes);
+        std::fs::write(fakes.workspace.join("codex_usage"), r#"{"input_tokens":3060,"cached_input_tokens":3040,"output_tokens":27,"cache_write_input_tokens":9}"#).unwrap();
+        for (conversation, expected) in [("c2", "thread-1-fork"), ("c1", "thread-1")] {
+            let (_, events) = ask(&restarted, conversation, "next").await;
+
+            let call = fakes.calls("codex").pop().unwrap();
+            assert_eq!(&call.args[call.args.len() - 2..], [expected, "-"]);
+            let Some(Event::Usage(used)) = events.last() else { panic!("{events:?}") };
+            assert_eq!(Usage { seconds: 0.0, ..used.clone() },
+                Usage { turns: 1, input_tokens: 10, output_tokens: 7, cache_read_tokens: 40, cache_write_tokens: 4, ..Usage::default() });
+            assert_eq!(restarted.context(conversation).unwrap().used, 50);
+        }
+    }
+
+    // CHAT-27
+    #[tokio::test]
+    async fn a_resume_without_saved_usage_uses_the_rollout_before_the_turn() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        with_rollout(&agent, &token_count(Some(500)).replace("99999", "5"));
+        std::fs::write(fakes.workspace.join("codex_turn_rollout"), token_count(Some(400))).unwrap();
+
+        let (_, events) = ask(&agent, "c1", "hi").await;
+
+        assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 5, cache_read_tokens: 3000, .. }))));
+    }
+
+    // CHAT-27
+    #[tokio::test]
+    async fn the_next_turn_excludes_work_done_by_compaction() {
+        let fakes = Fakes::default();
+        let (agent, result) = compacted(&fakes, "").await;
+        result.unwrap();
+        std::fs::write(fakes.workspace.join("codex_usage"), r#"{"input_tokens":100100,"cached_input_tokens":90}"#).unwrap();
+
+        let (_, events) = ask(&agent, "c1", "hi").await;
+
+        assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 11, cache_read_tokens: 90, .. }))));
+    }
+
+    // CHAT-14
+    #[tokio::test]
+    async fn a_rejected_fork_leaves_the_original_and_does_not_create_a_session() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        ask(&agent, "c1", "first").await;
+        fakes.set_mode("codex", "fail-fork");
+
+        assert!(agent.branch("c1", "c2").await.unwrap_err().contains("fork failed"));
+        assert_eq!(agent.base.sessions.get("c1").as_deref(), Some("thread-1"));
+        assert!(!agent.knows("c2"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_thread_cant_branch() {
+        assert!(codex(&Fakes::default()).branch("c1", "c2").await.is_err());
     }
 }

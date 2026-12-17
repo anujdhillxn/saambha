@@ -41,6 +41,7 @@ pub struct FakeAssistant {
     pub compacted: AtomicUsize,
     /// While set, each run waits for [hold] before it answers.
     pub holding: AtomicBool,
+    pub fail_branch: AtomicBool,
     pub hold: tokio::sync::Notify,
 }
 
@@ -68,8 +69,10 @@ impl Assistant for FakeAssistant {
         !self.strict || self.ran_in.lock().unwrap().iter().any(|ran| ran == conversation)
     }
 
-    fn branch(&self, _from: &str, _to: &str) -> Result<(), String> {
-        Ok(())
+    fn branch<'a>(&'a self, _from: &'a str, _to: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            if self.fail_branch.load(Ordering::SeqCst) { Err("copy failed".into()) } else { Ok(()) }
+        })
     }
 
     fn compact<'a>(&'a self, _conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {

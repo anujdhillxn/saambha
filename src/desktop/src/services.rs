@@ -216,24 +216,30 @@ impl Services {
     /// Branches [conversation] and runs [text] there. Boxed, as the command can branch again.
     fn carry_on_in_branch(self: Arc<Self>, conversation: String, text: String) -> crate::BoxFuture<'static, ()> {
         Box::pin(async move {
-            let me = self.clone();
-            tokio::task::spawn_blocking(move || me.branch_off(&conversation)).await.expect("branching doesn't panic");
-            self.run_command(&text, false, Source::Typed).await;
+            if let Some(to) = self.branch_off(&conversation).await {
+                self.run_in(&to, &text, false, Source::Typed).await;
+            }
         })
     }
 
-    /// Opens a copy of [from], which the next command continues. A harness that can't copy its session
-    /// is handed the chat so far instead.
-    pub fn branch_off(&self, from: &str) {
+    /// Copy history alone when there's no session. A failed session copy must stop the follow-up.
+    pub async fn branch_off(self: &Arc<Self>, from: &str) -> Option<String> {
         let to = (self.new_conversation_id)();
         let (picks, assistant) = self.harnesses.running(from);
-        if let Err(why) = assistant.branch(from, &to) {
+        if assistant.knows(from) && let Err(why) = assistant.branch(from, &to).await {
+            if matches!(picks.harness.as_str(), "claude" | "codex") {
+                log::warn!("Can't branch the conversation {from}: {why}");
+                self.status.branch_failed();
+                return None;
+            }
             log::info!("The harness can't copy the conversation ({why}): it's handed the chat instead");
         }
-        self.history.branch(from, &to);
+        let (original, copy) = (from.to_string(), to.clone());
+        self.in_history(move |history| history.branch(&original, &copy)).await;
         self.harnesses.ran_with(&to, &picks);
         self.open.open(&to);
         log::info!("Branched the conversation {from} as {to}");
+        Some(to)
     }
 
     /// Runs [text] as the task [name], in a new conversation of its own, with the default picks,
@@ -1104,6 +1110,37 @@ mod tests {
             ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
             ("conv-2".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
         ]);
+    }
+
+    // CHAT-14
+    #[tokio::test]
+    async fn a_failed_branch_reports_an_error_and_never_sends_the_follow_up() {
+        let w = world();
+        w.services.harnesses.switch_harness("claude", None);
+        w.claude.fail_branch.store(true, Ordering::SeqCst);
+        *w.claude.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
+
+        w.services.run_command("branch off", false, Source::Typed).await;
+        soon(|| w.services.status.activity().branch_failures == 1).await;
+
+        assert_eq!(*w.claude.asked.lock().unwrap(), ["[typed] branch off"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
+        assert_eq!(w.services.history.summaries().len(), 1);
+    }
+
+    // CHAT-14
+    #[tokio::test]
+    async fn a_conversation_without_a_harness_session_branches_with_history() {
+        let w = world();
+        w.services.run_command("first", false, Source::Typed).await;
+        w.services.harnesses.switch_harness("claude", Some("conv-1"));
+        w.claude.fail_branch.store(true, Ordering::SeqCst);
+
+        w.services.branch_off("conv-1").await;
+
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
+        assert_eq!(w.services.history.entries().len(), 2);
+        assert_eq!(w.services.status.activity().branch_failures, 0);
     }
 
     /// The title each conversation has, once [n] have one.

@@ -474,8 +474,9 @@ impl Server {
     }
 
     /// Opens a copy of [conversation], to carry on in apart from it.
-    pub fn branch(&self, conversation: &str) {
-        self.services.branch_off(conversation);
+    pub async fn branch(&self, conversation: &str) -> bool {
+        let (services, conversation) = (self.services.clone(), conversation.to_string());
+        self.runtime.spawn(async move { services.branch_off(&conversation).await.is_some() }).await.unwrap_or(false)
     }
 
     /// Permanently erases [conversation] from Saambha's history without touching the harness session.

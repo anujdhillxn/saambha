@@ -195,8 +195,8 @@ impl Assistant for Builtin {
         }))
     }
 
-    fn branch(&self, from: &str, to: &str) -> Result<(), String> {
-        self.base.branch(from, to, &(self.new_session_id)(), |session| self.conversation(session).path)
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.base.branch(from, to, &(self.new_session_id)(), |session| self.conversation(session).path) })
     }
 
     fn context(&self, conversation: &str) -> Option<Context> {
@@ -556,13 +556,13 @@ mod tests {
         let builtin = builtin(&fakes, chat.clone());
         ask(&builtin, "My locker code is 4821.").await;
 
-        builtin.branch("c1", "c2").unwrap();
+        builtin.branch("c1", "c2").await.unwrap();
         builtin.ask("c2", "What was it?", &|_| {}).await;
 
         let said: Vec<Value> = chat.last_messages()[1..].iter().map(|m| m["content"].clone()).collect();
         assert_eq!(said, ["My locker code is 4821.", "You said: My locker code is 4821.", "What was it?"]);
         assert_eq!(builtin.conversation("session-1").load().len(), 2);
-        assert!(builtin.branch("none", "c3").is_err());
+        assert!(builtin.branch("none", "c3").await.is_err());
     }
 
     #[tokio::test]

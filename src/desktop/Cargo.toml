@@ -22,6 +22,7 @@ tokio = { version = "=1.53.1", features = ["fs", "io-util", "macros", "net", "pr
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "=0.5.3", features = ["util"] }
 rusqlite = "=0.37.0"  # the chat history, in the system's SQLite (linked, not bundled)
+schemars = "=1.2.3"
 
 [dev-dependencies]
 futures-util = "=0.3.34"

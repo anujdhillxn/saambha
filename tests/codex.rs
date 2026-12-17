@@ -296,6 +296,7 @@ async fn codex_runs_in_its_own_home_and_resumes_its_thread() {
         "CHAT-18: {given}; typed {first:?}; expected codex to run in CODEX_HOME {}; log: {}", expected_home.display(), app.file("saambha.log"));
     let call = runs(codex_home)[0].clone();
     let when = format!("{given}; typed {first:?}");
+    check_contract(&call, &prompt, &when);
     assert_eq!(call["codex_home"].as_str().map(Path::new), Some(expected_home.as_path()), "CHAT-18: {when}; expected CODEX_HOME {}; got {}", expected_home.display(), call["codex_home"]);
     assert_eq!(wrong_run(&call, "gpt-6-luna", None, &first), None, "CHAT-18: {when}; expected SAAMBHA_CODEX_BIN run with the default model gpt-6-luna, given the message; args: {:?}", args(&call));
     let files = call["files"].as_str().unwrap_or("");
@@ -310,6 +311,7 @@ async fn codex_runs_in_its_own_home_and_resumes_its_thread() {
     app.type_in_chat(&second).await;
     assert!(eventually(async || runs(codex_home).len() > thread).await, "CHAT-18: {when}, then {second:?}; codex didn't run again");
     let call = runs(codex_home)[thread].clone();
+    check_contract(&call, &prompt, &format!("{when}, then {second:?}"));
     let ran = args(&call);
     assert!(carries(&ran, &session), "CHAT-18: {when}, codex replied in session {session}, then typed {second:?}; expected the follow-up to continue session {session}; args: {ran:?}");
     assert_eq!(wrong_run(&call, "gpt-6-luna", None, &second), None, "CHAT-18: the follow-up {second:?}; args: {ran:?}");
@@ -617,15 +619,15 @@ async fn codex_context_bar_shows_a_turns_combined_input_without_a_request_size_e
     exchange(&app, home.path(), &format!("{} {}", word(), word())).await;
     assert!(bar_reads(&app, measured, window).await, "CHAT-3: ran a turn whose request used {measured} of {window}; expected the bar to show it; got {:?}", context_bar(&app).await);
 
-    // The next turn: no token_count of its own in the rollout, only the CLI's combined input, beyond any window.
+    // No fresh token_count. The CLI's cumulative total (CHAT-27) increases by more than a window.
     std::fs::remove_file(home.path().join("codex_requests")).unwrap();
     let combined = between(300_000, 500_000, 17);
-    std::fs::write(home.path().join("codex_usage"), format!("{combined} 0 0")).unwrap();
+    std::fs::write(home.path().join("codex_usage"), format!("{} 0 0", measured + combined)).unwrap();
     let typed = format!("{} {}", word(), word());
     exchange(&app, home.path(), &typed).await;
     let shows = async || context_bar(&app).await.and_then(|b| bar_tokens(&b)).is_some_and(|(u, w)| near(u, combined as f64) && (near(w, window as f64) || near(w, FALLBACK)));
     assert!(eventually(shows).await,
-        "CHAT-3: after a turn measured at {measured} of {window}, ran {typed:?}, for which Codex gave no request size, only the turn's combined input {combined} (over the window); expected the bar to show {combined} (unclamped) of {window} or 272K; got {:?}", context_bar(&app).await);
+        "CHAT-3: after a turn measured at {measured} of {window}, ran {typed:?}, for which Codex gave no request size, only the running total increasing by {combined} (over the window); expected the bar to show {combined} (unclamped) of {window} or 272K; got {:?}", context_bar(&app).await);
 }
 
 /// CHAT-4, CHAT-18, CHAT-5, CHAT-3: clicking the bar compacts the conversation's thread on its model, through
@@ -802,4 +804,114 @@ async fn a_failed_codex_compaction_before_a_message_lets_it_proceed_once() {
     for (typed, when) in sent {
         assert_eq!(runs_given(home.path(), &typed), 1, "CHAT-4: {when}; expected the message run once; codex exec ran it {} times", runs_given(home.path(), &typed));
     }
+}
+
+async fn exchange_with_usage(app: &App, home: &Path, message: &str) -> String {
+    let (input, read, output) = (between(300, 500, 1), between(100, 200, 2), between(200, 300, 3));
+    let counts = format!("{} {read} {output}", input + read);
+    std::fs::write(home.join("codex_usage"), &counts).unwrap();
+    let thread = exchange(app, home, message).await;
+    let sent = format!("sent {message:?} on {thread}, adding {counts} (input, cached, output) to thread totals");
+    let expected = json!({"input_tokens":input, "cache_read_tokens":read, "output_tokens":output, "cache_write_tokens":0});
+    support::check_usage(app, message, &sent, expected).await;
+    thread
+}
+
+/// CHAT-14, CHAT-27: the fake reports running thread totals with cached tokens included in input.
+#[tokio::test]
+async fn codex_usage_is_per_message_and_a_branch_copies_the_thread() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let (app, settings) = start_codex(home, &format!("gpt-{}", word()), &[]).await;
+    std::fs::write(home.join("codex_cumulative"), "").unwrap();
+    let command = word();
+    let first = format!("run:{command}");
+    let source = exchange_with_usage(&app, home, &first).await;
+    for message in [word(), word()] {
+        let current = exchange_with_usage(&app, home, &message).await;
+        assert_eq!(current, source, "CHAT-27: typed {message:?}; expected thread {source}; got {current}");
+    }
+    let original_id = app.history()[0]["session"].as_str().unwrap().to_owned();
+
+    let (branch_request, answer, branch) = (word(), word(), word());
+    let reply = json!({"say":answer, "branch":branch});
+    std::fs::write(home.join("codex_reply"), reply.to_string()).unwrap();
+    app.type_in_chat(&branch_request).await;
+    let sent = format!("started with {first:?}, sent {branch_request:?} on {source}, answered {reply}");
+    assert!(replied(&app, &branch).await, "CHAT-14: {sent}; expected the copy to answer {branch:?}; got {:?}", app.on_screen().await);
+    let calls = runs(home);
+    assert_eq!(calls.len(), 5, "CHAT-14: {sent}; expected exactly five messages; got {calls:?}");
+    let copy = &calls[4];
+    assert_ne!(copy["thread"], source, "CHAT-14: {sent}; expected a separate thread; got {copy}");
+    let history = copy["history"].as_str().unwrap_or_default();
+    assert!(history.contains("local_shell_call") && history.contains(&format!("echo {command}")) && history.contains(&branch_request) && history.contains(&answer),
+        "CHAT-14: {sent}; expected the copy's prior thread history to include the command and latest exchange; got {history:?}");
+
+    let follow = word();
+    let continued = exchange(&app, home, &follow).await;
+    assert_eq!(copy["thread"], continued, "CHAT-14: {sent}, typed {follow:?} in the shown chat; expected the copy; got {continued}");
+
+    let mut reopened: Vec<_> = settings.iter().map(|(k,v)| (k.as_str(), v.as_str())).collect();
+    reopened.push(("OPEN_CONVERSATION", &original_id));
+    let app = app.restart(&reopened).await;
+    show_chat(&app).await;
+    assert!(eventually(async || {
+        let shown = app.on_screen().await;
+        shown.iter().any(|s| s.contains(&answer)) && !shown.iter().any(|s| s.contains(&follow) || s.contains(&branch))
+    }).await, "CHAT-14: {sent}, reopened {original_id}; expected {answer:?} without the copy's messages; got {:?}", app.on_screen().await);
+    let last = word();
+    let original = exchange_with_usage(&app, home, &last).await;
+    let calls = runs(home);
+    let history = calls.last().unwrap()["history"].as_str().unwrap_or_default();
+    assert!(original == source && history.contains(&answer) && !history.contains(&follow),
+        "CHAT-14: {sent}, typed {follow:?} in the copy then {last:?} in the original; expected {source} without {follow:?}; got {original} with {history:?}");
+
+    let (request, unsent) = (word(), word());
+    let reply = json!({"say":word(), "branch":unsent});
+    std::fs::write(home.join("codex_mode"), "fail-fork").unwrap();
+    std::fs::write(home.join("codex_reply"), reply.to_string()).unwrap();
+    app.type_in_chat(&request).await;
+    let sent = format!("typed {request:?}, replied {reply}, Codex rejected the fork");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| {
+        let text = s.to_lowercase();
+        (text.contains("branch") || text.contains("fork")) &&
+            ["fail", "error", "unable", "couldn", "cannot", "could not", "didn", "can’t", "can't"].iter().any(|s| text.contains(s))
+    })).await, "CHAT-14: {sent}; expected a visible fork failure; got {:?}", app.on_screen().await);
+    let after = word();
+    let thread = exchange(&app, home, &after).await;
+    assert_eq!(thread, source, "CHAT-14: {sent}, then {after:?}; expected the source thread; got {thread}");
+    assert_eq!(runs_given(home, &unsent), 0, "CHAT-14: {sent}; expected no branch message sent; got {:?}", runs(home));
+}
+
+/// The tag values permitted for the top-level component, including alternatives and local definitions.
+fn component_types<'a>(schema: &'a Value, node: &'a Value, tags: &mut Vec<&'a str>) {
+    if let Some(path) = node["$ref"].as_str().and_then(|s| s.strip_prefix('#'))
+        && let Some(target) = schema.pointer(path) {
+        component_types(schema, target, tags);
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(options) = node[key].as_array() {
+            for option in options { component_types(schema, option, tags); }
+        }
+    }
+    let tag = &node["properties"]["type"];
+    if let Some(value) = tag["const"].as_str() { tags.push(value); }
+    if let Some(values) = tag["enum"].as_array() { tags.extend(values.iter().filter_map(Value::as_str)); }
+}
+
+fn check_contract(call: &Value, prompt: &str, sent: &str) {
+    assert!(call["instructions"].as_str().is_some_and(|s| s.contains(prompt)),
+        "CHAT-18: {sent}; expected {prompt:?} as Codex's model instructions; got {}", call["instructions"]);
+    let schema: Value = serde_json::from_str(call["output_schema"].as_str().unwrap_or_default())
+        .unwrap_or_else(|e| panic!("CHAT-18: {sent}; expected a JSON output schema; got {} ({e})", call["output_schema"]));
+    let props = &schema["properties"];
+    assert!(schema["type"] == "object" && schema["additionalProperties"] == false
+        && props.as_object().is_some_and(|p| p.len() == 4 && ["say", "reply", "next", "branch"].iter().all(|k| p.contains_key(*k))),
+        "CHAT-18: {sent}; expected an object limited to say, reply, next and branch; got {schema}");
+    let mut types = Vec::new();
+    component_types(&schema, &props["reply"], &mut types);
+    types.sort_unstable();
+    types.dedup();
+    assert_eq!(types, ["badge","card","check","choices","fields","grid","list","ref","stack","table","text"],
+        "CHAT-18: {sent}; expected exactly the reply component types; got {types:?} from {schema}");
 }

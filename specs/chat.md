@@ -94,9 +94,10 @@
   `SAAMBHA_OLLAMA_URL` (`POST /v1/chat/completions`), asked for the model `SAAMBHA_BUILTIN_MODEL`. A title
   (CHAT-12) is asked for there in a request of its own, whichever harness answers the conversation; the title
   is the text of the answer's first choice, trimmed.
-- **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation, with its history and its
-  title, and sends `branch` there as the user's message; the chat shows the copy, and the conversation the
-  reply was in is left as it is.
+- **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation with its history and
+  title, and sends `branch` there as the user's message. The original conversation stays intact. Where
+  a Claude session or Codex thread exists, the copy continues an independent fork including everything
+  run and read. If the fork fails, the chat reports the failure and the command is not sent.
 - **CHAT-15** The context bar's auto-compact mark can be dragged horizontally along the bar to set the
   auto-compact threshold between 10% and 95% (clamped to that range). Dragging moves the mark and updates the
   bar's colour and tooltip live, without triggering compaction on release; a click without dragging compacts
@@ -119,8 +120,10 @@
   model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
   Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
   in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
-  Saambha's prompt, skills, and login. Follow-up messages continue the same session (falling back to a new
-  session if resuming fails), command executions show as live tool steps (CHAT-5), and each turn updates
+  Saambha's prompt, skills, and login. Saambha's prompt replaces the built-in Codex instructions.
+  Codex constrains each final chat answer to the reply format's JSON keys and component types.
+  Follow-up messages continue the same session (falling back to a new session if resuming fails),
+  command executions show as live tool steps (CHAT-5), and each turn updates
   token usage and the context bar (CHAT-3). Compaction uses the configured Codex program, the same
   isolated home and workspace, the current thread and its selected model. It adds no ordinary prompt
   or reply. The next message continues that thread. The context bar changes only after successful
@@ -183,3 +186,7 @@
   holds application overrides and survives changes to regular settings. Flags override environment
   variables, which override advanced values. On upgrade, setup imports legacy application settings
   without replacing saved choices. The app leaves credential management to each skill.
+- **CHAT-27** The usage shown under each reply and saved in history covers that message alone in every
+  harness. This includes cost, time, turns, input, output, cache reads and cache writes. For running
+  totals (Claude session cost and Codex thread tokens), each reply accounts for the increase during
+  that message. Codex cached input counts only as cache reads.

@@ -85,6 +85,16 @@ impl ClaudeCode {
             None => cmd.extend(["--session-id".to_string(), (self.new_session_id)()]),
         }
 
+        let previous = session.and_then(|id| {
+            self.base.sessions.totals(conversation, id).map(|usage| usage.cost_usd).or_else(|| {
+                // Recover a missing baseline to avoid charging the whole session.
+                let transcript = std::fs::read_to_string(self.transcripts.join(format!("{id}.jsonl"))).ok()?;
+                transcript.lines().rev().find_map(|line| {
+                    let record: Value = serde_json::from_str(line).ok()?;
+                    (record["type"] == "cost-state").then(|| record["totalCostUSD"].as_f64()).flatten()
+                })
+            })
+        });
         let mut reply = String::new();
         let mut succeeded = false;
         let run = self.base.run(&cmd, conversation, text, &[], &mut |event: &Value| match event["type"].as_str() {
@@ -111,10 +121,19 @@ impl ClaudeCode {
                 if !result.is_empty() {
                     reply = result.to_string();
                 }
+                let mut used = usage(event);
                 if let Some(id) = event["session_id"].as_str() {
-                    self.base.sessions.set(conversation, id);
+                    // Only the price is cumulative. The duration, turns and tokens are this invocation's.
+                    let sessions = &self.base.sessions;
+                    sessions.set(conversation, id);
+                    if let Some(cost_usd) = event["total_cost_usd"].as_f64() {
+                        if session == Some(id) && let Some(previous) = previous.filter(|&cost| cost <= cost_usd) {
+                            used.cost_usd -= previous;
+                        }
+                        sessions.save_totals(conversation, id, &Usage { cost_usd, ..Usage::default() });
+                    }
                 }
-                on_event(Event::Usage(usage(event)));
+                on_event(Event::Usage(used));
                 // the model's context window, kept for context()
                 let window = event["modelUsage"].as_object().and_then(|models| models.values().filter_map(|m| m["contextWindow"].as_u64()).max());
                 if let Some(window) = window {
@@ -143,8 +162,8 @@ impl Assistant for ClaudeCode {
         Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
     }
 
-    fn branch(&self, from: &str, to: &str) -> Result<(), String> {
-        self.base.branch(from, to, &(self.new_session_id)(), |session| self.transcripts.join(format!("{session}.jsonl")))
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move { self.base.branch(from, to, &(self.new_session_id)(), |session| self.transcripts.join(format!("{session}.jsonl"))) })
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -243,7 +262,9 @@ mod tests {
     fn claude_with(fakes: &Fakes, base: Harness) -> ClaudeCode {
         let n = std::sync::atomic::AtomicUsize::new(0);
         let new_session_id = Box::new(move || format!("sess-{}", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1));
-        ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills"), new_session_id).unwrap()
+        let mut agent = ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills"), new_session_id).unwrap();
+        agent.transcripts = transcripts(&fakes.workspace.join("claude_config"), &fakes.workspace);
+        agent
     }
 
     fn claude(fakes: &Fakes) -> ClaudeCode {
@@ -304,8 +325,7 @@ mod tests {
     #[test]
     fn the_context_is_what_the_last_request_sent_or_a_compaction_left() {
         let fakes = Fakes::default();
-        let mut claude = claude(&fakes);
-        claude.transcripts = fakes.workspace.join("transcripts");
+        let claude = claude(&fakes);
         std::fs::create_dir_all(&claude.transcripts).unwrap();
         claude.base.sessions.set("c1", "s1");
         let request = r#"{"message": {"usage": {"input_tokens": 10, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 9000}}}"#;
@@ -372,21 +392,64 @@ mod tests {
         assert_eq!((first.after("--session-id"), second.after("--session-id")), ("sess-1", "sess-2"));
     }
 
+    // CHAT-27
+    #[tokio::test]
+    async fn only_the_cumulative_cost_is_subtracted_on_resume_and_after_branching() {
+        let fakes = Fakes::default();
+        let agent = claude(&fakes);
+        std::fs::create_dir_all(&agent.transcripts).unwrap();
+        agent.base.sessions.set("c1", "old");
+        std::fs::write(agent.transcripts.join("old.jsonl"), r#"{"type":"cost-state","totalCostUSD":1.25}"#).unwrap();
+
+        for (conversation, price) in [("c1", "1.5"), ("c2", "1.75"), ("c1", "1.75")] {
+            std::fs::write(fakes.workspace.join("claude_price"), price).unwrap();
+            let events = Mutex::new(Vec::new());
+            agent.ask(conversation, "hi", &|e| events.lock().unwrap().push(e)).await;
+
+            assert_eq!(events.into_inner().unwrap().pop(), Some(Event::Usage(Usage {
+                cost_usd: 0.25, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400,
+            })));
+            if price == "1.5" {
+                agent.branch("c1", "c2").await.unwrap();
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_branch_resumes_a_copy_of_the_transcript() {
         let fakes = Fakes::default();
-        let mut claude = claude(&fakes);
-        claude.transcripts = fakes.dir.path().join("transcripts");
-        std::fs::create_dir_all(&claude.transcripts).unwrap();
-        std::fs::write(claude.transcripts.join("old.jsonl"), "{\"sessionId\":\"old\"}\n").unwrap();
-        claude.base.sessions.set("c1", "old");
+        let claude = claude(&fakes);
+        claude.ask("c1", "Look up sess-1", &|_| {}).await;
+        let source = claude.transcripts.join("sess-1.jsonl");
+        let original = std::fs::read_to_string(&source).unwrap();
 
-        claude.branch("c1", "c2").unwrap();
+        claude.branch("c1", "c2").await.unwrap();
         claude.ask("c2", "over here", &|_| {}).await;
 
-        assert_eq!(std::fs::read_to_string(claude.transcripts.join("sess-1.jsonl")).unwrap(), "{\"sessionId\":\"sess-1\"}\n");
-        assert_eq!(fakes.calls("claude")[0].after("--resume"), "sess-1");
-        assert!(claude.branch("none", "c3").is_err());
+        let copy = std::fs::read_to_string(claude.transcripts.join("sess-2.jsonl")).unwrap();
+        let records: Vec<Value> = copy.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(records.iter().all(|record| record["sessionId"] == "sess-2"));
+        assert_eq!(records[0]["message"]["content"], "Look up sess-1");
+        assert_eq!(records[3]["message"]["content"], "over here");
+        assert_eq!(std::fs::read_to_string(source).unwrap(), original);
+        assert_eq!(fakes.calls("claude")[1].after("--resume"), "sess-2");
+        assert!(claude.branch("none", "c3").await.is_err());
+    }
+
+    // CHAT-14
+    #[tokio::test]
+    async fn a_known_session_needs_a_readable_transcript_and_writable_copy() {
+        let fakes = Fakes::default();
+        let agent = claude(&fakes);
+        agent.base.sessions.set("c1", "old");
+        assert!(agent.branch("c1", "c2").await.is_err());
+        assert!(!agent.knows("c2"));
+
+        agent.ask("c1", "original", &|_| {}).await;
+        std::fs::create_dir(agent.transcripts.join("sess-2.jsonl")).unwrap();
+
+        assert!(agent.branch("c1", "c3").await.is_err());
+        assert!(!agent.knows("c3"));
     }
 
     #[tokio::test]

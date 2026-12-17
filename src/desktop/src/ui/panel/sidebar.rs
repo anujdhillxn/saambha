@@ -343,10 +343,14 @@ impl Panel {
         let session = session.to_string();
         self.on_pick(&pin, &menu, glib::clone!(#[strong] session, move |panel| panel.toggle_pin(&session)));
         self.on_pick(&branch, &menu, glib::clone!(#[strong] session, move |panel| {
-            panel.viewing.replace(None);
-            panel.server.branch(&session);
-            panel.show(None);
-            panel.focus();
+            let (panel, session) = (panel.clone(), session.clone());
+            glib::spawn_future_local(async move {
+                if panel.server.branch(&session).await {
+                    panel.viewing.replace(None);
+                    panel.show(None);
+                    panel.focus();
+                }
+            });
         }));
         let title = title.to_string();
         self.on_pick(&delete, &menu, move |panel| panel.delete_conversation(session.clone(), title.clone()));
