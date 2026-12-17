@@ -87,3 +87,7 @@ path = "history.rs"
 [[test]]
 name = "pins"
 path = "pins.rs"
+
+[[test]]
+name = "settings"
+path = "settings.rs"
