@@ -379,18 +379,18 @@ impl App {
     pub async fn row_menu(&self, name: &str, which: &str, item: &str) -> Result<(), String> {
         let seen = std::cell::RefCell::new(String::new());
         let opened = eventually(async || {
-            let out = desktop(self.pid(), &["rowmenu", name, which]).await;
-            *seen.borrow_mut() = String::from_utf8_lossy(&out.stdout).replace('\n', " | ");
+            let out = desktop(self.pid(), &["rowclick", name, which]).await;
+            *seen.borrow_mut() = format!("{}{}", String::from_utf8_lossy(&out.stdout).replace('\n', " | "), String::from_utf8_lossy(&out.stderr).trim());
             out.status.success()
         }).await;
         if !opened {
             let seen = seen.into_inner();
-            return Err(format!("no Conversation menu button in the hovered row holding {name:?}; the row showed: [{seen}]"));
+            return Err(format!("no Conversation menu button in the hovered row holding {name:?}; the row showed: [{seen}]; on screen: {:?}", self.on_screen().await));
         }
         let offered = eventually(async || self.on_screen().await.iter().any(|s| s == item)).await;
         if !offered {
             let shown = self.on_screen().await;
-            let _ = desktop(self.pid(), &["rowmenu", name, which]).await; // close it again
+            let _ = desktop(self.pid(), &["rowclick", name, which]).await; // close it again
             self.pointer_away().await;
             return Err(format!("its menu offered no {item:?}; on screen with it open: {shown:?}"));
         }
