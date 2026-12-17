@@ -4,6 +4,30 @@ Because having bloated software is no longer an excuse in the era of AI.
 
 Saambha is an AI agent that runs your Linux desktop. Tell it what you want done, by voice, by typing, or from your phone or watch, and it does it on your computer: opens apps, plays music, changes settings, sets reminders, answers questions. It learns new skills as you go, and turns your phone and watch into a touchpad for the desktop.
 
+## Install a Linux release
+
+Download a package and `SHA256SUMS` from [GitHub Releases](https://github.com/anujdhillxn/saambha/releases).
+See the [changelog](CHANGELOG.md) for release notes. From the download directory, run
+`sha256sum --check --ignore-missing SHA256SUMS` and check that the file you downloaded says OK.
+
+**Ubuntu 24.04 / Pop!_OS 24.04 (amd64):** run `sudo apt install ./saambha_0.1_amd64.deb` to install
+the app and its dependencies, then launch Saambha from the applications menu or run `saambha`.
+The package includes a systemd user service for starting at login.
+
+**Tarball (x86-64):** on a compatible Linux desktop with glibc 2.39+, GTK 4.14+, SQLite 3.37+,
+OpenSSL, curl, jq, flock, Git and bubblewrap, run:
+
+```bash
+tar -xzf saambha-0.1-linux-x86_64.tar.gz
+export PATH="$PWD/saambha-0.1/usr/bin:$PATH"
+saambha
+```
+
+Keep the extracted directory together and add its `usr/bin` to your PATH permanently for later use.
+The tarball does not install a login service. Both formats create local certificates and an agent
+workspace in `~/.local/share/saambha/desktop/` on first use. Install an AI provider separately.
+Voice requires SoX, ALSA utilities and the speech tools and models from `scripts/speech.sh`.
+
 ## Build and run from source
 
 ```bash

@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+lib=$(dirname "$(readlink -f "$0")")/../lib/saambha
+state="$HOME/.local/share/saambha/desktop"
+export SAAMBHA_CERT_FILE="${SAAMBHA_CERT_FILE:-$state/cert.pem}"
+export SAAMBHA_KEY_FILE="${SAAMBHA_KEY_FILE:-$state/key.pem}"
+export SAAMBHA_LOG_FILE="${SAAMBHA_LOG_FILE:-$state/saambha.log}"
+export SAAMBHA_DEVICES_FILE="${SAAMBHA_DEVICES_FILE:-$state/devices.json}"
+export SAAMBHA_WORKSPACE="${SAAMBHA_WORKSPACE:-$state/agent}"
+(
+    umask 077
+    mkdir -p "$state"
+    exec 9>"$state/setup.lock"
+    flock 9
+    if [[ "$SAAMBHA_WORKSPACE" == "$state/agent" ]]; then
+        cp -r --update=none "$lib/agent" "$state/"
+    fi
+    if [[ "$SAAMBHA_CERT_FILE" == "$state/cert.pem" && "$SAAMBHA_KEY_FILE" == "$state/key.pem" ]]; then
+        bash "$lib/gen_certs.sh" "$state" >&2
+    fi
+)
+exec "$lib/saambha" "$@"
