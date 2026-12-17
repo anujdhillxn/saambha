@@ -2,7 +2,6 @@
 
 mod ai;
 pub(super) mod probe;
-pub(super) use ai::PROVIDERS;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

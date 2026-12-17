@@ -162,12 +162,14 @@ pub const RADIUS_CONTROL: i32 = 10;
 /// A bubble's corner toward who said it.
 pub const RADIUS_TAIL: i32 = SPACE_XS;
 
+/// A Settings page's title, clearly above its field labels (TEXT_BODY).
+pub const TEXT_TITLE: i32 = 18;
 pub const TEXT_BODY: i32 = 13;
 pub const TEXT_SMALL: i32 = 12;
 pub const TEXT_TINY: i32 = 11;
 
 /// The lengths, by the names the stylesheet uses them by.
-const LENGTHS: [(&str, i32); 34] = [
+const LENGTHS: [(&str, i32); 35] = [
     ("space-xxs", SPACE_XXS), ("space-xs", SPACE_XS), ("space-s", SPACE_S), ("space-m", SPACE_M), ("space-l", SPACE_L),
     ("space-xl", SPACE_XL), ("edge", EDGE), ("gap", GAP), ("icon", ICON), ("row-control", ROW_CONTROL), ("icon-pad", ICON_PAD), ("bar", BAR),
     ("bar-inset", BAR_INSET), ("list-inset", LIST_INSET), ("row-inset", ROW_INSET), ("field-x", FIELD_X), ("field-y", FIELD_Y),
@@ -175,7 +177,7 @@ const LENGTHS: [(&str, i32); 34] = [
     ("radius-card", RADIUS_CARD), ("radius-bubble", RADIUS_BUBBLE), ("radius-field", RADIUS_FIELD),
     ("radius-control", RADIUS_CONTROL), ("radius-tail", RADIUS_TAIL),
     ("setup-inset", SETUP_INSET), ("setup-title", SETUP_TITLE), ("setup-body", SETUP_BODY),
-    ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
+    ("text-title", TEXT_TITLE), ("text-body", TEXT_BODY), ("text-small", TEXT_SMALL), ("text-tiny", TEXT_TINY),
     ("hairline", HAIRLINE), ("rail-pad", RAIL_PAD), ("mark", MARK),
 ];
 

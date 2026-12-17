@@ -42,7 +42,7 @@ On a fresh account without an explicitly configured harness, Saambha opens setup
 
 After first launch, open the gear at the bottom left. Settings replaces the chat until you close the sidebar or choose another section. Changes apply as you make them.
 
-- **Harnesses** sets the harness, model and effort for new conversations, then shows each harness's sign-in status and controls which harnesses appear in chat. The default harness can't be turned off: pick another default first. **Install** opens the provider’s instructions. Restart Saambha after installing a CLI.
+- **Harnesses** sets the harness, model and effort for new conversations. Harnesses that aren't installed or signed in are dimmed; pick one to see why, with **Install** (the provider’s instructions) or **Sign in**.
 - **Voice** controls desktop recording and playback. Pick system devices or select a microphone and speaker for Saambha. Speaking voices come from the configured Piper model’s folder.
 - **Desktop** controls login startup and the voice shortcut.
 - **Advanced** sets the skills directory, agent timeout, Ollama context size and Claude and Codex model lists. Press Enter or leave a field to save. Restart Saambha to apply changes.

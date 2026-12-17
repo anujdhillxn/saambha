@@ -21,6 +21,11 @@ fn binary<'a>(s: &'a Settings, name: &str) -> Option<&'a str> {
     }
 }
 
+/// Runs [cmd] where [name] runs, once it has, as agy's login can depend on the folder.
+fn in_its_folder<'a>(cmd: &'a mut Command, s: &Settings, name: &str) -> &'a mut Command {
+    if name == "agy" && s.agy_workspace.is_dir() { cmd.current_dir(&s.agy_workspace) } else { cmd }
+}
+
 pub(in crate::ui) async fn signed_in(s: &Settings, name: &str) -> Option<bool> {
     let args: &[&str] = match name {
         "claude" => &["auth", "status"],
@@ -29,7 +34,7 @@ pub(in crate::ui) async fn signed_in(s: &Settings, name: &str) -> Option<bool> {
         _ => return None,
     };
     let mut cmd = Command::new(binary(s, name)?);
-    let job = cmd.args(args).kill_on_drop(true).output();
+    let job = in_its_folder(&mut cmd, s, name).args(args).kill_on_drop(true).output();
     let status = tokio::time::timeout(Duration::from_secs(s.agent_timeout), job).await.ok()?.ok()?.status;
     match status.code() { Some(0) => Some(true), Some(1) => Some(false), _ => None }
 }
@@ -41,7 +46,7 @@ pub(in crate::ui) async fn sign_in(s: &Settings, name: &str) -> Result<(), Strin
         _ => return Err("Local models do not require sign-in.".into()),
     };
     let mut cmd = Command::new(binary(s, name).expect("hosted harness"));
-    let result = cmd.args(args).env("BROWSER", "google-chrome").kill_on_drop(true).output();
+    let result = in_its_folder(&mut cmd, s, name).args(args).env("BROWSER", "google-chrome").kill_on_drop(true).output();
     match tokio::time::timeout(Duration::from_secs(s.agent_timeout), result).await {
         Ok(Ok(out)) if out.status.success() => Ok(()),
         _ => Err("Sign-in didn’t finish. Retry or test an existing login.".into()),
@@ -118,5 +123,15 @@ mod tests {
             check(&s, &p).await.unwrap();
         }
         assert!(sign_in(&s, "builtin").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn agys_login_is_checked_where_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = crate::agent::tests::fake("agy");
+        let s = Settings::new(dir.path(), dir.path(), |key| (key == "SAAMBHA_AGY_BIN").then(|| bin.clone())).unwrap();
+        std::fs::create_dir_all(&s.agy_workspace).unwrap();
+        std::fs::write(s.agy_workspace.join("agy_mode"), "no-auth").unwrap();
+        assert_eq!(signed_in(&s, "agy").await, Some(false));
     }
 }

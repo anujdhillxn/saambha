@@ -114,9 +114,9 @@
   belong to the shown conversation. Switching to another conversation shows that one's unsent text and
   pictures (none if it has none), and switching back shows the first one's again, for as long as Saambha
   runs. *New conversation* has its own. Sending clears only the shown conversation's.
-- **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, offered in the chat and under
-  *Defaults for new conversations* whenever `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as
-  `SAAMBHA_HARNESS`, with models from `SAAMBHA_CODEX_MODELS` (default `gpt-6-luna,gpt-5.6-luna`), default
+- **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, always offered under
+  *Defaults for new conversations* (dimmed while not ready, CHAT-22), and offered in the chat whenever
+  `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as `SAAMBHA_HARNESS`, with models from `SAAMBHA_CODEX_MODELS` (default `gpt-6-luna,gpt-5.6-luna`), default
   model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
   Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
   in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
@@ -149,7 +149,7 @@
   *Harnesses*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place of the
   conversation, highlighted in the list; Settings opens on the page last picked, *Harnesses* at first, and
   leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
-  *Harnesses* shows *Defaults for new conversations* (AGENT-4) above the provider rows (CHAT-22).
+  *Harnesses* is *Defaults for new conversations* (AGENT-4) and the harnesses' readiness (CHAT-22).
   *About* shows the running Saambha version
   with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
   compact card.
@@ -165,10 +165,11 @@
   from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
 - **CHAT-22** Settings pages show what is set now and change it in place, each change saved as it's
   made: no steps, *Continue*, *Skip*, *Save* or tests, and nothing from setup (SETUP-1 to SETUP-8)
-  repeated. *Harnesses* has a row for each harness (*Codex CLI*, *Claude Code*, *Antigravity CLI*,
-  *Local model (Ollama)*) showing whether it's installed and signed in, with *Install* or *Sign in* when
-  it isn't, and an on/off switch for offering it in the chat. The default harness cannot be switched off.
-  The switches and the available default choices reflect each other immediately without leaving the page.
+  repeated. On *Harnesses*, the harness segments show which harnesses are ready (installed and signed
+  in): ready ones in normal text, the others dimmed, all still selectable. *Harnesses* has no per-harness
+  rows, switches or other enabled indicators. When the selected harness isn't ready, a line under the
+  segments says why (not installed, or not signed in) with *Install* or *Sign in*; when it becomes ready,
+  its segment brightens and the line goes, without leaving the page.
   *Voice* has an on/off switch for voice, the
   microphone and speaker to use, and the speaking voice. *Desktop* has the *Start on login* switch and
   the *Voice shortcut* (SETUP-7's picker, bound as soon as it's picked). No page opens a window of its
@@ -177,7 +178,10 @@
   conversation's readable width and inset from the edges, and its headings, labels, rows, switches,
   pickers and buttons all start on one left edge (a button or picker by its outline, drawn as a normal
   button, its text inside its own padding), with the theme's spacing between them and none touching
-  the sidebar or the card's edge. The Settings list's rows are inset and spaced like the conversation
+  the sidebar or the card's edge. Text comes in three sizes only: the page's one title, a field label
+  per control (*Harness*, *Model*, *Effort*, a switch's name) smaller than the title, and secondary
+  text (notes, statuses, slider marks) smaller and dimmer still. A page never shows its title twice or
+  stacks two headings. The Settings list's rows are inset and spaced like the conversation
   list's.
 - **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
   selection in gray. Other options use the darker menu background, with a lighter shade on hover.

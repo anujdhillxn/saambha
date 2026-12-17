@@ -268,9 +268,9 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let auto_compact = Arc::new(crate::agent::preferences::AutoCompact::new(preferences.clone(), 0.75));
     let harnesses = Harnesses::new(vec![
             Agent { name: "builtin", assistant: assistant.clone(), model: "saambha-gemma4:e4b".into(),
-                    models: Models::Local(ollama.clone()), efforts: &["off", "low"] },
+                    models: Models::Local(ollama.clone()), efforts: &["off", "low"], binary: None },
             Agent { name: "claude", assistant: claude.clone(), model: "haiku".into(),
-                    models: Models::Listed(vec!["haiku".into()]), efforts: &["low"] },
+                    models: Models::Listed(vec!["haiku".into()]), efforts: &["low"], binary: None },
         ], "builtin", "off", preferences.clone()).unwrap();
     let titler = Arc::new(crate::titles::Titler { chat: titles.clone(), model: harnesses.local_model() });
     let services = Arc::new(Services {
