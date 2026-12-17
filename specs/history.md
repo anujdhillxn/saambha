@@ -4,6 +4,8 @@
   (default `~/.local/share/saambha/history.sqlite3`), in the schema `specs/history.sql` gives. A fresh
   profile starts with an empty history and makes the database. Saambha shows whatever history a database
   in that schema holds, however it was written, and keeps every change across restarts.
+  An exchange whose `steps_json` or `usage_json` Saambha can't read shows without its steps or usage;
+  the rest of its conversation shows as usual.
 - **HIST-2** A database Saambha can't use (not SQLite, or of another schema version) stops startup with
   an error naming the file, and is left as it was.
 - **HIST-4** A conversation opens at its latest messages. Scrolling up reveals the complete history
