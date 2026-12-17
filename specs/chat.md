@@ -181,7 +181,9 @@
   CLI*) with *Run* and *Cancel*. *Cancel* leaves everything as it was. *Run* runs that command and shows
   its latest output line while it runs. On success the harness is checked again in place: ready, or on to
   *Sign in*. On failure the line says it failed with the command's last error line, and *Install* is
-  offered again.
+  offered again. The setting `SAAMBHA_CLAUDE_INSTALL`, `SAAMBHA_AGY_INSTALL` or `SAAMBHA_CODEX_INSTALL`,
+  when set, is the command shown and run in place of the built-in one. A harness installed outside
+  Saambha is noticed when the Saambha window next gains focus.
 - **CHAT-23** A Settings page lays out like the conversation it stands in for: its content keeps the
   conversation's readable width and inset from the edges, and its headings, labels, rows, switches,
   pickers and buttons all start on one left edge (a button or picker by its outline, drawn as a normal
