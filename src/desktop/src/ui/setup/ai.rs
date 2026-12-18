@@ -12,6 +12,18 @@ const PROVIDERS: [(&str, &str, &str); 4] = [
     ("builtin", "Local model (Ollama)", "Uses your Ollama server. No hosted account required."),
 ];
 
+const DEFERRED: &str = "Deferred";
+
+/// What a harness's card says of its installation.
+fn badge_text(s: &crate::settings::Settings, name: &str) -> &'static str {
+    if probe::installed(s, name) { "Installed" } else { "Not installed" }
+}
+
+/// The command that installs [name], while it's a hosted harness that isn't installed.
+fn install_command(s: &crate::settings::Settings, name: &str) -> Option<String> {
+    super::install::command(s, name).filter(|_| !probe::installed(s, name))
+}
+
 pub(super) fn title(name: &str) -> &str {
     PROVIDERS.iter().find(|p| p.0 == name).map_or(name, |p| p.1)
 }
@@ -46,7 +58,7 @@ impl Wizard {
             check.set_active(self.draft.borrow().selected.iter().any(|p| p.harness == name));
             let Some(agent) = self.server.services.harnesses.get(name) else { continue };
             let initial = Picks { harness: name.into(), model: agent.model.clone(), effort: agent.efforts[0].into() };
-            if !probe::installed(&self.server.settings, name) { badge.set_text("Not installed"); }
+            badge.set_text(badge_text(&self.server.settings, name));
             check.connect_toggled(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, move |check| {
                 {
                     let mut d = wizard.draft.borrow_mut();
@@ -65,9 +77,8 @@ impl Wizard {
 
     /// A selected harness's details: its options once it's installed, else its *Install* and *Set up later*.
     fn details(self: &Rc<Self>, name: &'static str, details: &gtk::Box, badge: &gtk::Label, reveal: bool) {
-        let Some(command) = super::install::command(&self.server.settings, name)
-            .filter(|_| !probe::installed(&self.server.settings, name)) else {
-            badge.set_text("Installed");
+        badge.set_text(badge_text(&self.server.settings, name));
+        let Some(command) = install_command(&self.server.settings, name) else {
             return self.options(name, details, reveal);
         };
         let installed = glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, move || {
@@ -75,25 +86,23 @@ impl Wizard {
             while let Some(child) = details.first_child() { details.remove(&child); }
             wizard.details(name, &details, &badge, true);
         });
-        details.append(&super::installer::installer(self.server.runtime.clone(), command, note, installed));
-        let later = gtk::Button::builder().label("Set up later").halign(gtk::Align::Start).build();
-        let status = note("");
-        later.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] status, move |_| {
-            wizard.defer(name);
-            status.set_text("Deferred · return in Settings → Harnesses");
-        }));
+        details.append(&super::install::installer(self.server.runtime.clone(), command, note, installed));
+        let status = note(if self.draft.borrow().deferred.iter().any(|n| n == name) { DEFERRED } else { "" });
+        let later = self.later(name, &status);
+        later.set_halign(gtk::Align::Start);
         details.append(&later);
         details.append(&status);
-        if self.draft.borrow().deferred.iter().any(|n| n == name) { status.set_text("Deferred"); }
     }
 
-    fn defer(&self, name: &str) {
-        let mut d = self.draft.borrow_mut();
-        d.ready.retain(|p| p.harness != name);
-        d.update(name);
-        d.deferred.push(name.into());
-        drop(d);
-        self.refresh();
+    /// *Set up later* for [name], saying so on [status].
+    fn later(self: &Rc<Self>, name: &'static str, status: &gtk::Label) -> gtk::Button {
+        let later = gtk::Button::with_label("Set up later");
+        later.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] status, move |_| {
+            wizard.draft.borrow_mut().defer(name);
+            status.set_text(&format!("{DEFERRED} · return in Settings → Harnesses"));
+            wizard.refresh();
+        }));
+        later
     }
 
     fn refresh(&self) {
@@ -114,7 +123,7 @@ impl Wizard {
         let fields = row();
         let actions = row();
         let test = gtk::Button::with_label("Test connection");
-        let later = gtk::Button::with_label("Set up later");
+        let later = self.later(name, &status);
         let default = gtk::Button::with_label("Make default");
         self.defaults.borrow_mut().insert(name, default.downgrade());
         let login = gtk::Button::with_label("Sign in");
@@ -133,10 +142,6 @@ impl Wizard {
         default.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| {
             wizard.draft.borrow_mut().default = name.into();
             wizard.refresh();
-        }));
-        later.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] status, move |_| {
-            wizard.defer(name);
-            status.set_text("Deferred · return in Settings → Harnesses");
         }));
         let services = self.server.services.clone();
         let task = self.server.runtime.spawn(async move {
@@ -178,7 +183,7 @@ impl Wizard {
             let current = Picks { harness: name.into(), model: value(&model), effort: value(&effort) };
             if current != p { wizard.change(current); }
             status.set_text(if wizard.draft.borrow().ready(name).is_some() { "Ready" }
-                else if wizard.draft.borrow().deferred.contains(&name.to_string()) { "Deferred" }
+                else if wizard.draft.borrow().deferred.contains(&name.to_string()) { DEFERRED }
                 else { "Not tested" });
             for picker in [&model, &effort] {
                 picker.connect_selected_notify(glib::clone!(#[weak] wizard, #[weak] model, #[weak] effort, #[weak] status, move |_| {
@@ -261,4 +266,24 @@ fn picker(name: &str, choices: &[&str], current: &str) -> gtk::DropDown {
 
 fn value(picker: &gtk::DropDown) -> String {
     picker.selected_item().and_downcast::<gtk::StringObject>().expect("a model or effort").string().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // SETUP-2, SETUP-4
+    #[test]
+    fn a_missing_hosted_harness_offers_install_until_its_cli_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("codex");
+        let s = crate::settings::Settings::new(dir.path(), dir.path(),
+            |key| (key == "SAAMBHA_CODEX_BIN").then(|| bin.display().to_string())).unwrap();
+        assert_eq!(badge_text(&s, "codex"), "Not installed");
+        assert!(install_command(&s, "codex").is_some_and(|c| c.contains("codex")));
+        std::fs::write(&bin, "").unwrap();
+        assert_eq!(badge_text(&s, "codex"), "Installed");
+        assert_eq!(install_command(&s, "codex"), None);
+        assert_eq!(install_command(&s, "builtin"), None, "the local model has no installer");
+    }
 }

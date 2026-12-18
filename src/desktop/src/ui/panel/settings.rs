@@ -221,7 +221,7 @@ impl Defaults {
         if let Some(install) = self.installers.borrow().get(name) { return Some(install.clone()); }
         let command = setup::install::command(&self.server.settings, name)?;
         let this = self.clone();
-        let install = setup::installer::installer(self.server.runtime.clone(), command, |text| label(text, "setting-note"), move || {
+        let install = setup::install::installer(self.server.runtime.clone(), command, |text| label(text, "setting-note"), move || {
             this.find_out(name);
             this.show_readiness();
         });

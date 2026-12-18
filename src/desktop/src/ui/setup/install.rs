@@ -1,13 +1,23 @@
 //! Installs a hosted harness for this account only: each provider's own installer, into the home folder.
+//! The wizard and Settings share its *Install* flow: the command it will run, with *Run* and *Cancel*,
+//! then its latest output line while it runs, and on failure its last error with *Install* again.
 //! Speech needs a compiler, so the user runs its command in a terminal.
 
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::rc::Rc;
+
+use gtk::glib;
+use gtk::prelude::*;
+use tokio::runtime::Handle;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::settings::Settings;
+use crate::ui::theme;
 
 /// The shell command that installs [name], shown before it runs: its install setting if set, else the built-in one.
 pub(in crate::ui) fn command(s: &Settings, name: &str) -> Option<String> {
@@ -22,14 +32,22 @@ pub(in crate::ui) fn command(s: &Settings, name: &str) -> Option<String> {
     Some(if set.is_empty() { built_in } else { set.clone() })
 }
 
-/// The command the user runs in a terminal to install speech: whisper.cpp (built from source) and its model,
-/// piper and its voice.
-pub(in crate::ui) const SPEECH_COMMAND: &str = "sudo apt install -y cmake g++ && \
-    curl -fsSL https://raw.githubusercontent.com/anujdhillxn/saambha/master/scripts/speech.sh | bash";
+/// The command the user runs in a terminal to install speech (whisper.cpp, built from source, and its model,
+/// piper and its voice), with the script shipped beside [exe], or the repo's for a development build.
+pub(in crate::ui) fn speech_command(exe: &Path) -> String {
+    let shipped = exe.with_file_name("speech.sh");
+    let script = if shipped.is_file() { shipped }
+        else { PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/speech.sh")) };
+    format!("sudo apt install -y cmake g++ && bash {}", script.display())
+}
 
-/// Whether speech in and out can run: whisper and its model, piper and its voice.
+/// Whether speech can run, read from disk each time: (in) whisper and its model, (out) piper and its voice.
+pub(in crate::ui) fn speech_tools(s: &Settings) -> (bool, bool) {
+    (s.whisper_bin.is_file() && s.whisper_model.is_file(), s.piper_bin.is_file() && s.piper_voice.is_file())
+}
+
 pub(in crate::ui) fn speech_installed(s: &Settings) -> bool {
-    [&s.whisper_bin, &s.whisper_model, &s.piper_bin, &s.piper_voice].iter().all(|p| p.is_file())
+    speech_tools(s) == (true, true)
 }
 
 /// Runs [command] in bash, failing if any part of a pipe does, sending each line it prints to [lines]; on failure, says its last error line.
@@ -57,6 +75,93 @@ async fn relay(from: impl AsyncRead + Unpin, to: mpsc::UnboundedSender<String>) 
         last = Some(line.to_string());
     }
     last
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum State { Offered, Confirming, Running(String), Failed(String) }
+
+impl State {
+    fn note(&self) -> Option<String> {
+        match self {
+            Self::Offered | Self::Confirming => None,
+            Self::Running(said) if said.is_empty() => Some("Installing…".into()),
+            Self::Running(said) => Some(said.clone()),
+            Self::Failed(why) => Some(format!("Install failed: {why}")),
+        }
+    }
+}
+
+/// An *Install* button that runs [command] once confirmed, writing its notes with [note], and calls
+/// [done] when it succeeds. The widget keeps its state, so its holder may move it between parents.
+pub(in crate::ui) fn installer(runtime: Handle, command: String, note: fn(&str) -> gtk::Label, done: impl Fn() + 'static) -> gtk::Box {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, theme::SPACE_M);
+    let flow = Rc::new(Flow { root: root.downgrade(), runtime, command, note, done: Box::new(done), state: RefCell::new(State::Offered) });
+    flow.show();
+    root
+}
+
+struct Flow {
+    root: glib::WeakRef<gtk::Box>,
+    runtime: Handle,
+    command: String,
+    note: fn(&str) -> gtk::Label,
+    done: Box<dyn Fn()>,
+    state: RefCell<State>,
+}
+
+impl Flow {
+    fn set(self: &Rc<Self>, state: State) {
+        self.state.replace(state);
+        self.show();
+    }
+
+    fn show(self: &Rc<Self>) {
+        let Some(root) = self.root.upgrade() else { return };
+        while let Some(child) = root.first_child() { root.remove(&child); }
+        let state = self.state.borrow().clone();
+        if let Some(note) = state.note() { root.append(&(self.note)(&note)); }
+        let button = |text: &str, next: Box<dyn Fn(&Rc<Self>)>| {
+            let button = gtk::Button::builder().label(text).halign(gtk::Align::Start).build();
+            // The buttons own the flow, and its running install while it runs: it holds its widget weakly.
+            let flow = self.clone();
+            button.connect_clicked(move |_| next(&flow));
+            button
+        };
+        match state {
+            State::Offered | State::Failed(_) => root.append(&button("Install", Box::new(|f: &Rc<Self>| f.set(State::Confirming)))),
+            State::Confirming => {
+                let shown = (self.note)(&self.command);
+                shown.add_css_class("monospace");
+                shown.set_selectable(true);
+                root.append(&shown);
+                let choices = gtk::Box::new(gtk::Orientation::Horizontal, theme::SPACE_M);
+                choices.append(&button("Run", Box::new(|f: &Rc<Self>| f.run())));
+                choices.append(&button("Cancel", Box::new(|f: &Rc<Self>| f.set(State::Offered))));
+                root.append(&choices);
+            }
+            State::Running(_) => {}
+        }
+    }
+
+    fn run(self: &Rc<Self>) {
+        self.set(State::Running(String::new()));
+        let (lines, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let command = self.command.clone();
+        let job = self.runtime.spawn(async move { run(&command, lines).await });
+        // Leaving the wizard's page, or closing it, stops the install with its widget.
+        if let Some(root) = self.root.upgrade() {
+            let job = job.abort_handle();
+            root.connect_destroy(move |_| job.abort());
+        }
+        let flow = self.clone();
+        glib::spawn_future_local(async move {
+            while let Some(line) = said.recv().await { flow.set(State::Running(line)); }
+            match job.await.unwrap_or_else(|e| Err(e.to_string())) {
+                Ok(()) => { flow.set(State::Offered); (flow.done)(); }
+                Err(why) => flow.set(State::Failed(why)),
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -102,18 +207,40 @@ mod tests {
 
     // SETUP-6
     #[test]
-    fn speech_is_found_where_its_script_installs_it() {
+    fn checking_again_finds_speech_once_its_script_has_installed_it() {
         let dir = tempfile::tempdir().unwrap();
         let s = Settings::new(dir.path(), dir.path(), |_| None).unwrap();
-        assert!(!speech_installed(&s));
+        assert_eq!(speech_tools(&s), (false, false));
         let script = include_str!("../../../../../scripts/speech.sh");
-        for file in [&s.whisper_bin, &s.whisper_model, &s.piper_bin, &s.piper_voice] {
+        for (file, then) in [(&s.whisper_bin, (false, false)), (&s.whisper_model, (true, false)),
+                             (&s.piper_bin, (true, false)), (&s.piper_voice, (true, true))] {
             let name = file.file_name().unwrap().to_str().unwrap();
             assert!(script.contains(name), "{name} is what speech.sh installs");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "").unwrap();
+            assert_eq!(speech_tools(&s), then);
         }
         assert!(speech_installed(&s));
-        assert!(SPEECH_COMMAND.contains("scripts/speech.sh | bash"));
+    }
+
+    #[test]
+    fn speech_installs_with_the_script_shipped_beside_the_app_else_the_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("saambha");
+        let repo = speech_command(&exe);
+        assert!(repo.starts_with("sudo apt install -y cmake g++ && bash /"));
+        assert!(std::path::Path::new(repo.rsplit(' ').next().unwrap()).is_file(), "a development build runs the repo's script");
+        std::fs::write(dir.path().join("speech.sh"), "").unwrap();
+        assert_eq!(speech_command(&exe), format!("sudo apt install -y cmake g++ && bash {}", dir.path().join("speech.sh").display()));
+    }
+
+    // SETUP-4, HARN-1
+    #[test]
+    fn an_install_says_its_latest_line_while_it_runs_and_its_last_error_when_it_fails() {
+        assert_eq!(State::Offered.note(), None);
+        assert_eq!(State::Confirming.note(), None);
+        assert_eq!(State::Running(String::new()).note().as_deref(), Some("Installing…"));
+        assert_eq!(State::Running("50%".into()).note().as_deref(), Some("50%"));
+        assert_eq!(State::Failed("no network".into()).note().as_deref(), Some("Install failed: no network"));
     }
 }

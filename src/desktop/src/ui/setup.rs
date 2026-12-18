@@ -2,7 +2,6 @@
 
 mod ai;
 pub(super) mod install;
-pub(super) mod installer;
 pub(super) mod probe;
 
 use std::cell::{Cell, RefCell};
@@ -40,6 +39,12 @@ impl Draft {
     fn validated(&self) -> Option<&Picks> {
         self.selected.iter().all(|p| self.ready.contains(p) || self.deferred.contains(&p.harness))
             .then(|| self.ready(&self.default)).flatten()
+    }
+
+    fn defer(&mut self, name: &str) {
+        self.ready.retain(|p| p.harness != name);
+        self.update(name);
+        self.deferred.push(name.into());
     }
 
     fn update(&mut self, name: &str) {
@@ -285,9 +290,10 @@ impl Wizard {
         }
         self.body.append(&status);
         let tools = glib::clone!(#[weak] mic, #[weak] speaker, #[weak] status, move |s: &crate::settings::Settings| {
-            mic.set_sensitive(s.whisper_bin.is_file() && s.whisper_model.is_file());
-            speaker.set_sensitive(s.piper_bin.is_file() && s.piper_voice.is_file());
-            status.set_text(if install::speech_installed(s) { "" }
+            let (input, output) = install::speech_tools(s);
+            mic.set_sensitive(input);
+            speaker.set_sensitive(output);
+            status.set_text(if input && output { "" }
                 else { "Install speech to test voice: whisper.cpp and piper with their models, for this account only. Or skip this step." });
         });
         tools(s);
@@ -436,9 +442,10 @@ pub(super) fn shortcut_button(current: Option<&str>, accept: impl Fn(&str) -> bo
     pick
 }
 
-/// [install::SPEECH_COMMAND], to select and copy.
+/// The command that installs speech, to select and copy.
 pub(super) fn speech_command() -> gtk::Label {
-    let command = gtk::Label::builder().label(install::SPEECH_COMMAND).wrap(true).xalign(0.)
+    let exe = std::env::current_exe().unwrap_or_default();
+    let command = gtk::Label::builder().label(install::speech_command(&exe)).wrap(true).xalign(0.)
         .wrap_mode(gtk::pango::WrapMode::WordChar).selectable(true).css_classes(["monospace"]).build();
     command.update_property(&[gtk::accessible::Property::Label("Command to install speech")]);
     command
@@ -463,8 +470,8 @@ mod tests {
             ready: vec![local.clone()], deferred: vec![], login: None, shortcut: None };
         d.update("builtin");
         assert!(d.validated().is_none());
-        d.deferred.push("codex".into());
-        assert_eq!(d.validated(), Some(&local));
+        d.defer("codex");
+        assert_eq!(d.validated(), Some(&local), "a harness set up later, installed or not, doesn't block the others");
         d.ready.push(hosted.clone());
         d.update("codex");
         assert_eq!(d.validated(), Some(&local));
