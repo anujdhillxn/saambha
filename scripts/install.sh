@@ -81,7 +81,12 @@ Exec=$PWD/target/release/saambha
 Icon=dev.saambha.desktop
 StartupWMClass=saambha
 NoDisplay=true"
-[ "$(cat "$entry" 2>/dev/null)" = "$wanted" ] || { mkdir -p "$(dirname "$entry")"; printf '%s\n' "$wanted" > "$entry"; changed=1; }
+# The same ID in the user's folder would hide the packaged entry, so with the .deb installed the dev build goes without.
+if [ -e "/usr/share/applications/${entry##*/}" ]; then
+    [ ! -e "$entry" ] || { rm "$entry"; changed=1; }
+else
+    [ "$(cat "$entry" 2>/dev/null)" = "$wanted" ] || { mkdir -p "$(dirname "$entry")"; printf '%s\n' "$wanted" > "$entry"; changed=1; }
+fi
 if [ -n "$changed" ]; then
     command -v gtk-update-icon-cache &>/dev/null && gtk-update-icon-cache -q -t "$icons" || true
     echo "installed"

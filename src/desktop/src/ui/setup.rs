@@ -41,6 +41,12 @@ impl Draft {
             .then(|| self.ready(&self.default)).flatten()
     }
 
+    fn defer(&mut self, name: &str) {
+        self.ready.retain(|p| p.harness != name);
+        self.update(name);
+        self.deferred.push(name.into());
+    }
+
     fn update(&mut self, name: &str) {
         self.ready.retain(|p| self.selected.contains(p));
         self.deferred.retain(|n| n != name);
@@ -283,10 +289,21 @@ impl Wizard {
             self.body.append(&line);
         }
         self.body.append(&status);
-        mic.set_sensitive(s.whisper_bin.is_file() && s.whisper_model.is_file());
-        speaker.set_sensitive(s.piper_bin.is_file() && s.piper_voice.is_file());
-        if !mic.is_sensitive() || !speaker.is_sensitive() {
-            status.set_text("Some speech tools or models are missing. You can skip this step.");
+        let tools = glib::clone!(#[weak] mic, #[weak] speaker, #[weak] status, move |s: &crate::settings::Settings| {
+            let (input, output) = install::speech_tools(s);
+            mic.set_sensitive(input);
+            speaker.set_sensitive(output);
+            status.set_text(if input && output { "" }
+                else { "Install speech to test voice: whisper.cpp and piper with their models, for this account only. Or skip this step." });
+        });
+        tools(s);
+        if !install::speech_installed(s) {
+            self.body.append(&note("Speech is built from source, so it needs a compiler. Run this in a terminal, then check again:"));
+            self.body.append(&speech_command());
+            let again = gtk::Button::builder().label("Check again").halign(gtk::Align::Start).build();
+            let settings = s.clone();
+            again.connect_clicked(move |_| tools(&settings));
+            self.body.append(&again);
         }
         speaker.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| {
             wizard.server.services.speaker.speak("This is how Saambha sounds.");
@@ -425,6 +442,15 @@ pub(super) fn shortcut_button(current: Option<&str>, accept: impl Fn(&str) -> bo
     pick
 }
 
+/// The command that installs speech, to select and copy.
+pub(super) fn speech_command() -> gtk::Label {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let command = gtk::Label::builder().label(install::speech_command(&exe)).wrap(true).xalign(0.)
+        .wrap_mode(gtk::pango::WrapMode::WordChar).selectable(true).css_classes(["monospace"]).build();
+    command.update_property(&[gtk::accessible::Property::Label("Command to install speech")]);
+    command
+}
+
 /// What the voice shortcut runs: this app (its AppImage, when it's one) with `listen`.
 pub(super) fn listen_command() -> String {
     let app = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from)
@@ -444,8 +470,8 @@ mod tests {
             ready: vec![local.clone()], deferred: vec![], login: None, shortcut: None };
         d.update("builtin");
         assert!(d.validated().is_none());
-        d.deferred.push("codex".into());
-        assert_eq!(d.validated(), Some(&local));
+        d.defer("codex");
+        assert_eq!(d.validated(), Some(&local), "a harness set up later, installed or not, doesn't block the others");
         d.ready.push(hosted.clone());
         d.update("codex");
         assert_eq!(d.validated(), Some(&local));

@@ -5,8 +5,10 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use super::{Server, group, label, picker, switch};
+use crate::ui::setup::{self, install};
 
-pub(super) fn show(server: &Server, body: &gtk::Box) {
+/// Shows the Voice page, calling [reopen] to show it again when asked to check for speech.
+pub(super) fn show(server: &Server, body: &gtk::Box, reopen: impl Fn() + 'static) {
     let prefs = &server.services.preferences;
     let voice = prefs.voice();
     let enabled = group(body);
@@ -33,11 +35,12 @@ pub(super) fn show(server: &Server, body: &gtk::Box) {
             prefs.update_voice(|v| v.model = Some(path.clone()));
         }
     }));
-    if !current.is_file() || !server.settings.piper_bin.is_file() {
-        model.append(&label("Install Piper and a voice model to hear replies.", "setting-note"));
-    }
-    if !server.settings.whisper_bin.is_file() || !server.settings.whisper_model.is_file() {
-        enabled.append(&label("Install Whisper and a model to use the microphone.", "setting-note"));
+    if !install::speech_installed(&server.settings) {
+        enabled.append(&label("To use the microphone and hear replies, install speech: it's built from source, so it needs a compiler. Run this in a terminal, then check again:", "setting-note"));
+        enabled.append(&super::fitted(setup::speech_command()));
+        let again = super::button("Check again");
+        again.connect_clicked(move |_| reopen());
+        enabled.append(&again);
     }
     for (row, kind, title, current) in [(input, "sources", "Microphone", voice.microphone), (output, "sinks", "Speaker", voice.speaker)] {
         let list = server.runtime.spawn(async move {
