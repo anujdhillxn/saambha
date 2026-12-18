@@ -16,7 +16,7 @@ use crate::agent::preferences::{Picks, Preferences};
 pub enum Models {
     Listed(Vec<String>),
     /// The local ones made for Saambha ("saambha-<model>", with the context window compaction counts
-    /// on); the one switched from is unloaded.
+    /// on) and Ollama's cloud ones; the one switched from is unloaded.
     Local(Arc<dyn Ollama>),
     /// What `agy models` (this command) lists, without the effort each name ends in, as agy takes that
     /// apart.
@@ -338,7 +338,7 @@ impl Harnesses {
         match &agent.models {
             Models::Listed(models) => models.clone(),
             Models::Local(ollama) => match ollama.installed_models().await {
-                Ok(models) => models.into_iter().filter(|model| model.starts_with("saambha-")).collect(),
+                Ok(models) => models.into_iter().filter(|model| offered(model)).collect(),
                 Err(e) => {
                     log::warn!("Can't list Ollama's models: {e}");
                     Vec::new()
@@ -401,6 +401,11 @@ async fn agy_models(command: &[String]) -> Vec<String> {
         }
     }
     models
+}
+
+/// Whether an installed Ollama model is offered: one made for Saambha, or one of Ollama's cloud models.
+fn offered(model: &str) -> bool {
+    model.starts_with("saambha-") || model.ends_with(":cloud") || model.ends_with("-cloud")
 }
 
 #[cfg(test)]
@@ -641,5 +646,28 @@ mod tests {
     fn new_conversations_harness_must_be_there() {
         let err = Harnesses::new(Vec::new(), "pi", "off", Arc::new(Preferences::new("/nowhere/preferences.json".into()))).err();
         assert_eq!(err, Some("The \"pi\" harness isn't there: use ".into()));
+    }
+
+    // CHAT-28
+    #[tokio::test]
+    async fn the_local_harness_offers_saambhas_and_ollamas_cloud_models_only() {
+        struct Installed;
+        impl Ollama for Installed {
+            fn installed_models(&self) -> crate::BoxFuture<'_, Result<Vec<String>, String>> {
+                Box::pin(async {
+                    Ok(["gemma4:e4b", "saambha-gemma4:e4b", "gpt-oss:120b-cloud", "qwen3-coder:cloud", "cloud:7b", "mycloud"]
+                        .map(String::from).to_vec())
+                })
+            }
+            fn loaded_models(&self) -> crate::BoxFuture<'_, Result<Vec<String>, String>> { unreachable!() }
+            fn load<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, Result<(), String>> { unreachable!() }
+            fn unload<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, Result<(), String>> { unreachable!() }
+        }
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let mut agent = harnesses(&fakes, dir.path()).agents.remove(1);
+        agent.models = Models::Local(Arc::new(Installed));
+        let h = Harnesses::new(vec![agent], "builtin", "off", Arc::new(Preferences::new(dir.path().join("preferences.json")))).unwrap();
+
+        assert_eq!(h.models_of(h.get("builtin").unwrap()).await, ["saambha-gemma4:e4b", "gpt-oss:120b-cloud", "qwen3-coder:cloud"]);
     }
 }
