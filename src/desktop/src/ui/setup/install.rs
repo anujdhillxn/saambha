@@ -109,6 +109,9 @@ struct Flow {
     state: RefCell<State>,
 }
 
+/// What a button does to the flow when clicked.
+type Step = Box<dyn Fn(&Rc<Flow>)>;
+
 impl Flow {
     fn set(self: &Rc<Self>, state: State) {
         self.state.replace(state);
@@ -120,7 +123,7 @@ impl Flow {
         while let Some(child) = root.first_child() { root.remove(&child); }
         let state = self.state.borrow().clone();
         if let Some(note) = state.note() { root.append(&(self.note)(&note)); }
-        let button = |text: &str, next: Box<dyn Fn(&Rc<Self>)>| {
+        let button = |text: &str, next: Step| {
             let button = gtk::Button::builder().label(text).halign(gtk::Align::Start).build();
             // The buttons own the flow, and its running install while it runs: it holds its widget weakly.
             let flow = self.clone();
