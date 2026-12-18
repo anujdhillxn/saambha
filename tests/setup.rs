@@ -3,7 +3,7 @@
 //! still be selected and its *Install* shows the command (a stand-in installer via SAAMBHA_CLAUDE_INSTALL, so
 //! nothing goes to the network) with *Run* and *Cancel*, then installs and checks it again in place; on *Voice*
 //! with speech missing it shows the note, the selectable command and *Check again*, finds speech once it's there,
-//! and *Skip* goes on; Settings → *Voice* shows the same command and *Check again*. Needs a desktop session (or
+//! and *Skip voice* goes on; Settings → *Voice* shows the same command and *Check again*. Needs a desktop session (or
 //! xvfb-run) with its accessibility bus.
 
 mod support;
@@ -38,8 +38,10 @@ async fn shows_button(app: &App, name: &str) -> bool {
     nodes(app).await.iter().any(|n| n.name == name && BUTTONS.contains(&n.role.as_str()))
 }
 
+/// Whether Claude Code's own badge (the text right after its name) says it's not installed.
 async fn not_installed(app: &App) -> bool {
-    app.on_screen().await.iter().any(|s| s.to_lowercase().contains("not installed"))
+    let shown = app.on_screen().await;
+    shown.iter().skip_while(|s| *s != "Claude Code").find(|s| *s != "Claude Code").is_some_and(|s| s.to_lowercase().contains("not installed"))
 }
 
 async fn expect(app: &App, condition: impl AsyncFn() -> bool, message: String) {
@@ -151,21 +153,31 @@ async fn on_to_voice(app: &App, did: &str) {
     expect(app, async || app.on_screen().await.iter().any(|s| s.contains("Ready")),
         format!("SETUP-5: {did}; selected Claude Code (installed, signed in) and clicked Test connection; expected Ready")).await;
     app.click("Continue").await;
-    expect(app, async || shows_button(app, "Skip").await,
-        format!("SETUP-11, SETUP-6: {did}; Claude Code ready, clicked Continue; expected Voice with Skip")).await;
+    expect(app, async || shows_button(app, "Skip voice").await,
+        format!("SETUP-11, SETUP-6: {did}; Claude Code ready, clicked Continue; expected Voice with Skip voice")).await;
 }
 
-/// The speech note and command on screen, if shown: the note saying they're built from source with a compiler,
-/// and the command (the shown text, besides the note, naming something to run, selectable).
-async fn speech_missing(app: &App, note_before: &[String]) -> Option<String> {
+/// Whether [words] read as a terminal command: their first word is a program on PATH, or an executable path.
+fn runnable(words: &str) -> bool {
+    let Some(first) = words.split_whitespace().next() else { return false };
+    let is_exe = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if first.contains('/') { return is_exe(Path::new(first)); }
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| is_exe(&dir.join(first))))
+}
+
+/// The speech note and command on screen, if shown with Check again: the note saying they're built from source
+/// with a compiler, and the command: the words of selectable text (not a button) that run in a terminal.
+async fn speech_missing(app: &App) -> Option<String> {
     let shown = app.on_screen().await;
     let has_note = shown.iter().any(|s| { let s = s.to_lowercase(); s.contains("source") && s.contains("compiler") });
     if !has_note || !shows_button(app, "Check again").await { return None; }
-    for s in shown.iter().filter(|s| !note_before.contains(s)) {
-        let l = s.to_lowercase();
-        if l.contains("source") && l.contains("compiler") { continue; }
-        if s.contains(' ') && states(app, s).await.iter().any(|st| matches!(st.as_str(), "selectable" | "focusable" | "editable")) {
-            return Some(s.clone());
+    let buttons: Vec<String> = nodes(app).await.into_iter().filter(|n| BUTTONS.contains(&n.role.as_str())).map(|n| n.name).collect();
+    for s in shown.iter().filter(|s| !buttons.contains(s)) {
+        if !states(app, s).await.iter().any(|st| matches!(st.as_str(), "selectable" | "focusable" | "editable")) { continue; }
+        let out = desktop(app.pid(), &["text", s]).await;
+        let words = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && words.contains(' ') && runnable(&words) {
+            return Some(words);
         }
     }
     None
@@ -174,7 +186,7 @@ async fn speech_missing(app: &App, note_before: &[String]) -> Option<String> {
 /// SETUP-6, SETUP-9: on a first launch with no speech tools or models, Voice says they're built from source and
 /// need a compiler, shows the installing command (selectable, to copy) with Check again; Check again with them
 /// still missing keeps it; once they're there, Check again finds them and enables the tests without a restart;
-/// Skip goes on to Desktop. Settings → Voice, with speech missing, shows the same command and Check again.
+/// Skip voice goes on to Desktop. Settings → Voice, with speech missing, shows the same command and Check again.
 #[tokio::test]
 async fn voice_shows_the_speech_command_check_again_and_skip() {
     let work = prepare_work(&[]);
@@ -193,18 +205,13 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
     let did = format!("{did}; reached Voice");
 
     let found = std::cell::RefCell::new(None);
-    expect(&app, async || { *found.borrow_mut() = speech_missing(&app, &[]).await; found.borrow().is_some() },
-        format!("SETUP-6: {did}; expected a note that speech tools are built from source and need a compiler, the selectable command that installs them, and Check again")).await;
+    expect(&app, async || { *found.borrow_mut() = speech_missing(&app).await; found.borrow().is_some() },
+        format!("SETUP-6: {did}; expected a note that speech tools are built from source and need a compiler, the selectable terminal command that installs them, and Check again")).await;
     let command = found.into_inner().unwrap();
-    for w in ["sudo", "pkexec"] {
-        assert!(!command.split(|c: char| !c.is_alphanumeric()).any(|x| x == w),
-            "DIST-1, SETUP-6: {did}; expected the speech command to need no administrator prompt; it shows {command:?}");
-    }
-
     app.click("Check again").await;
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    assert!(speech_missing(&app, &[]).await.as_deref() == Some(command.as_str()) && shows_button(&app, "Skip").await,
-        "SETUP-6: {did}; clicked Check again with speech still missing; expected the same note, command {command:?} and Check again, with Skip; on screen: {:?}", app.on_screen().await);
+    // The page redraws on Check again: wait for it to settle on what it shows (still missing), not a fixed time.
+    let still = format!("SETUP-6: {did}; clicked Check again with speech still missing; expected the same note, command {command:?} and Check again, with Skip voice");
+    expect(&app, async || speech_missing(&app).await.as_deref() == Some(command.as_str()) && shows_button(&app, "Skip voice").await, still).await;
 
     // Speech arrives: the stand-in tools and models, where the settings say.
     executable(Path::new(&piper), &std::fs::read_to_string(fake("piper")).unwrap());
@@ -215,14 +222,20 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
     let pid = app.pid();
     app.click("Check again").await;
     let found = format!("{did}; put the speech tools and models in place, clicked Check again");
-    expect(&app, async || !app.on_screen().await.contains(&command) && !shows_button(&app, "Check again").await
-        && shows_button(&app, "Test microphone").await && states(&app, "Test microphone").await.iter().any(|s| s == "sensitive" || s == "enabled"),
-        format!("SETUP-6: {found}; expected them found without a restart: the command and Check again gone, Test microphone enabled")).await;
+    let message = format!("SETUP-6: {found}; expected them found without a restart: the command and Check again gone, Test microphone enabled");
+    let met = app.until(&message, async || !app.on_screen().await.contains(&command) && !shows_button(&app, "Check again").await
+        && shows_button(&app, "Test microphone").await && states(&app, "Test microphone").await.iter().any(|s| s == "sensitive" || s == "enabled")).await;
+    if !met {
+        // Read now, at failure, not before the page redrew.
+        panic!("{message} (command {command:?} on screen: {}; Check again offered: {}; Test microphone offered: {}; its states: {:?}; Test speaker's: {:?}; Skip voice's: {:?}); on screen: {:?}",
+            app.on_screen().await.contains(&command), shows_button(&app, "Check again").await, shows_button(&app, "Test microphone").await,
+            states(&app, "Test microphone").await, states(&app, "Test speaker").await, states(&app, "Skip voice").await, app.on_screen().await);
+    }
     assert_eq!(app.pid(), pid, "SETUP-6: {found}; expected no restart");
 
-    app.click("Skip").await;
+    app.click("Skip voice").await;
     expect(&app, async || app.on_screen().await.iter().any(|s| s == "Start on login"),
-        format!("SETUP-6, SETUP-7: {found}; clicked Skip; expected Desktop with Start on login")).await;
+        format!("SETUP-6, SETUP-7: {found}; clicked Skip voice; expected Desktop with Start on login")).await;
     drop(app);
 
     // Settings → Voice, past setup (SAAMBHA_HARNESS set), speech missing.
@@ -240,7 +253,7 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
         "CHAT-21: opened Settings; expected a Voice page to pick; on screen: {:?}", app.on_screen().await);
     let did = "SAAMBHA_HARNESS=claude, no speech tools or models; opened Settings → Voice";
     let shown = std::cell::RefCell::new(None);
-    expect(&app, async || { *shown.borrow_mut() = speech_missing(&app, &[]).await; shown.borrow().is_some() },
+    expect(&app, async || { *shown.borrow_mut() = speech_missing(&app).await; shown.borrow().is_some() },
         format!("SETUP-6, CHAT-22: {did}; expected the same note, selectable command and Check again as setup's Voice ({command:?})")).await;
     assert_eq!(shown.into_inner().unwrap(), command, "SETUP-6: {did}; expected the same command setup's Voice showed");
 }

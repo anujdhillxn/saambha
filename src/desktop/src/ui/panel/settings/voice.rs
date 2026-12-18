@@ -37,7 +37,7 @@ pub(super) fn show(server: &Server, body: &gtk::Box, reopen: impl Fn() + 'static
     }));
     if !install::speech_installed(&server.settings) {
         enabled.append(&label("To use the microphone and hear replies, install speech: it's built from source, so it needs a compiler. Run this in a terminal, then check again:", "setting-note"));
-        enabled.append(&super::fitted(setup::speech_command()));
+        enabled.append(&super::fitted(setup::speech_command(&server.settings)));
         let again = super::button("Check again");
         again.connect_clicked(move |_| reopen());
         enabled.append(&again);

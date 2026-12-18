@@ -268,6 +268,9 @@ settings! {
     /// Speech recognition, and its model (scripts/speech.sh installs both).
     whisper_bin: PathBuf = |_, home: &Path| home.join(".local/share/saambha/whisper/whisper-cli"),
     whisper_model: PathBuf = |_, home: &Path| home.join(".local/share/saambha/whisper/ggml-small-q8_0.bin"),
+    /// The script the user runs to install speech: the one packaged beside the app (a development build points
+    /// this at the repo's scripts/speech.sh).
+    speech_script: PathBuf = |_, _| std::env::current_exe().unwrap_or_default().with_file_name("speech.sh"),
     /// Seconds a new device waits to be allowed on the desktop before it's denied.
     approval_timeout: u64 = |_, _| 60,
     /// Seconds before a denied device can ask again.

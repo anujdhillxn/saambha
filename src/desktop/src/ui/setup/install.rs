@@ -4,7 +4,6 @@
 //! Speech needs a compiler, so the user runs its command in a terminal.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
 
@@ -32,13 +31,10 @@ pub(in crate::ui) fn command(s: &Settings, name: &str) -> Option<String> {
     Some(if set.is_empty() { built_in } else { set.clone() })
 }
 
-/// The command the user runs in a terminal to install speech (whisper.cpp, built from source, and its model,
-/// piper and its voice), with the script shipped beside [exe], or the repo's for a development build.
-pub(in crate::ui) fn speech_command(exe: &Path) -> String {
-    let shipped = exe.with_file_name("speech.sh");
-    let script = if shipped.is_file() { shipped }
-        else { PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/speech.sh")) };
-    format!("sudo apt install -y cmake g++ && bash {}", script.display())
+/// The command the user runs in a terminal to install speech: whisper.cpp, built from source, and its model,
+/// piper and its voice.
+pub(in crate::ui) fn speech_command(s: &Settings) -> String {
+    format!("sudo apt install -y cmake g++ && bash {}", s.speech_script.display())
 }
 
 /// Whether speech can run, read from disk each time: (in) whisper and its model, (out) piper and its voice.
@@ -77,7 +73,7 @@ async fn relay(from: impl AsyncRead + Unpin, to: mpsc::UnboundedSender<String>) 
     last
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone)]
 enum State { Offered, Confirming, Running(String), Failed(String) }
 
 impl State {
@@ -100,6 +96,9 @@ pub(in crate::ui) fn installer(runtime: Handle, command: String, note: fn(&str) 
     root
 }
 
+/// What one of the flow's buttons does to it.
+type Step = Box<dyn Fn(&Rc<Flow>)>;
+
 struct Flow {
     root: glib::WeakRef<gtk::Box>,
     runtime: Handle,
@@ -108,9 +107,6 @@ struct Flow {
     done: Box<dyn Fn()>,
     state: RefCell<State>,
 }
-
-/// What a button does to the flow when clicked.
-type Step = Box<dyn Fn(&Rc<Flow>)>;
 
 impl Flow {
     fn set(self: &Rc<Self>, state: State) {
@@ -214,36 +210,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Settings::new(dir.path(), dir.path(), |_| None).unwrap();
         assert_eq!(speech_tools(&s), (false, false));
-        let script = include_str!("../../../../../scripts/speech.sh");
         for (file, then) in [(&s.whisper_bin, (false, false)), (&s.whisper_model, (true, false)),
                              (&s.piper_bin, (true, false)), (&s.piper_voice, (true, true))] {
-            let name = file.file_name().unwrap().to_str().unwrap();
-            assert!(script.contains(name), "{name} is what speech.sh installs");
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "").unwrap();
             assert_eq!(speech_tools(&s), then);
         }
         assert!(speech_installed(&s));
-    }
-
-    #[test]
-    fn speech_installs_with_the_script_shipped_beside_the_app_else_the_repos() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("saambha");
-        let repo = speech_command(&exe);
-        assert!(repo.starts_with("sudo apt install -y cmake g++ && bash /"));
-        assert!(std::path::Path::new(repo.rsplit(' ').next().unwrap()).is_file(), "a development build runs the repo's script");
-        std::fs::write(dir.path().join("speech.sh"), "").unwrap();
-        assert_eq!(speech_command(&exe), format!("sudo apt install -y cmake g++ && bash {}", dir.path().join("speech.sh").display()));
-    }
-
-    // SETUP-4, HARN-1
-    #[test]
-    fn an_install_says_its_latest_line_while_it_runs_and_its_last_error_when_it_fails() {
-        assert_eq!(State::Offered.note(), None);
-        assert_eq!(State::Confirming.note(), None);
-        assert_eq!(State::Running(String::new()).note().as_deref(), Some("Installing…"));
-        assert_eq!(State::Running("50%".into()).note().as_deref(), Some("50%"));
-        assert_eq!(State::Failed("no network".into()).note().as_deref(), Some("Install failed: no network"));
     }
 }

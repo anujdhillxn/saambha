@@ -289,20 +289,15 @@ impl Wizard {
             self.body.append(&line);
         }
         self.body.append(&status);
-        let tools = glib::clone!(#[weak] mic, #[weak] speaker, #[weak] status, move |s: &crate::settings::Settings| {
-            let (input, output) = install::speech_tools(s);
-            mic.set_sensitive(input);
-            speaker.set_sensitive(output);
-            status.set_text(if input && output { "" }
-                else { "Install speech to test voice: whisper.cpp and piper with their models, for this account only. Or skip this step." });
-        });
-        tools(s);
-        if !install::speech_installed(s) {
+        let (input, output) = install::speech_tools(s);
+        mic.set_sensitive(input);
+        speaker.set_sensitive(output);
+        if !(input && output) {
             self.body.append(&note("Speech is built from source, so it needs a compiler. Run this in a terminal, then check again:"));
-            self.body.append(&speech_command());
+            self.body.append(&speech_command(s));
             let again = gtk::Button::builder().label("Check again").halign(gtk::Align::Start).build();
-            let settings = s.clone();
-            again.connect_clicked(move |_| tools(&settings));
+            // Showing the page afresh draws it from what's on disk now, as on first showing it.
+            again.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.show(Page::Voice)));
             self.body.append(&again);
         }
         speaker.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| {
@@ -443,9 +438,8 @@ pub(super) fn shortcut_button(current: Option<&str>, accept: impl Fn(&str) -> bo
 }
 
 /// The command that installs speech, to select and copy.
-pub(super) fn speech_command() -> gtk::Label {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let command = gtk::Label::builder().label(install::speech_command(&exe)).wrap(true).xalign(0.)
+pub(super) fn speech_command(s: &crate::settings::Settings) -> gtk::Label {
+    let command = gtk::Label::builder().label(install::speech_command(s)).wrap(true).xalign(0.)
         .wrap_mode(gtk::pango::WrapMode::WordChar).selectable(true).css_classes(["monospace"]).build();
     command.update_property(&[gtk::accessible::Property::Label("Command to install speech")]);
     command
