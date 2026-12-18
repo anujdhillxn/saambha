@@ -32,10 +32,11 @@ one download to a typed reply without opening a terminal. Only one working AI co
 
 ## First launch
 
-- **SETUP-1** A fresh install opens a regular window showing *Choose AI → Voice → Desktop → Review*.
-  Each screen is usable by keyboard, shows the current step and lets the user go back without losing
-  completed work. Closing stops outstanding setup work. Reopening resumes at the first unfinished
-  step. Until the user finishes setup, automatic startup and remote commands stay disabled.
+- **SETUP-1** A fresh install opens a regular window with the tabs *Choose AI*, *Voice*, *Desktop* and
+  *Skills*, and ends on *Review*, which isn't a tab. The tabs show the current step; clicking one goes to
+  that step without losing completed work. Each screen is usable by keyboard. Closing stops outstanding
+  setup work. Reopening resumes at the first unfinished step. Until the user finishes setup, automatic
+  startup and remote commands stay disabled.
 - **SETUP-2** *Choose AI* shows four independent checkboxes on one screen, labelled *Codex CLI*,
   *Claude Code*, *Antigravity CLI* and *Local model (Ollama)*. Users can select any combination, including
   Local alone or alongside hosted harnesses. Each option shows its installation and connection
@@ -93,8 +94,12 @@ one download to a typed reply without opening a terminal. Only one working AI co
   once to record, again to send). The user never runs or binds a script; only on a desktop Saambha
   can't bind does it show the command to add in that desktop's keyboard settings. If login startup
   cannot be enabled, explain why and allow manual launch.
+- **SETUP-12** *Skills* shows the folder Saambha keeps its skills in (`~/saambha-skills` on a fresh
+  setup) and a button that opens a folder picker to choose another. Finishing creates the folder if it's
+  missing and saves the choice as the `skills_dir` setting.
 - **SETUP-8** *Review* lists each selected harness with its model, effort and status, marks the
-  default and shows voice and login choices. Each section offers *Edit*. *Finish* saves the choices,
+  default and shows the voice, login and skills-folder choices. It has no *Edit* buttons; the tabs go
+  back to a step. *Finish* saves the choices,
   applies login startup and opens a new chat using the default. All ready harnesses are available
   in the chat picker (CHAT-11). Deferred harnesses can resume setup later. A failed save keeps the
   choices available to retry. The next launch skips setup.

@@ -164,7 +164,7 @@
   what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
   from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
 - **CHAT-22** Settings pages show what is set now and change it in place, each change saved as it's
-  made: no steps, *Continue*, *Skip*, *Save* or tests, and nothing from setup (SETUP-1 to SETUP-8)
+  made: no steps, *Continue*, *Skip*, *Save* or tests, and nothing from setup (SETUP-1 to SETUP-8, SETUP-12)
   repeated. On *Harnesses*, the harness segments show which harnesses are ready (installed and signed
   in): ready ones in normal text, the others dimmed, all still selectable. *Harnesses* has no per-harness
   rows, switches or other enabled indicators. When the selected harness isn't ready, a line under the
