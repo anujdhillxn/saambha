@@ -47,14 +47,20 @@ Restart=on-failure
 [Install]
 WantedBy=graphical-session.target
 UNIT
-cat > "$root/usr/share/applications/saambha.desktop" <<'DESKTOP'
+cat > "$root/usr/share/applications/dev.saambha.desktop.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Saambha
+Comment=Voice assistant
 Exec=/usr/bin/saambha
+Icon=dev.saambha.desktop
+StartupWMClass=saambha
 Categories=Utility;
 Terminal=false
 DESKTOP
+for size in 16 24 32 48 64 128 512; do
+    install -Dm644 "src/desktop/icons/icon-$size.png" "$root/usr/share/icons/hicolor/${size}x${size}/apps/dev.saambha.desktop.png"
+done
 dpkg-deb --root-owner-group --build "$root" dist/
 (cd dist && sha256sum *.deb *.tar.gz > SHA256SUMS)
 awk -v version="$version" '/^## / { if (show) exit; show=($2 == version); next } show && NF {print $0 "\n"}' CHANGELOG.md > dist/notes.md
