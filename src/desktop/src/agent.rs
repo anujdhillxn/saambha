@@ -117,8 +117,10 @@ pub struct Harness {
     pub name: &'static str,
     pub workspace: PathBuf,
     pub system_prompt_file: PathBuf,
-    /// The $names the system prompt can use, and their values.
+    /// The $names the system prompt can use, and their values; $skills_dir besides, when it has skills.
     pub prompt_vars: Vec<(String, String)>,
+    /// The skills it's given: an agent's has none.
+    pub skills_dir: Option<SkillsDir>,
     /// The model and effort ("off", "low", "medium" or "high") each conversation runs with.
     pub picks: Picked,
     /// Its session of each conversation.
@@ -129,6 +131,24 @@ pub struct Harness {
     /// Each conversation's lock: one command at a time in it, as concurrent runs would write to the same
     /// session; other conversations run beside it.
     pub locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// The skills folder, shared so that choosing another reaches everything that uses it at once.
+#[derive(Clone)]
+pub struct SkillsDir(Arc<std::sync::RwLock<PathBuf>>);
+
+impl SkillsDir {
+    pub fn new(path: PathBuf) -> SkillsDir {
+        SkillsDir(Arc::new(std::sync::RwLock::new(path)))
+    }
+
+    pub fn get(&self) -> PathBuf {
+        self.0.read().unwrap().clone()
+    }
+
+    pub fn set(&self, path: PathBuf) {
+        *self.0.write().unwrap() = path;
+    }
 }
 
 /// What each conversation runs with.
@@ -146,7 +166,11 @@ impl Harness {
             log::error!("Can't read the system prompt {}: {e}", self.system_prompt_file.display());
             String::new()
         });
-        substitute(template.trim(), &self.prompt_vars)
+        let mut vars = self.prompt_vars.clone();
+        if let Some(skills) = &self.skills_dir {
+            vars.push(("skills_dir".into(), skills.get().to_string_lossy().into()));
+        }
+        substitute(template.trim(), &vars)
     }
 
     /// Whether it has a session of [conversation].
@@ -395,12 +419,22 @@ pub mod tests {
             workspace: fakes.workspace.clone(),
             system_prompt_file: fakes.dir.path().join("system-prompt.md"),
             prompt_vars: vec![("workspace".into(), "/workspace".into())],
+            skills_dir: Some(SkillsDir::new(fakes.workspace.join("skills"))),
             picks: fixed(Picks { harness: name.into(), model: model.into(), effort: effort.into() }),
             sessions: Sessions::new(fakes.dir.path().join("harness-sessions").join(name)),
             timeout: Duration::from_secs(5),
             sandbox: None,
             locks: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_new_skills_folder_reaches_the_prompt_at_once() {
+        let fakes = Fakes::default();
+        let base = harness(&fakes, "claude", "opus", "low");
+        std::fs::write(&base.system_prompt_file, "skills in $skills_dir").unwrap();
+        base.skills_dir.as_ref().unwrap().set("/home/me/chosen".into());
+        assert_eq!(base.system_prompt(), "skills in /home/me/chosen");
     }
 
     fn vars() -> Vec<(String, String)> {

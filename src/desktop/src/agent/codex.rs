@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, SkillsDir, TIMEOUT_REPLY, Usage, step, why_it_failed};
 use crate::agent::preferences::Picks;
 use app_server::AppServer;
 
@@ -32,8 +32,6 @@ pub struct Codex {
     pub home: PathBuf,
     /// The user's own Codex folder (~/.codex), whose models_cache.json tells context windows if its home's doesn't.
     pub user_home: PathBuf,
-    /// The skills it's given copies of, if any.
-    pub skills_dir: Option<PathBuf>,
     /// The login it links to, if it's given one.
     pub auth: Option<PathBuf>,
     /// The desktop speaks and draws structured replies. Named agents return plain text.
@@ -63,10 +61,10 @@ impl Codex {
             write(&self.home.join("reply.json"), &schema::schema())?;
         }
         write(&self.home.join("system-prompt.md"), &prompt)?;
-        if let Some(skills_dir) = &self.skills_dir {
+        if let Some(skills_dir) = self.base.skills_dir.as_ref().map(SkillsDir::get) {
             let skills = self.home.join("skills");
             let _ = std::fs::remove_dir_all(&skills); // the folder is only ever these copies
-            for entry in std::fs::read_dir(skills_dir).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(&skills_dir).into_iter().flatten().flatten() {
                 if let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) {
                     write(&skills.join(entry.file_name()).join("SKILL.md"), &text)?;
                 }
@@ -412,7 +410,6 @@ mod tests {
             binary: fake("codex"),
             home: fakes.dir.path().join("codex-home"),
             user_home: fakes.dir.path().join("user-codex"),
-            skills_dir: Some(fakes.workspace.join("skills")),
             auth: Some(auth),
             structured_reply: true,
         }
@@ -499,7 +496,8 @@ mod tests {
     #[tokio::test]
     async fn named_agents_without_a_login_or_skills_reply_in_plain_text() {
         let fakes = Fakes::default();
-        let codex = Codex { skills_dir: None, auth: None, structured_reply: false, ..codex(&fakes) };
+        let mut codex = Codex { auth: None, structured_reply: false, ..codex(&fakes) };
+        codex.base.skills_dir = None;
 
         ask(&codex, "c1", "hi").await;
 

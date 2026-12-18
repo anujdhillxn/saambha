@@ -128,13 +128,14 @@ impl Harnesses {
         selected
     }
 
-    pub fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks]) -> Result<(), String> {
+    /// Keeps setup's choices, with [skills_dir] as the skills folder, in one write.
+    pub fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks], skills_dir: &Path) -> Result<(), String> {
         if !ready.contains(picks) || ready.iter().any(|p| !selected.contains(p) || self.get(&p.harness).is_none()) {
             return Err("Choose a tested default first.".into());
         }
         let mut defaults = self.defaults.lock().unwrap();
         let hidden = self.agents.iter().filter(|a| !ready.iter().any(|p| p.harness == a.name)).map(|a| a.name.to_string()).collect();
-        self.preferences.finish_setup(picks, selected, ready, hidden).map_err(|e| format!("Could not save preferences: {e}"))?;
+        self.preferences.finish_setup(picks, selected, ready, hidden, skills_dir).map_err(|e| format!("Could not save preferences: {e}"))?;
         defaults.harness.clone_from(&picks.harness);
         defaults.effort.clone_from(&picks.effort);
         for p in ready {
@@ -411,7 +412,7 @@ mod tests {
         let agent = |name: &'static str, model: &str, models: Models, efforts: &'static [&'static str]| Agent {
             name,
             assistant: Arc::new(crate::agent::claude_code::ClaudeCode::new(crate::agent::tests::harness(fakes, name, model, "off"),
-                crate::agent::tests::fake("claude"), &fakes.workspace.join("skills"), Box::new(crate::agent::sessions::uuid))),
+                crate::agent::tests::fake("claude"), Box::new(crate::agent::sessions::uuid))),
             model: model.into(),
             models,
             efforts,
@@ -438,15 +439,18 @@ mod tests {
         let local = picks("builtin", "saambha-big", "medium");
         let hosted = picks("claude", "opus", "high");
         let both = [hosted.clone(), local.clone()];
-        assert!(h.finish_setup(&hosted, &both, std::slice::from_ref(&local)).is_err());
+        let skills = dir.path().join("skills");
+        assert!(h.finish_setup(&hosted, &both, std::slice::from_ref(&local), &skills).is_err());
         assert_eq!(h.defaults(), old);
-        h.finish_setup(&hosted, &both, &both).unwrap();
+        h.finish_setup(&hosted, &both, &both, &skills).unwrap();
         assert_eq!(h.defaults(), hosted);
         assert_eq!(h.picks(None), old);
         let restarted = harnesses(&fakes, dir.path());
         assert_eq!(restarted.setup(), both);
         assert_eq!(restarted.picks_for("old"), old);
         assert_eq!(restarted.default_model("builtin"), local.model);
+        let saved = crate::agent::preferences::advanced(&dir.path().join("preferences.json")).unwrap();
+        assert_eq!(saved["skills_dir"], skills.display().to_string());
     }
 
     #[test]
@@ -455,7 +459,7 @@ mod tests {
         let h = harnesses(&fakes, dir.path());
         h.ran_with("old", &picks("builtin", "saambha-big", "medium"));
         let hosted = picks("claude", "opus", "high");
-        h.finish_setup(&hosted, std::slice::from_ref(&hosted), std::slice::from_ref(&hosted)).unwrap();
+        h.finish_setup(&hosted, std::slice::from_ref(&hosted), std::slice::from_ref(&hosted), dir.path()).unwrap();
         let h = harnesses(&fakes, dir.path());
         assert_eq!(h.names(), ["claude"]);
         assert!(h.all().contains(&"builtin"));
@@ -470,7 +474,7 @@ mod tests {
         let p = picks("claude", "opus", "high");
         let ready = std::slice::from_ref(&p);
         std::fs::create_dir(dir.path().join("preferences.json")).unwrap();
-        assert!(h.finish_setup(&p, ready, ready).is_err());
+        assert!(h.finish_setup(&p, ready, ready, dir.path()).is_err());
         assert_eq!(h.defaults(), old);
     }
 

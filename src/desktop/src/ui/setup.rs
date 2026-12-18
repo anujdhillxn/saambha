@@ -5,6 +5,7 @@ pub(super) mod install;
 pub(super) mod probe;
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -16,7 +17,18 @@ use crate::shortcut::{self, Desktop};
 use crate::ui::{saved::Saved, server::Server, theme};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-enum Page { Welcome, Ai, Voice, Desktop, Review }
+enum Page { Welcome, Ai, Voice, Desktop, Skills, Review }
+
+impl Page {
+    const ORDER: [Page; 6] = [Page::Welcome, Page::Ai, Page::Voice, Page::Desktop, Page::Skills, Page::Review];
+
+    fn step(self, by: isize) -> Page {
+        let at = Self::ORDER.iter().position(|p| *p == self).unwrap();
+        Self::ORDER[at.saturating_add_signed(by).min(Self::ORDER.len() - 1)]
+    }
+}
+
+const TABS: [(Page, &str); 4] = [(Page::Ai, "Choose AI"), (Page::Voice, "Voice"), (Page::Desktop, "Desktop"), (Page::Skills, "Skills")];
 
 #[derive(Serialize, Deserialize)]
 struct Draft {
@@ -29,6 +41,7 @@ struct Draft {
     /// The voice shortcut to bind, as a GTK accelerator.
     #[serde(default)]
     shortcut: Option<String>,
+    skills: PathBuf,
 }
 
 impl Draft {
@@ -156,7 +169,7 @@ impl Wizard {
         let file = Saved::<Draft>::new(server.settings.preferences_file.with_file_name("setup-draft.json"));
         let mut draft = file.load().unwrap_or_else(|| Draft {
             page: Page::Welcome, selected: Vec::new(), default: server.services.harnesses.defaults().harness,
-            ready: Vec::new(), deferred: Vec::new(), login: None, shortcut: None,
+            ready: Vec::new(), deferred: Vec::new(), login: None, shortcut: None, skills: server.settings.skills_dir.clone(),
         });
         draft.ready.retain(|p| draft.selected.contains(p) && probe::installed(&server.settings, &p.harness)
             && server.services.harnesses.get(&p.harness).is_some());
@@ -178,9 +191,7 @@ impl Wizard {
                 wizard.window.close();
                 return;
             }
-            wizard.show(match page {
-                Page::Review => Page::Desktop, Page::Desktop => Page::Voice, Page::Voice => Page::Ai, _ => Page::Welcome
-            });
+            wizard.show(page.step(-1));
         }));
         let page = wizard.draft.borrow().page;
         wizard.show(page);
@@ -208,17 +219,18 @@ impl Wizard {
         }
         while let Some(child) = self.steps.first_child() { self.steps.remove(&child); }
         if self.steps.get_visible() {
-            for (index, (step, name)) in [(Page::Ai, "Choose AI"), (Page::Voice, "Voice"),
-                (Page::Desktop, "Desktop"), (Page::Review, "Review")].into_iter().enumerate() {
-                let tab = label(&format!("{}   {name}", index + 1));
+            for (index, (step, name)) in TABS.into_iter().enumerate() {
+                // A toggle, so screen readers hear which step is current.
+                let tab = gtk::ToggleButton::builder().label(format!("{}   {name}", index + 1)).active(step == page).build();
                 tab.add_css_class("setup-step");
                 if step == page { tab.add_css_class("current"); }
+                tab.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.show(step)));
                 self.steps.append(&tab);
             }
         }
         self.title.set_text(match page {
             Page::Welcome => "Welcome to Saambha", Page::Ai => "Connect your AI",
-            Page::Voice => "Try voice chat", Page::Desktop => "Desktop preferences",
+            Page::Voice => "Try voice chat", Page::Desktop => "Desktop preferences", Page::Skills => "Your skills",
             Page::Review => "Review your setup",
         });
         match page {
@@ -228,6 +240,7 @@ impl Wizard {
                     ("network-server-symbolic", "Choose AI", "Use one or more accounts, a local model, or both."),
                     ("audio-input-microphone-symbolic", "Voice", "Try the microphone and speaker, or stick with typing."),
                     ("computer-symbolic", "Desktop", "Choose whether Saambha starts when you log in."),
+                    ("folder-symbolic", "Skills", "Choose the folder Saambha keeps its skills in."),
                     ("object-select-symbolic", "Review", "Check your default model and save your choices."),
                 ] {
                     let line = card_row(icon, title, detail);
@@ -238,6 +251,7 @@ impl Wizard {
             Page::Ai => self.ai(),
             Page::Voice => self.voice(),
             Page::Desktop => self.desktop(),
+            Page::Skills => self.skills(),
             Page::Review => self.review(),
         }
     }
@@ -245,9 +259,7 @@ impl Wizard {
     fn advance(self: &Rc<Self>) {
         let page = self.draft.borrow().page;
         if page != Page::Review {
-            self.show(match page {
-                Page::Welcome => Page::Ai, Page::Ai => Page::Voice, Page::Voice => Page::Desktop, _ => Page::Review
-            });
+            self.show(page.step(1));
             return;
         }
         if let Err(why) = self.save() { self.error.add_css_class("error"); self.error.set_text(&why); return; }
@@ -257,6 +269,8 @@ impl Wizard {
 
     fn save(&self) -> Result<(), String> {
         let d = self.draft.borrow();
+        let skills = &d.skills;
+        std::fs::create_dir_all(skills).map_err(|e| format!("Could not create {}: {e}", skills.display()))?;
         let login = d.login.zip(self.login.get()).filter(|(new, old)| new != old);
         if login.is_some_and(|(enabled, _)| !set_login(enabled)) {
             return Err("Could not change login startup. Keep the existing setting and retry.".into());
@@ -266,12 +280,13 @@ impl Wizard {
             self.bound.replace(Some(accel.clone()));
         }
         let default = d.validated().ok_or("Choose a tested default.")?;
-        if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.selected, &d.ready) {
+        if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.selected, &d.ready, skills) {
             if login.is_some_and(|(_, old)| !set_login(old)) {
                 return Err(format!("{why}. Could not restore login startup."));
             }
             return Err(why);
         }
+        self.server.services.skills_dir.set(skills.clone());
         Ok(())
     }
 
@@ -377,13 +392,30 @@ impl Wizard {
         if let (Some(_), Some(accel)) = (&self.desktop, &d.shortcut) {
             self.body.append(&label(&format!("Voice shortcut {}", shortcut::label(accel))));
         }
-        let edits = row();
-        self.body.append(&edits);
-        for (name, page) in [("Edit AI", Page::Ai), ("Edit voice", Page::Voice), ("Edit desktop", Page::Desktop)] {
-            let button = gtk::Button::with_label(name);
-            button.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.show(page)));
-            edits.append(&button);
-        }
+        self.body.append(&label(&format!("Skills folder {}", d.skills.display())));
+    }
+
+    fn skills(self: &Rc<Self>) {
+        self.body.append(&label("Skills teach Saambha new jobs. Keep them in a folder of your own; it's created when you finish."));
+        let current = self.draft.borrow().skills.display().to_string();
+        let line = card_row("folder-symbolic", "Skills folder", &current);
+        let path = line.last_child().and_then(|text| text.last_child()).and_downcast::<gtk::Label>().expect("the card's detail");
+        path.set_selectable(true);
+        let choose = gtk::Button::builder().label("Choose folder").valign(gtk::Align::Center).build();
+        choose.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] path, move |_| {
+            let dialog = gtk::FileDialog::builder().title("Choose the skills folder").modal(true).build();
+            if let Some(start) = wizard.draft.borrow().skills.ancestors().find(|a| a.is_dir()) {
+                dialog.set_initial_folder(Some(&gtk::gio::File::for_path(start)));
+            }
+            dialog.select_folder(Some(&wizard.window), gtk::gio::Cancellable::NONE, glib::clone!(#[weak] wizard, #[weak] path, move |chosen| {
+                if let Some(folder) = chosen.ok().and_then(|f| f.path()) {
+                    path.set_text(&folder.display().to_string());
+                    wizard.draft.borrow_mut().skills = folder;
+                }
+            }));
+        }));
+        line.append(&choose);
+        self.body.append(&line);
     }
 }
 
@@ -457,11 +489,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tabs_are_the_steps_in_order_and_review_comes_last() {
+        let mut page = Page::Welcome;
+        for (tab, _) in TABS {
+            page = page.step(1);
+            assert!(page == tab);
+        }
+        assert!(page.step(1) == Page::Review);
+        assert!(Page::Review.step(-1) == Page::Skills);
+    }
+
+    #[test]
     fn each_selection_needs_a_test_or_deferral_and_an_edit_invalidates_only_that_test() {
         let local = Picks { harness: "builtin".into(), model: "local".into(), effort: "off".into() };
         let hosted = Picks { harness: "codex".into(), model: "cloud".into(), effort: "high".into() };
         let mut d = Draft { page: Page::Ai, selected: vec![local.clone(), hosted.clone()], default: String::new(),
-            ready: vec![local.clone()], deferred: vec![], login: None, shortcut: None };
+            ready: vec![local.clone()], deferred: vec![], login: None, shortcut: None, skills: PathBuf::new() };
         d.update("builtin");
         assert!(d.validated().is_none());
         d.defer("codex");
