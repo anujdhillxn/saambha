@@ -17,6 +17,7 @@
     desktop.py <pid> pick <name> [n] clicks, with the mouse, the list item on screen holding something named <name> (the nth such, from 0;
                                     the first by default); exits 1 if there's none
     desktop.py <pid> dot             clicks the dot (the window holding what's described by its status line), with the mouse
+    desktop.py <pid> text <name>     the text content of the node named <name> (exits 1 if it has none)
     desktop.py <pid> tree            every node on screen: its role, name, description, actions and extents (in its window's pixels)
     desktop.py <pid> states <name>   the states of the button named <name> (any kind of button), one per line;
                                      then its description; exits 1 if there's none
@@ -143,9 +144,34 @@ def in_list_items(root):
                     yield window, inner
 
 
+def action_names(node):
+    """Its actions' names; none if they can't be named (a selectable label's, say, in GTK 4)."""
+    try:
+        action = node.get_action_iface()
+        return [action.get_action_name(i) for i in range(action.get_n_actions())] if action else []
+    except Exception:
+        return []
+
+
+def click_box(pid, root, name):
+    """A mouse click on the box of the check box named [name] (GTK 4's have no action): left in its extents."""
+    for i in range(root.get_child_count()):
+        window = root.get_child_at_index(i)
+        for node in showing(window):
+            if node.get_role_name() != "check box" or node.get_name() != name:
+                continue
+            box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            at = x_window(pid, size.width, size.height)
+            if at is None:
+                return 1
+            side = min(box.height, box.width)
+            return 0 if click_at(at[0] + box.x + side // 2, at[1] + box.y + box.height // 2) else 1
+    return 1
+
+
 def line_of(node):
-    action = node.get_action_iface()
-    actions = [action.get_action_name(i) for i in range(action.get_n_actions())] if action else []
+    actions = action_names(node)
     text = [node.get_role_name(), node.get_name() or "", node.get_description() or "", ",".join(actions)]
     return "\t".join(t.replace("\n", " ").replace("\t", " ") for t in text)
 
@@ -246,11 +272,10 @@ def main(pid, command, *args):
             # "push button" before AT-SPI 2.56, "button" since
             if node.get_role_name() in BUTTONS and node.get_name() == args[0]:
                 return 0 if node.get_action_iface().do_action(0) else 1
-        return 1
+        return click_box(pid, root, args[0])
     if command == "tree":
         for node in everything(root):
-            action = node.get_action_iface()
-            actions = [action.get_action_name(i) for i in range(action.get_n_actions())] if action else []
+            actions = action_names(node)
             component = node.get_component_iface()
             box = component.get_extents(Atspi.CoordType.WINDOW) if component else None
             where = (box.x, box.y, box.width, box.height) if box else None
@@ -296,6 +321,26 @@ def main(pid, command, *args):
                     print(state.value_nick)
                 print(f"description: {node.get_description() or ''}")
                 return 0
+        # Not a button: any other node so named (a selectable command line, say).
+        for node in everything(root):
+            if node.get_name() == args[0]:
+                for state in node.get_state_set().get_states():
+                    print(state.value_nick)
+                print(f"role: {node.get_role_name()}")
+                return 0
+        return 1
+    if command == "text":
+        # The text content (AT-SPI Text) of the first node named args[0] that has some: a label's own words when its
+        # accessible name says what it is.
+        for node in everything(root):
+            if node.get_name() != args[0]:
+                continue
+            text = node.get_text_iface()
+            if text is not None:
+                content = Atspi.Text.get_text(text, 0, Atspi.Text.get_character_count(text))
+                if content:
+                    print(content)
+                    return 0
         return 1
     if command == "drag":
         for i in range(root.get_child_count()):

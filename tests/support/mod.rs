@@ -166,6 +166,17 @@ impl App {
         App::start_in(work, harness, extra, lease).await
     }
 
+    /// Like [start_with_files], for a first launch (SETUP-9): the setup window comes up before the HTTPS API
+    /// listens (it listens only once setup is finished, SETUP-1), so this waits for the app's windows on the
+    /// accessibility bus instead of the API.
+    pub async fn start_setup(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> App {
+        let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
+        match App::launch(work, harness, extra, Some(lease), true).await {
+            Ok(app) => app,
+            Err(failed) => panic!("its setup window never came up on the accessibility bus: {:?}, {}", failed.exited, failed.report),
+        }
+    }
+
     async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> App {
         match App::try_start_in(work, harness, extra, lease).await {
             Ok(app) => app,
@@ -181,6 +192,11 @@ impl App {
     }
 
     async fn try_start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> Result<App, StartFailure> {
+        App::launch(work, harness, extra, lease, false).await
+    }
+
+    /// Starts it, then waits for its API to answer, or with [on_desktop], for something of it on the accessibility bus.
+    async fn launch(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>, on_desktop: bool) -> Result<App, StartFailure> {
         let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let port = free_port();
@@ -233,7 +249,13 @@ impl App {
         let ca = reqwest::Certificate::from_pem(&std::fs::read(dir.join("ca.pem")).unwrap()).unwrap();
         let mut app = App { process, url: format!("https://127.0.0.1:{port}"), work, harness, ca, lease };
         let probe = app.device(HERE, None);
-        let answers = async || probe.http.get(format!("{}/discover", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK);
+        let pid = app.pid();
+        let answers = async || if on_desktop {
+            let out = desktop(pid, &["names"]).await;
+            out.status.success() && !out.stdout.is_empty()
+        } else {
+            probe.http.get(format!("{}/discover", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK)
+        };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             if answers().await {
