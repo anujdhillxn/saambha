@@ -80,7 +80,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
 
 ## Optional screens and completion
 
-- **SETUP-6** *Voice* offers *Skip*, which downloads nothing and leaves typed chat usable. When
+- **SETUP-6** *Voice* offers *Skip voice*, which downloads nothing and leaves typed chat usable. When
   speech tools are missing, it says they are built from source and need a compiler, and shows the
   terminal command that installs them, selectable so it can be copied, with *Check again*. *Check again* looks for
   them again; once they are found, the tests are enabled without a restart. Settings → *Voice* shows the same command and
