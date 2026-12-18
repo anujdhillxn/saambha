@@ -15,7 +15,7 @@ install -Dm755 .github/release/saambha "$root/usr/bin/saambha"
 install -Dm755 "$1" "$lib/saambha"
 patchelf --set-rpath '$ORIGIN' "$lib/saambha"
 install -m644 "$2" "$lib/libgtk4-layer-shell.so.0"
-install -m644 .github/release/gtk4-layer-shell.LICENSE scripts/gen_certs.sh "$lib/"
+install -m644 .github/release/gtk4-layer-shell.LICENSE scripts/gen_certs.sh scripts/speech.sh "$lib/"
 for path in system-prompt.md .agy/hooks.json .claude/settings.json; do
     install -Dm644 "agent/$path" "$lib/agent/$path"
 done
