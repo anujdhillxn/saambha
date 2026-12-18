@@ -210,3 +210,8 @@
   harness. This includes cost, time, turns, input, output, cache reads and cache writes. For running
   totals (Claude session cost and Codex thread tokens), each reply accounts for the increase during
   that message. Codex cached input counts only as cache reads.
+- **CHAT-28** The `builtin` harness's model list (in the chat and under Defaults) holds every model Ollama
+  reports as installed (`GET /api/tags` at `SAAMBHA_OLLAMA_URL`) whose name starts with `saambha-` (a local
+  model prepared with Saambha's context size, AISET-4), and every one whose name ends in `:cloud` or
+  `-cloud` (an Ollama cloud model, run on Ollama's servers under its own name), each by its name as Ollama
+  reports it. No other installed model is listed.
