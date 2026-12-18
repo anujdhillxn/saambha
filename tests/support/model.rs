@@ -1,5 +1,6 @@
 //! A stand-in for the `builtin` harness's model (specs/chat.md, CHAT-13): an OpenAI-compatible chat
-//! completions API over plain HTTP on a port of its own, for SAAMBHA_OLLAMA_URL. It keeps every request it
+//! completions API over plain HTTP on a port of its own, for SAAMBHA_OLLAMA_URL, which also reports its
+//! installed models (`GET /api/tags`, CHAT-28; not kept as requests). It keeps every request it
 //! gets, and answers each as it's told: with a given text, a failure, or not until released.
 
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,8 @@ struct State {
     /// The prompt tokens each answer says it used (10 unless set).
     prompt_tokens: u64,
     requests: Vec<(String, Value)>,
+    /// The models `GET /api/tags` reports installed (CHAT-28), by name.
+    tags: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -34,7 +37,7 @@ impl Model {
     pub async fn start(answer: Answer) -> Model {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let state = Arc::new(Mutex::new(State { answer, held: false, prompt_tokens: 10, requests: Vec::new() }));
+        let state = Arc::new(Mutex::new(State { answer, held: false, prompt_tokens: 10, requests: Vec::new(), tags: Vec::new() }));
         let shared = state.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -42,6 +45,11 @@ impl Model {
             }
         });
         Model { url, state }
+    }
+
+    /// Has `GET /api/tags` report these models installed, as Ollama names them (none unless set).
+    pub fn install(&self, names: &[String]) {
+        self.state.lock().unwrap().tags = names.to_vec();
     }
 
     pub fn answer(&self, answer: Answer) {
@@ -94,19 +102,25 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         let line = head.lines().next().unwrap_or_default();
         let target = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
         let body: Value = serde_json::from_slice(&raw[head_end..head_end + length]).unwrap_or(Value::Null);
-        state.lock().unwrap().requests.push((target, body.clone()));
-        while state.lock().unwrap().held {
+        let tags = target.starts_with("GET /api/tags");
+        if !tags {
+            state.lock().unwrap().requests.push((target, body.clone()));
+        }
+        while !tags && state.lock().unwrap().held {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let (answer, prompt) = { let s = state.lock().unwrap(); (s.answer.clone(), s.prompt_tokens) };
-        let (status, reply) = match answer {
+        let (answer, prompt, installed) = { let s = state.lock().unwrap(); (s.answer.clone(), s.prompt_tokens, s.tags.clone()) };
+        let (status, reply) = if tags {
+            let models: Vec<Value> = installed.iter().map(|n| json!({"name": n, "model": n, "size": 1, "digest": "0", "details": {}})).collect();
+            ("200 OK", json!({"models": models}))
+        } else { match answer {
             Answer::Text(text) => ("200 OK", json!({
                 "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": body["model"],
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": prompt, "completion_tokens": 5, "total_tokens": prompt + 5},
             })),
             Answer::Fail => ("500 Internal Server Error", json!({"error": {"message": "model failed", "type": "server_error"}})),
-        };
+        } };
         let text = reply.to_string();
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}", text.len());
         if stream.write_all(response.as_bytes()).await.is_err() {

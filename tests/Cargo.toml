@@ -99,3 +99,7 @@ path = "install.rs"
 [[test]]
 name = "setup"
 path = "setup.rs"
+
+[[test]]
+name = "builtin_models"
+path = "builtin_models.rs"
