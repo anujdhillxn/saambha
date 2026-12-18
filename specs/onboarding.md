@@ -95,8 +95,9 @@ one download to a typed reply without opening a terminal. Only one working AI co
   can't bind does it show the command to add in that desktop's keyboard settings. If login startup
   cannot be enabled, explain why and allow manual launch.
 - **SETUP-12** *Skills* shows the folder Saambha keeps its skills in (`~/saambha-skills` on a fresh
-  setup) and a button that opens a folder picker to choose another. Finishing creates the folder if it's
-  missing and saves the choice as the `skills_dir` setting.
+  setup) and *Choose folder*, which opens a folder picker to choose another. Finishing creates the folder
+  if it's missing and saves the choice as `advanced.skills_dir` in `preferences.json`; the app uses it
+  from then on, with no restart.
 - **SETUP-8** *Review* lists each selected harness with its model, effort and status, marks the
   default and shows the voice, login and skills-folder choices. It has no *Edit* buttons; the tabs go
   back to a step. *Finish* saves the choices,
