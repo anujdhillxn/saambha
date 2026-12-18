@@ -1,4 +1,4 @@
-//! The first-run wizard's installs (SETUP-4, SETUP-6, SETUP-9, DIST-1, HARN-1, CHAT-22), from the desktop: a fresh
+//! The first-run wizard (SETUP-1, SETUP-8, SETUP-12) and its installs (SETUP-4, SETUP-6, SETUP-9, DIST-1, HARN-1, CHAT-22), from the desktop: a fresh
 //! home (no preferences, no history, SAAMBHA_HARNESS unset) opens setup; on *Choose AI* a missing hosted CLI can
 //! still be selected and its *Install* shows the command (a stand-in installer via SAAMBHA_CLAUDE_INSTALL, so
 //! nothing goes to the network) with *Run* and *Cancel*, then installs and checks it again in place; on *Voice*
@@ -13,7 +13,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use support::{App, desktop, eventually, fake, nodes, prepare_work};
+use support::{App, desktop, eventually, fake, fake_codex, nodes, prepare_work};
 
 const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
 /// What installing for this account only rules out (HARN-1, DIST-1).
@@ -148,13 +148,18 @@ async fn choose_ai_installs_a_missing_hosted_cli_in_place() {
 
 /// Goes from Choose AI to Voice: Claude Code (installed and signed in) selected, tested Ready, Continue.
 async fn on_to_voice(app: &App, did: &str) {
-    app.click("Claude Code").await;
+    on_to_voice_with(app, did, "Claude Code").await;
+}
+
+/// Goes from Choose AI to Voice: [harness] (installed and signed in) selected, tested Ready, Continue.
+async fn on_to_voice_with(app: &App, did: &str, harness: &str) {
+    app.click(harness).await;
     app.click("Test connection").await;
     expect(app, async || app.on_screen().await.iter().any(|s| s.contains("Ready")),
-        format!("SETUP-5: {did}; selected Claude Code (installed, signed in) and clicked Test connection; expected Ready")).await;
+        format!("SETUP-5: {did}; selected {harness} (installed, signed in) and clicked Test connection; expected Ready")).await;
     app.click("Continue").await;
     expect(app, async || shows_button(app, "Skip voice").await,
-        format!("SETUP-11, SETUP-6: {did}; Claude Code ready, clicked Continue; expected Voice with Skip voice")).await;
+        format!("SETUP-11, SETUP-6: {did}; {harness} ready, clicked Continue; expected Voice with Skip voice")).await;
 }
 
 /// Whether [words] read as a terminal command rather than prose: a first word made only of what a program's name
@@ -256,4 +261,144 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
     expect(&app, async || { *shown.borrow_mut() = speech_missing(&app).await; shown.borrow().is_some() },
         format!("SETUP-6, CHAT-22: {did}; expected the same note, selectable command and Check again as setup's Voice ({command:?})")).await;
     assert_eq!(shown.into_inner().unwrap(), command, "SETUP-6: {did}; expected the same command setup's Voice showed");
+}
+
+const STEPS: [&str; 4] = ["Choose AI", "Voice", "Desktop", "Skills"];
+
+/// Whether [label] names step [step]: the step's name, after its number if shown ("1   Choose AI").
+fn names_step(label: &str, step: &str) -> bool {
+    label.trim_start_matches(|c: char| c.is_ascii_digit() || c.is_whitespace() || c == '.') == step
+}
+
+/// The tab for [step], if shown as one (a tab, not a button or label).
+async fn tab(app: &App, step: &str) -> Option<String> {
+    nodes(app).await.into_iter().find(|n| names_step(&n.name, step) && (n.role.contains("tab") || BUTTONS.contains(&n.role.as_str())) && !n.role.contains("list")).map(|n| n.name)
+}
+
+async fn is_tab(app: &App, step: &str) -> bool { tab(app, step).await.is_some() }
+
+/// Every node naming [step], with its role, for messages.
+async fn roles_of(app: &App, step: &str) -> Vec<(String, String)> {
+    nodes(app).await.into_iter().filter(|n| names_step(&n.name, step)).map(|n| (n.role, n.name)).collect()
+}
+
+async fn click_tab(app: &App, step: &str, did: &str) {
+    let Some(name) = tab(app, step).await else {
+        panic!("SETUP-1: {did}; expected a {step:?} tab to click; nodes naming it: {:?}", roles_of(app, step).await)
+    };
+    app.click(&name).await;
+}
+
+/// The skills folder shown on screen, if any: a text naming `saambha-skills` or a path inside the home.
+async fn skills_folder_shown(app: &App, home: &Path) -> Option<String> {
+    let home = home.to_string_lossy().into_owned();
+    app.on_screen().await.into_iter().find(|s| s.contains("~/saambha-skills") || s.contains(&format!("{home}/saambha-skills")))
+}
+
+/// SETUP-1, SETUP-12, SETUP-8, SETUP-9: a first launch shows the tabs Choose AI, Voice, Desktop and Skills (Review
+/// isn't one); Skills shows ~/saambha-skills and Choose folder, which opens a folder picker; a tab goes back to its
+/// step keeping completed work; Review shows the skills folder and has no Edit; Finish creates the folder, saves it
+/// as advanced.skills_dir in preferences.json and opens a chat, whose next codex run carries a skill put in the
+/// folder after Finish (no restart); the next launch skips setup.
+#[tokio::test]
+async fn skills_step_tabs_and_review_finish() {
+    let work = prepare_work(&[]);
+    let home = work.path().to_path_buf();
+    let skills = home.join("saambha-skills");
+    assert!(!skills.exists());
+    // Codex: the setup stand-in answers setup's connection test (an --ephemeral exec), the fake Codex CLI the chat.
+    let codex = home.join(format!("codex-{}", word(9))).to_string_lossy().into_owned();
+    executable(Path::new(&codex), &format!("#!/bin/sh\ncase \"$*\" in *--ephemeral*) exec '{}' \"$@\" ;; esac\nexec '{}' \"$@\"\n", fake("setup-cli"), fake_codex()));
+    let missing_claude = home.join(format!("no-claude-{}", word(10))).to_string_lossy().into_owned();
+    let settings = [("CODEX_BIN", codex.as_str()), ("CLAUDE_BIN", missing_claude.as_str()), ("SKILLS_DIR", ""), ("CODEX_HOME", "")];
+    let app = App::start_setup(work, "codex", &first_run(&settings)).await;
+    let did = "first launch (fresh home, SAAMBHA_HARNESS and SAAMBHA_SKILLS_DIR unset, no ~/saambha-skills)".to_string();
+    open_choose_ai(&app, &did).await;
+    for step in STEPS {
+        expect(&app, async || is_tab(&app, step).await,
+            format!("SETUP-1: {did}; expected {step:?} shown as a tab (tabs: {STEPS:?}); nodes naming it (role, name): {:?}", roles_of(&app, step).await)).await;
+    }
+    let marks = async |step: &str| match tab(&app, step).await { Some(n) => checked(&app, &n).await, None => false };
+    expect(&app, async || marks("Choose AI").await && !marks("Voice").await && !marks("Desktop").await && !marks("Skills").await,
+        format!("SETUP-1: {did}; on Choose AI, expected the tabs to show it's the current step (only the Choose AI tab selected, checked or pressed); Choose AI tab's states: {:?}",
+            states(&app, &tab(&app, "Choose AI").await.unwrap_or_default()).await)).await;
+    assert!(!is_tab(&app, "Review").await, "SETUP-1: {did}; expected Review not to be a tab; tree: {:?}",
+        nodes(&app).await.iter().filter(|n| n.role.contains("tab")).map(|n| (&n.role, &n.name)).collect::<Vec<_>>());
+
+    on_to_voice_with(&app, &did, "Codex CLI").await;
+    app.click("Skip voice").await;
+    expect(&app, async || app.on_screen().await.iter().any(|s| s == "Start on login"),
+        format!("SETUP-7: {did}; Codex CLI ready, skipped voice; expected Desktop with Start on login")).await;
+    let did = format!("{did}; Codex CLI ready, voice skipped, on Desktop");
+    app.click("Continue").await;
+    let on_skills = format!("{did}; clicked Continue");
+    expect(&app, async || skills_folder_shown(&app, &home).await.is_some(),
+        format!("SETUP-12: {on_skills}; expected Skills showing the folder ~/saambha-skills")).await;
+
+    // Choose folder opens a folder picker; Cancel leaves the folder as it was.
+    expect(&app, async || shows_button(&app, "Choose folder").await,
+        format!("SETUP-12: {on_skills}; expected a Choose folder button")).await;
+    app.click("Choose folder").await;
+    expect(&app, async || nodes(&app).await.iter().any(|n| n.role == "file chooser" || (n.role == "dialog" || n.role == "window") && n.name.to_lowercase().contains("folder")),
+        format!("SETUP-12: {on_skills}; clicked Choose folder; expected a folder picker (a file chooser, or a dialog naming a folder) open")).await;
+    let _ = desktop(app.pid(), &["press", "Cancel"]).await;
+    expect(&app, async || skills_folder_shown(&app, &home).await.is_some(),
+        format!("SETUP-12: {on_skills}; opened the folder picker with Choose folder and cancelled; expected ~/saambha-skills still shown")).await;
+
+    // A tab goes back to its step, completed work kept.
+    click_tab(&app, "Choose AI", &on_skills).await;
+    let back = format!("{on_skills}; clicked the Choose AI tab");
+    expect(&app, async || checked(&app, "Codex CLI").await && app.on_screen().await.iter().any(|s| s.contains("Ready")),
+        format!("SETUP-1: {back}; expected Choose AI with Codex CLI still selected and Ready")).await;
+    click_tab(&app, "Skills", &back).await;
+    expect(&app, async || skills_folder_shown(&app, &home).await.is_some(),
+        format!("SETUP-1: {back}, then the Skills tab; expected Skills again showing ~/saambha-skills")).await;
+
+    app.click("Continue").await;
+    let review = format!("{did}; on Skills (~/saambha-skills), clicked Continue");
+    expect(&app, async || shows_button(&app, "Finish").await,
+        format!("SETUP-8: {review}; expected Review with Finish")).await;
+    let shown = app.on_screen().await;
+    assert!(shown.iter().any(|s| s.contains("Codex CLI")), "SETUP-8: {review}; expected Codex CLI listed; on screen: {shown:?}");
+    assert!(skills_folder_shown(&app, &home).await.is_some(), "SETUP-8: {review}; expected the skills folder ~/saambha-skills shown; on screen: {shown:?}");
+    assert!(!nodes(&app).await.iter().any(|n| BUTTONS.contains(&n.role.as_str()) && n.name.starts_with("Edit")),
+        "SETUP-8: {review}; expected no Edit buttons; on screen: {shown:?}");
+    assert!(!skills.exists(), "SETUP-12: {review}; expected ~/saambha-skills not created before Finish");
+
+    app.click("Finish").await;
+    let finished = format!("{review}; clicked Finish");
+    let prefs = || std::fs::read_to_string(home.join(".local/share/saambha/preferences.json")).ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let want = skills.to_string_lossy().into_owned();
+    // The choice, as the folder's path (or the same folder written from the home, `~/saambha-skills`).
+    let saved = |p: &serde_json::Value| p["advanced"]["skills_dir"].as_str().is_some_and(|s| s == want || s == "~/saambha-skills");
+    let message = format!("SETUP-12: {finished}; expected {want:?} created as a folder and saved as advanced.skills_dir in preferences.json");
+    if !app.until(&message, async || skills.is_dir() && prefs().is_some_and(|p| saved(&p))).await {
+        panic!("{message}; folder exists: {}; advanced.skills_dir: {:?}", skills.is_dir(), prefs().map(|p| p["advanced"]["skills_dir"].clone()));
+    }
+    expect(&app, async || !shows_button(&app, "Finish").await && !is_tab(&app, "Skills").await,
+        format!("SETUP-8: {finished}; expected setup closed and a new chat open")).await;
+
+
+    // Used from then on, with no restart: a skill put in the folder now reaches the next run.
+    let pid = app.pid();
+    let skill = word(11);
+    let skill_text = format!("---\nname: {skill}\n---\nSkill {}.\n", word(12));
+    std::fs::create_dir_all(skills.join(&skill)).unwrap();
+    std::fs::write(skills.join(&skill).join("SKILL.md"), &skill_text).unwrap();
+    let codex_home = home.join(".local/share/saambha/codex");
+    let runs = || std::fs::read_to_string(codex_home.join("codex_calls.jsonl")).unwrap_or_default().lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|c| c["files"].is_string()).collect::<Vec<_>>();
+    let message_text = format!("{} {}", word(13), word(14));
+    app.type_in_chat(&message_text).await;
+    let used = format!("SETUP-12: {finished}; then put skill {skill} in {want} and typed {message_text:?} in the new chat (codex); expected codex's run to carry the skill, with no restart");
+    if !app.until(&used, async || runs().iter().any(|c| c["files"].as_str().is_some_and(|f| f.contains(skill_text.trim())))).await {
+        panic!("{used}; codex runs logged: {}; their CODEX_HOME files: {:?}", runs().len(), runs().iter().map(|c| c["files"].clone()).collect::<Vec<_>>());
+    }
+    assert_eq!(app.pid(), pid, "SETUP-12: {used}; it restarted");
+
+    let app = app.restart(&first_run(&settings)).await;
+    let again = format!("{finished}; launched again");
+    assert!(!shows_button(&app, "Set up Saambha").await && !is_tab(&app, "Skills").await && !shows_button(&app, "Finish").await,
+        "SETUP-8, SETUP-9: {again}; expected setup skipped; on screen: {:?}", app.on_screen().await);
 }

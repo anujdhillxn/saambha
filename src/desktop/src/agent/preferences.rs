@@ -95,7 +95,8 @@ impl Preferences {
         self.kept.lock().unwrap().setup.clone()
     }
 
-    pub(super) fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks], hidden: BTreeSet<String>) -> std::io::Result<()> {
+    pub(super) fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks], hidden: BTreeSet<String>, skills_dir: &Path)
+        -> std::io::Result<()> {
         let mut kept = self.kept.lock().unwrap();
         let mut next = kept.clone();
         next.harness = Some(picks.harness.clone());
@@ -105,7 +106,9 @@ impl Preferences {
         for pick in ready {
             next.models.insert(pick.harness.clone(), pick.model.clone());
         }
-        self.save(&mut next)?;
+        self.save_with(&mut next, |advanced| {
+            advanced.insert("skills_dir".into(), skills_dir.display().to_string().into());
+        })?;
         *kept = next;
         Ok(())
     }
@@ -177,8 +180,14 @@ impl Preferences {
     }
 
     fn save(&self, next: &mut Kept) -> std::io::Result<()> {
+        self.save_with(next, |_| {})
+    }
+
+    /// Saves [next], its advanced settings as saved, with [change] made to them.
+    fn save_with(&self, next: &mut Kept, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> std::io::Result<()> {
         // An edit made while the app runs must survive until the next startup.
         next.advanced = read(&self.path)?.advanced;
+        change(&mut next.advanced);
         self.write(next)
     }
 

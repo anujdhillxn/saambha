@@ -18,7 +18,6 @@ pub struct Agy {
     /// Its workspace is agy's own folder.
     pub base: Harness,
     pub binary: String,
-    pub skills_dir: PathBuf,
     /// The hooks.json with the guard.
     pub guard: PathBuf,
     /// agy's settings, where it's told to trust its folder.
@@ -42,7 +41,7 @@ impl Agy {
 
         let skills = folder.join(".agents/skills");
         let _ = std::fs::remove_dir_all(&skills); // so a removed skill goes too; the folder is only ever these copies
-        for entry in std::fs::read_dir(&self.skills_dir).into_iter().flatten().flatten() {
+        for entry in self.base.skills_dir.iter().filter_map(|dir| std::fs::read_dir(dir.get()).ok()).flatten().flatten() {
             if let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) {
                 write(&skills.join(entry.file_name()).join("SKILL.md"), &text)?;
             }
@@ -253,7 +252,7 @@ mod tests {
     use crate::agent::tests::{Fakes, fake, harness, real_workspace};
 
     fn agy(fakes: &Fakes) -> Agy {
-        Agy { base: harness(fakes, "agy", "gemini-test", "off"), binary: fake("agy"), skills_dir: fakes.workspace.join("skills"),
+        Agy { base: harness(fakes, "agy", "gemini-test", "off"), binary: fake("agy"),
               guard: real_workspace().join(".agy/hooks.json"), settings: fakes.dir.path().join("agy-settings.json") }
     }
 

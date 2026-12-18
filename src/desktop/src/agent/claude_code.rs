@@ -28,27 +28,25 @@ pub struct ClaudeCode {
     /// The only tools it has, and those of them that run without asking.
     pub tools: String,
     pub allowed: String,
-    /// The skills it's given, linked into its workspace once it runs: an agent's has none.
-    pub skills_dir: Option<PathBuf>,
 }
 
 impl ClaudeCode {
-    pub fn new(base: Harness, binary: String, skills_dir: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>) -> ClaudeCode {
+    pub fn new(base: Harness, binary: String, new_session_id: Box<dyn Fn() -> String + Send + Sync>) -> ClaudeCode {
         let config = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".claude");
         let transcripts = transcripts(&config, &base.workspace);
-        ClaudeCode { base, binary, transcripts, new_session_id, tools: TOOLS.into(), allowed: ALLOWED.into(), skills_dir: Some(skills_dir.into()) }
+        ClaudeCode { base, binary, transcripts, new_session_id, tools: TOOLS.into(), allowed: ALLOWED.into() }
     }
 
     /// An agent's: only [tools], each run without asking, and no skills; Claude Code's own files in
     /// [config] (its CLAUDE_CONFIG_DIR).
     pub fn agent(base: Harness, binary: String, tools: &[String], config: &Path, new_session_id: Box<dyn Fn() -> String + Send + Sync>) -> ClaudeCode {
         let transcripts = transcripts(config, &base.workspace);
-        ClaudeCode { base, binary, transcripts, new_session_id, tools: tools.join(","), allowed: tools.join(","), skills_dir: None }
+        ClaudeCode { base, binary, transcripts, new_session_id, tools: tools.join(","), allowed: tools.join(",") }
     }
 
     /// Runs [text] in [conversation], in its session of it.
     async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
-        if let Some(Err(why)) = self.skills_dir.as_deref().map(|skills| link_skills(&self.base.workspace, skills)) {
+        if let Some(Err(why)) = self.base.skills_dir.as_ref().map(|skills| link_skills(&self.base.workspace, &skills.get())) {
             log::error!("Can't give Claude Code its skills: {why}");
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
@@ -265,7 +263,7 @@ mod tests {
     fn claude_with(fakes: &Fakes, base: Harness) -> ClaudeCode {
         let n = std::sync::atomic::AtomicUsize::new(0);
         let new_session_id = Box::new(move || format!("sess-{}", n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1));
-        let mut agent = ClaudeCode::new(base, fake("claude"), &fakes.workspace.join("skills"), new_session_id);
+        let mut agent = ClaudeCode::new(base, fake("claude"), new_session_id);
         agent.transcripts = transcripts(&fakes.workspace.join("claude_config"), &fakes.workspace);
         agent
     }
@@ -301,7 +299,8 @@ mod tests {
     async fn an_agent_has_only_its_tools_each_without_asking_and_no_skills() {
         let fakes = Fakes::default();
         let tools = ["Read".to_string(), "Edit".into(), "Bash".into()];
-        let agent = ClaudeCode::agent(crate::agent::tests::harness(&fakes, "claude", "opus", "low"), fake("claude"), &tools,
+        let base = Harness { skills_dir: None, ..crate::agent::tests::harness(&fakes, "claude", "opus", "low") };
+        let agent = ClaudeCode::agent(base, fake("claude"), &tools,
                                       Path::new("/state/config"), Box::new(|| "sess-1".into()));
 
         agent.ask("c1", "hi", &|_| {}).await;

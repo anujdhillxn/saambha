@@ -177,6 +177,7 @@ fn world() -> World {
 
     let mut setup_settings = settings.clone();
     setup_settings.claude_bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/setup-cli").to_string_lossy().into_owned();
+    setup_settings.skills_dir = dir.path().join("new-skills");
     let setup = Server::new(compose::services(&setup_settings).unwrap(), runtime.handle().clone(), &setup_settings);
     check_first_run(&setup, dir.path());
     let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
@@ -204,6 +205,7 @@ fn world() -> World {
 }
 
 fn check_first_run(server: &Server, dir: &Path) {
+    let skills = dir.join("new-skills");
     fn control<W: IsA<gtk::Widget>>(root: &gtk::Widget, named: &impl Fn(&W) -> bool) -> Option<W> {
         if let Ok(item) = root.clone().downcast::<W>() && named(&item) { return Some(item); }
         let mut child = root.first_child();
@@ -219,6 +221,7 @@ fn check_first_run(server: &Server, dir: &Path) {
                 .is_some_and(|w| w.title().as_deref() == Some("Set up Saambha"))).unwrap();
             let button = |name: &str| control(&window, &|b: &gtk::Button| b.label().as_deref() == Some(name)).unwrap();
             if !resume {
+                assert_eq!(all(&window, "setup-card").len(), 5, "the welcome page names each step");
                 button("Set up Saambha").emit_clicked();
                 assert_eq!(all(&window, "setup-card").len(), 4);
                 assert_eq!(all(&window, "setup-step").len(), 4);
@@ -249,8 +252,20 @@ fn check_first_run(server: &Server, dir: &Path) {
             } else {
                 assert_eq!(all(&window, "setup-step").len(), 4);
                 assert!(all(&window, "setup-step")[1].has_css_class("current"));
+                let pressed: Vec<bool> = all(&window, "setup-step").iter()
+                    .map(|tab| tab.downcast_ref::<gtk::ToggleButton>().unwrap().is_active()).collect();
+                assert_eq!(pressed, [false, true, false, false], "only the current step's tab is pressed");
                 button("Skip voice").emit_clicked();
                 button("Continue").emit_clicked();
+                assert!(all(&window, "setup-step")[3].has_css_class("current"));
+                // A tab goes straight to its step; Review isn't one.
+                all(&window, "setup-step")[1].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+                assert!(all(&window, "setup-step")[1].has_css_class("current"));
+                button("Skip voice").emit_clicked();
+                button("Continue").emit_clicked();
+                button("Continue").emit_clicked();
+                assert!(all(&window, "setup-step").iter().all(|tab| !tab.has_css_class("current")));
+                assert!(control(&window, &|b: &gtk::Button| b.label().is_some_and(|l| l.starts_with("Edit"))).is_none());
                 button("Finish").emit_clicked();
             }
         });
@@ -265,6 +280,8 @@ fn check_first_run(server: &Server, dir: &Path) {
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["harness"], "claude");
     assert_eq!(saved["setup"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["advanced"]["skills_dir"], skills.display().to_string());
+    assert!(skills.is_dir(), "finishing creates the skills folder");
 }
 
 /// Runs the main loop until [done], at most a few seconds.

@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, TIMEOUT_REPLY};
+use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, SkillsDir, TIMEOUT_REPLY};
 use crate::agent::preferences::AutoCompact;
 use chat::{Chat, Completion};
 use conversation::Conversation;
@@ -31,7 +31,6 @@ pub struct Builtin {
     pub base: Harness,
     pub chat: Arc<dyn Chat>,
     pub tools: Tools,
-    pub skills_dir: PathBuf,
     pub session_dir: PathBuf,
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
     /// Tokens the model can take in.
@@ -43,7 +42,7 @@ pub struct Builtin {
 
 impl Builtin {
     fn system_prompt(&self) -> String {
-        format!("{}\n\n{}", self.base.system_prompt(), skills::prompt(&skills::find(&self.skills_dir)))
+        format!("{}\n\n{}", self.base.system_prompt(), skills::prompt(&skills::find(&self.base.skills_dir.as_ref().map(SkillsDir::get).unwrap_or_default())))
     }
 
     /// What the model is given: the system prompt, then [saved], the conversation so far.
@@ -293,7 +292,6 @@ mod tests {
             base: harness(fakes, "builtin", "gemma4:e4b", "off"),
             chat,
             tools: Tools::new(fakes.workspace.clone(), fakes.dir.path().join("home"), fakes.dir.path().to_path_buf(), None),
-            skills_dir: fakes.workspace.join("skills"),
             session_dir: fakes.dir.path().join("sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),
             context_window: 16384,

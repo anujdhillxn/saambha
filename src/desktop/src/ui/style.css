@@ -439,6 +439,7 @@ window.setup {
   padding-bottom: var(--space-m);
   border-bottom: var(--space-xxs) solid @border;
 }
+button.setup-step, button.setup-step:checked { background: none; box-shadow: none; border-radius: 0; }
 .setup-step.current { color: @accent; border-color: @accent; }
 .setup-body { padding: 0 var(--setup-inset) var(--space-s); }
 .setup-card {
