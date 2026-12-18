@@ -56,7 +56,7 @@ impl SettingsSection {
         section
     }
 
-    pub(super) fn reopen(&self) {
+    pub(super) fn reopen(self: &Rc<Self>) {
         let Some(row) = self.rows.selected_row() else { return };
         let page = Page::ALL[row.index() as usize];
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XL)
@@ -66,7 +66,7 @@ impl SettingsSection {
         group(&body).append(&label(page.name(), "settings-title"));
         match page {
             Page::Harnesses => self.harnesses(&body),
-            Page::Voice => voice::show(&self.server, &body),
+            Page::Voice => voice::show(&self.server, &body, glib::clone!(#[weak(rename_to = section)] self, move || section.reopen())),
             Page::Desktop => desktop(&body),
             Page::Advanced => advanced::show(&self.server, &body),
             Page::About => {
@@ -93,7 +93,7 @@ impl SettingsSection {
             why: why.downgrade(),
             fields: fields.downgrade(),
             readiness: Rc::default(),
-            install_said: Rc::default(),
+            installers: Rc::default(),
         };
         for name in self.server.services.harnesses.all() { defaults.find_out(name); }
         // Installing or signing in happens in other windows: coming back finds out again.
@@ -114,12 +114,12 @@ impl SettingsSection {
 
 /// Whether a harness can run a command now, as far as Settings has found out.
 #[derive(Clone, Copy, PartialEq)]
-enum Readiness { Missing, Confirming, Installing, InstallFailed, Checking, SigningIn, SignedOut, Unknown, Ready }
+enum Readiness { Missing, Checking, SigningIn, SignedOut, Unknown, Ready }
 
 /// The harnesses to find out about again: those not ready, unless already being found out about.
 fn stale(readiness: &HashMap<&'static str, Readiness>) -> Vec<&'static str> {
     let mut stale: Vec<_> = readiness.iter()
-        .filter(|(_, r)| matches!(r, Readiness::Missing | Readiness::InstallFailed | Readiness::SignedOut | Readiness::Unknown))
+        .filter(|(_, r)| matches!(r, Readiness::Missing | Readiness::SignedOut | Readiness::Unknown))
         .map(|(name, _)| *name).collect();
     stale.sort_unstable();
     stale
@@ -134,17 +134,14 @@ struct Defaults {
     why: glib::WeakRef<gtk::Box>,
     fields: glib::WeakRef<gtk::Box>,
     readiness: Rc<RefCell<HashMap<&'static str, Readiness>>>,
-    /// What an install last said: its latest output line while it runs, its last error once it fails.
-    install_said: Rc<RefCell<String>>,
+    /// Each missing harness's *Install*, kept across redraws so a running or failed install stays shown.
+    installers: Rc<RefCell<HashMap<&'static str, gtk::Box>>>,
 }
 
 impl Defaults {
-    /// Finds out whether [name] is installed and signed in; a failed install stays said until it is.
+    /// Finds out whether [name] is installed and signed in.
     fn find_out(&self, name: &'static str) {
-        let failed = self.readiness.borrow().get(name) == Some(&Readiness::InstallFailed);
-        let readiness = if !setup::probe::installed(&self.server.settings, name) {
-                if failed { Readiness::InstallFailed } else { Readiness::Missing }
-            }
+        let readiness = if !setup::probe::installed(&self.server.settings, name) { Readiness::Missing }
             else if name == "builtin" { Readiness::Ready }
             else { Readiness::Checking };
         self.readiness.borrow_mut().insert(name, readiness);
@@ -192,13 +189,9 @@ impl Defaults {
         let name = self.server.services.harnesses.defaults().harness;
         let Some(&readiness) = self.readiness.borrow().get(name.as_str()) else { return };
         let Some(name) = self.server.services.harnesses.all().into_iter().find(|n| *n == name) else { return };
-        let said = self.install_said.borrow().clone();
         let note = match readiness {
             Readiness::Ready => return,
-            Readiness::Missing | Readiness::Confirming => "Not installed.",
-            Readiness::Installing if said.is_empty() => "Installing…",
-            Readiness::Installing => &said,
-            Readiness::InstallFailed => &format!("Install failed: {said}"),
+            Readiness::Missing => "Not installed.",
             Readiness::Checking => "Checking sign-in…",
             Readiness::SigningIn => "Complete sign-in in your browser…",
             Readiness::SignedOut => "Not signed in.",
@@ -208,27 +201,10 @@ impl Defaults {
         why.append(&note);
         why.set_visible(true);
         match readiness {
-            Readiness::Missing | Readiness::InstallFailed => {
-                let install = button("Install");
-                let this = self.clone();
-                install.connect_clicked(move |_| this.set(name, Readiness::Confirming));
+            Readiness::Missing => {
+                let Some(install) = self.installer(name) else { return };
+                if let Some(old) = install.parent().and_downcast::<gtk::Box>() { old.remove(&install); }
                 why.append(&install);
-            }
-            Readiness::Confirming => {
-                let Some(command) = setup::install::command(&self.server.settings, name) else { return };
-                let shown = label(&command, "setting-note");
-                shown.set_selectable(true);
-                why.append(&shown);
-                let run = button("Run");
-                let this = self.clone();
-                run.connect_clicked(move |_| this.install(name, command.clone()));
-                let cancel = button("Cancel");
-                let this = self.clone();
-                cancel.connect_clicked(move |_| this.set(name, Readiness::Missing));
-                let choices = gtk::Box::builder().spacing(theme::SPACE_M).build();
-                choices.append(&run);
-                choices.append(&cancel);
-                why.append(&choices);
             }
             Readiness::SignedOut | Readiness::Unknown => {
                 let sign_in = button("Sign in");
@@ -240,35 +216,17 @@ impl Defaults {
         }
     }
 
-    fn set(&self, name: &'static str, readiness: Readiness) {
-        self.readiness.borrow_mut().insert(name, readiness);
-        self.show_why();
-    }
-
-    /// Runs [command] to install [name], showing its latest line, then finds out about it again.
-    fn install(&self, name: &'static str, command: String) {
-        self.install_said.borrow_mut().clear();
-        self.set(name, Readiness::Installing);
-        let (lines, mut said) = tokio::sync::mpsc::unbounded_channel();
-        let job = self.server.runtime.spawn(async move { setup::install::run(&command, lines).await });
+    /// [name]'s *Install*, made the first time it's needed: once it succeeds, it finds out about [name] again.
+    fn installer(&self, name: &'static str) -> Option<gtk::Box> {
+        if let Some(install) = self.installers.borrow().get(name) { return Some(install.clone()); }
+        let command = setup::install::command(&self.server.settings, name)?;
         let this = self.clone();
-        glib::spawn_future_local(async move {
-            while let Some(line) = said.recv().await {
-                *this.install_said.borrow_mut() = line;
-                this.show_why();
-            }
-            match job.await.unwrap_or_else(|e| Err(e.to_string())) {
-                Ok(()) => {
-                    this.readiness.borrow_mut().remove(name);
-                    this.find_out(name);
-                }
-                Err(error) => {
-                    *this.install_said.borrow_mut() = error;
-                    this.readiness.borrow_mut().insert(name, Readiness::InstallFailed);
-                }
-            }
+        let install = setup::installer::installer(self.server.runtime.clone(), command, |text| label(text, "setting-note"), move || {
+            this.find_out(name);
             this.show_readiness();
         });
+        self.installers.borrow_mut().insert(name, install.clone());
+        Some(install)
     }
 
     /// Finds out whether [name] is signed in, signing in first if [sign_in], and shows what it finds.
@@ -421,12 +379,11 @@ mod tests {
 
     // CHAT-22, HARN-1
     #[test]
-    fn coming_back_finds_out_again_about_harnesses_not_ready_nor_being_installed() {
+    fn coming_back_finds_out_again_about_harnesses_not_ready_nor_being_checked() {
         let readiness = HashMap::from([
             ("builtin", Readiness::Ready), ("agy", Readiness::Missing), ("claude", Readiness::SignedOut),
             ("codex", Readiness::Unknown), ("other", Readiness::Checking), ("more", Readiness::SigningIn),
-            ("failed", Readiness::InstallFailed), ("asked", Readiness::Confirming), ("busy", Readiness::Installing),
         ]);
-        assert_eq!(stale(&readiness), ["agy", "claude", "codex", "failed"]);
+        assert_eq!(stale(&readiness), ["agy", "claude", "codex"]);
     }
 }

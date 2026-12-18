@@ -44,22 +44,10 @@ impl Wizard {
             }));
             details.set_visible(false);
             check.set_active(self.draft.borrow().selected.iter().any(|p| p.harness == name));
-            let Some(agent) = self.server.services.harnesses.get(name).filter(|_| probe::installed(&self.server.settings, name)) else {
-                check.set_sensitive(check.is_active());
-                check.connect_toggled(glib::clone!(#[weak(rename_to = wizard)] self, move |check| {
-                    check.set_sensitive(false);
-                    let mut draft = wizard.draft.borrow_mut();
-                    draft.selected.retain(|p| p.harness != name);
-                    draft.update(name);
-                    drop(draft);
-                    wizard.refresh();
-                }));
-                badge.set_text("Not installed");
-                badge.set_tooltip_text(Some("Install the CLI and restart Saambha."));
-                continue;
-            };
+            let Some(agent) = self.server.services.harnesses.get(name) else { continue };
             let initial = Picks { harness: name.into(), model: agent.model.clone(), effort: agent.efforts[0].into() };
-            check.connect_toggled(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, move |check| {
+            if !probe::installed(&self.server.settings, name) { badge.set_text("Not installed"); }
+            check.connect_toggled(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, move |check| {
                 {
                     let mut d = wizard.draft.borrow_mut();
                     d.selected.retain(|p| p.harness != name);
@@ -67,11 +55,44 @@ impl Wizard {
                     d.update(name);
                 }
                 while let Some(child) = details.first_child() { details.remove(&child); }
-                if check.is_active() { wizard.options(name, &details, true); }
+                if check.is_active() { wizard.details(name, &details, &badge, true); }
                 wizard.refresh();
             }));
-            if check.is_active() { self.options(name, &details, false); }
+            if check.is_active() { self.details(name, &details, &badge, false); }
         }
+        self.refresh();
+    }
+
+    /// A selected harness's details: its options once it's installed, else its *Install* and *Set up later*.
+    fn details(self: &Rc<Self>, name: &'static str, details: &gtk::Box, badge: &gtk::Label, reveal: bool) {
+        let Some(command) = super::install::command(&self.server.settings, name)
+            .filter(|_| !probe::installed(&self.server.settings, name)) else {
+            badge.set_text("Installed");
+            return self.options(name, details, reveal);
+        };
+        let installed = glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, move || {
+            if !probe::installed(&wizard.server.settings, name) { return; }
+            while let Some(child) = details.first_child() { details.remove(&child); }
+            wizard.details(name, &details, &badge, true);
+        });
+        details.append(&super::installer::installer(self.server.runtime.clone(), command, note, installed));
+        let later = gtk::Button::builder().label("Set up later").halign(gtk::Align::Start).build();
+        let status = note("");
+        later.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] status, move |_| {
+            wizard.defer(name);
+            status.set_text("Deferred · return in Settings → Harnesses");
+        }));
+        details.append(&later);
+        details.append(&status);
+        if self.draft.borrow().deferred.iter().any(|n| n == name) { status.set_text("Deferred"); }
+    }
+
+    fn defer(&self, name: &str) {
+        let mut d = self.draft.borrow_mut();
+        d.ready.retain(|p| p.harness != name);
+        d.update(name);
+        d.deferred.push(name.into());
+        drop(d);
         self.refresh();
     }
 
@@ -114,13 +135,8 @@ impl Wizard {
             wizard.refresh();
         }));
         later.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] status, move |_| {
-            let mut d = wizard.draft.borrow_mut();
-            d.ready.retain(|p| p.harness != name);
-            d.update(name);
-            d.deferred.push(name.into());
-            drop(d);
+            wizard.defer(name);
             status.set_text("Deferred · return in Settings → Harnesses");
-            wizard.refresh();
         }));
         let services = self.server.services.clone();
         let task = self.server.runtime.spawn(async move {

@@ -1,4 +1,5 @@
 //! Installs a hosted harness for this account only: each provider's own installer, into the home folder.
+//! Speech needs a compiler, so the user runs its command in a terminal.
 
 use std::process::Stdio;
 
@@ -19,6 +20,16 @@ pub(in crate::ui) fn command(s: &Settings, name: &str) -> Option<String> {
         _ => return None,
     };
     Some(if set.is_empty() { built_in } else { set.clone() })
+}
+
+/// The command the user runs in a terminal to install speech: whisper.cpp (built from source) and its model,
+/// piper and its voice.
+pub(in crate::ui) const SPEECH_COMMAND: &str = "sudo apt install -y cmake g++ && \
+    curl -fsSL https://raw.githubusercontent.com/anujdhillxn/saambha/master/scripts/speech.sh | bash";
+
+/// Whether speech in and out can run: whisper and its model, piper and its voice.
+pub(in crate::ui) fn speech_installed(s: &Settings) -> bool {
+    [&s.whisper_bin, &s.whisper_model, &s.piper_bin, &s.piper_voice].iter().all(|p| p.is_file())
 }
 
 /// Runs [command] in bash, failing if any part of a pipe does, sending each line it prints to [lines]; on failure, says its last error line.
@@ -87,5 +98,22 @@ mod tests {
         assert_eq!(command(&s, "agy").as_deref(), Some("echo mine"));
         assert!(command(&s, "claude").unwrap().contains("claude.ai/install.sh"));
         assert_eq!(command(&s, "builtin"), None);
+    }
+
+    // SETUP-6
+    #[test]
+    fn speech_is_found_where_its_script_installs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings::new(dir.path(), dir.path(), |_| None).unwrap();
+        assert!(!speech_installed(&s));
+        let script = include_str!("../../../../../scripts/speech.sh");
+        for file in [&s.whisper_bin, &s.whisper_model, &s.piper_bin, &s.piper_voice] {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            assert!(script.contains(name), "{name} is what speech.sh installs");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        assert!(speech_installed(&s));
+        assert!(SPEECH_COMMAND.contains("scripts/speech.sh | bash"));
     }
 }
