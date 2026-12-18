@@ -244,7 +244,7 @@ def main(pid, command, *args):
     if command == "click":
         for node in everything(root):
             # "push button" before AT-SPI 2.56, "button" since
-            if node.get_role_name() in BUTTONS and node.get_name() == args[0]:
+            if node.get_role_name() in BUTTONS + ("check box",) and node.get_name() == args[0]:
                 return 0 if node.get_action_iface().do_action(0) else 1
         return 1
     if command == "tree":
@@ -295,6 +295,13 @@ def main(pid, command, *args):
                 for state in node.get_state_set().get_states():
                     print(state.value_nick)
                 print(f"description: {node.get_description() or ''}")
+                return 0
+        # Not a button: any other node so named (a selectable command line, say).
+        for node in everything(root):
+            if node.get_name() == args[0]:
+                for state in node.get_state_set().get_states():
+                    print(state.value_nick)
+                print(f"role: {node.get_role_name()}")
                 return 0
         return 1
     if command == "drag":
