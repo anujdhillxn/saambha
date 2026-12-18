@@ -98,7 +98,7 @@ async fn choose_ai_installs_a_missing_hosted_cli_in_place() {
     let line = format!("fetching {}", word(3));
     executable(Path::new(&installer), &format!("#!/bin/sh\necho '{line}'\nsleep 1\ncp '{}' '{claude_bin}'\nchmod +x '{claude_bin}'\nexit 0\n", fake("setup-cli")));
 
-    let app = App::start_with_files(work, "claude", &first_run(&[("CLAUDE_BIN", &claude_bin), ("CLAUDE_INSTALL", &installer)])).await;
+    let app = App::start_setup(work, "claude", &first_run(&[("CLAUDE_BIN", &claude_bin), ("CLAUDE_INSTALL", &installer)])).await;
     let did = format!("first launch (fresh home, SAAMBHA_HARNESS unset), claude not installed at SAAMBHA_CLAUDE_BIN, SAAMBHA_CLAUDE_INSTALL={installer:?}");
     open_choose_ai(&app, &did).await;
 
@@ -186,7 +186,7 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
         ("PIPER_VOICE", voice.clone()), ("WHISPER_MODEL", model.clone())];
     let settings: Vec<(&str, &str)> = speech.iter().map(|(n, v)| (*n, v.as_str())).collect();
 
-    let app = App::start_with_files(work, "claude", &first_run(&settings)).await;
+    let app = App::start_setup(work, "claude", &first_run(&settings)).await;
     let did = "first launch (fresh home, SAAMBHA_HARNESS unset), no speech tools or models at SAAMBHA_PIPER_BIN, SAAMBHA_WHISPER_BIN, SAAMBHA_PIPER_VOICE, SAAMBHA_WHISPER_MODEL".to_string();
     open_choose_ai(&app, &did).await;
     on_to_voice(&app, &did).await;
