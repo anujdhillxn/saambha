@@ -157,12 +157,12 @@ async fn on_to_voice(app: &App, did: &str) {
         format!("SETUP-11, SETUP-6: {did}; Claude Code ready, clicked Continue; expected Voice with Skip voice")).await;
 }
 
-/// Whether [words] read as a terminal command: their first word is a program on PATH, or an executable path.
+/// Whether [words] read as a terminal command rather than prose: a first word made only of what a program's name
+/// or path is made of, and no sentence's ending. Nothing about what this machine has installed.
 fn runnable(words: &str) -> bool {
     let Some(first) = words.split_whitespace().next() else { return false };
-    let is_exe = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if first.contains('/') { return is_exe(Path::new(first)); }
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| is_exe(&dir.join(first))))
+    first.chars().all(|c| c.is_ascii_alphanumeric() || "._/-+~".contains(c))
+        && !words.trim_end().ends_with(['.', ':', '?', '!'])
 }
 
 /// The speech note and command on screen, if shown with Check again: the note saying they're built from source
