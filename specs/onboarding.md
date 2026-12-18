@@ -48,7 +48,9 @@ one download to a typed reply without opening a terminal. Only one working AI co
   failure or failed integrity verification, identify the affected item and offer *Retry* or a way
   back. Never execute or activate incomplete or unverified downloads. Reuse verified assets on retry.
 - **SETUP-4** For a hosted harness, offer *Install* if missing (as in HARN-1) and *Sign in* if needed. A
-  missing harness can still be selected; once installed it is checked again in place, with no restart. Guide the
+  missing harness can still be selected. Its *Install* works as in HARN-1, with the same command shown,
+  *Run* and *Cancel*, and the same install settings. Once installed, the harness is checked again in
+  place, with no restart. Guide the
   provider's own login flow, detect its completion and offer *Check again* after cancellation or
   expiry. Saambha never asks users to paste credentials into chat or includes secrets in diagnostics.
 - **SETUP-5** Each selected harness has its own model, supported effort (AGENT-4) and *Test connection*
@@ -80,8 +82,8 @@ one download to a typed reply without opening a terminal. Only one working AI co
 
 - **SETUP-6** *Voice* offers *Skip*, which downloads nothing and leaves typed chat usable. When
   speech tools are missing, it says they are built from source and need a compiler, and shows the
-  terminal command that installs them, selectable so it can be copied, with *Check again*. Once they are
-  found, the tests are enabled without a restart. Settings → *Voice* shows the same command and
+  terminal command that installs them, selectable so it can be copied, with *Check again*. *Check again* looks for
+  them again; once they are found, the tests are enabled without a restart. Settings → *Voice* shows the same command and
   *Check again* while speech is missing. *Test microphone* records only on request, shows when recording and displays the
   transcript without executing it. *Test speaker* plays a sample. A failed test offers retry or skip.
 - **SETUP-7** *Desktop* shows *Start on login* (off by default for new users) and the *Voice
@@ -96,7 +98,8 @@ one download to a typed reply without opening a terminal. Only one working AI co
   applies login startup and opens a new chat using the default. All ready harnesses are available
   in the chat picker (CHAT-11). Deferred harnesses can resume setup later. A failed save keeps the
   choices available to retry. The next launch skips setup.
-- **SETUP-9** Setup runs only on the first launch, and nothing reopens it. Everything it sets can be
+- **SETUP-9** Setup runs only on the first launch, and nothing reopens it. A launch is the first when
+  there are no saved preferences and no conversation history yet, and `SAAMBHA_HARNESS` isn't set. Everything it sets can be
   changed afterwards in Settings (CHAT-21, CHAT-22). A missing harness or expired login in chat links to
   Settings → *Harnesses*. Changing settings leaves existing conversations' selections intact, and creates
   no duplicate launchers, services or downloads.
