@@ -15,7 +15,7 @@ pub mod sandbox;
 pub mod sessions;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -290,8 +290,14 @@ impl Harness {
     /// added to its environment, passing each JSON event to [handle]. A CLI that can't be run fails as one
     /// that exits saying why.
     pub async fn run(&self, cmd: &[String], conversation: &str, input: &str, env: &[(&str, &str)], handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
+        self.run_in(&self.workspace, cmd, conversation, input, env, handle).await
+    }
+
+    /// As [run], but in [folder] instead of the workspace.
+    pub async fn run_in(&self, folder: &Path, cmd: &[String], conversation: &str, input: &str, env: &[(&str, &str)],
+                        handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
         let env = with_conversation(conversation, env);
-        let run = process::run_json_events(&self.in_sandbox(cmd, &env), &self.workspace, &env, input, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
+        let run = process::run_json_events(&self.in_sandbox(cmd, folder, &env), folder, &env, input, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
             code: None,
             stderr: format!("can't run {}: {e}", cmd[0]),
             timed_out: false,
@@ -308,15 +314,15 @@ impl Harness {
     /// environment and its stdin and stdout piped, to talk with as it runs.
     pub fn spawn(&self, cmd: &[String], conversation: &str, env: &[(&str, &str)]) -> std::io::Result<tokio::process::Child> {
         let env = with_conversation(conversation, env);
-        let cmd = self.in_sandbox(cmd, &env);
+        let cmd = self.in_sandbox(cmd, &self.workspace, &env);
         tokio::process::Command::new(&cmd[0]).args(&cmd[1..]).current_dir(&self.workspace).envs(env)
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
             .kill_on_drop(true).spawn()
     }
 
     /// [cmd] as it runs: in its sandbox, if it has one.
-    fn in_sandbox(&self, cmd: &[String], env: &[(&str, &str)]) -> Vec<String> {
-        self.sandbox.as_ref().map_or_else(|| cmd.to_vec(), |sandbox| sandbox.wrap(cmd, &self.workspace, env))
+    fn in_sandbox(&self, cmd: &[String], cwd: &Path, env: &[(&str, &str)]) -> Vec<String> {
+        self.sandbox.as_ref().map_or_else(|| cmd.to_vec(), |sandbox| sandbox.wrap(cmd, cwd, env))
     }
 }
 
@@ -441,6 +447,16 @@ pub mod tests {
         /// The CODEX_HOME it ran with (the fake codex logs it).
         #[serde(default)]
         pub codex_home: String,
+        /// What the fake agy saw where it ran: its prompt (AGENTS.md), skills, MCP servers, and whether
+        /// its hooks denied it run_command.
+        #[serde(default)]
+        pub prompt: Option<String>,
+        #[serde(default)]
+        pub skills: Vec<String>,
+        #[serde(default)]
+        pub mcp_servers: serde_json::Value,
+        #[serde(default)]
+        pub run_command_denied: bool,
     }
 
     impl Call {

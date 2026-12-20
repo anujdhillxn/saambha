@@ -3,23 +3,42 @@
 # {"event": "user", "message": {"content": <message>}} on stdin and replies "You said: <message>" with
 # the same events the real agy prints.
 #
-# Runs in the agent's workspace, where it logs each call to agy_calls.jsonl and reads agy_mode:
+# Runs in agy's folder, where it logs each call to agy_calls.jsonl and reads agy_mode, or in a run's own
+# folder beside it (agy-run-*). Each call's log has what agy would see there: its prompt (AGENTS.md), its
+# skills, its MCP servers and whether its hooks deny it run_command. With no prompt, it replies in plain
+# text instead of JSON.
+# Before its one request to the model, it runs the folder's PreInvocation hooks, exiting 1 if one terminates the run
+# (twice in mode two-turns). Modes:
 #   hang         never answers
 #   no-auth      exits 1 before starting, like agy with no login
 #   fail-resume  when asked to resume (-r), fails as the real agy does with an unknown conversation
 #   narrate      says something, runs a command, then replies
+#   two-turns    asks the model twice
 set -euo pipefail
 if [ "${1:-}" = models ]; then
     printf 'Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\ngemini-4-neon-medium\tGemini 4 Neon (Medium)\n'
     exit 0
 fi
-mode=$(cat agy_mode 2>/dev/null || true)
+home=.
+case "$(basename "$PWD")" in
+    agy-run-*) for home in ../agy ../workspace; do [ -d "$home" ] && break; done ;;
+esac
+mode=$(cat "$home/agy_mode" 2>/dev/null || true)
 if [[ "$*" == "login --status" ]]; then [[ "$mode" != no-auth ]]; exit; fi
 input=$(mktemp)
 trap 'rm -f "$input"' EXIT
 cat > "$input"
-jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input "$input" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input}' --args -- "$@" >> agy_calls.jsonl
-
+denied=false
+while IFS= read -r hook; do
+    if jq -nc '{toolCall: {name: "run_command", args: {CommandLine: "ls"}}}' | bash -c "$hook" | grep -q '"deny"'; then denied=true; fi
+done < <(jq -r '.[].PreToolUse[]? | select(.matcher as $m | "run_command" | test($m)) | .hooks[].command' .agents/hooks.json 2>/dev/null)
+jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input "$input" \
+    --arg prompt "$(cat AGENTS.md 2>/dev/null)" --argjson has_prompt "$([ -f AGENTS.md ] && echo true || echo false)" \
+    --arg skills "$(ls .agents/skills 2>/dev/null)" --argjson denied "$denied" \
+    --argjson mcp "$(cat .agents/plugins/*/mcp_config.json 2>/dev/null | jq -s 'map(.mcpServers) | add // {}')" \
+    '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input,
+      prompt: (if $has_prompt then $prompt else null end), skills: ($skills | split("\n") | map(select(. != ""))),
+      mcp_servers: $mcp, run_command_denied: $denied}' --args -- "$@" >> "$home/agy_calls.jsonl"
 [ "$mode" = hang ] && exec sleep 300
 if [ "$mode" = no-auth ]; then
     echo "error: You are not logged into Antigravity. Run agy to sign in." >&2
@@ -40,7 +59,16 @@ if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
     exit 1
 fi
 
-conversation=${resume:-conv-$(( $(wc -l < agy_calls.jsonl) ))}
+conversation=${resume:-conv-$(( $(wc -l < "$home/agy_calls.jsonl") ))}
+for ((turn = 0; turn < $([ "$mode" = two-turns ] && echo 2 || echo 1); turn++)); do
+    while IFS= read -r hook; do
+        said=$(jq -nc --argjson n "$turn" '{invocationNum: $n}' | bash -c "$hook")
+        if [ "$(jq -r '.terminationBehavior // empty' <<< "$said")" = terminate ]; then
+            jq -r '.injectSteps[].errorMessage.userMessage' <<< "$said" >&2
+            exit 1
+        fi
+    done < <(jq -r '.[].PreInvocation[]?.hooks[].command' .agents/hooks.json 2>/dev/null)
+done
 step() {  # step <index> <state> <type> [extra JSON]
     jq -nc --arg c "$conversation" --argjson i "$1" --arg s "$2" --arg t "$3" --argjson x "${4:-{\}}" \
         '{event: "step_update", step_update: ({conversation_id: $c, step_index: $i, state: $s, step_type: $t} + $x)}'
@@ -55,7 +83,11 @@ if [ "$(jq -r .message.content "$input")" = /compact ]; then
 fi
 reply=$(mktemp)
 trap 'rm -f "$input" "$reply"' EXIT
-jq -c '{say: ("You said: " + .message.content)} | tojson' "$input" > "$reply" # a reply as the system prompt asks: JSON
+if [ -f AGENTS.md ]; then
+    jq -c '{say: ("You said: " + .message.content)} | tojson' "$input" > "$reply" # a reply as the system prompt asks: JSON
+else
+    jq -c '"You said: " + .message.content' "$input" > "$reply"
+fi
 if [ "$mode" = narrate ]; then
     step 1 ACTIVE agent_response '{"text_delta": "I will set the default "}'
     step 1 DONE agent_response '{"text_delta": "sink to 91.\n"}'
