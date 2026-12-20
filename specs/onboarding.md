@@ -37,31 +37,29 @@ one download to a typed reply without opening a terminal. Only one working AI co
   that step without losing completed work. Each screen is usable by keyboard. Closing stops outstanding
   setup work. Reopening resumes at the first unfinished step. Until the user finishes setup, automatic
   startup and remote commands stay disabled.
-- **SETUP-2** *Choose AI* shows four independent checkboxes on one screen, labelled *Codex CLI*,
-  *Claude Code*, *Antigravity CLI* and *Local model (Ollama)*. Users can select any combination, including
-  Local alone or alongside hosted harnesses. Each option shows its installation and connection
-  status, what runs locally, what leaves the machine and any account requirements or usage charges.
-  Detection honours configured executables and finds user installations outside a shell. Only
-  selected harnesses may start installation or sign-in. Selecting or clearing one leaves the other
-  selections and their progress intact.
+- **SETUP-2** *Choose AI* shows four harness cards on one screen—*Codex CLI*, *Claude Code*,
+  *Antigravity CLI* and *Local model (Ollama)*—each with its actions directly available. Each card shows its
+  installation and connection status, what runs locally, what leaves the machine and any account
+  requirements or usage charges. Detection honours configured
+  executables and finds user installations outside a shell. Acting on one harness leaves the other
+  harnesses and their progress intact.
 - **SETUP-3** Before a download, show its source, size and required free space, flagging unknown
   estimates. Ask before downloading. Show progress and *Cancel*. On insufficient space, network
   failure or failed integrity verification, identify the affected item and offer *Retry* or a way
   back. Never execute or activate incomplete or unverified downloads. Reuse verified assets on retry.
-- **SETUP-4** For a hosted harness, offer *Install* if missing (as in HARN-1) and *Sign in* if needed. A
-  missing harness can still be selected. Its *Install* works as in HARN-1, with the same command shown,
-  *Run* and *Cancel*, and the same install settings. Once installed, the harness is checked again in
-  place, with no restart. Guide the
+- **SETUP-4** For a hosted harness, offer *Install* if missing (as in HARN-1) and *Sign in* if needed.
+  Its *Install* works as in HARN-1, with the same command shown, *Run* and *Cancel*, and the same
+  install settings. Once installed, the harness is checked again in place, with no restart. Guide the
   provider's own login flow, detect its completion and offer *Check again* after cancellation or
   expiry. Saambha never asks users to paste credentials into chat or includes secrets in diagnostics.
-- **SETUP-5** Each selected harness has its own model, supported effort (AGENT-4) and *Test connection*
+- **SETUP-5** Each installed harness card has its own model, supported effort (AGENT-4) and *Test connection*
   action. Show the sample prompt before sending it to that harness alone with desktop tools disabled.
   Send no conversation history or user files. Show the reply or an actionable error beside that
   harness. A successful reply marks the tested settings *Ready*. Changing them requires a new test.
 - **SETUP-11** On *Choose AI*, the user picks one ready harness as the default for new conversations.
   If only one is ready, it is the default. Adding another never changes that choice automatically.
-  *Continue* requires a ready default. For each unfinished harness, offer *Retry* or *Set up later*
-  so one failed login or download need not block the others.
+  *Continue* requires a ready default. A failed login, install or test on one harness never blocks
+  continuing once another harness is ready.
 
 ### Choose AI
 
@@ -98,11 +96,11 @@ one download to a typed reply without opening a terminal. Only one working AI co
   setup) and *Choose folder*, which opens a folder picker to choose another. Finishing creates the folder
   if it's missing and saves the choice as `advanced.skills_dir` in `preferences.json`; a skill added to it is used by the next run,
   with no restart.
-- **SETUP-8** *Review* lists each selected harness with its model, effort and status, marks the
+- **SETUP-8** *Review* lists each ready harness with its model, effort and status, marks the
   default and shows the voice, login and skills-folder choices. It has no *Edit* buttons; the tabs go
   back to a step. *Finish* saves the choices,
-  applies login startup and opens a new chat using the default. All ready harnesses are available
-  in the chat picker (CHAT-11). Deferred harnesses can resume setup later. A failed save keeps the
+  applies login startup and opens a new chat using the default. All installed or configured harnesses
+  are available in the chat picker (CHAT-11). A failed save keeps the
   choices available to retry. The next launch skips setup.
 - **SETUP-9** Setup runs only on the first launch, and nothing reopens it. A launch is the first when
   there are no saved preferences and no conversation history yet, and `SAAMBHA_HARNESS` isn't set. Everything it sets can be

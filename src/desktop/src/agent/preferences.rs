@@ -2,7 +2,7 @@
 //! what each conversation runs with (which it goes back to when opened); and the share of the context
 //! past which conversations are compacted. Advanced overrides share the same file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -35,8 +35,6 @@ struct Kept {
     models: BTreeMap<String, String>,
     #[serde(default)]
     setup: Vec<Picks>,
-    #[serde(default)]
-    hidden: BTreeSet<String>,
     #[serde(default)]
     voice: Voice,
     /// By conversation.
@@ -87,22 +85,17 @@ impl Preferences {
         self.change(|kept| update(&mut kept.voice));
     }
 
-    pub(super) fn offered(&self, name: &str) -> bool {
-        !self.kept.lock().unwrap().hidden.contains(name)
-    }
-
     pub(super) fn setup(&self) -> Vec<Picks> {
         self.kept.lock().unwrap().setup.clone()
     }
 
-    pub(super) fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks], hidden: BTreeSet<String>, skills_dir: &Path)
+    pub(super) fn finish_setup(&self, picks: &Picks, selected: &[Picks], ready: &[Picks], skills_dir: &Path)
         -> std::io::Result<()> {
         let mut kept = self.kept.lock().unwrap();
         let mut next = kept.clone();
         next.harness = Some(picks.harness.clone());
         next.effort = Some(picks.effort.clone());
         next.setup = selected.to_vec();
-        next.hidden = hidden;
         for pick in ready {
             next.models.insert(pick.harness.clone(), pick.model.clone());
         }
