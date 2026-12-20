@@ -98,6 +98,15 @@ pub enum Component {
         #[serde(default)]
         tone: Tone,
     },
+    /// A picture from a file ([src], `~` for home) or an http(s) URL, with [alt] for who can't see it and
+    /// a [caption] under it.
+    Image {
+        src: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        alt: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        caption: String,
+    },
 }
 
 /// Something to tick done: ticking it changes [done] in the reply itself, as the history keeps it (see
@@ -352,6 +361,7 @@ impl Component {
                 Item::Component(c) => c.check(skills),
                 Item::Text(_) => Ok(()),
             }),
+            Component::Image { src, .. } if src.trim().is_empty() => Err("an image has an empty \"src\": give a file path or an http(s) URL".into()),
             _ => Ok(()),
         }
     }
@@ -392,6 +402,7 @@ impl Component {
             }).collect(),
             Component::Fields { fields: f } => fields(f),
             Component::Badge { text, .. } => vec![text.clone()],
+            Component::Image { src, alt, caption } => vec![[caption, alt].into_iter().find(|s| !s.is_empty()).unwrap_or(src).clone()],
             Component::Choices { text, options, chosen, .. } => std::iter::once(text.clone()).filter(|t| !t.is_empty())
                 .chain(options.iter().enumerate().map(|(i, o)| format!("{}. {o}{}", i + 1, if chosen.contains(o) { " (chosen)" } else { "" })))
                 .collect(),
@@ -406,6 +417,21 @@ mod tests {
 
     fn check_(text: &str) -> Result<Reply, String> {
         check(text, &["/nonexistent".into()], Path::new("/nonexistent"))
+    }
+
+    #[test]
+    fn an_image_needs_a_src_wherever_it_is() {
+        let image = r#"{"type": "image", "src": "~/a.png", "alt": "A cat", "caption": "Mine"}"#;
+        for reply in [image.to_string(), format!(r#"{{"type": "stack", "children": [{image}]}}"#),
+            format!(r#"{{"type": "card", "title": "T", "children": [{image}]}}"#),
+            format!(r#"{{"type": "grid", "children": [{image}]}}"#), format!(r#"{{"type": "list", "items": [{image}]}}"#)] {
+            assert!(check_(&format!(r#"{{"reply": {reply}}}"#)).is_ok(), "{reply}");
+        }
+        assert!(check_(r#"{"reply": {"type": "image", "src": "https://x.org/a.png"}}"#).is_ok());
+        assert!(check_(r#"{"reply": {"type": "list", "items": [{"type": "image", "src": " "}]}}"#).unwrap_err().contains("empty \"src\""));
+        assert!(check_(r#"{"reply": {"type": "image", "alt": "A"}}"#).is_err());
+        assert!(check_(r#"{"reply": {"type": "image", "src": "a.png", "width": 3}}"#).is_err());
+        assert_eq!(as_text(&check_(&format!(r#"{{"reply": {image}}}"#)).unwrap().details), "Mine");
     }
 
     #[test]

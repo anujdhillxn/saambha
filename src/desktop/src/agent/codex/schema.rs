@@ -87,7 +87,7 @@ mod tests {
                 assert_eq!(children["items"]["$ref"], "#/$defs/Component");
             }
         }
-        assert_eq!(kinds, ["text", "check", "card", "grid", "stack", "table", "list", "fields", "choices", "badge", "ref"]);
+        assert_eq!(kinds, ["text", "check", "card", "grid", "stack", "table", "list", "fields", "choices", "badge", "image", "ref"]);
     }
 
     #[test]

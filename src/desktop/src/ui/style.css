@@ -257,6 +257,12 @@ window.overlay {
 .ui-table .ui-heading { background-color: @control; }
 .ui-table .last-column { border-right: none; }
 .ui-table .last-row { border-bottom: none; }
+.ui-image {
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-field);
+}
+.ui-image-missing { padding: var(--space-m) var(--space-m); color: @text_muted; }
+.ui-caption { font-size: var(--text-small); color: @text_muted; }
 .ui-bullet { color: @text_muted; }
 .ui-badge {
   padding: var(--space-xxs) var(--space-s);

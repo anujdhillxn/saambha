@@ -3,6 +3,7 @@
 //! their text's, so a reply never widens the panel.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::pango;
@@ -15,6 +16,11 @@ use crate::ui::{markdown, theme, tooltip};
 pub type OnDone = Box<dyn Fn(&[usize], bool)>;
 /// Choices were submitted: their path in the reply and the options chosen.
 pub type OnChoose = Box<dyn Fn(&[usize], &[String])>;
+
+/// A label's widest, in characters: so it's as wide as it's given, wrapping, rather than as its text.
+const WRAPS: i32 = 1;
+/// The longest an image's URL may take to download before it's shown as not loaded.
+const DOWNLOAD_SECONDS: &str = "30";
 
 /// What a reply's components do when they're used.
 pub struct Actions {
@@ -143,7 +149,97 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             badge.set_halign(gtk::Align::Start);
             badge.upcast()
         }
+        Component::Image { src, alt, caption } => image(src, alt, caption).upcast(),
     }
+}
+
+/// Where an image's src points.
+#[derive(Clone, Debug, PartialEq)]
+enum Source {
+    File(PathBuf),
+    Url(String),
+}
+
+fn source(src: &str) -> Source {
+    let src = src.trim();
+    if src.starts_with("http://") || src.starts_with("https://") {
+        return Source::Url(src.to_string());
+    }
+    match src.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => Source::File(gtk::glib::home_dir().join(rest.trim_start_matches('/'))),
+        _ => Source::File(PathBuf::from(src)),
+    }
+}
+
+/// The picture at [src], as wide as it's given and no taller than theme::IMAGE_TALLEST, in an outline;
+/// a URL's loads in the background. Clicked, it opens in the viewer or browser. If it can't be loaded,
+/// [alt] (or why not) shows in its place.
+fn image(src: &str, alt: &str, caption: &str) -> gtk::Box {
+    let column = column(theme::SPACE_XS);
+    // Not a Scrollable, and never scrolled: the window only caps the picture's height, which it then fits.
+    let frame = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::External)
+        .propagate_natural_height(true).max_content_height(theme::IMAGE_TALLEST).hexpand(true).css_classes(["ui-image"]).build();
+    column.append(&frame);
+    if !caption.is_empty() {
+        column.append(&label(&glib_escape(caption), "ui-caption"));
+    }
+    let source = source(src);
+    let (frame_, alt_, shown) = (frame.clone(), alt.to_string(), source.clone());
+    let show = move |texture: Result<gtk::gdk::Texture, String>| {
+        let widget: gtk::Widget = match texture {
+            Ok(texture) => picture(&texture, &alt_, shown.clone()).upcast(),
+            Err(e) => {
+                log::warn!("an image didn't load: {e}");
+                let text = if alt_.is_empty() { "The image couldn't be loaded" } else { &alt_ };
+                gtk::Label::builder().label(text).wrap(true).wrap_mode(pango::WrapMode::WordChar).max_width_chars(WRAPS)
+                    .xalign(0.0).css_classes(["ui-image-missing"]).build().upcast()
+            }
+        };
+        frame_.set_child(Some(&widget));
+    };
+    match source {
+        Source::File(path) => show(gtk::gdk::Texture::from_filename(&path).map_err(|e| format!("{}: {e}", path.display()))),
+        Source::Url(url) => {
+            frame.set_child(Some(&gtk::Spinner::builder().spinning(true).halign(gtk::Align::Center)
+                .margin_top(theme::SPACE_L).margin_bottom(theme::SPACE_L).build()));
+            gtk::glib::spawn_future_local(async move { show(download(&url).await) });
+        }
+    }
+    column
+}
+
+async fn download(url: &str) -> Result<gtk::gdk::Texture, String> {
+    let curl = gtk::gio::Subprocess::newv(&["curl".as_ref(), "-fsSL".as_ref(), "--max-time".as_ref(), DOWNLOAD_SECONDS.as_ref(), "--".as_ref(), url.as_ref()],
+        gtk::gio::SubprocessFlags::STDOUT_PIPE | gtk::gio::SubprocessFlags::STDERR_SILENCE).map_err(|e| e.to_string())?;
+    let (out, _) = curl.communicate_future(None).await.map_err(|e| e.to_string())?;
+    if !curl.is_successful() {
+        return Err(format!("{url}: curl exited {}", curl.exit_status()));
+    }
+    let out = out.ok_or("no output")?;
+    gtk::gdk::Texture::from_bytes(&out).map_err(|e| format!("{url}: {e}"))
+}
+
+fn picture(texture: &gtk::gdk::Texture, alt: &str, source: Source) -> gtk::Picture {
+    let picture = gtk::Picture::builder().paintable(texture).content_fit(gtk::ContentFit::Contain).can_shrink(true)
+        .cursor(&gtk::gdk::Cursor::from_name("pointer", None).expect("a pointer cursor")).build();
+    if !alt.is_empty() {
+        picture.set_alternative_text(Some(alt));
+        picture.update_property(&[gtk::accessible::Property::Label(alt)]);
+        tooltip::set(&picture, alt);
+    }
+    let click = gtk::GestureClick::new();
+    // xdg-open rather than GTK's launchers, which need a session bus and its portal to open anything.
+    click.connect_released(move |_, _, _, _| {
+        let target: &std::ffi::OsStr = match &source {
+            Source::File(path) => path.as_os_str(),
+            Source::Url(url) => url.as_ref(),
+        };
+        if let Err(e) = gtk::gio::Subprocess::newv(&["xdg-open".as_ref(), target], gtk::gio::SubprocessFlags::NONE) {
+            log::warn!("couldn't open an image: {e}");
+        }
+    });
+    picture.add_controller(click);
+    picture
 }
 
 /// [options] to pick one of (or any of, if [multiple]) under the question [text], and a button that
@@ -158,7 +254,7 @@ fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], pa
     let buttons: Vec<gtk::CheckButton> = options.iter().map(|option| {
         // Its label wraps to the width it's given, as the chat's text does.
         let label = gtk::Label::builder().label(option).xalign(0.0).hexpand(true).wrap(true)
-            .wrap_mode(pango::WrapMode::WordChar).max_width_chars(1).build();
+            .wrap_mode(pango::WrapMode::WordChar).max_width_chars(WRAPS).build();
         let button = gtk::CheckButton::builder().child(&label).active(chosen.contains(option)).sensitive(!answered).build();
         if answered && !chosen.contains(option) {
             button.add_css_class("dimmed");
@@ -249,7 +345,7 @@ fn label(markup: &str, class: &str) -> gtk::Label {
         .hexpand(true)
         .wrap(true)
         .wrap_mode(pango::WrapMode::WordChar)
-        .max_width_chars(1) // as wide as it's given, not as its text
+        .max_width_chars(WRAPS)
         .selectable(true)
         .build()
 }
@@ -265,5 +361,15 @@ mod tests {
     #[test]
     fn markup_is_escaped() {
         assert_eq!(glib_escape("A & B <c>"), "A &amp; B &lt;c&gt;");
+    }
+
+    #[test]
+    fn an_image_comes_from_a_file_or_a_url() {
+        let home = gtk::glib::home_dir();
+        assert_eq!(source("https://x.org/a.png"), Source::Url("https://x.org/a.png".into()));
+        assert_eq!(source(" http://x.org/a.png"), Source::Url("http://x.org/a.png".into()));
+        assert_eq!(source("~/Pictures/a.png"), Source::File(home.join("Pictures/a.png")));
+        assert_eq!(source("/tmp/a.png"), Source::File("/tmp/a.png".into()));
+        assert_eq!(source("~bob/a.png"), Source::File("~bob/a.png".into()));
     }
 }

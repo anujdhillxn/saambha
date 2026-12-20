@@ -7,3 +7,16 @@ How the chat draws the components of a reply (see the system prompt's component 
   separated from its neighbours by a hairline line, so a cell that wraps over several lines is plainly in
   its own row and column. Cells have padding inside their lines, and keep their text selectable and
   wrapping.
+- **COMP-2** An `image` component (`{"type": "image", "src": "<path or URL>", "alt": "<optional>", "caption": "<optional>"}`,
+  with only `src` required) is a valid reply component, both at top level and nested inside `stack`, `card`,
+  `grid`, and `list`. An empty `src` is rejected as an invalid reply. `src` may be a local file path
+  (including `~`-prefixed paths) or an `http://` / `https://` URL.
+- **COMP-3** An `image` component displays the image scaled to fit its container width while preserving its
+  aspect ratio, capped at a maximum height so tall images do not dominate the chat, with the same hairline
+  border colour and corner radius as cards and tables. Local files load from disk; `http://` and `https://`
+  URLs load asynchronously without blocking the rest of the reply. When `caption` is non-empty, it is shown
+  below the image. When `alt` is non-empty, it is used as the image's accessible name and tooltip.
+- **COMP-4** When an `image` fails to load (missing or unreadable file, unsupported format, or network/HTTP
+  error), it shows `alt` (or an error note when `alt` is empty) in place of the image without breaking the
+  rest of the reply. Clicking a loaded image opens its `src` in the system viewer (for local files) or
+  browser (for `http://` / `https://` URLs).
