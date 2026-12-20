@@ -115,3 +115,7 @@ path = "skills.rs"
 [[test]]
 name = "builtin_mcp"
 path = "builtin_mcp.rs"
+
+[[test]]
+name = "images"
+path = "images.rs"
