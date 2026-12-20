@@ -1,6 +1,6 @@
 //! The first-run wizard (SETUP-1, SETUP-8, SETUP-12) and its installs (SETUP-4, SETUP-6, SETUP-9, DIST-1, HARN-1, CHAT-22), from the desktop: a fresh
-//! home (no preferences, no history, SAAMBHA_HARNESS unset) opens setup; on *Choose AI* a missing hosted CLI can
-//! still be selected and its *Install* shows the command (a stand-in installer via SAAMBHA_CLAUDE_INSTALL, so
+//! home (no preferences, no history, SAAMBHA_HARNESS unset) opens setup; *Choose AI* shows the four harness cards
+//! each with its actions directly available, and a missing hosted CLI's card offers *Install* directly, which shows the command (a stand-in installer via SAAMBHA_CLAUDE_INSTALL, so
 //! nothing goes to the network) with *Run* and *Cancel*, then installs and checks it again in place; on *Voice*
 //! with speech missing it shows the note, the selectable command and *Check again*, finds speech once it's there,
 //! and *Skip voice* goes on; Settings → *Voice* shows the same command and *Check again*. Needs a desktop session (or
@@ -35,7 +35,20 @@ async fn checked(app: &App, name: &str) -> bool {
 }
 
 async fn shows_button(app: &App, name: &str) -> bool {
-    nodes(app).await.iter().any(|n| n.name == name && BUTTONS.contains(&n.role.as_str()))
+    buttons(app, name).await > 0
+}
+
+async fn buttons(app: &App, name: &str) -> usize {
+    nodes(app).await.iter().filter(|n| n.name == name && BUTTONS.contains(&n.role.as_str())).count()
+}
+
+/// The four harness cards on *Choose AI* (SETUP-2).
+const HARNESSES: [&str; 4] = ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"];
+
+/// Clicks [harness]'s card's own button [name] (the first one after the card's name).
+async fn click_on_card(app: &App, harness: &str, name: &str, did: &str) {
+    expect(app, async || desktop(app.pid(), &["click-after", harness, name]).await.status.success(),
+        format!("SETUP-2: {did}; expected {harness}'s card to offer {name} directly")).await;
 }
 
 /// Whether Claude Code's own badge (the text right after its name) says it's not installed.
@@ -84,12 +97,12 @@ async fn open_choose_ai(app: &App, did: &str) {
     if shows_button(app, "Set up Saambha").await {
         app.click("Set up Saambha").await;
     }
-    expect(app, async || app.on_screen().await.iter().any(|s| s == "Claude Code"),
-        format!("SETUP-2: {did}; expected Choose AI with Claude Code")).await;
+    expect(app, async || { let shown = app.on_screen().await; HARNESSES.iter().all(|h| shown.iter().any(|s| s == h)) },
+        format!("SETUP-2: {did}; expected Choose AI showing the cards {HARNESSES:?}")).await;
 }
 
-/// SETUP-4, HARN-1, DIST-1, SETUP-9: on a first launch with claude missing, Claude Code can still be selected and
-/// offers Install; Install shows SAAMBHA_CLAUDE_INSTALL's command with Run and Cancel (no administrator, npm or
+/// SETUP-2, SETUP-4, HARN-1, DIST-1, SETUP-9: on a first launch with claude missing, Claude Code's card
+/// offers Install directly; Install shows SAAMBHA_CLAUDE_INSTALL's command with Run and Cancel (no administrator, npm or
 /// Node.js); Cancel leaves everything as it was; Run installs it and it's checked again in place, no restart.
 #[tokio::test]
 async fn choose_ai_installs_a_missing_hosted_cli_in_place() {
@@ -104,14 +117,14 @@ async fn choose_ai_installs_a_missing_hosted_cli_in_place() {
     let did = format!("first launch (fresh home, SAAMBHA_HARNESS unset), claude not installed at SAAMBHA_CLAUDE_BIN, SAAMBHA_CLAUDE_INSTALL={installer:?}");
     open_choose_ai(&app, &did).await;
 
-    app.click("Claude Code").await;
-    let did = format!("{did}; on Choose AI, selected Claude Code");
-    expect(&app, async || checked(&app, "Claude Code").await && not_installed(&app).await && shows_button(&app, "Install").await,
-        format!("SETUP-4: {did}; expected the missing harness selected, saying it's not installed, with Install")).await;
+    let did = format!("{did}; on Choose AI");
+    expect(&app, async || not_installed(&app).await && shows_button(&app, "Install").await,
+        format!("SETUP-4: {did}; expected Claude Code's card saying it's not installed, with Install")).await;
+    let installs = buttons(&app, "Install").await;
 
     let before_screen = app.on_screen().await;
     let before_files = files(&home);
-    app.click("Install").await;
+    click_on_card(&app, "Claude Code", "Install", &did).await;
     let clicked = format!("{did}, clicked Install");
     expect(&app, async || shows_button(&app, "Run").await && shows_button(&app, "Cancel").await,
         format!("SETUP-4, HARN-1: {clicked}; expected the command it will run shown with Run and Cancel")).await;
@@ -129,34 +142,34 @@ async fn choose_ai_installs_a_missing_hosted_cli_in_place() {
     app.click("Cancel").await;
     let cancelled = format!("{clicked}, then Cancel");
     expect(&app, async || !shows_button(&app, "Run").await && !app.on_screen().await.contains(&command)
-        && shows_button(&app, "Install").await && not_installed(&app).await && checked(&app, "Claude Code").await,
-        format!("SETUP-4, HARN-1: {cancelled}; expected everything as it was: command, Run and Cancel gone, Claude Code still selected and not installed, with Install")).await;
+        && buttons(&app, "Install").await == installs && not_installed(&app).await,
+        format!("SETUP-4, HARN-1: {cancelled}; expected everything as it was: command, Run and Cancel gone, Claude Code still not installed, with Install")).await;
     assert_eq!(files(&home), before_files, "HARN-1: {cancelled}; expected nothing installed or written");
 
-    app.click("Install").await;
+    click_on_card(&app, "Claude Code", "Install", &cancelled).await;
     expect(&app, async || shows_button(&app, "Run").await, format!("SETUP-4: {cancelled}; clicked Install again; expected Run")).await;
     app.click("Run").await;
     let ran = format!("{cancelled}; Install again, then Run (the installer prints {line:?}, installs claude and succeeds)");
     expect(&app, async || app.on_screen().await.iter().any(|s| s.contains(&line)),
         format!("HARN-1: {ran}; expected its latest output line {line:?} shown while it runs")).await;
     let pid = app.pid();
-    expect(&app, async || Path::new(&claude_bin).exists() && !not_installed(&app).await && !shows_button(&app, "Install").await
-        && !shows_button(&app, "Run").await && checked(&app, "Claude Code").await,
-        format!("SETUP-4: {ran}; expected Claude Code checked again in place: no longer 'not installed', Install gone, still selected")).await;
+    expect(&app, async || Path::new(&claude_bin).exists() && !not_installed(&app).await && buttons(&app, "Install").await < installs
+        && !shows_button(&app, "Run").await,
+        format!("SETUP-4: {ran}; expected Claude Code checked again in place: no longer 'not installed', its Install gone")).await;
     assert_eq!(app.pid(), pid, "SETUP-4: {ran}; expected no restart");
 }
 
-/// Goes from Choose AI to Voice: Claude Code (installed and signed in) selected, tested Ready, Continue.
+/// Goes from Choose AI to Voice: Claude Code (installed and signed in) tested Ready on its card, Continue.
 async fn on_to_voice(app: &App, did: &str) {
     on_to_voice_with(app, did, "Claude Code").await;
 }
 
-/// Goes from Choose AI to Voice: [harness] (installed and signed in) selected, tested Ready, Continue.
+/// Goes from Choose AI to Voice: [harness] (installed and signed in) tested Ready with its card's own Test
+/// connection, Continue (SETUP-11: the other harnesses, untested, don't block it).
 async fn on_to_voice_with(app: &App, did: &str, harness: &str) {
-    app.click(harness).await;
-    app.click("Test connection").await;
+    click_on_card(app, harness, "Test connection", did).await;
     expect(app, async || app.on_screen().await.iter().any(|s| s.contains("Ready")),
-        format!("SETUP-5: {did}; selected {harness} (installed, signed in) and clicked Test connection; expected Ready")).await;
+        format!("SETUP-5: {did}; clicked Test connection on {harness}'s card (installed, signed in); expected Ready")).await;
     app.click("Continue").await;
     expect(app, async || shows_button(app, "Skip voice").await,
         format!("SETUP-11, SETUP-6: {did}; {harness} ready, clicked Continue; expected Voice with Skip voice")).await;
@@ -348,8 +361,8 @@ async fn skills_step_tabs_and_review_finish() {
     // A tab goes back to its step, completed work kept.
     click_tab(&app, "Choose AI", &on_skills).await;
     let back = format!("{on_skills}; clicked the Choose AI tab");
-    expect(&app, async || checked(&app, "Codex CLI").await && app.on_screen().await.iter().any(|s| s.contains("Ready")),
-        format!("SETUP-1: {back}; expected Choose AI with Codex CLI still selected and Ready")).await;
+    expect(&app, async || app.on_screen().await.iter().any(|s| s.contains("Ready")),
+        format!("SETUP-1: {back}; expected Choose AI with Codex CLI still Ready")).await;
     click_tab(&app, "Skills", &back).await;
     expect(&app, async || skills_folder_shown(&app, &home).await.is_some(),
         format!("SETUP-1: {back}, then the Skills tab; expected Skills again showing ~/saambha-skills")).await;
@@ -359,7 +372,7 @@ async fn skills_step_tabs_and_review_finish() {
     expect(&app, async || shows_button(&app, "Finish").await,
         format!("SETUP-8: {review}; expected Review with Finish")).await;
     let shown = app.on_screen().await;
-    assert!(shown.iter().any(|s| s.contains("Codex CLI")), "SETUP-8: {review}; expected Codex CLI listed; on screen: {shown:?}");
+    assert!(shown.iter().any(|s| s.contains("Codex CLI")), "SETUP-8: {review}; expected the ready harness Codex CLI listed; on screen: {shown:?}");
     assert!(skills_folder_shown(&app, &home).await.is_some(), "SETUP-8: {review}; expected the skills folder ~/saambha-skills shown; on screen: {shown:?}");
     assert!(!nodes(&app).await.iter().any(|n| BUTTONS.contains(&n.role.as_str()) && n.name.starts_with("Edit")),
         "SETUP-8: {review}; expected no Edit buttons; on screen: {shown:?}");
@@ -403,10 +416,11 @@ async fn skills_step_tabs_and_review_finish() {
         "SETUP-8, SETUP-9: {again}; expected setup skipped; on screen: {:?}", app.on_screen().await);
 }
 
-/// CHAT-11, SETUP-8: setup with only Codex CLI selected (Claude Code and agy installed but left unselected); after
-/// Finish the chat's picker still offers every installed harness, and does so again after a restart.
+/// CHAT-11, SETUP-8, SETUP-11: setup with only Codex CLI tested Ready (Claude Code and agy installed but untested,
+/// which doesn't block Continue); after Finish the chat's picker still offers every installed harness, and does so
+/// again after a restart.
 #[tokio::test]
-async fn the_chat_picker_offers_installed_harnesses_not_selected_in_setup() {
+async fn the_chat_picker_offers_installed_harnesses_not_tested_in_setup() {
     let work = prepare_work(&[]);
     let home = work.path().to_path_buf();
     let codex = home.join(format!("codex-{}", word(20))).to_string_lossy().into_owned();
@@ -415,11 +429,8 @@ async fn the_chat_picker_offers_installed_harnesses_not_selected_in_setup() {
     let app = App::start_setup(work, "codex", &first_run(&settings)).await;
     let did = "first launch, Claude Code, agy and Codex CLI installed".to_string();
     open_choose_ai(&app, &did).await;
-    if checked(&app, "Claude Code").await {
-        app.click("Claude Code").await; // only Codex CLI selected
-    }
     on_to_voice_with(&app, &did, "Codex CLI").await;
-    let did = format!("{did}; selected only Codex CLI in setup");
+    let did = format!("{did}; tested only Codex CLI in setup");
     app.click("Skip voice").await;
     expect(&app, async || app.on_screen().await.iter().any(|s| s == "Start on login"),
         format!("SETUP-7: {did}; skipped voice; expected Desktop with Start on login")).await;
@@ -437,7 +448,7 @@ async fn the_chat_picker_offers_installed_harnesses_not_selected_in_setup() {
             format!("CHAT-11: {did}; expected the chat's picker button \"codex · …\"")).await;
         for harness in ["claude", "agy", "codex"] {
             expect(app, async || app.on_screen().await.iter().any(|s| s == harness),
-                format!("CHAT-11: {did}; opened the chat's picker; expected harness {harness:?} offered (installed, whatever setup selected)")).await;
+                format!("CHAT-11: {did}; opened the chat's picker; expected harness {harness:?} offered (installed, whatever setup tested)")).await;
         }
     };
     check(&app, &did).await;

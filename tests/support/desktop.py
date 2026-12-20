@@ -447,6 +447,17 @@ def main(pid, command, *args):
             if node.get_role_name() in BUTTONS and (node.get_name() or "").startswith(args[0]):
                 return 0 if node.get_action_iface().do_action(0) else 1
         return 1
+    if command == "click-after":
+        # Like "click", for the first button named args[1] after the node named args[0] that isn't a button: that
+        # card's or section's own button (its "Test connection", say), when several share the name.
+        inside = False
+        for node in everything(root):
+            name = node.get_name() or ""
+            if inside and node.get_role_name() in BUTTONS and name == args[1]:
+                return 0 if node.get_action_iface().do_action(0) else 1
+            if name == args[0] and node.get_role_name() not in BUTTONS:
+                inside = True
+        return 1
     if command == "under":
         # Everything on screen after the node named args[0] and before the next one named args[1] that
         # isn't a button: a section's content, between its heading and the next heading. Printed as "tree".

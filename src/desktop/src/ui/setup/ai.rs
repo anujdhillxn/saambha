@@ -12,8 +12,6 @@ const PROVIDERS: [(&str, &str, &str); 4] = [
     ("builtin", "Local model (Ollama)", "Uses your Ollama server. No hosted account required."),
 ];
 
-const DEFERRED: &str = "Deferred";
-
 /// What a harness's card says of its installation.
 fn badge_text(s: &crate::settings::Settings, name: &str) -> &'static str {
     if probe::installed(s, name) { "Installed" } else { "Not installed" }
@@ -30,17 +28,17 @@ pub(super) fn title(name: &str) -> &str {
 
 impl Wizard {
     pub(super) fn ai(self: &Rc<Self>) {
-        self.body.append(&label("Select one or more providers. You can mix cloud and local models."));
+        self.body.append(&label("Set up one or more AIs. You can mix cloud and local models."));
         for (name, title, description) in PROVIDERS {
-            let check = gtk::CheckButton::with_label(title);
-            check.add_css_class("heading");
             let item = column();
             item.add_css_class("setup-card");
             item.set_spacing(theme::SPACE_XS);
             let header = row();
-            check.set_hexpand(true);
-            header.append(&check);
-            let badge = note("Installed");
+            let heading = label(title);
+            heading.add_css_class("heading");
+            heading.set_hexpand(true);
+            header.append(&heading);
+            let badge = note(badge_text(&self.server.settings, name));
             badge.add_css_class("setup-badge");
             header.append(&badge);
             item.append(&header);
@@ -49,67 +47,29 @@ impl Wizard {
             details.set_margin_top(theme::SPACE_M);
             item.append(&details);
             self.body.append(&item);
-            check.connect_toggled(glib::clone!(#[weak] item, #[weak] details, move |check| {
-                details.set_visible(check.is_active());
-                if check.is_active() { item.add_css_class("selected"); }
-                else { item.remove_css_class("selected"); }
-            }));
-            details.set_visible(false);
-            check.set_active(self.draft.borrow().selected.iter().any(|p| p.harness == name));
-            let Some(agent) = self.server.services.harnesses.get(name) else { continue };
-            let initial = Picks { harness: name.into(), model: agent.model.clone(), effort: agent.efforts[0].into() };
-            badge.set_text(badge_text(&self.server.settings, name));
-            check.connect_toggled(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, move |check| {
-                {
-                    let mut d = wizard.draft.borrow_mut();
-                    d.selected.retain(|p| p.harness != name);
-                    if check.is_active() { d.selected.push(initial.clone()); }
-                    d.update(name);
-                }
-                while let Some(child) = details.first_child() { details.remove(&child); }
-                if check.is_active() { wizard.details(name, &details, &badge, true); }
-                wizard.refresh();
-            }));
-            if check.is_active() { self.details(name, &details, &badge, false); }
+            if self.server.services.harnesses.get(name).is_some() { self.details(name, &details, &badge); }
         }
         self.refresh();
     }
 
-    /// A selected harness's details: its options once it's installed, else its *Install* and *Set up later*.
-    fn details(self: &Rc<Self>, name: &'static str, details: &gtk::Box, badge: &gtk::Label, reveal: bool) {
+    /// A harness's details: its options once it's installed, else its *Install*.
+    fn details(self: &Rc<Self>, name: &'static str, details: &gtk::Box, badge: &gtk::Label) {
         badge.set_text(badge_text(&self.server.settings, name));
         let Some(command) = install_command(&self.server.settings, name) else {
-            return self.options(name, details, reveal);
+            return self.options(name, details);
         };
         let installed = glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, move || {
             if !probe::installed(&wizard.server.settings, name) { return; }
             while let Some(child) = details.first_child() { details.remove(&child); }
-            wizard.details(name, &details, &badge, true);
+            wizard.details(name, &details, &badge);
         });
         details.append(&super::install::installer(self.server.runtime.clone(), command, note, installed));
-        let status = note(if self.draft.borrow().deferred.iter().any(|n| n == name) { DEFERRED } else { "" });
-        let later = self.later(name, &status);
-        later.set_halign(gtk::Align::Start);
-        details.append(&later);
-        details.append(&status);
-    }
-
-    /// *Set up later* for [name], saying so on [status].
-    fn later(self: &Rc<Self>, name: &'static str, status: &gtk::Label) -> gtk::Button {
-        let later = gtk::Button::with_label("Set up later");
-        later.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] status, move |_| {
-            wizard.draft.borrow_mut().defer(name);
-            status.set_text(&format!("{DEFERRED} · return in Settings → Harnesses"));
-            wizard.refresh();
-        }));
-        later
     }
 
     fn refresh(&self) {
         let draft = self.draft.borrow();
         self.next.set_sensitive(draft.validated().is_some());
-        self.error.set_text(if draft.ready(&draft.default).is_none() { "Test at least one connection to continue." }
-            else if draft.validated().is_none() { "Test the remaining selections or choose Set up later." } else { "" });
+        self.error.set_text(if draft.validated().is_none() { "Test at least one connection to continue." } else { "" });
         for (name, button) in self.defaults.borrow().iter() {
             if let Some(button) = button.upgrade() {
                 button.set_sensitive(draft.ready(name).is_some());
@@ -118,12 +78,11 @@ impl Wizard {
         }
     }
 
-    fn options(self: &Rc<Self>, name: &'static str, details: &gtk::Box, reveal: bool) {
+    fn options(self: &Rc<Self>, name: &'static str, details: &gtk::Box) {
         let status = note("Loading models…");
         let fields = row();
         let actions = row();
         let test = gtk::Button::with_label("Test connection");
-        let later = self.later(name, &status);
         let default = gtk::Button::with_label("Make default");
         self.defaults.borrow_mut().insert(name, default.downgrade());
         let login = gtk::Button::with_label("Sign in");
@@ -132,7 +91,6 @@ impl Wizard {
         actions.set_sensitive(false);
         test.set_sensitive(false);
         actions.append(&test);
-        actions.append(&later);
         actions.append(&default);
         details.append(&fields);
         details.append(&note(&format!("Testing sends “{}”", probe::PROMPT)));
@@ -146,15 +104,18 @@ impl Wizard {
         let services = self.server.services.clone();
         let task = self.server.runtime.spawn(async move {
             let agent = services.harnesses.get(name).expect("installed harness");
-            (services.harnesses.models_of(agent).await, agent.efforts)
+            (services.harnesses.models_of(agent).await, agent.efforts, agent.model.clone())
         });
         self.running.borrow_mut().push(task.abort_handle());
         let weak = Rc::downgrade(self);
-        let container = details.downgrade();
         glib::spawn_future_local(async move {
-            let Ok((mut models, efforts)) = task.await else { return };
-            let (Some(wizard), Some(details)) = (weak.upgrade(), container.upgrade()) else { return };
-            let Some(p) = wizard.pick(name) else { return };
+            let Ok((mut models, efforts, initial)) = task.await else { return };
+            let Some(wizard) = weak.upgrade() else { return };
+            let p = wizard.pick(name).unwrap_or_else(|| {
+                let p = Picks { harness: name.into(), model: initial, effort: efforts[0].into() };
+                wizard.draft.borrow_mut().picks.push(p.clone());
+                p
+            });
             if models.is_empty() { models.push(p.model.clone()); }
             let model = picker("Model", &models.iter().map(String::as_str).collect::<Vec<_>>(), &p.model);
             model.set_hexpand(true);
@@ -166,25 +127,9 @@ impl Wizard {
                 field.append(picker);
                 fields.append(&field);
             }
-            if reveal && let Some(card) = details.parent() {
-                // Scroll after GTK has allocated the expanded card, including the model pickers.
-                let first_frame = std::cell::Cell::new(true);
-                card.add_tick_callback(move |card, _| {
-                    if first_frame.take() { return glib::ControlFlow::Continue; }
-                    if let Some(body) = card.parent()
-                        && let Some(view) = body.parent().and_downcast::<gtk::Viewport>()
-                        && let Some(bounds) = card.compute_bounds(&body)
-                    {
-                        view.vadjustment().unwrap().clamp_page(bounds.y().into(), (bounds.y() + bounds.height()).into());
-                    }
-                    glib::ControlFlow::Break
-                });
-            }
             let current = Picks { harness: name.into(), model: value(&model), effort: value(&effort) };
             if current != p { wizard.change(current); }
-            status.set_text(if wizard.draft.borrow().ready(name).is_some() { "Ready" }
-                else if wizard.draft.borrow().deferred.contains(&name.to_string()) { DEFERRED }
-                else { "Not tested" });
+            status.set_text(if wizard.draft.borrow().ready(name).is_some() { "Ready" } else { "Not tested" });
             for picker in [&model, &effort] {
                 picker.connect_selected_notify(glib::clone!(#[weak] wizard, #[weak] model, #[weak] effort, #[weak] status, move |_| {
                     wizard.change(Picks { harness: name.into(), model: value(&model), effort: value(&effort) });
@@ -199,7 +144,6 @@ impl Wizard {
                     {
                         let mut d = wizard.draft.borrow_mut();
                         d.ready.retain(|old| old.harness != name);
-                        d.deferred.retain(|n| n != name);
                     }
                     wizard.refresh();
                     status.set_text(if sign_in { "Complete sign-in in your browser…" } else { "Testing…" });
@@ -234,7 +178,7 @@ impl Wizard {
                                 if !sign_in { button.set_label("Retry"); }
                             }
                         }
-                        wizard.draft.borrow_mut().update(name);
+                        wizard.draft.borrow_mut().update();
                         wizard.refresh();
                     });
                 }));
@@ -243,14 +187,14 @@ impl Wizard {
     }
 
     fn pick(&self, name: &str) -> Option<Picks> {
-        self.draft.borrow().selected.iter().find(|p| p.harness == name).cloned()
+        self.draft.borrow().picks.iter().find(|p| p.harness == name).cloned()
     }
 
     fn change(&self, p: Picks) {
         let mut d = self.draft.borrow_mut();
-        if let Some(old) = d.selected.iter_mut().find(|old| old.harness == p.harness) {
+        if let Some(old) = d.picks.iter_mut().find(|old| old.harness == p.harness) {
             old.clone_from(&p);
-            d.update(&p.harness);
+            d.update();
         }
         drop(d);
         self.refresh();

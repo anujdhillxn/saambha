@@ -448,7 +448,6 @@ button.setup-step, button.setup-step:checked { background: none; box-shadow: non
   border-radius: var(--radius-field);
   padding: var(--space-l) var(--space-xl);
 }
-.setup-card.selected { border-color: @accent; }
 .setup-card .heading { font-weight: 600; }
 .setup-icon { color: @accent; }
 .setup-note { color: @text_muted; font-size: var(--text-body); }
