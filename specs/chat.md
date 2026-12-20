@@ -74,7 +74,8 @@
   opens the sidebar on its section, and clicking the active one leaves it open; only the header's
   sidebar toggle closes it, and opens it again on the section last shown. The *Tasks* button carries a dot while a
   task has something unread. The chat opens on *Conversations*.
-- **CHAT-11** The chat offers the same harness segments, model list and effort slider as Defaults (AGENT-4).
+- **CHAT-11** The chat offers the same harness segments, model list and effort slider as Defaults (AGENT-4),
+  showing every installed or configured harness regardless of which harnesses were selected during setup.
   Switching the harness, model, or effort in the chat applies only to the shown conversation and
   does not change the default picks for new conversations. When an existing conversation is shown, the switch
   is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
