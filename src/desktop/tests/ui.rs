@@ -226,27 +226,27 @@ fn check_first_run(server: &Server, dir: &Path) {
                 assert_eq!(all(&window, "setup-card").len(), 4);
                 assert_eq!(all(&window, "setup-step").len(), 4);
                 assert!(!button("Continue").is_sensitive());
-                for name in ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"] {
-                    let pick = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some(name)).unwrap();
-                    if name.starts_with("Local") { pick.set_active(true); }
+                // Every card is shown, with no selection to make; each one's actions are its own.
+                let card = |name: &str| all(&window, "setup-card").into_iter()
+                    .find(|c| control(c, &|l: &gtk::Label| l.label() == name).is_some()).unwrap();
+                let in_card = |name: &str, label: &str| control(&card(name), &|b: &gtk::Button| b.label().as_deref() == Some(label)).unwrap();
+                assert!(control::<gtk::CheckButton>(&window.clone().upcast(), &|_| true).is_none(), "no selection checkboxes");
+                for name in ["Codex CLI", "Antigravity CLI"] {
+                    assert!(control(&card(name), &|b: &gtk::Button| b.label().as_deref() == Some("Install")).is_some(), "{name} offers Install");
                 }
-                wait_for(|| button("Test connection").is_sensitive(), "model listing");
-                let test = button("Test connection");
-                let view = test.ancestor(gtk::Viewport::static_type()).unwrap();
-                wait_for(|| test.compute_bounds(&view).is_some_and(|b| b.height() > 0. && b.y() >= 0.
-                    && b.y() + b.height() <= view.height() as f32), "local test button in view");
-                test.emit_clicked();
+                let local = || in_card("Local model (Ollama)", "Test connection");
+                wait_for(|| local().is_sensitive(), "model listing");
+                local().emit_clicked();
                 wait_for(|| button("Continue").is_sensitive(), "successful connection");
-                let hosted = control(&window, &|b: &gtk::CheckButton| b.label().as_deref() == Some("Claude Code")).unwrap();
-                hosted.set_active(true);
-                assert!(!button("Continue").is_sensitive());
-                wait_for(|| button("Test connection").is_sensitive(), "hosted model listing");
-                button("Sign in").emit_clicked();
-                wait_for(|| button("Test connection").is_sensitive(), "provider login");
-                assert!(!button("Continue").is_sensitive());
-                button("Test connection").emit_clicked();
-                wait_for(|| button("Continue").is_sensitive(), "both connections ready");
-                button("Make default").emit_clicked();
+                let hosted = |label: &str| in_card("Claude Code", label);
+                wait_for(|| hosted("Test connection").is_sensitive(), "hosted model listing");
+                hosted("Sign in").emit_clicked();
+                wait_for(|| hosted("Test connection").is_sensitive(), "provider login");
+                assert!(button("Continue").is_sensitive(), "the local harness stays ready while the other signs in");
+                hosted("Test connection").emit_clicked();
+                wait_for(|| hosted("Make default").is_sensitive(), "both connections ready");
+                hosted("Make default").emit_clicked();
+                assert!(button("Continue").is_sensitive());
                 button("Continue").emit_clicked();
                 window.downcast::<gtk::Window>().unwrap().close();
             } else {

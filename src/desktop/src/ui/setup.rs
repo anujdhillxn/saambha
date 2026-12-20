@@ -33,10 +33,10 @@ const TABS: [(Page, &str); 4] = [(Page::Ai, "Choose AI"), (Page::Voice, "Voice")
 #[derive(Serialize, Deserialize)]
 struct Draft {
     page: Page,
-    selected: Vec<Picks>,
+    /// The model and effort set for each installed harness.
+    picks: Vec<Picks>,
     default: String,
     ready: Vec<Picks>,
-    deferred: Vec<String>,
     login: Option<bool>,
     /// The voice shortcut to bind, as a GTK accelerator.
     #[serde(default)]
@@ -46,23 +46,16 @@ struct Draft {
 
 impl Draft {
     fn ready(&self, name: &str) -> Option<&Picks> {
-        self.ready.iter().find(|p| p.harness == name && self.selected.contains(p))
+        self.ready.iter().find(|p| p.harness == name && self.picks.contains(p))
     }
 
     fn validated(&self) -> Option<&Picks> {
-        self.selected.iter().all(|p| self.ready.contains(p) || self.deferred.contains(&p.harness))
-            .then(|| self.ready(&self.default)).flatten()
+        self.ready(&self.default)
     }
 
-    fn defer(&mut self, name: &str) {
-        self.ready.retain(|p| p.harness != name);
-        self.update(name);
-        self.deferred.push(name.into());
-    }
-
-    fn update(&mut self, name: &str) {
-        self.ready.retain(|p| self.selected.contains(p));
-        self.deferred.retain(|n| n != name);
+    /// Drops tests of settings changed since, and makes a ready harness the default if the default isn't.
+    fn update(&mut self) {
+        self.ready.retain(|p| self.picks.contains(p));
         if self.ready(&self.default).is_none() {
             self.default = self.ready.first().map(|p| p.harness.clone()).unwrap_or_default();
         }
@@ -168,10 +161,10 @@ impl Wizard {
         content.append(&buttons);
         let file = Saved::<Draft>::new(server.settings.preferences_file.with_file_name("setup-draft.json"));
         let mut draft = file.load().unwrap_or_else(|| Draft {
-            page: Page::Welcome, selected: Vec::new(), default: server.services.harnesses.defaults().harness,
-            ready: Vec::new(), deferred: Vec::new(), login: None, shortcut: None, skills: server.settings.skills_dir.clone(),
+            page: Page::Welcome, picks: Vec::new(), default: server.services.harnesses.defaults().harness,
+            ready: Vec::new(), login: None, shortcut: None, skills: server.settings.skills_dir.clone(),
         });
-        draft.ready.retain(|p| draft.selected.contains(p) && probe::installed(&server.settings, &p.harness)
+        draft.ready.retain(|p| draft.picks.contains(p) && probe::installed(&server.settings, &p.harness)
             && server.services.harnesses.get(&p.harness).is_some());
         if !matches!(draft.page, Page::Welcome | Page::Ai) && draft.validated().is_none() {
             draft.page = Page::Ai;
@@ -280,7 +273,7 @@ impl Wizard {
             self.bound.replace(Some(accel.clone()));
         }
         let default = d.validated().ok_or("Choose a tested default.")?;
-        if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.selected, &d.ready, skills) {
+        if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.picks, &d.ready, skills) {
             if login.is_some_and(|(_, old)| !set_login(old)) {
                 return Err(format!("{why}. Could not restore login startup."));
             }
@@ -382,8 +375,8 @@ impl Wizard {
 
     fn review(self: &Rc<Self>) {
         let d = self.draft.borrow();
-        for p in &d.selected {
-            let state = if d.default == p.harness { "Default" } else if d.ready.contains(p) { "Ready" } else { "Deferred" };
+        for p in d.ready.iter().filter(|p| d.picks.contains(p)) {
+            let state = if d.default == p.harness { "Default" } else { "Ready" };
             let line = card_row("network-server-symbolic", ai::title(&p.harness), &format!("{}  ·  {}", p.model, p.effort));
             line.append(&note(state));
             self.body.append(&line);
@@ -499,27 +492,25 @@ mod tests {
         assert!(Page::Review.step(-1) == Page::Skills);
     }
 
+    // SETUP-5, SETUP-11
     #[test]
-    fn each_selection_needs_a_test_or_deferral_and_an_edit_invalidates_only_that_test() {
+    fn any_ready_harness_is_enough_and_a_change_invalidates_only_that_test() {
         let local = Picks { harness: "builtin".into(), model: "local".into(), effort: "off".into() };
         let hosted = Picks { harness: "codex".into(), model: "cloud".into(), effort: "high".into() };
-        let mut d = Draft { page: Page::Ai, selected: vec![local.clone(), hosted.clone()], default: String::new(),
-            ready: vec![local.clone()], deferred: vec![], login: None, shortcut: None, skills: PathBuf::new() };
-        d.update("builtin");
+        let mut d = Draft { page: Page::Ai, picks: vec![local.clone(), hosted.clone()], default: String::new(),
+            ready: vec![], login: None, shortcut: None, skills: PathBuf::new() };
         assert!(d.validated().is_none());
-        d.defer("codex");
-        assert_eq!(d.validated(), Some(&local), "a harness set up later, installed or not, doesn't block the others");
+        d.ready.push(local.clone());
+        d.update();
+        assert_eq!(d.validated(), Some(&local), "the only ready harness is the default, the untested one doesn't block");
         d.ready.push(hosted.clone());
-        d.update("codex");
-        assert_eq!(d.validated(), Some(&local));
+        d.update();
+        assert_eq!(d.validated(), Some(&local), "another ready harness leaves the default alone");
         d.default = "codex".into();
         assert_eq!(d.validated(), Some(&hosted));
-        d.selected[1].model = "another".into();
-        d.update("codex");
+        d.picks[1].model = "another".into();
+        d.update();
         assert_eq!(d.ready, std::slice::from_ref(&local));
-        assert!(d.validated().is_none());
-        d.selected.pop();
-        d.update("codex");
         assert_eq!(d.validated(), Some(&local));
     }
 }
