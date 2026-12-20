@@ -148,11 +148,12 @@ fn two() -> u32 {
 
 /// [text] as the agent wrote it, if it's a valid reply, else what's wrong with it, to tell the agent. A
 /// ```json fence around it is let through.
-pub fn check(text: &str, skills: &Path, refs: &Path) -> Result<Reply, String> {
+pub fn check(text: &str, skills: &[PathBuf], refs: &Path) -> Result<Reply, String> {
     let json = unfenced(text.trim());
     let mut document: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("it isn't a valid reply: {e}"))?;
     if let Some(reply) = document.get_mut("reply") {
-        resolve(reply, &[skills, refs], true)?;
+        let places: Vec<&Path> = skills.iter().map(PathBuf::as_path).chain([refs]).collect();
+        resolve(reply, &places, true)?;
     }
     let document: Document = serde_json::from_value(document).map_err(|e| format!("it isn't a valid reply: {e}"))?;
     if document.say.is_empty() && document.reply.is_none() {
@@ -183,20 +184,21 @@ pub fn as_text(details: &str) -> String {
     component(details).map(|c| c.text()).unwrap_or_default()
 }
 
-/// What a check's [on_done] runs: a script in [skills] (the skills folder), or python3, sh or bash running
-/// one, with any arguments after; else why it can't, so an old reply can't run just anything.
-pub fn hook(on_done: &[String], skills: &Path) -> Result<Vec<String>, String> {
+/// What a check's [on_done] runs, and the folder to run it in: a script in one of [skills] (the skills
+/// folders), or python3, sh or bash running one, with any arguments after; else why it can't, so an old
+/// reply can't run just anything.
+pub fn hook(on_done: &[String], skills: &[PathBuf]) -> Result<(Vec<String>, PathBuf), String> {
     let script = match on_done.first().map(String::as_str) {
         Some("python3" | "sh" | "bash") => on_done.get(1),
         _ => on_done.first(),
     };
-    let inside = script.and_then(|script| std::fs::canonicalize(script).ok())
-        .zip(std::fs::canonicalize(skills).ok())
-        .is_some_and(|(script, skills): (PathBuf, PathBuf)| script.starts_with(skills) && script.is_file());
-    if !inside {
-        return Err(format!("an \"on_done\" {on_done:?} doesn't run a script in the skills folder ({})", skills.display()));
-    }
-    Ok(on_done.to_vec())
+    let script = script.and_then(|script| std::fs::canonicalize(script).ok()).filter(|script| script.is_file());
+    let folder = script.and_then(|script| skills.iter().find(|dir| std::fs::canonicalize(dir).is_ok_and(|dir| script.starts_with(dir))));
+    let Some(folder) = folder else {
+        let skills = skills.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" or ");
+        return Err(format!("an \"on_done\" {on_done:?} doesn't run a script in the skills folder ({skills})"));
+    };
+    Ok((on_done.to_vec(), folder.clone()))
 }
 
 /// The component at [path] in [details] that can be ticked (a check, or a card with one), if there is one.
@@ -304,7 +306,7 @@ fn unfenced(text: &str) -> &str {
 }
 
 impl Check {
-    fn check(&self, skills: &Path) -> Result<(), String> {
+    fn check(&self, skills: &[PathBuf]) -> Result<(), String> {
         if !self.on_done.is_empty() {
             hook(&self.on_done, skills)?;
         }
@@ -314,7 +316,7 @@ impl Check {
 
 impl Component {
     /// Whether it makes sense beyond its shape: what serde can't tell.
-    fn check(&self, skills: &Path) -> Result<(), String> {
+    fn check(&self, skills: &[PathBuf]) -> Result<(), String> {
         match self {
             Component::Grid { columns, children } => {
                 if *columns == 0 || *columns > MAX_COLUMNS {
@@ -403,22 +405,25 @@ mod tests {
     use super::*;
 
     fn check_(text: &str) -> Result<Reply, String> {
-        check(text, Path::new("/nonexistent"), Path::new("/nonexistent"))
+        check(text, &["/nonexistent".into()], Path::new("/nonexistent"))
     }
 
     #[test]
-    fn on_done_runs_only_a_script_in_the_skills_folder() {
+    fn on_done_runs_only_a_script_in_a_skills_folder() {
+        let builtin = tempfile::tempdir().unwrap();
         let skills = tempfile::tempdir().unwrap();
         std::fs::write(skills.path().join("mark.py"), "").unwrap();
         let script = skills.path().join("mark.py").display().to_string();
+        let dirs = [builtin.path().to_path_buf(), skills.path().to_path_buf()];
+        assert_eq!(hook(&["sh".into(), script.clone()], &dirs).unwrap().1, skills.path());
         let card = |on_done: serde_json::Value| format!(r#"{{"reply": {{"type": "card", "title": "A", "check": {{"done": false, "on_done": {on_done}}}}}}}"#);
 
-        assert!(check(&card(serde_json::json!(["python3", script])), skills.path(), skills.path()).is_ok());
-        assert!(check(&card(serde_json::json!([script, "--flag"])), skills.path(), skills.path()).is_ok());
-        assert!(check(&card(serde_json::json!(["rm", "-rf", "/"])), skills.path(), skills.path()).unwrap_err().contains("doesn't run a script in the skills folder"));
-        assert!(check(&card(serde_json::json!(["python3", "/etc/passwd"])), skills.path(), skills.path()).is_err());
+        assert!(check(&card(serde_json::json!(["python3", script])), &dirs, skills.path()).is_ok());
+        assert!(check(&card(serde_json::json!([script, "--flag"])), &dirs, skills.path()).is_ok());
+        assert!(check(&card(serde_json::json!(["rm", "-rf", "/"])), &dirs, skills.path()).unwrap_err().contains("doesn't run a script in the skills folder"));
+        assert!(check(&card(serde_json::json!(["python3", "/etc/passwd"])), &dirs, skills.path()).is_err());
         let undone = format!(r#"{{"reply": {{"type": "check", "on_done": ["python3", "{script}"]}}}}"#);
-        assert!(check(&undone, skills.path(), skills.path()).unwrap_err().contains("missing field `done`"));
+        assert!(check(&undone, &dirs, skills.path()).unwrap_err().contains("missing field `done`"));
     }
 
     #[test]
@@ -433,7 +438,9 @@ mod tests {
 
     #[test]
     fn a_ref_is_replaced_by_its_file() {
+        let builtin = tempfile::tempdir().unwrap();
         let skills = tempfile::tempdir().unwrap();
+        let dirs = [builtin.path().to_path_buf(), skills.path().to_path_buf()];
         let refs = tempfile::tempdir().unwrap();
         let file = |dir: &tempfile::TempDir, name: &str, json: &str| {
             std::fs::write(dir.path().join(name), json).unwrap();
@@ -441,7 +448,7 @@ mod tests {
         };
         let cards = file(&refs, "cards.json", r#"{"type": "grid", "children": [{"type": "card", "title": "DRW"}]}"#);
         let note = file(&skills, "note.json", r#"{"type": "text", "text": "Hi"}"#);
-        let check = |reply: String| check(&format!(r#"{{"reply": {reply}}}"#), skills.path(), refs.path());
+        let check = |reply: String| check(&format!(r#"{{"reply": {reply}}}"#), &dirs, refs.path());
 
         let reply = check(format!(r#"{{"type": "stack", "children": [{{"type": "ref", "path": "{note}"}}, {{"type": "ref", "path": "{cards}"}}]}}"#)).unwrap();
         assert_eq!(as_text(&reply.details), "Hi\nDRW");

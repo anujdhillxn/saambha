@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gtk::glib;
 use tokio::net::TcpListener;
 
-use crate::agent::SkillsDir;
+use crate::agent::SkillsDirs;
 use crate::agent::agy::Agy;
 use crate::agent::builtin::chat::OpenAiChat;
 use crate::agent::builtin::tools::Tools;
@@ -51,8 +51,16 @@ fn picks(settings: &Settings, name: &str) -> Picks {
 }
 
 /// The agent harness [name], each conversation running with what [picks] gives it, compacting conversations past [auto_compact].
+/// The built-in skills, written out for the harnesses to read, then the user's.
+fn skills_dirs(settings: &Settings) -> SkillsDirs {
+    if let Err(e) = crate::agent::write_builtin_skills(&settings.builtin_skills_dir) {
+        log::error!("Can't write the built-in skills to {}: {e}", settings.builtin_skills_dir.display());
+    }
+    SkillsDirs::new(settings.builtin_skills_dir.clone(), settings.skills_dir.clone())
+}
+
 /// Its skills in [skills_dir].
-pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Arc<AutoCompact>, skills_dir: &SkillsDir) -> Result<Arc<dyn Assistant>, String> {
+pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Arc<AutoCompact>, skills_dir: &SkillsDirs) -> Result<Arc<dyn Assistant>, String> {
     let base = |name| Harness {
         name,
         workspace: settings.workspace.clone(),
@@ -166,11 +174,11 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
 /// The harness settings.harness names, as settings set it up.
 pub fn configured_harness(settings: &Settings) -> Result<Arc<dyn Assistant>, String> {
     let auto_compact = Arc::new(AutoCompact::new(Arc::new(Preferences::new(settings.preferences_file.clone())), settings.auto_compact));
-    harness(settings, &settings.harness, fixed(picks(settings, &settings.harness)), &auto_compact, &SkillsDir::new(settings.skills_dir.clone()))
+    harness(settings, &settings.harness, fixed(picks(settings, &settings.harness)), &auto_compact, &skills_dirs(settings))
 }
 
 /// Every harness, each knowing the program it runs, so the chat offers those installed and Settings all.
-fn harnesses(settings: &Settings, preferences: Arc<Preferences>, auto_compact: &Arc<AutoCompact>, skills_dir: &SkillsDir) -> Result<Harnesses, String> {
+fn harnesses(settings: &Settings, preferences: Arc<Preferences>, auto_compact: &Arc<AutoCompact>, skills_dir: &SkillsDirs) -> Result<Harnesses, String> {
     let mut agents = Vec::new();
     for name in ["builtin", "agy", "claude", "codex"] {
         let binary = match name {
@@ -236,7 +244,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
     let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
     let auto_compact = Arc::new(AutoCompact::new(preferences.clone(), settings.auto_compact));
-    let skills_dir = SkillsDir::new(settings.skills_dir.clone());
+    let skills_dir = skills_dirs(settings);
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact, &skills_dir)?;
     let history = crate::history::open(&settings.history_database, &settings.history_tuning(), now)?;
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
@@ -327,9 +335,9 @@ mod tests {
         let settings = settings(&dir, &[]);
 
         for name in ["builtin", "agy", "claude", "codex"] {
-            assert!(harness(&settings, name, fixed(picks(&settings, name)), &auto_compact(&settings), &SkillsDir::new(settings.skills_dir.clone())).is_ok(), "{name}");
+            assert!(harness(&settings, name, fixed(picks(&settings, name)), &auto_compact(&settings), &skills_dirs(&settings)).is_ok(), "{name}");
         }
-        assert_eq!(harness(&settings, "pi", fixed(picks(&settings, "pi")), &auto_compact(&settings), &SkillsDir::new(settings.skills_dir.clone())).err(),
+        assert_eq!(harness(&settings, "pi", fixed(picks(&settings, "pi")), &auto_compact(&settings), &skills_dirs(&settings)).err(),
                    Some("Unknown harness \"pi\": use \"builtin\", \"agy\", \"claude\" or \"codex\"".into()));
     }
 
@@ -352,18 +360,34 @@ mod tests {
         assert!(agent_assistant(&settings, &agent("agy"), &workspace, "You code.", &state).err().unwrap().contains("agents run in \"claude\" or \"codex\""));
     }
 
+    // SKILL-1, SKILL-3, SKILL-4
     #[tokio::test]
-    async fn claude_code_finds_the_skills_setting_once_it_runs() {
+    async fn codex_has_the_built_in_skills_with_no_skills_folder_of_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir, &[("HARNESS", "codex"), ("SKILLS_DIR", ""), ("CODEX_BIN", &crate::agent::tests::fake("codex"))]);
+
+        harness(&settings, "codex", fixed(picks(&settings, "codex")), &auto_compact(&settings), &skills_dirs(&settings)).unwrap().ask("c1", "hi", &|_| {}).await;
+
+        assert!(dir.path().join("codex/skills/saambha-agents/SKILL.md").is_file());
+    }
+
+    #[tokio::test]
+    // SKILL-2, SKILL-3, SKILL-4
+    async fn claude_code_finds_the_built_in_skills_and_the_users_once_it_runs() {
         let dir = tempfile::tempdir().unwrap();
         let skills = dir.path().join("my-skills");
+        std::fs::create_dir_all(skills.join("music")).unwrap();
+        std::fs::write(skills.join("music/SKILL.md"), "").unwrap();
         let claude = crate::agent::tests::fake("claude");
 
         let settings = settings(&dir, &[("HARNESS", "claude"), ("SKILLS_DIR", skills.to_str().unwrap()), ("CLAUDE_BIN", &claude)]);
-        let assistant = harness(&settings, "claude", fixed(picks(&settings, "claude")), &auto_compact(&settings), &SkillsDir::new(settings.skills_dir.clone())).unwrap();
+        let assistant = harness(&settings, "claude", fixed(picks(&settings, "claude")), &auto_compact(&settings), &skills_dirs(&settings)).unwrap();
         assert!(std::fs::symlink_metadata(dir.path().join(".claude/skills")).is_err());
         assistant.ask("c1", "hi", &|_| {}).await;
 
-        assert_eq!(std::fs::read_link(dir.path().join(".claude/skills")).unwrap(), PathBuf::from("../my-skills"));
+        let link = |name: &str| std::fs::read_link(dir.path().join(".claude/skills").join(name)).unwrap();
+        assert_eq!((link("saambha-agents"), link("music")),
+                   (PathBuf::from("../../.local/share/saambha/skills/saambha-agents"), PathBuf::from("../../my-skills/music")));
     }
 
     #[test]
@@ -409,7 +433,7 @@ mod tests {
         std::fs::copy(crate::agent::tests::real_workspace().join(".agy/hooks.json"), dir.path().join(".agy/hooks.json")).unwrap();
         let settings = settings(&dir, &[("HARNESS", "agy"), ("AGY_BIN", &crate::agent::tests::fake("agy"))]);
 
-        harness(&settings, "agy", fixed(picks(&settings, "agy")), &auto_compact(&settings), &SkillsDir::new(settings.skills_dir.clone())).unwrap().ask("c1", "hi", &|_| {}).await;
+        harness(&settings, "agy", fixed(picks(&settings, "agy")), &auto_compact(&settings), &skills_dirs(&settings)).unwrap().ask("c1", "hi", &|_| {}).await;
 
         let prompt = std::fs::read_to_string(dir.path().join("agy/AGENTS.md")).unwrap();
         assert_eq!(prompt, format!("Work in {}, skills in {}.", dir.path().display(), dir.path().join("skills").display()));

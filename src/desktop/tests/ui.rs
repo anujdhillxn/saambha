@@ -177,7 +177,7 @@ fn world() -> World {
 
     let mut setup_settings = settings.clone();
     setup_settings.claude_bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/setup-cli").to_string_lossy().into_owned();
-    setup_settings.skills_dir = dir.path().join("new-skills");
+    setup_settings.skills_dir = vec![dir.path().join("new-skills")];
     let setup = Server::new(compose::services(&setup_settings).unwrap(), runtime.handle().clone(), &setup_settings);
     check_first_run(&setup, dir.path());
     let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});

@@ -45,7 +45,7 @@ After first launch, open the gear at the bottom left. Settings replaces the chat
 - **Harnesses** sets the harness, model and effort for new conversations. Harnesses that aren't installed or signed in are dimmed; pick one to see why, with **Install** (shows the provider’s installer command, then runs it for your account only) or **Sign in**.
 - **Voice** controls desktop recording and playback. Pick system devices or select a microphone and speaker for Saambha. Speaking voices come from the configured Piper model’s folder.
 - **Desktop** controls login startup and the voice shortcut.
-- **Advanced** sets the skills directory, agent timeout, Ollama context size and Claude and Codex model lists. Press Enter or leave a field to save. Restart Saambha to apply changes.
+- **Advanced** sets the skills directories (colon-separated), agent timeout, Ollama context size and Claude and Codex model lists. Press Enter or leave a field to save. Restart Saambha to apply changes.
 - **About** shows the running version and lets you copy it.
 
 ## Using it
@@ -97,4 +97,4 @@ Open the app on the same Wi-Fi and click **Allow** on the desktop the first time
 
 ## Skills
 
-Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, choose it in **Settings → Advanced → Skills directory**, and run `./dev-setup.sh` again. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.
+Teach Saambha new tricks with skills: a folder per skill with a `SKILL.md` saying when to use it and how. Keep them in their own git repo, choose it in **Settings → Advanced → Skills directory**, and run `./dev-setup.sh` again. Several folders, separated by colons (or a list in `advanced.skills_dir`), are read in order after Saambha's own skills in `agent/skills/`: a skill in a later folder overrides one of the same name. You can also just ask Saambha to learn something; it writes the skill itself. Rules for every request go in `agent/system-prompt.md`.

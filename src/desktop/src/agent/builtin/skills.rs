@@ -1,7 +1,7 @@
 //! The skills, listed in the system prompt by name and when to use them; the model reads a skill's
 //! SKILL.md when it needs it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, PartialEq)]
 pub struct Skill {
@@ -10,10 +10,10 @@ pub struct Skill {
     pub location: PathBuf,
 }
 
-/// Each <dir>/<skill>/SKILL.md with a name and description in its frontmatter, by name.
-pub fn find(dir: &Path) -> Vec<Skill> {
-    let mut skills: Vec<Skill> = std::fs::read_dir(dir).into_iter().flatten().flatten()
-        .map(|entry| entry.path().join("SKILL.md"))
+/// The SKILL.md in each of [folders] with a name and description in its frontmatter, by name.
+pub fn find(folders: impl IntoIterator<Item = PathBuf>) -> Vec<Skill> {
+    let mut skills: Vec<Skill> = folders.into_iter()
+        .map(|folder| folder.join("SKILL.md"))
         .filter_map(|location| {
             let text = std::fs::read_to_string(&location).ok()?;
             let (name, description) = frontmatter(&text)?;
@@ -55,6 +55,11 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::SkillsDirs;
+
+    fn in_dir(dir: &std::path::Path) -> Vec<Skill> {
+        find(SkillsDirs::new(dir.to_path_buf(), Vec::new()).skills().into_values())
+    }
 
     fn fixtures() -> PathBuf {
         crate::settings::root().join("tests/fixtures/skills")
@@ -62,7 +67,7 @@ mod tests {
 
     #[test]
     fn each_skill_by_name_with_when_to_use_it() {
-        let skills = find(&fixtures());
+        let skills = in_dir(&fixtures());
 
         assert_eq!(skills, [
             Skill { name: "alarms".into(), description: "Set alarms and reminders. Use when the user asks to be reminded.".into(),
@@ -83,14 +88,14 @@ mod tests {
             }
         }
 
-        let skills = find(dir.path());
+        let skills = in_dir(dir.path());
 
         assert_eq!(skills.iter().map(|s| (s.name.as_str(), s.description.as_str())).collect::<Vec<_>>(), [("quoted", "Says: hi")]);
     }
 
     #[test]
     fn no_skills_folder_is_no_skills() {
-        assert_eq!(find(Path::new("/nowhere")), []);
+        assert_eq!(in_dir(std::path::Path::new("/nowhere")), []);
     }
 
     #[test]
