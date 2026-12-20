@@ -1,11 +1,12 @@
 //! Saambha's own harness, in this process, doing what an agent CLI does as pi (https://pi.dev) does it:
-//! the model gets Saambha's prompt, the skills and the tools (read, bash, edit, write), and is asked
+//! the model gets Saambha's prompt, the skills and the tools (read, bash, edit, write, and the run's MCP servers'), and is asked
 //! again with what its tools did until it answers. Each session is kept in session_dir, one JSON line per
 //! message, so it survives a restart, and is compacted as it nears the model's context window.
 
 pub mod chat;
 pub mod compaction;
 pub mod conversation;
+pub mod mcp;
 pub mod skills;
 pub mod tools;
 
@@ -20,6 +21,7 @@ use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, 
 use crate::agent::preferences::AutoCompact;
 use chat::{Chat, Completion};
 use conversation::Conversation;
+use mcp::{Mcp, Servers};
 use tools::Tools;
 
 /// A model error that may pass (see chat::ChatError) is retried this many times, the first after
@@ -31,6 +33,7 @@ pub struct Builtin {
     pub base: Harness,
     pub chat: Arc<dyn Chat>,
     pub tools: Tools,
+    pub mcp: Mcp,
     pub session_dir: PathBuf,
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
     /// Tokens the model can take in.
@@ -130,7 +133,14 @@ impl Builtin {
         let user = json!({"role": "user", "content": text});
         conversation.append(std::slice::from_ref(&user));
         let mut messages = self.with_prompt(conversation.load(), options);
-        let tools = tools_for(options);
+        let servers = match self.mcp.connect(&options.mcp_servers).await {
+            Ok(servers) => servers,
+            Err(why) => {
+                log::error!("{why}");
+                return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
+            }
+        };
+        let tools = tools_for(options, &servers);
         let mut acted = false;
         let picks = self.base.picks_for(id, options);
         let mut turns = 0;
@@ -175,6 +185,7 @@ impl Builtin {
             }
             step[0]["tool_calls"] = json!(calls);
             acted = true;
+            let mut images = Vec::new();
             for call in &calls {
                 let name = call["function"]["name"].as_str().unwrap_or_default();
                 let args = match &call["function"]["arguments"] {
@@ -183,10 +194,20 @@ impl Builtin {
                 };
                 on_event(Event::ToolUse(super::step(name, &args)));
                 let result = match tools.iter().any(|tool| tool["function"]["name"] == name) {
+                    true if servers.has(name) => {
+                        let output = servers.call(name, &args).await;
+                        images.extend(output.images);
+                        output.text
+                    }
                     true => self.tools.run(name, &args, id).await,
                     false => format!("Error: there's no tool {name:?}"),
                 };
                 step.push(json!({"role": "tool", "tool_call_id": call["id"], "content": result}));
+            }
+            // A tool's message is text only, so the images its MCP tools gave come after, as the user's.
+            if !images.is_empty() {
+                let content: Vec<Value> = [json!({"type": "text", "text": "The images the tools gave back:"})].into_iter().chain(images).collect();
+                step.push(json!({"role": "user", "content": content}));
             }
             conversation.append(&step);
             messages.extend(step);
@@ -194,12 +215,13 @@ impl Builtin {
     }
 }
 
-/// The tools a run with [options] has.
-fn tools_for(options: &Options) -> Vec<Value> {
+/// The tools a run with [options] has: the built-in ones it allows, and its MCP [servers]'.
+fn tools_for(options: &Options, servers: &Servers) -> Vec<Value> {
     let mut tools = tools::definitions();
     if let Some(only) = &options.tools {
         tools.retain(|tool| only.iter().any(|name| tool["function"]["name"] == name.as_str()));
     }
+    tools.extend_from_slice(servers.definitions());
     tools
 }
 
@@ -213,7 +235,7 @@ impl Assistant for Builtin {
     }
 
     fn check(&self, options: &Options) -> Result<(), String> {
-        options.only(&["system_prompt", "raw", "history", "max_turns", "tools"])?;
+        options.only(&["system_prompt", "raw", "history", "max_turns", "tools", "mcp_servers"])?;
         let known: Vec<Value> = tools::definitions().iter().map(|tool| tool["function"]["name"].clone()).collect();
         match options.tools.iter().flatten().find(|tool| !known.contains(&Value::from(tool.as_str()))) {
             Some(tool) => Err(format!("the builtin harness has no tool {tool:?}: it has {}", known.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))),
@@ -332,6 +354,7 @@ mod tests {
             base: harness(fakes, "builtin", "gemma4:e4b", "off"),
             chat,
             tools: Tools::new(fakes.workspace.clone(), fakes.dir.path().join("home"), fakes.dir.path().to_path_buf(), None),
+            mcp: Mcp { http: crate::http::client().build().expect("an HTTP client"), workspace: fakes.workspace.clone() },
             session_dir: fakes.dir.path().join("sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),
             context_window: 16384,
@@ -397,15 +420,55 @@ mod tests {
         assert!(saved.contains(r#"Error: there's no tool \"bash\""#), "{saved}");
     }
 
+    // CMD-6
+    #[tokio::test]
+    async fn a_run_has_its_mcp_servers_tools_beside_the_built_in_ones_it_allows_and_sees_their_images() {
+        let fakes = Fakes::default();
+        let url = mcp::tests::http_server(("Authorization", "Bearer t")).await;
+        let servers = [
+            ("cam".to_string(), mcp::tests::stdio_server(fakes.dir.path())),
+            ("web".to_string(), crate::agent::McpServer::Http { url, headers: [("Authorization".to_string(), "Bearer t".to_string())].into() }),
+        ];
+        let chat = Arc::new(FakeChat::default());
+        chat.calls("", &[("mcp__cam__shot", json!({"of": "a cat"})), ("mcp__web__fail", json!({}))]).says("A cat");
+        let options = Options { tools: Some(vec!["read".into()]), mcp_servers: servers.into(), ..Options::default() };
+
+        let reply = builtin(&fakes, chat.clone()).ask_with("c1", "show me", &options, &|_| {}).await;
+
+        assert_eq!(reply, Answer::Agent("A cat".into()));
+        let request = chat.requests.lock().unwrap()[0].clone();
+        assert_eq!(tool_names(&request), ["read", "mcp__cam__shot", "mcp__cam__fail", "mcp__web__shot", "mcp__web__fail"]);
+        let step: Vec<Value> = chat.last_messages()[3..].iter().map(|m| json!([m["role"], m["content"]])).collect();
+        assert_eq!(step, [
+            json!(["tool", "a picture of a cat"]),
+            json!(["tool", "Error: it broke"]),
+            json!(["user", [
+                {"type": "text", "text": "The images the tools gave back:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0"}},
+            ]]),
+        ]);
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_mcp_server_cannot_start_says_so() {
+        let fakes = Fakes::default();
+        let server = crate::agent::McpServer::Stdio { command: "/no/such".into(), args: Vec::new(), env: Default::default() };
+        let options = Options { mcp_servers: [("x".to_string(), server)].into(), ..Options::default() };
+
+        let reply = builtin(&fakes, Arc::default()).ask_with("c1", "go", &options, &|_| {}).await;
+
+        assert!(matches!(&reply, Answer::Saambha(said) if said.contains("can't reach the MCP server \"x\"")), "{reply:?}");
+    }
+
     // CMD-5
     #[test]
-    fn it_turns_away_mcp_servers_and_tools_it_does_not_have() {
+    fn it_turns_away_tools_it_does_not_have() {
         let fakes = Fakes::default();
         let builtin = builtin(&fakes, Arc::default());
         let server = crate::agent::McpServer::Stdio { command: "x".into(), args: Vec::new(), env: Default::default() };
 
         assert!(builtin.check(&Options { raw: true, ephemeral: true, max_turns: Some(1), tools: Some(vec!["bash".into()]), ..Options::default() }).is_ok());
-        assert!(builtin.check(&Options { mcp_servers: [("x".to_string(), server)].into(), ..Options::default() }).unwrap_err().contains("mcp_servers"));
+        assert!(builtin.check(&Options { mcp_servers: [("x".to_string(), server)].into(), ..Options::default() }).is_ok());
         assert!(builtin.check(&Options { tools: Some(vec!["Bash".into()]), ..Options::default() }).unwrap_err().contains("\"Bash\""));
     }
 

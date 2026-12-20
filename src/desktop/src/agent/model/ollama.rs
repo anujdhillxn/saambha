@@ -21,7 +21,7 @@ pub struct OllamaClient {
 
 impl OllamaClient {
     pub fn new(base_url: &str, timeout: Duration) -> OllamaClient {
-        let http = reqwest::Client::builder().timeout(timeout).build().expect("an HTTP client");
+        let http = crate::http::client().timeout(timeout).build().expect("an HTTP client");
         OllamaClient { base_url: base_url.trim_end_matches('/').to_string(), http }
     }
 

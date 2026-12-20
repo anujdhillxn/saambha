@@ -111,3 +111,7 @@ path = "command.rs"
 [[test]]
 name = "skills"
 path = "skills.rs"
+
+[[test]]
+name = "builtin_mcp"
+path = "builtin_mcp.rs"

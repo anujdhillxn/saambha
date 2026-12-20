@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""A stand-in stdio MCP server (newline-delimited JSON-RPC) for CMD-6: `mcp <log> <tool>`.
+Logs every message it gets to <log> (one JSON per line) and offers one tool, <tool>, whose result is the
+text in $MCP_SAY (as given through mcp_servers' env) and the PNG image in $MCP_IMAGE (base64)."""
+import json, os, sys
+
+log, tool = sys.argv[1], sys.argv[2]
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    msg = json.loads(line)
+    with open(log, "a") as f:
+        f.write(json.dumps(msg) + "\n")
+    if "id" not in msg or "method" not in msg:
+        continue
+    method = msg["method"]
+    if method == "initialize":
+        result = {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": tool, "description": "Looks something up.",
+                             "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": os.environ.get("MCP_SAY", "")},
+                              {"type": "image", "data": os.environ.get("MCP_IMAGE", ""), "mimeType": "image/png"}]}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()

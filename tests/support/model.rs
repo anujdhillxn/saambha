@@ -15,6 +15,17 @@ pub enum Answer {
     Text(String),
     /// 500, as when the model fails.
     Fail,
+    /// 200, its first choice a call of the named tool with these arguments.
+    Call(String, Value),
+}
+
+/// One scripted answer to a request that offers the model tools (see [Model::script]).
+#[derive(Clone, Debug)]
+pub enum Step {
+    /// Calls the offered tool whose name contains this text, with these arguments.
+    Call(String, Value),
+    /// Answers with this text.
+    Say(String),
 }
 
 struct State {
@@ -25,6 +36,8 @@ struct State {
     requests: Vec<(String, Value)>,
     /// The models `GET /api/tags` reports installed (CHAT-28), by name.
     tags: Vec<String>,
+    /// Answers, in turn, to requests that offer tools, before [answer].
+    script: std::collections::VecDeque<Step>,
 }
 
 #[derive(Clone)]
@@ -37,7 +50,7 @@ impl Model {
     pub async fn start(answer: Answer) -> Model {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let state = Arc::new(Mutex::new(State { answer, held: false, prompt_tokens: 10, requests: Vec::new(), tags: Vec::new() }));
+        let state = Arc::new(Mutex::new(State { answer, held: false, prompt_tokens: 10, requests: Vec::new(), tags: Vec::new(), script: Default::default() }));
         let shared = state.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -50,6 +63,11 @@ impl Model {
     /// Has `GET /api/tags` report these models installed, as Ollama names them (none unless set).
     pub fn install(&self, names: &[String]) {
         self.state.lock().unwrap().tags = names.to_vec();
+    }
+
+    /// Answers the next requests that offer the model tools (a non-empty `tools`) with these steps, in turn.
+    pub fn script(&self, steps: &[Step]) {
+        self.state.lock().unwrap().script = steps.iter().cloned().collect();
     }
 
     pub fn answer(&self, answer: Answer) {
@@ -109,7 +127,22 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         while !tags && state.lock().unwrap().held {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let (answer, prompt, installed) = { let s = state.lock().unwrap(); (s.answer.clone(), s.prompt_tokens, s.tags.clone()) };
+        let offers_tools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+        let (answer, prompt, installed, step) = {
+            let mut s = state.lock().unwrap();
+            let step = if offers_tools && !tags { s.script.pop_front() } else { None };
+            (s.answer.clone(), s.prompt_tokens, s.tags.clone(), step)
+        };
+        let answer = match step {
+            Some(Step::Say(text)) => Answer::Text(text),
+            Some(Step::Call(part, args)) => {
+                let name = body["tools"].as_array().into_iter().flatten()
+                    .filter_map(|t| t["function"]["name"].as_str())
+                    .find(|n| n.contains(&part)).unwrap_or(&part).to_string();
+                Answer::Call(name, args)
+            }
+            None => answer,
+        };
         let (status, reply) = if tags {
             let models: Vec<Value> = installed.iter().map(|n| json!({"name": n, "model": n, "size": 1, "digest": "0", "details": {}})).collect();
             ("200 OK", json!({"models": models}))
@@ -117,6 +150,12 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
             Answer::Text(text) => ("200 OK", json!({
                 "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": body["model"],
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": prompt, "completion_tokens": 5, "total_tokens": prompt + 5},
+            })),
+            Answer::Call(name, args) => ("200 OK", json!({
+                "id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": body["model"],
+                "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": null,
+                    "tool_calls": [{"id": format!("call_{}", name.len()), "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}}],
                 "usage": {"prompt_tokens": prompt, "completion_tokens": 5, "total_tokens": prompt + 5},
             })),
             Answer::Fail => ("500 Internal Server Error", json!({"error": {"message": "model failed", "type": "server_error"}})),
