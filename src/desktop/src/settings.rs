@@ -89,6 +89,22 @@ impl Value for PathBuf {
     }
 }
 
+/// [paths], colon-separated.
+pub fn show_paths(paths: &[PathBuf]) -> String {
+    paths.iter().map(Value::show).collect::<Vec<_>>().join(":")
+}
+
+/// Paths, colon-separated.
+impl Value for Vec<PathBuf> {
+    fn show(&self) -> String {
+        show_paths(self)
+    }
+
+    fn parse(raw: &str, home: &Path) -> Option<Self> {
+        raw.split(':').filter(|path| !path.is_empty()).map(|path| PathBuf::parse(path, home)).collect()
+    }
+}
+
 macro_rules! numbers {
     ($($kind:ty),*) => {$(
         impl Value for $kind {
@@ -143,6 +159,7 @@ macro_rules! settings {
                     let name = key.strip_prefix("SAAMBHA_")?.to_ascii_lowercase();
                     advanced.get(&name).map(|value| match value {
                         serde_json::Value::String(text) => text.clone(),
+                        serde_json::Value::Array(paths) => paths.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join(":"),
                         other => other.to_string(),
                     })
                 }))
@@ -207,8 +224,11 @@ settings! {
     harness: String = |_, _| "claude".to_string(),
     /// The agent's working folder: system-prompt.md, Claude Code's .claude/ and agy's guard (.agy/) live here.
     workspace: PathBuf = |root: &Path, _| repo(root).join("agent"),
-    /// The agent's skills (a separate git repo), shared by both harnesses.
-    skills_dir: PathBuf = |_, home: &Path| home.join("saambha-skills"),
+    /// Where Saambha writes its own skills (agent/skills/, built into the app) at start, before the user's.
+    builtin_skills_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/skills"),
+    /// The user's skills folders (each its own git repo), after the built-in ones (see skills_dirs): a
+    /// skill in a later one overrides one of the same name before it.
+    skills_dir: Vec<PathBuf> = |_, home: &Path| vec![home.join("saambha-skills")],
     /// Where scripts write components for the agent's replies to point to (a "ref"), besides the skills.
     refs_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/out"),
     /// Repos, comma-separated, whose agents (in their .saambha/agents/) Saambha can hand tasks to,
@@ -381,7 +401,8 @@ mod tests {
         assert_eq!(s.port, 8765);
         assert_eq!(s.devices_file, PathBuf::from("/repo/src/desktop/devices.json"));
         assert_eq!(s.workspace, PathBuf::from("/repo/agent"));
-        assert_eq!(s.skills_dir, PathBuf::from("/home/me/saambha-skills"));
+        assert_eq!(s.skills_dir, [PathBuf::from("/home/me/saambha-skills")]);
+        assert_eq!(s.builtin_skills_dir, PathBuf::from("/home/me/.local/share/saambha/skills"));
         assert_eq!(s.system_prompt_file(), PathBuf::from("/repo/agent/system-prompt.md"));
     }
 
@@ -400,10 +421,10 @@ mod tests {
     #[test]
     fn an_override_is_read_as_the_settings_kind() {
         let s = settings(&[("SAAMBHA_HARNESS", "agy"), ("SAAMBHA_PORT", "9000"), ("SAAMBHA_HEAVY_CPU_LOAD", "1.5"),
-                           ("SAAMBHA_SKILLS_DIR", "~/projects/skills")]).unwrap();
+                           ("SAAMBHA_SKILLS_DIR", "~/projects/skills:/opt/skills")]).unwrap();
 
         assert_eq!((s.harness.as_str(), s.port, s.heavy_cpu_load), ("agy", 9000, 1.5));
-        assert_eq!(s.skills_dir, PathBuf::from("/home/me/projects/skills"));
+        assert_eq!(s.skills_dir, [PathBuf::from("/home/me/projects/skills"), PathBuf::from("/opt/skills")]);
     }
 
     #[test]
@@ -417,6 +438,18 @@ mod tests {
 
         assert!(shell.contains("PORT='8765'\n") && shell.contains("HARNESS='claude'\n"), "{shell}");
         assert!(shell.contains(r"SKILLS_DIR='/it'\''s here'"), "{shell}");
+    }
+
+    // SKILL-1
+    #[test]
+    fn the_skills_folders_can_be_a_list_in_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        std::fs::write(&path, r#"{"advanced":{"skills_dir":["~/mine","/shared/skills"]}}"#).unwrap();
+
+        let settings = Settings::load(dir.path(), dir.path(), |key| (key == "SAAMBHA_PREFERENCES_FILE").then(|| path.display().to_string())).unwrap();
+
+        assert_eq!(settings.skills_dir, [dir.path().join("mine"), PathBuf::from("/shared/skills")]);
     }
 
     // CHAT-26
@@ -433,7 +466,7 @@ mod tests {
         let settings = load();
         assert_eq!(settings.port, 5678);
         assert_eq!(settings.agent_timeout, 900);
-        assert_eq!(settings.skills_dir, dir.path().join("skills"));
+        assert_eq!(settings.skills_dir, [dir.path().join("skills")]);
         let prefs = crate::agent::preferences::Preferences::new(path.clone());
         prefs.set_effort("low");
         assert_eq!(load(), settings);

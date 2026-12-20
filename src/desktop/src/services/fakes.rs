@@ -299,7 +299,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let services = Arc::new(Services {
         team,
         subtasks: crate::subtasks::Subtasks::new(dir.path().join("subtasks.json")),
-        skills_dir: crate::agent::SkillsDir::new(std::env::temp_dir().join("saambha-test-skills")),
+        skills_dir: crate::agent::SkillsDirs::new(std::env::temp_dir().join("saambha-test-builtin-skills"), vec![std::env::temp_dir().join("saambha-test-skills")]),
         refs_dir: std::env::temp_dir().join("saambha-test-refs"),
         on_done_timeout: std::time::Duration::from_secs(5),
         reply_tries: 2,

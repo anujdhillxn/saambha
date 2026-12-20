@@ -162,7 +162,7 @@ impl Wizard {
         let file = Saved::<Draft>::new(server.settings.preferences_file.with_file_name("setup-draft.json"));
         let mut draft = file.load().unwrap_or_else(|| Draft {
             page: Page::Welcome, picks: Vec::new(), default: server.services.harnesses.defaults().harness,
-            ready: Vec::new(), login: None, shortcut: None, skills: server.settings.skills_dir.clone(),
+            ready: Vec::new(), login: None, shortcut: None, skills: server.settings.skills_dir.last().cloned().unwrap_or_default(),
         });
         draft.ready.retain(|p| draft.picks.contains(p) && probe::installed(&server.settings, &p.harness)
             && server.services.harnesses.get(&p.harness).is_some());
@@ -279,7 +279,7 @@ impl Wizard {
             }
             return Err(why);
         }
-        self.server.services.skills_dir.set(skills.clone());
+        self.server.services.skills_dir.set(vec![skills.clone()]);
         Ok(())
     }
 

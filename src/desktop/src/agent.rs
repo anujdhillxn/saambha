@@ -181,7 +181,7 @@ pub struct Harness {
     /// The $names the system prompt can use, and their values; $skills_dir besides, when it has skills.
     pub prompt_vars: Vec<(String, String)>,
     /// The skills it's given: an agent's has none.
-    pub skills_dir: Option<SkillsDir>,
+    pub skills_dir: Option<SkillsDirs>,
     /// The model and effort ("off", "low", "medium" or "high") each conversation runs with.
     pub picks: Picked,
     /// Its session of each conversation.
@@ -194,21 +194,58 @@ pub struct Harness {
     pub locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-/// The skills folder, shared so that choosing another reaches everything that uses it at once.
+/// Saambha's own skills (agent/skills/), each file by its path in the folder, built into the app so it has
+/// them wherever it runs.
+const BUILTIN_SKILLS: &[(&str, &str)] = &[
+    ("saambha-agents/SKILL.md", include_str!("../../../agent/skills/saambha-agents/SKILL.md")),
+];
+
+/// Writes the built-in skills into [dir] afresh, so one the app no longer has goes too.
+pub fn write_builtin_skills(dir: &Path) -> std::io::Result<()> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    for (file, text) in BUILTIN_SKILLS {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().expect("a skill's folder"))?;
+        std::fs::write(path, text)?;
+    }
+    Ok(())
+}
+
+/// The skills folders: the built-in one, then the user's, shared so that choosing others reaches
+/// everything that uses them at once.
 #[derive(Clone)]
-pub struct SkillsDir(Arc<std::sync::RwLock<PathBuf>>);
+pub struct SkillsDirs {
+    builtin: PathBuf,
+    user: Arc<std::sync::RwLock<Vec<PathBuf>>>,
+}
 
-impl SkillsDir {
-    pub fn new(path: PathBuf) -> SkillsDir {
-        SkillsDir(Arc::new(std::sync::RwLock::new(path)))
+impl SkillsDirs {
+    pub fn new(builtin: PathBuf, user: Vec<PathBuf>) -> SkillsDirs {
+        SkillsDirs { builtin, user: Arc::new(std::sync::RwLock::new(user)) }
     }
 
-    pub fn get(&self) -> PathBuf {
-        self.0.read().unwrap().clone()
+    /// Every folder, in the order their skills override each other's: later wins.
+    pub fn all(&self) -> Vec<PathBuf> {
+        std::iter::once(self.builtin.clone()).chain(self.user.read().unwrap().iter().cloned()).collect()
     }
 
-    pub fn set(&self, path: PathBuf) {
-        *self.0.write().unwrap() = path;
+    /// The folder new skills go in: the user's last, else the built-in one.
+    pub fn own(&self) -> PathBuf {
+        self.user.read().unwrap().last().cloned().unwrap_or_else(|| self.builtin.clone())
+    }
+
+    pub fn set(&self, user: Vec<PathBuf>) {
+        *self.user.write().unwrap() = user;
+    }
+
+    /// Each skill's folder (one with a SKILL.md), by its folder's name: a later folder's wins.
+    pub fn skills(&self) -> std::collections::BTreeMap<std::ffi::OsString, PathBuf> {
+        self.all().iter().filter_map(|dir| std::fs::read_dir(dir).ok()).flatten().flatten()
+            .filter(|entry| entry.path().join("SKILL.md").is_file())
+            .map(|entry| (entry.file_name(), entry.path()))
+            .collect()
     }
 }
 
@@ -229,7 +266,7 @@ impl Harness {
         });
         let mut vars = self.prompt_vars.clone();
         if let Some(skills) = &self.skills_dir {
-            vars.push(("skills_dir".into(), skills.get().to_string_lossy().into()));
+            vars.push(("skills_dir".into(), skills.own().to_string_lossy().into()));
         }
         substitute(template.trim(), &vars)
     }
@@ -510,7 +547,7 @@ pub mod tests {
             workspace: fakes.workspace.clone(),
             system_prompt_file: fakes.dir.path().join("system-prompt.md"),
             prompt_vars: vec![("workspace".into(), "/workspace".into())],
-            skills_dir: Some(SkillsDir::new(fakes.workspace.join("skills"))),
+            skills_dir: Some(SkillsDirs::new(fakes.dir.path().join("builtin-skills"), vec![fakes.workspace.join("skills")])),
             picks: fixed(Picks { harness: name.into(), model: model.into(), effort: effort.into() }),
             sessions: Sessions::new(fakes.dir.path().join("harness-sessions").join(name)),
             timeout: Duration::from_secs(5),
@@ -524,8 +561,46 @@ pub mod tests {
         let fakes = Fakes::default();
         let base = harness(&fakes, "claude", "opus", "low");
         std::fs::write(&base.system_prompt_file, "skills in $skills_dir").unwrap();
-        base.skills_dir.as_ref().unwrap().set("/home/me/chosen".into());
+        base.skills_dir.as_ref().unwrap().set(vec!["/home/me/first".into(), "/home/me/chosen".into()]);
         assert_eq!(base.system_prompt(), "skills in /home/me/chosen");
+    }
+
+    // SKILL-4
+    #[test]
+    fn the_built_in_skills_are_written_afresh_and_match_the_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let builtin = dir.path().join("skills");
+        std::fs::create_dir_all(builtin.join("dropped")).unwrap();
+
+        write_builtin_skills(&builtin).unwrap();
+
+        assert!(!builtin.join("dropped").exists());
+        let repo = crate::settings::repo(&crate::settings::root()).join("agent/skills");
+        let mut shipped: Vec<_> = std::fs::read_dir(&repo).unwrap().map(|e| e.unwrap().file_name()).collect();
+        shipped.sort();
+        assert_eq!(SkillsDirs::new(builtin.clone(), Vec::new()).skills().into_keys().collect::<Vec<_>>(), shipped);
+        assert_eq!(std::fs::read(builtin.join("saambha-agents/SKILL.md")).unwrap(), std::fs::read(repo.join("saambha-agents/SKILL.md")).unwrap());
+    }
+
+    // SKILL-1, SKILL-2
+    #[test]
+    fn a_later_skills_folder_overrides_a_skill_of_the_same_name_and_a_missing_one_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = |folder: &str, name: &str| {
+            std::fs::create_dir_all(dir.path().join(folder).join(name)).unwrap();
+            std::fs::write(dir.path().join(folder).join(name).join("SKILL.md"), "").unwrap();
+        };
+        skill("builtin", "agents");
+        skill("builtin", "music");
+        skill("mine", "music");
+        skill("shared", "alarms");
+        std::fs::create_dir_all(dir.path().join("mine/notes")).unwrap(); // no SKILL.md: not a skill
+        let dirs = SkillsDirs::new(dir.path().join("builtin"), ["mine", "gone", "shared"].map(|d| dir.path().join(d)).to_vec());
+
+        let skills: Vec<_> = dirs.skills().into_iter().map(|(name, path)| (name.into_string().unwrap(), path)).collect();
+
+        assert_eq!(skills, [("agents".into(), dir.path().join("builtin/agents")), ("alarms".into(), dir.path().join("shared/alarms")),
+                            ("music".into(), dir.path().join("mine/music"))]);
     }
 
     fn vars() -> Vec<(String, String)> {

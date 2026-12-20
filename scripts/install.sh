@@ -110,13 +110,16 @@ else
 fi
 eval "$settings"
 
-step "Skills ($SKILLS_DIR)"
-if [ -d "$SKILLS_DIR" ]; then
-    echo "found"
-else
-    mkdir -p "$SKILLS_DIR"
-    echo "created (empty): put your skills repo here, or set advanced.skills_dir in preferences.json"
-fi
+IFS=: read -ra skills_dirs <<< "$SKILLS_DIR"
+for skills_dir in "${skills_dirs[@]}"; do
+    step "Skills ($skills_dir)"
+    if [ -d "$skills_dir" ]; then
+        echo "found"
+    else
+        mkdir -p "$skills_dir"
+        echo "created (empty): put your skills repo here, or set advanced.skills_dir in preferences.json"
+    fi
+done
 
 setup_agy() {
     step "Antigravity CLI (agy)"

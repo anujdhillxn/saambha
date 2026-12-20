@@ -53,7 +53,7 @@ pub struct Services {
     /// Commands run on a schedule, each in a conversation of its own.
     pub tasks: crate::tasks::Tasks,
     /// Where the skills are: the only scripts a check's on_done may run.
-    pub skills_dir: crate::agent::SkillsDir,
+    pub skills_dir: crate::agent::SkillsDirs,
     /// Where scripts write the components a reply's refs point to, besides the skills folder.
     pub refs_dir: std::path::PathBuf,
     /// How long a check's on_done may run.
@@ -537,7 +537,7 @@ impl Services {
                 Answer::Saambha(text) => return reply::plain(&text),
                 Answer::Agent(text) => text,
             };
-            let why = match reply::check(&text, &self.skills_dir.get(), &self.refs_dir) {
+            let why = match reply::check(&text, &self.skills_dir.all(), &self.refs_dir) {
                 Ok(reply) => return reply,
                 Err(why) => why,
             };
@@ -560,14 +560,14 @@ impl Services {
         if check.on_done.is_empty() {
             return;
         }
-        let command = match reply::hook(&check.on_done, &self.skills_dir.get()) {
-            Ok(command) => command,
+        let (command, folder) = match reply::hook(&check.on_done, &self.skills_dir.all()) {
+            Ok(hook) => hook,
             Err(why) => return log::warn!("Not running an on_done: {why}"),
         };
         log::info!("Ticked: running {command:?}");
         let input = serde_json::to_vec(&ticked).expect("a component as JSON");
         let run = async {
-            let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(self.skills_dir.get())
+            let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder)
                 .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
                 .kill_on_drop(true).spawn()?;
             if let Some(mut stdin) = child.stdin.take() {
@@ -1105,7 +1105,7 @@ mod tests {
     #[tokio::test]
     async fn ticking_a_card_runs_its_on_done_with_the_card() {
         let w = world();
-        let skills = w.services.skills_dir.get();
+        let skills = w.services.skills_dir.own();
         std::fs::create_dir_all(&skills).unwrap();
         let (script, out) = (skills.join("mark.sh"), skills.join("ticked.json"));
         std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();

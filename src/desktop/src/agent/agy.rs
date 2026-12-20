@@ -95,9 +95,9 @@ impl Agy {
         if options.raw {
             return Ok(());
         }
-        for entry in self.base.skills_dir.iter().filter_map(|dir| std::fs::read_dir(dir.get()).ok()).flatten().flatten() {
-            if let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) {
-                write(&skills.join(entry.file_name()).join("SKILL.md"), &text)?;
+        for (name, folder) in self.base.skills_dir.iter().flat_map(crate::agent::SkillsDirs::skills) {
+            if let Ok(text) = std::fs::read_to_string(folder.join("SKILL.md")) {
+                write(&skills.join(name).join("SKILL.md"), &text)?;
             }
         }
         Ok(())

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, SkillsDir, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, TIMEOUT_REPLY, Usage, step, why_it_failed};
 use crate::agent::preferences::Picks;
 use app_server::AppServer;
 
@@ -61,12 +61,12 @@ impl Codex {
             write(&self.home.join("reply.json"), &schema::schema())?;
         }
         write(&self.home.join("system-prompt.md"), &prompt)?;
-        if let Some(skills_dir) = self.base.skills_dir.as_ref().map(SkillsDir::get) {
+        if let Some(dirs) = &self.base.skills_dir {
             let skills = self.home.join("skills");
             let _ = std::fs::remove_dir_all(&skills); // the folder is only ever these copies
-            for entry in std::fs::read_dir(&skills_dir).into_iter().flatten().flatten() {
-                if let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) {
-                    write(&skills.join(entry.file_name()).join("SKILL.md"), &text)?;
+            for (name, folder) in dirs.skills() {
+                if let Ok(text) = std::fs::read_to_string(folder.join("SKILL.md")) {
+                    write(&skills.join(name).join("SKILL.md"), &text)?;
                 }
             }
         }

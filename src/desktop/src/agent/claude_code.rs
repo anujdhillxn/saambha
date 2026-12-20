@@ -1,10 +1,12 @@
 //! The Claude Code harness: `claude -p` in the workspace.
 //!
 //! Claude Code finds the sudo / rm -rf guard in .claude/settings.json because it runs with the workspace
-//! as its cwd. It only looks for skills in .claude/skills, so that is kept a link to skills_dir. It reads
+//! as its cwd. It only looks for skills in .claude/skills, so that is kept a folder of links to the skills. It reads
 //! only those settings, not the user's own (their skills, plugins, MCP servers, memory), which also turn
 //! off what Claude Code brings for developers (CLAUDE.md files, its bundled skills and plugins).
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -46,7 +48,7 @@ impl ClaudeCode {
 
     /// Runs [text] in [conversation] with [options], in its session of it unless they're ephemeral.
     async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
-        if !options.raw && let Some(Err(why)) = self.base.skills_dir.as_ref().map(|skills| link_skills(&self.base.workspace, &skills.get())) {
+        if !options.raw && let Some(Err(why)) = self.base.skills_dir.as_ref().map(|dirs| link_skills(&self.base.workspace, &dirs.skills())) {
             log::error!("Can't give Claude Code its skills: {why}");
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
@@ -266,24 +268,26 @@ fn transcripts(config: &Path, workspace: &Path) -> PathBuf {
     config.join("projects").join(project)
 }
 
-/// Points the workspace's .claude/skills at [skills_dir], relative, so the folders can move together.
-fn link_skills(workspace: &Path, skills_dir: &Path) -> Result<(), String> {
-    let link = workspace.join(".claude/skills");
-    let target = relative(skills_dir, &workspace.join(".claude"));
-    if std::fs::read_link(&link).is_ok_and(|current| current == target) {
-        return Ok(());
+/// Makes the workspace's .claude/skills a folder of links to [skills] (each skill's folder by name), relative,
+/// so the folders can move together. Only links are ever in it: one that's a skill of its own isn't replaced.
+fn link_skills(workspace: &Path, skills: &BTreeMap<OsString, PathBuf>) -> Result<(), String> {
+    let folder = workspace.join(".claude/skills");
+    let failed = |e: std::io::Error| format!("Can't link the skills in {}: {e}", folder.display());
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    for entry in std::fs::read_dir(&folder).map_err(failed)?.flatten() {
+        if !entry.path().is_symlink() {
+            return Err(format!("{} isn't Saambha's link; move it to your skills folder", entry.path().display()));
+        }
+        if std::fs::read_link(entry.path()).ok() != skills.get(&entry.file_name()).map(|target| relative(target, &folder)) {
+            std::fs::remove_file(entry.path()).map_err(failed)?;
+        }
     }
-    if link.is_dir() && !link.is_symlink() {
-        return Err(format!("{} is a folder; move its skills to {}", link.display(), skills_dir.display()));
+    for (name, target) in skills {
+        let link = folder.join(name);
+        if !link.is_symlink() {
+            std::os::unix::fs::symlink(relative(target, &folder), &link).map_err(failed)?;
+        }
     }
-    let linked = std::fs::create_dir_all(workspace.join(".claude"))
-        .and_then(|_| match std::fs::remove_file(&link) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        })
-        .and_then(|_| std::os::unix::fs::symlink(&target, &link));
-    linked.map_err(|e| format!("Can't link {}: {e}", link.display()))?;
-    log::info!("Linked {} -> {}", link.display(), target.display());
     Ok(())
 }
 
@@ -609,33 +613,43 @@ mod tests {
         assert!(!claude.busy());
     }
 
+    fn skills(pairs: &[(&str, &Path)]) -> BTreeMap<OsString, PathBuf> {
+        pairs.iter().map(|(name, path)| (OsString::from(name), path.to_path_buf())).collect()
+    }
+
+    // SKILL-3
     #[test]
-    fn the_skills_folder_is_linked_where_claude_code_looks() {
+    fn each_skill_is_linked_where_claude_code_looks() {
         let dir = tempfile::tempdir().unwrap();
-        let skills = dir.path().join("elsewhere/skills");
+        let music = dir.path().join("elsewhere/skills/music");
 
-        link_skills(dir.path(), &skills).unwrap();
+        link_skills(dir.path(), &skills(&[("music", &music)])).unwrap();
 
-        let link = dir.path().join(".claude/skills");
-        assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from("../elsewhere/skills")); // relative, so the folder can move
+        let link = dir.path().join(".claude/skills/music");
+        assert_eq!(std::fs::read_link(&link).unwrap(), PathBuf::from("../../elsewhere/skills/music")); // relative, so the folders can move
+    }
+
+    // SKILL-3
+    #[test]
+    fn the_links_follow_added_changed_and_removed_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        link_skills(dir.path(), &skills(&[("music", &dir.path().join("old/music")), ("gone", &dir.path().join("old/gone"))])).unwrap();
+
+        link_skills(dir.path(), &skills(&[("music", &dir.path().join("new/music")), ("alarms", &dir.path().join("old/alarms"))])).unwrap();
+
+        let folder = dir.path().join(".claude/skills");
+        let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["alarms", "music"]);
+        assert_eq!(std::fs::read_link(folder.join("music")).unwrap(), PathBuf::from("../../new/music"));
     }
 
     #[test]
-    fn the_link_follows_a_changed_skills_setting() {
+    fn a_real_skill_there_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
-        link_skills(dir.path(), &dir.path().join("old")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude/skills/mine")).unwrap();
 
-        link_skills(dir.path(), &dir.path().join("new")).unwrap();
-
-        assert_eq!(std::fs::read_link(dir.path().join(".claude/skills")).unwrap(), PathBuf::from("../new"));
-    }
-
-    #[test]
-    fn a_real_skills_folder_is_not_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".claude/skills")).unwrap();
-
-        assert!(link_skills(dir.path(), &dir.path().join("skills")).unwrap_err().contains("is a folder"));
+        assert!(link_skills(dir.path(), &BTreeMap::new()).unwrap_err().contains("isn't Saambha's link"));
     }
 
     #[test]

@@ -60,7 +60,8 @@ fn read(path: &Path) -> std::io::Result<Kept> {
 pub(crate) fn advanced(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let values = read(path).map_err(|e| format!("{}: {e}", path.display()))?.advanced;
     for (key, value) in &values {
-        if !value.is_string() && !value.is_number() {
+        let paths = key == "skills_dir" && value.as_array().is_some_and(|items| items.iter().all(serde_json::Value::is_string));
+        if !value.is_string() && !value.is_number() && !paths {
             return Err(format!("{}: advanced.{key} must be a string or number", path.display()));
         }
     }

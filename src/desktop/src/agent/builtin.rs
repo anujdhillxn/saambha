@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, Options, PLAIN, SILENT_REPLY, SkillsDir, TIMEOUT_REPLY};
+use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, Options, PLAIN, SILENT_REPLY, SkillsDirs, TIMEOUT_REPLY};
 use crate::agent::preferences::AutoCompact;
 use chat::{Chat, Completion};
 use conversation::Conversation;
@@ -47,7 +47,7 @@ impl Builtin {
         if options.raw {
             return prompt;
         }
-        format!("{prompt}\n\n{}", skills::prompt(&skills::find(&self.base.skills_dir.as_ref().map(SkillsDir::get).unwrap_or_default())))
+        format!("{prompt}\n\n{}", skills::prompt(&skills::find(self.base.skills_dir.as_ref().map(SkillsDirs::skills).unwrap_or_default().into_values())))
     }
 
     /// What the model is given in a run with [options]: the system prompt (empty in a raw run without one,
