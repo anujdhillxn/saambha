@@ -14,7 +14,7 @@ pub mod reply;
 pub mod sandbox;
 pub mod sessions;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,10 +72,71 @@ pub struct Context {
     pub window: usize,
 }
 
+/// What one run is given besides its command, for that run only (specs/command.md).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Options {
+    /// What it runs with instead of its conversation's picks.
+    pub picks: Option<Picks>,
+    /// In place of Saambha's system prompt.
+    pub system_prompt: Option<String>,
+    /// Without Saambha's system prompt (unless [system_prompt] gives one) and skills.
+    pub raw: bool,
+    /// Neither reading nor keeping a session of the conversation.
+    pub ephemeral: bool,
+    /// The most requests to the model it makes.
+    pub max_turns: Option<u32>,
+    /// The only built-in tools it has.
+    pub tools: Option<Vec<String>>,
+    /// MCP servers it has besides, by name, their tools allowed without asking.
+    pub mcp_servers: BTreeMap<String, McpServer>,
+}
+
+/// An MCP server a run attaches.
+#[derive(Clone, Debug, PartialEq)]
+pub enum McpServer {
+    Http { url: String, headers: BTreeMap<String, String> },
+    Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String> },
+}
+
+/// A run with nothing but its conversation's picks.
+pub static PLAIN: Options = Options {
+    picks: None, system_prompt: None, raw: false, ephemeral: false, max_turns: None, tools: None, mcp_servers: BTreeMap::new(),
+};
+
+impl Options {
+    /// Of the options a harness may not support, those set, as the API names them.
+    pub fn set(&self) -> Vec<&'static str> {
+        [
+            ("system_prompt", self.system_prompt.is_some()),
+            ("raw", self.raw),
+            ("history", self.ephemeral),
+            ("max_turns", self.max_turns.is_some()),
+            ("tools", self.tools.is_some()),
+            ("mcp_servers", !self.mcp_servers.is_empty()),
+        ].into_iter().filter(|(_, set)| *set).map(|(name, _)| name).collect()
+    }
+
+    /// Refused, naming the first option set that isn't one of [supported].
+    pub fn only(&self, supported: &[&str]) -> Result<(), String> {
+        match self.set().into_iter().find(|option| !supported.contains(option)) {
+            Some(option) => Err(format!("the harness doesn't support {option}")),
+            None => Ok(()),
+        }
+    }
+}
+
 pub trait Assistant: Send + Sync {
     /// Runs [text] as a command in [conversation] (one of Saambha's): the agent's reply. Tells [on_event]
     /// what it's doing as it works.
-    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
+    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        self.ask_with(conversation, text, &PLAIN, on_event)
+    }
+    /// As ask, with [options] for this run only, which [check] has accepted.
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
+    /// Whether it can run with [options]: if not, why, naming the option.
+    fn check(&self, options: &Options) -> Result<(), String> {
+        options.only(&[])
+    }
     /// Has the model summarize [conversation] so far, to free its context.
     fn compact<'a>(&'a self, _conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Err("this harness can't compact a conversation".to_string()) })
@@ -171,6 +232,20 @@ impl Harness {
             vars.push(("skills_dir".into(), skills.get().to_string_lossy().into()));
         }
         substitute(template.trim(), &vars)
+    }
+
+    /// What a run in [conversation] runs with: [options]' picks, else the conversation's.
+    pub fn picks_for(&self, conversation: &str, options: &Options) -> Picks {
+        options.picks.clone().unwrap_or_else(|| (self.picks)(conversation))
+    }
+
+    /// The system prompt a run with [options] has, if any.
+    pub fn prompt_for(&self, options: &Options) -> Option<String> {
+        match &options.system_prompt {
+            Some(prompt) => Some(prompt.clone()),
+            None if options.raw => None,
+            None => Some(self.system_prompt()),
+        }
     }
 
     /// Whether it has a session of [conversation].

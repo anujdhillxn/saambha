@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use crate::agent::{Answer, Assistant, EventHandler};
+use crate::agent::{Answer, Assistant, EventHandler, Options};
 use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
@@ -63,6 +63,8 @@ pub struct Services {
     /// The share of the model's context a conversation may fill before it's compacted.
     pub auto_compact: Arc<crate::agent::preferences::AutoCompact>,
     pub runs: Arc<Runs>,
+    /// The commands the API runs in the background.
+    pub commands: crate::server::commands::Commands,
     /// Background commands being watched, each stopped on its own.
     pub watches: Arc<Watches>,
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
@@ -83,6 +85,44 @@ pub enum Source {
     Subtask,
 }
 
+/// A command as the API gives it, with how it's run (specs/command.md).
+pub struct Command {
+    pub text: String,
+    /// Whether its reply is spoken here.
+    pub speak: bool,
+    /// Spoken or typed.
+    pub source: Source,
+    /// Whether it cuts off what's being said first.
+    pub interrupt_speech: bool,
+    /// Whether the dot and the chat show it.
+    pub ui: bool,
+    /// Whether it runs in the open conversation, kept in the history, rather than on its own and forgotten.
+    pub history: bool,
+    /// Whether it's answered in the model's own words, without Saambha's prompt, skills or reply format.
+    pub raw: bool,
+    /// What it runs with instead of the conversation's picks.
+    pub overrides: Overrides,
+    /// Its system_prompt, max_turns, tools and mcp_servers; the rest follow from the above.
+    pub options: Options,
+}
+
+/// How a run goes, besides its command.
+struct How {
+    /// Whether the dot and the chat show it.
+    ui: bool,
+    /// For the harness: ephemeral unless it's kept in the history.
+    options: Options,
+    /// Stops it, besides stopping it in [Runs].
+    stop: Arc<tokio::sync::Notify>,
+}
+
+impl How {
+    /// A command on the desktop, shown and kept, with its conversation's picks.
+    fn desktop() -> How {
+        How { ui: true, options: Options::default(), stop: Arc::default() }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum VoiceError {
     /// The recording can't be read.
@@ -98,7 +138,43 @@ impl Services {
     pub async fn run_command(self: &Arc<Self>, text: &str, speak: bool, source: Source) -> Reply {
         let conversation = self.open.get().unwrap_or_else(|| self.start_conversation());
         self.open.open(&conversation); // and kept open a while longer
-        self.run_in(&conversation, text, speak, source).await
+        self.run_in(&conversation, text, speak, source, &How::desktop()).await
+    }
+
+    /// [command] as it would run, with the options it runs with, or why it can't run.
+    pub async fn prepare(&self, mut command: Command) -> Result<Command, String> {
+        command.options.raw = command.raw;
+        command.options.ephemeral = !command.history;
+        if command.overrides.any() {
+            let conversation = if command.history { self.open.get() } else { None };
+            command.options.picks = Some(self.harnesses.overridden(conversation.as_deref(), &command.overrides).await?);
+        }
+        let picks = command.options.picks.clone().unwrap_or_else(|| match command.history.then(|| self.open.get()).flatten() {
+            Some(conversation) => self.harnesses.picks_for(&conversation),
+            None if command.history => self.harnesses.picks(None),
+            None => self.harnesses.defaults(),
+        });
+        self.harnesses.assistant(&picks).check(&command.options)?;
+        Ok(command)
+    }
+
+    /// Runs [command] (as [prepare] made it) until it's done or [stop] stops it: the reply. One kept in the
+    /// history runs in the open conversation, as run_command does; one that isn't, in one of its own,
+    /// beside any other.
+    pub async fn command(self: &Arc<Self>, command: Command, stop: Arc<tokio::sync::Notify>) -> Reply {
+        if command.interrupt_speech {
+            self.speaker.stop();
+        }
+        let conversation = match command.history {
+            true => {
+                let conversation = self.open.get().unwrap_or_else(|| self.start_conversation());
+                self.open.open(&conversation);
+                conversation
+            }
+            false => (self.new_conversation_id)(),
+        };
+        let how = How { ui: command.ui, options: command.options, stop };
+        self.run_in(&conversation, &command.text, command.speak, command.source, &how).await
     }
 
     /// Runs [text], from [source], as a command in [conversation], the one the chat shows (a new one if
@@ -118,7 +194,7 @@ impl Services {
                 id
             }
         };
-        self.run_in(&conversation, text, false, source).await
+        self.run_in(&conversation, text, false, source, &How::desktop()).await
     }
 
     /// A new conversation, running with what *New conversation* picked.
@@ -128,46 +204,76 @@ impl Services {
         id
     }
 
-    /// Runs [text] as a command in [conversation], open or not, with its own picks: as run_command does.
-    async fn run_in(self: &Arc<Self>, conversation: &str, text: &str, speak: bool, source: Source) -> Reply {
+    /// Runs [text] as a command in [conversation], open or not, with its own picks (unless [how] gives
+    /// others): as run_command does. One that's ephemeral leaves the history be; one not shown, the dot
+    /// and the chat.
+    async fn run_in(self: &Arc<Self>, conversation: &str, text: &str, speak: bool, source: Source, how: &How) -> Reply {
         log::info!("INPUT: {text:?}");
         let conversation = conversation.to_string();
-        let steps = StepTracker::new(self.status.clone(), &conversation);
-        let (picks, assistant) = self.harnesses.running(&conversation);
+        let options = &how.options;
+        let steps = if how.ui { StepTracker::new(self.status.clone(), &conversation) } else { StepTracker::unshown(&conversation) };
+        let (picks, assistant) = match &options.picks {
+            Some(picks) => (picks.clone(), self.harnesses.assistant(picks)),
+            None if options.ephemeral => {
+                let picks = self.harnesses.defaults();
+                (picks.clone(), self.harnesses.assistant(&picks))
+            }
+            None => self.harnesses.running(&conversation),
+        };
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = match source {
+            _ if options.raw => text.to_string(),
             Source::Spoken => text.to_string(),
             Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
             Source::Typed | Source::Saambha => format!("[typed] {text}"),
         };
-        let started = self.started(&conversation).await;
-        if !assistant.knows(&conversation) && started {
-            log::info!("Carrying the conversation {conversation} on in the {} harness", picks.harness);
-            let from = conversation.clone();
-            asked = self.in_history(move |history| handoff(history, &from)).await + &asked;
+        let exchange = if options.ephemeral {
+            None
+        } else {
+            let started = self.started(&conversation).await;
+            if !assistant.knows(&conversation) && started {
+                log::info!("Carrying the conversation {conversation} on in the {} harness", picks.harness);
+                let from = conversation.clone();
+                asked = self.in_history(move |history| handoff(history, &from)).await + &asked;
+            }
+            // Kept before the panel is told the command runs, so it shows the command in its conversation.
+            let exchange = self.ask_in(&conversation, text, source == Source::Saambha).await;
+            if !started {
+                self.title(&conversation, text);
+            }
+            Some(exchange)
+        };
+        let command = how.ui && matches!(source, Source::Spoken | Source::Typed);
+        let run = self.runs.start_with(&conversation, command, how.ui, how.stop.clone());
+        if how.ui {
+            self.status.set_task(&conversation, "Thinking");
+            self.harnesses.unload_stale(&picks.model).await;
         }
-        // Kept before the panel is told the command runs, so it shows the command in its conversation.
-        let exchange = self.ask_in(&conversation, text, source == Source::Saambha).await;
-        if !started {
-            self.title(&conversation, text);
+        if !options.ephemeral {
+            self.compact_if_full(&*assistant, &conversation, how.ui).await;
         }
-        let run = self.runs.start(&conversation, matches!(source, Source::Spoken | Source::Typed));
-        self.status.set_task(&conversation, "Thinking");
+        if how.ui {
+            self.status.set_task(&conversation, "Thinking");
+        }
         let on_event = |event| steps.on_event(event);
-        self.harnesses.unload_stale(&picks.model).await;
-        self.compact_if_full(&*assistant, &conversation).await;
-        self.status.set_task(&conversation, "Thinking");
-        let answer = self.ask(&*assistant, &conversation, &asked, &on_event, &run).await;
-        let reply = self.checked(&*assistant, &conversation, answer, &on_event, &run).await;
+        let answer = self.ask(&*assistant, &conversation, &asked, options, &on_event, &run).await;
+        let reply = match answer {
+            Answer::Agent(text) | Answer::Saambha(text) if options.raw => reply::plain(&text),
+            answer => self.checked(&*assistant, &conversation, answer, options, &on_event, &run).await,
+        };
         let (steps, usage) = steps.taken();
-        // Kept before the panel is told the command is done, so it shows the reply.
-        self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
+        if let Some(exchange) = exchange {
+            // Kept before the panel is told the command is done, so it shows the reply.
+            self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
+        }
         drop(run);
-        self.status.done(&conversation);
+        if how.ui {
+            self.status.done(&conversation);
+        }
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
         }
-        if !reply.branch.is_empty() {
+        if !reply.branch.is_empty() && !options.ephemeral {
             tokio::spawn(self.clone().carry_on_in_branch(conversation, reply.branch.clone()));
         }
         reply
@@ -217,7 +323,7 @@ impl Services {
     fn carry_on_in_branch(self: Arc<Self>, conversation: String, text: String) -> crate::BoxFuture<'static, ()> {
         Box::pin(async move {
             if let Some(to) = self.branch_off(&conversation).await {
-                self.run_in(&to, &text, false, Source::Typed).await;
+                self.run_in(&to, &text, false, Source::Typed, &How::desktop()).await;
             }
         })
     }
@@ -244,7 +350,8 @@ impl Services {
 
     /// Runs [text] as the task [name], in a new conversation of its own, with the default picks,
     /// leaving the chat's active picks be: the reply, kept in the history.
-    pub async fn run_task(self: &Arc<Self>, name: &str, text: &str) -> Result<Reply, String> {
+    /// [stop] stops it.
+    pub async fn run_task(self: &Arc<Self>, name: &str, text: &str, stop: Arc<tokio::sync::Notify>) -> Result<Reply, String> {
         crate::tasks::Tasks::check(name)?;
         let conversation = (self.new_conversation_id)();
         let picks = self.harnesses.picks_for(&conversation);
@@ -254,11 +361,11 @@ impl Services {
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
         let exchange = self.ask_in(&conversation, text, true).await;
         self.tasks.record(name, &conversation);
-        let run = self.runs.start(&conversation, false);
+        let run = self.runs.start_with(&conversation, false, true, stop);
         self.status.set_task(&conversation, &format!("Running task {name}"));
         let on_event = |event| steps.on_event(event);
-        let answer = self.ask(&*agent, &conversation, &asked, &on_event, &run).await;
-        let reply = self.checked(&*agent, &conversation, answer, &on_event, &run).await;
+        let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &on_event, &run).await;
+        let reply = self.checked(&*agent, &conversation, answer, &Options::default(), &on_event, &run).await;
         let (steps, usage) = steps.taken();
         self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
         self.harnesses.ran_with(&conversation, &picks);
@@ -275,7 +382,7 @@ impl Services {
             Some(_) if overrides.any() => Err("an agent's subtask runs with the harness, model and effort its AGENT.md gives it".into()),
             Some(name) => self.delegate(name, parent, text).await,
             None => {
-                let picks = self.harnesses.subtask_picks(parent, overrides).await?;
+                let picks = self.harnesses.overridden(Some(parent), overrides).await?;
                 let conversation = (self.new_conversation_id)();
                 self.harnesses.ran_with(&conversation, &picks);
                 self.subtasks.start(&conversation, parent);
@@ -327,10 +434,10 @@ impl Services {
     async fn run_subtask(self: Arc<Self>, conversation: String, text: String) {
         let Some(parent) = self.subtasks.parent(&conversation) else { return };
         log::info!("SUBTASK in {conversation} for {parent}: {text:?}");
-        let reply = self.run_in(&conversation, &text, false, Source::Subtask).await;
+        let reply = self.run_in(&conversation, &text, false, Source::Subtask, &How::desktop()).await;
         let said = [reply.summary, reply::as_text(&reply.details)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         let message = format!("[The subtask replied in its conversation {conversation}]\n\n{said}");
-        self.run_in(&parent, &message, false, Source::Saambha).await;
+        self.run_in(&parent, &message, false, Source::Saambha, &How::desktop()).await;
     }
 
     /// Keeps [text], handed to the agent in its task's [conversation], in the history: its exchange.
@@ -352,7 +459,7 @@ impl Services {
         self.status.set_task(&conversation, "Working");
         let steps = StepTracker::new(self.status.clone(), &conversation);
         let said = match self.team.assistant(&conversation) {
-            Ok(agent) => match self.ask(&*agent, &conversation, &text, &|event| steps.on_event(event), &run).await {
+            Ok(agent) => match self.ask(&*agent, &conversation, &text, &Options::default(), &|event| steps.on_event(event), &run).await {
                 Answer::Agent(text) | Answer::Saambha(text) => text,
             },
             Err(why) => format!("blocked: it couldn't start: {why}"),
@@ -371,7 +478,7 @@ impl Services {
         drop(run);
         self.status.done(&conversation);
         let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{said}\n\n{changes}", task.agent);
-        self.run_in(&task.parent, &message, false, Source::Saambha).await;
+        self.run_in(&task.parent, &message, false, Source::Saambha, &How::desktop()).await;
     }
 
     /// Compacts the conversation the chat shows, to free the model's context.
@@ -388,25 +495,30 @@ impl Services {
         compacted
     }
 
-    /// Compacts [conversation] if it fills more than auto_compact of [agent]'s model's context.
-    async fn compact_if_full(&self, agent: &dyn Assistant, conversation: &str) {
+    /// Compacts [conversation] if it fills more than auto_compact of [agent]'s model's context, showing it
+    /// if [shown].
+    async fn compact_if_full(&self, agent: &dyn Assistant, conversation: &str, shown: bool) {
         let Some(context) = agent.context(conversation) else { return };
         if (context.used as f64) < context.window as f64 * self.auto_compact.get() {
             return;
         }
         log::info!("The conversation fills {} of {} tokens: compacting it first", context.used, context.window);
-        self.status.set_task(conversation, "Compacting");
+        if shown {
+            self.status.set_task(conversation, "Compacting");
+        }
         if let Err(why) = agent.compact(conversation).await {
             log::warn!("Can't compact the conversation: {why}");
         }
-        self.status.done(conversation);
+        if shown {
+            self.status.done(conversation);
+        }
     }
 
-    /// [agent]'s answer to [text] in [conversation], unless [run] is stopped first (which kills the
-    /// agent's run).
-    async fn ask(&self, agent: &dyn Assistant, conversation: &str, text: &str, on_event: EventHandler<'_>, run: &Run) -> Answer {
+    /// [agent]'s answer to [text] in [conversation] with [options], unless [run] is stopped first (which
+    /// kills the agent's run).
+    async fn ask(&self, agent: &dyn Assistant, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>, run: &Run) -> Answer {
         let answer = tokio::select! {
-            answer = agent.ask(conversation, text, on_event) => answer,
+            answer = agent.ask_with(conversation, text, options, on_event) => answer,
             () = run.stop.notified() => {
                 log::info!("Stopped by the user");
                 Answer::Saambha("Stopped.".into())
@@ -418,7 +530,7 @@ impl Services {
 
     /// The reply [answer] is. One that isn't valid goes back to the agent (in [conversation]) with what's
     /// wrong, up to reply_tries times.
-    async fn checked(&self, agent: &dyn Assistant, conversation: &str, mut answer: Answer, on_event: EventHandler<'_>, run: &Run) -> Reply {
+    async fn checked(&self, agent: &dyn Assistant, conversation: &str, mut answer: Answer, options: &Options, on_event: EventHandler<'_>, run: &Run) -> Reply {
         let mut tries = self.reply_tries;
         loop {
             let text = match answer {
@@ -437,7 +549,7 @@ impl Services {
             log::warn!("The reply isn't valid, asking again: {why}");
             let again = format!("[typed] [Saambha] Your last reply couldn't be shown: {why}. Send it again as only the JSON \
                                  document the system prompt describes, nothing before or after it.");
-            answer = self.ask(agent, conversation, &again, on_event, run).await;
+            answer = self.ask(agent, conversation, &again, options, on_event, run).await;
         }
     }
 
@@ -605,7 +717,7 @@ impl Services {
             Err(why) => {
                 drop(watch);
                 let message = format!("[Background command couldn't start: `{command}`]\n\n{why}");
-                self.run_in(&conversation, &message, false, Source::Saambha).await;
+                self.run_in(&conversation, &message, false, Source::Saambha, &How::desktop()).await;
                 return;
             }
         };
@@ -633,7 +745,7 @@ impl Services {
             Err(why) => format!("failed ({why})"),
         };
         let message = format!("[Background command {ended}: `{command}`]\n\n{output}");
-        self.run_in(&conversation, &message, false, Source::Saambha).await;
+        self.run_in(&conversation, &message, false, Source::Saambha, &How::desktop()).await;
     }
 
     /// Starts Saambha over with [args] once nothing runs, in any conversation (so the run that asked can
@@ -743,7 +855,7 @@ mod tests {
     async fn an_agents_task_started_by_a_task_run_cannot_be_deleted() {
         let w = world();
         crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
-        w.services.run_task("job-search", "find jobs").await.unwrap();
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
         let run = w.services.tasks.runs("job-search").remove(0);
 
         let task = w.services.delegate("saambha-code", &run, "Apply").await.unwrap();
@@ -761,7 +873,7 @@ mod tests {
     async fn an_agents_task_started_by_a_finished_task_run_runs_until_it_answers() {
         let w = world();
         crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
-        w.services.run_task("job-search", "find jobs").await.unwrap();
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
         let run = w.services.tasks.runs("job-search").remove(0);
         w.agent.holding.store(true, std::sync::atomic::Ordering::SeqCst);
 
@@ -799,7 +911,7 @@ mod tests {
     async fn a_scheduled_task_shows_as_work_while_it_runs() {
         let w = world();
 
-        w.services.run_task("job-search", "find jobs").await.unwrap();
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
 
         assert_eq!(w.assistant.tasks.lock().unwrap()[0].as_deref(), Some("Running task job-search"));
         assert!(w.services.status.activity().working.is_empty());
@@ -819,8 +931,8 @@ mod tests {
         w.services.resume("chat"); // the chat shows a conversation that runs elsewhere
         let chats = w.services.shown_picks();
 
-        w.services.run_task("job-search", "find jobs").await.unwrap();
-        w.services.run_task("job-search", "find more").await.unwrap();
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+        w.services.run_task("job-search", "find more", Arc::default()).await.unwrap();
 
         let runs = w.services.tasks.runs("job-search");
         assert_eq!(runs.len(), 2);
@@ -838,10 +950,10 @@ mod tests {
     #[tokio::test]
     async fn switching_the_chats_harness_does_not_affect_scheduled_task_runs() {
         let w = world();
-        w.services.run_task("job-search", "find jobs").await.unwrap();
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
         w.services.switch_harness("claude");
 
-        w.services.run_task("job-search", "find more").await.unwrap();
+        w.services.run_task("job-search", "find more", Arc::default()).await.unwrap();
 
         assert_eq!(w.services.tasks.runs("job-search").len(), 2);
         assert_eq!(w.assistant.asked.lock().unwrap().len(), 2);
@@ -944,7 +1056,7 @@ mod tests {
     #[tokio::test]
     async fn a_plain_subtask_started_by_a_task_run_cannot_be_deleted() {
         let w = world();
-        w.services.run_task("job-search", "find jobs").await.unwrap();
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
         let run = w.services.tasks.runs("job-search").remove(0);
 
         let subtask = w.services.subtask(&run, "Apply", None, &Overrides::default()).await.unwrap();
@@ -1211,7 +1323,7 @@ mod tests {
 
         let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
         soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
-        w.services.run_task("job-search", "Run the job-search skill").await.unwrap();
+        w.services.run_task("job-search", "Run the job-search skill", Arc::default()).await.unwrap();
 
         let asked: Vec<String> = w.titles.asked.lock().unwrap().iter().map(|(_, messages)| messages[1]["content"].as_str().unwrap().into()).collect();
         assert!(asked.contains(&"Turn strangers away".to_string()), "{asked:?}");
@@ -1245,7 +1357,7 @@ mod tests {
         let w = world();
         w.assistant.holding.store(true, Ordering::SeqCst);
         let services = w.services.clone();
-        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
+        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs", Arc::default()).await });
         let services = w.services.clone();
         let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
         while w.assistant.asked.lock().unwrap().len() < 2 {
@@ -1264,7 +1376,7 @@ mod tests {
         let w = world();
         w.assistant.holding.store(true, Ordering::SeqCst);
         let services = w.services.clone();
-        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs").await });
+        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs", Arc::default()).await });
         while w.services.status.activity().running.is_empty() {
             tokio::task::yield_now().await;
         }
