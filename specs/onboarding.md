@@ -38,9 +38,9 @@ one download to a typed reply without opening a terminal. Only one working AI co
   setup work. Reopening resumes at the first unfinished step. Until the user finishes setup, automatic
   startup and remote commands stay disabled.
 - **SETUP-2** *Choose AI* shows four harness cards on one screen—*Codex CLI*, *Claude Code*,
-  *Antigravity CLI* and *Local model (Ollama)*—with no selection checkboxes. Each card shows its
+  *Antigravity CLI* and *Local model (Ollama)*—each with its actions directly available. Each card shows its
   installation and connection status, what runs locally, what leaves the machine and any account
-  requirements or usage charges, with its actions directly available. Detection honours configured
+  requirements or usage charges. Detection honours configured
   executables and finds user installations outside a shell. Acting on one harness leaves the other
   harnesses and their progress intact.
 - **SETUP-3** Before a download, show its source, size and required free space, flagging unknown
