@@ -9,6 +9,7 @@ pub mod agents;
 pub mod compose;
 pub mod frontmatter;
 pub mod history;
+pub mod http;
 pub mod listen;
 pub mod logs;
 pub mod open_conversation;

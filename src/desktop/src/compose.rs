@@ -12,6 +12,7 @@ use tokio::net::TcpListener;
 use crate::agent::SkillsDirs;
 use crate::agent::agy::Agy;
 use crate::agent::builtin::chat::OpenAiChat;
+use crate::agent::builtin::mcp::Mcp;
 use crate::agent::builtin::tools::Tools;
 use crate::agent::builtin::Builtin;
 use crate::agent::claude_code::ClaudeCode;
@@ -83,6 +84,7 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
             base: base("builtin"),
             chat: Arc::new(OpenAiChat::new(&settings.ollama_url)),
             tools: Tools::new(settings.workspace.clone(), glib::home_dir(), std::env::temp_dir(), None),
+            mcp: Mcp { http: crate::http::client().build().expect("an HTTP client"), workspace: settings.workspace.clone() },
             session_dir: settings.builtin_session_dir.clone(),
             new_session_id: Box::new(sessions::uuid),
             context_window: settings.ollama_context as usize,

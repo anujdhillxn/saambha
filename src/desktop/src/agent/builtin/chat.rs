@@ -35,7 +35,7 @@ pub struct OpenAiChat {
 impl OpenAiChat {
     /// The API at [base_url]; the harness times the whole command out, so a request has no timeout of its own.
     pub fn new(base_url: &str) -> OpenAiChat {
-        OpenAiChat { url: format!("{}/v1/chat/completions", base_url.trim_end_matches('/')), http: reqwest::Client::new() }
+        OpenAiChat { url: format!("{}/v1/chat/completions", base_url.trim_end_matches('/')), http: crate::http::client().build().expect("an HTTP client") }
     }
 
     async fn post(&self, model: &str, effort: &str, messages: &[Value], tools: &[Value]) -> Result<Completion, ChatError> {

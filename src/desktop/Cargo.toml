@@ -13,8 +13,9 @@ hyper-util = { version = "=0.1.21", features = ["service", "tokio"] }
 libc = "=0.2.191"
 pulldown-cmark = { version = "=0.13.6", default-features = false }  # the agent's replies, in markdown, for the chat
 log = { version = "=0.4.35", features = ["std"] }
-reqwest = { version = "=0.13.5", default-features = false, features = ["json"] }  # Ollama, over plain HTTP
+reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }  # Ollama, over plain HTTP, and MCP servers, over HTTP(S)
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "=0.7.1"  # MCP servers' HTTPS, checked against the system's certificates
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] } # the history finds an exchange by its time
 tempfile = "=3.27.0"  # the hotkey's recordings, for whisper to read

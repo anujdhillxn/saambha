@@ -7,6 +7,7 @@
 #![allow(dead_code)] // each test program uses part of it
 
 pub mod display;
+pub mod mcp;
 pub mod model;
 
 use std::net::{IpAddr, TcpListener};
