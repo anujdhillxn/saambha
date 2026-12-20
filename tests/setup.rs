@@ -402,3 +402,49 @@ async fn skills_step_tabs_and_review_finish() {
     assert!(!shows_button(&app, "Set up Saambha").await && !is_tab(&app, "Skills").await && !shows_button(&app, "Finish").await,
         "SETUP-8, SETUP-9: {again}; expected setup skipped; on screen: {:?}", app.on_screen().await);
 }
+
+/// CHAT-11, SETUP-8: setup with only Codex CLI selected (Claude Code and agy installed but left unselected); after
+/// Finish the chat's picker still offers every installed harness, and does so again after a restart.
+#[tokio::test]
+async fn the_chat_picker_offers_installed_harnesses_not_selected_in_setup() {
+    let work = prepare_work(&[]);
+    let home = work.path().to_path_buf();
+    let codex = home.join(format!("codex-{}", word(20))).to_string_lossy().into_owned();
+    executable(Path::new(&codex), &format!("#!/bin/sh\ncase \"$*\" in *--ephemeral*) exec '{}' \"$@\" ;; esac\nexec '{}' \"$@\"\n", fake("setup-cli"), fake_codex()));
+    let settings = [("CODEX_BIN", codex.as_str()), ("CODEX_HOME", "")];
+    let app = App::start_setup(work, "codex", &first_run(&settings)).await;
+    let did = "first launch, Claude Code, agy and Codex CLI installed".to_string();
+    open_choose_ai(&app, &did).await;
+    if checked(&app, "Claude Code").await {
+        app.click("Claude Code").await; // only Codex CLI selected
+    }
+    on_to_voice_with(&app, &did, "Codex CLI").await;
+    let did = format!("{did}; selected only Codex CLI in setup");
+    app.click("Skip voice").await;
+    expect(&app, async || app.on_screen().await.iter().any(|s| s == "Start on login"),
+        format!("SETUP-7: {did}; skipped voice; expected Desktop with Start on login")).await;
+    app.click("Continue").await;
+    expect(&app, async || app.on_screen().await.iter().any(|s| s == "Skills folder"),
+        format!("SETUP-12: {did}; clicked Continue on Desktop; expected Skills")).await;
+    app.click("Continue").await;
+    expect(&app, async || shows_button(&app, "Finish").await, format!("SETUP-8: {did}; expected Review with Finish")).await;
+    app.click("Finish").await;
+    let did = format!("{did}; clicked Finish");
+    expect(&app, async || !shows_button(&app, "Finish").await, format!("SETUP-8: {did}; expected setup closed and the chat open")).await;
+
+    let check = async |app: &App, did: &str| {
+        expect(app, async || desktop(app.pid(), &["click-prefix", "codex · "]).await.status.success(),
+            format!("CHAT-11: {did}; expected the chat's picker button \"codex · …\"")).await;
+        for harness in ["claude", "agy", "codex"] {
+            expect(app, async || app.on_screen().await.iter().any(|s| s == harness),
+                format!("CHAT-11: {did}; opened the chat's picker; expected harness {harness:?} offered (installed, whatever setup selected)")).await;
+        }
+    };
+    check(&app, &did).await;
+    let app = app.restart(&first_run(&settings)).await;
+    let did = format!("{did}; launched again");
+    if !app.on_screen().await.iter().any(|s| s.starts_with("codex · ")) {
+        app.click_dot().await;
+    }
+    check(&app, &did).await;
+}

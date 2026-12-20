@@ -134,8 +134,7 @@ impl Harnesses {
             return Err("Choose a tested default first.".into());
         }
         let mut defaults = self.defaults.lock().unwrap();
-        let hidden = self.agents.iter().filter(|a| !ready.iter().any(|p| p.harness == a.name)).map(|a| a.name.to_string()).collect();
-        self.preferences.finish_setup(picks, selected, ready, hidden, skills_dir).map_err(|e| format!("Could not save preferences: {e}"))?;
+        self.preferences.finish_setup(picks, selected, ready, skills_dir).map_err(|e| format!("Could not save preferences: {e}"))?;
         defaults.harness.clone_from(&picks.harness);
         defaults.effort.clone_from(&picks.effort);
         for p in ready {
@@ -269,12 +268,10 @@ impl Harnesses {
         self.local.clone()
     }
 
-    /// The harnesses the chat offers: those installed or configured, and not hidden at setup unless the default.
+    /// The harnesses the chat offers: those installed or configured, whichever setup picked.
     pub fn names(&self) -> Vec<&'static str> {
-        let defaults = self.defaults.lock().unwrap();
         self.agents.iter()
             .filter(|agent| agent.installed() || agent.name == self.configured)
-            .filter(|agent| agent.name == defaults.harness || self.preferences.offered(agent.name))
             .map(|agent| agent.name).collect()
     }
 
@@ -459,16 +456,16 @@ mod tests {
         assert_eq!(saved["skills_dir"], skills.display().to_string());
     }
 
+    // CHAT-11
     #[test]
-    fn setup_hides_untested_harnesses_but_keeps_their_conversations() {
+    fn the_chat_offers_every_installed_harness_whichever_setup_picked() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
         h.ran_with("old", &picks("builtin", "saambha-big", "medium"));
         let hosted = picks("claude", "opus", "high");
         h.finish_setup(&hosted, std::slice::from_ref(&hosted), std::slice::from_ref(&hosted), dir.path()).unwrap();
         let h = harnesses(&fakes, dir.path());
-        assert_eq!(h.names(), ["claude"]);
-        assert!(h.all().contains(&"builtin"));
+        assert_eq!(h.names(), ["claude", "builtin", "agy"]);
         assert_eq!(h.picks_for("old"), picks("builtin", "saambha-big", "medium"));
     }
 
