@@ -5,7 +5,8 @@ use crate::status::{Status, Step};
 
 /// The steps an agent takes in a conversation as it works, shown as it takes them and kept with its reply.
 pub(super) struct StepTracker {
-    status: Arc<Status>,
+    /// Where they're shown, unless the run isn't.
+    status: Option<Arc<Status>>,
     conversation: String,
     steps: Mutex<Vec<Step>>,
     usage: Mutex<Option<Usage>>,
@@ -13,7 +14,12 @@ pub(super) struct StepTracker {
 
 impl StepTracker {
     pub(super) fn new(status: Arc<Status>, conversation: &str) -> Self {
-        StepTracker { status, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default() }
+        StepTracker { status: Some(status), conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default() }
+    }
+
+    /// For a run the dot and the chat don't show.
+    pub(super) fn unshown(conversation: &str) -> Self {
+        StepTracker { status: None, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default() }
     }
 
     pub(super) fn on_event(&self, event: Event) {
@@ -31,16 +37,22 @@ impl StepTracker {
             Event::Text(text) => {
                 log::info!("STREAM text: {text:?}");
                 move_on();
-                self.status.set_task(&self.conversation, "Thinking");
+                self.show(|status| status.set_task(&self.conversation, "Thinking"));
             }
             Event::ToolUse(tool) => {
                 log::info!("STREAM tool: {tool}");
                 move_on();
-                self.status.set_task(&self.conversation, &format!("Running {tool}"));
+                self.show(|status| status.set_task(&self.conversation, &format!("Running {tool}")));
                 steps.push(Step { what: tool, done: false });
             }
         }
-        self.status.set_steps(&self.conversation, steps.clone());
+        self.show(|status| status.set_steps(&self.conversation, steps.clone()));
+    }
+
+    fn show(&self, what: impl FnOnce(&Status)) {
+        if let Some(status) = &self.status {
+            what(status);
+        }
     }
 
     /// The steps taken, to keep with the reply, and what they used.

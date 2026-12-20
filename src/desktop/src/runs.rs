@@ -10,8 +10,11 @@ use crate::status::Status;
 struct Entry {
     id: u64,
     conversation: String,
-    /// Whether it's the user's command, which the hotkey's and API's stop cut off; tasks run on.
+    /// Whether it's the user's command on the desktop, which the hotkey's and API's stop cut off; tasks
+    /// and runs that aren't shown run on.
     command: bool,
+    /// Whether the dot and the chat show it.
+    shown: bool,
     stop: Arc<Notify>,
 }
 
@@ -32,14 +35,18 @@ impl Runs {
         Arc::new(Runs { status, entries: Mutex::default() })
     }
 
-    /// Starts a run in [conversation].
+    /// Starts a run in [conversation], shown.
     pub fn start(self: &Arc<Self>, conversation: &str, command: bool) -> Run {
-        let stop = Arc::new(Notify::new());
+        self.start_with(conversation, command, true, Arc::default())
+    }
+
+    /// Starts a run in [conversation], [shown] or not, that [stop] stops (as well as stopping it here).
+    pub fn start_with(self: &Arc<Self>, conversation: &str, command: bool, shown: bool, stop: Arc<Notify>) -> Run {
         let id = {
             let mut entries = self.entries.lock().unwrap();
             entries.0 += 1;
             let id = entries.0;
-            entries.1.push(Entry { id, conversation: conversation.to_string(), command, stop: stop.clone() });
+            entries.1.push(Entry { id, conversation: conversation.to_string(), command, shown, stop: stop.clone() });
             id
         };
         self.publish();
@@ -61,9 +68,9 @@ impl Runs {
         self.entries.lock().unwrap().1.iter().filter(|entry| which(entry)).for_each(|entry| entry.stop.notify_one());
     }
 
-    /// The conversations with a run going on.
+    /// The conversations with a run going on, as shown.
     fn publish(&self) {
-        let mut conversations: Vec<String> = self.entries.lock().unwrap().1.iter().map(|entry| entry.conversation.clone()).collect();
+        let mut conversations: Vec<String> = self.entries.lock().unwrap().1.iter().filter(|entry| entry.shown).map(|entry| entry.conversation.clone()).collect();
         conversations.sort();
         conversations.dedup();
         self.status.set_running(conversations);
@@ -97,6 +104,17 @@ mod tests {
         assert_eq!(status.activity().running, ["c1"]);
         drop(command);
         assert!(status.activity().running.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_run_not_shown_is_left_off_the_list_and_stops_by_its_own_stop() {
+        let (status, runs) = runs();
+        let stop = Arc::new(Notify::new());
+        let hidden = runs.start_with("h1", false, false, stop.clone());
+        assert!(status.activity().running.is_empty());
+
+        stop.notify_one();
+        assert!(futures_util::FutureExt::now_or_never(hidden.stop.notified()).is_some());
     }
 
     #[tokio::test]

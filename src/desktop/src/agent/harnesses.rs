@@ -44,7 +44,7 @@ impl Agent {
     }
 }
 
-/// What a subtask is asked to run with instead of its parent's picks.
+/// What a subtask, or a command, is asked to run with instead of its conversation's picks.
 #[derive(Debug, Default)]
 pub struct Overrides {
     pub harness: Option<String>,
@@ -191,10 +191,11 @@ impl Harnesses {
             .map_or_else(|| self.default_picks(), |picks| self.fit(picks))
     }
 
-    /// What a subtask of [parent] runs with: [parent]'s picks as [overrides] changes them, a harness
-    /// given without a model running its default model. An error names an override it can't run.
-    pub async fn subtask_picks(&self, parent: &str, overrides: &Overrides) -> Result<Picks, String> {
-        let mut picks = self.picks_for(parent);
+    /// What a run in [conversation] (or, for none, one with the default picks) runs with: its picks as
+    /// [overrides] changes them, a harness given without a model running its default model. An error
+    /// names an override it can't run.
+    pub async fn overridden(&self, conversation: Option<&str>, overrides: &Overrides) -> Result<Picks, String> {
+        let mut picks = conversation.map_or_else(|| self.default_picks(), |conversation| self.picks_for(conversation));
         if let Some(harness) = &overrides.harness {
             let agent = self.get(harness).ok_or_else(|| format!("there's no harness {harness:?}: there are {}", self.names().join(", ")))?;
             picks.harness = agent.name.into();
@@ -492,14 +493,14 @@ mod tests {
         let overrides = |harness: Option<&str>, model: Option<&str>, effort: Option<&str>| Overrides {
             harness: harness.map(Into::into), model: model.map(Into::into), effort: effort.map(Into::into),
         };
-        assert_eq!(h.subtask_picks("parent", &Overrides::default()).await.unwrap(), picks("claude", "opus", "high"));
-        assert_eq!(h.subtask_picks("parent", &overrides(None, Some("haiku"), Some("low"))).await.unwrap(), picks("claude", "haiku", "low"));
-        assert_eq!(h.subtask_picks("parent", &overrides(Some("builtin"), None, None)).await.unwrap(), picks("builtin", "saambha-gemma", "high"));
-        assert_eq!(h.subtask_picks("parent", &overrides(Some("builtin"), Some("saambha-big"), Some("off"))).await.unwrap(),
+        assert_eq!(h.overridden(Some("parent"), &Overrides::default()).await.unwrap(), picks("claude", "opus", "high"));
+        assert_eq!(h.overridden(Some("parent"), &overrides(None, Some("haiku"), Some("low"))).await.unwrap(), picks("claude", "haiku", "low"));
+        assert_eq!(h.overridden(Some("parent"), &overrides(Some("builtin"), None, None)).await.unwrap(), picks("builtin", "saambha-gemma", "high"));
+        assert_eq!(h.overridden(Some("parent"), &overrides(Some("builtin"), Some("saambha-big"), Some("off"))).await.unwrap(),
                    picks("builtin", "saambha-big", "off"));
-        assert_eq!(h.subtask_picks("unknown", &Overrides::default()).await.unwrap(), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.overridden(Some("unknown"), &Overrides::default()).await.unwrap(), picks("builtin", "saambha-gemma", "off"));
         for wrong in [overrides(Some("nope"), None, None), overrides(None, Some("saambha-big"), None), overrides(None, None, Some("off"))] {
-            assert!(h.subtask_picks("parent", &wrong).await.is_err(), "{wrong:?}");
+            assert!(h.overridden(Some("parent"), &wrong).await.is_err(), "{wrong:?}");
         }
         assert_eq!(h.picks_for("parent"), picks("claude", "opus", "high"));
         assert_eq!(h.defaults(), picks("builtin", "saambha-gemma", "off"));

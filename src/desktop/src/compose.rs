@@ -254,6 +254,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
             Box::new(move |picks| harness(&settings, &picks.harness, fixed(picks.clone()), &auto_compact, &skills_dir))
         }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
         runs: crate::runs::Runs::new(status.clone()),
+        commands: Default::default(),
         watches: crate::watches::Watches::new(status.clone()),
         restart: Box::new(|args| {
             use std::os::unix::process::CommandExt;

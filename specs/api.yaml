@@ -65,7 +65,7 @@ paths:
         "429": { description: Another device is awaiting approval }
   /command:
     post:
-      summary: A text command, from a client that does its own speech recognition.
+      summary: A text command, either a desktop assistant turn or a headless run (specs/command.md).
       requestBody:
         content:
           application/json:
@@ -77,6 +77,33 @@ paths:
                 speak: { enum: [desktop, none], default: desktop }
                 typed: { type: boolean, default: false, description: "Typed, not spoken: answered in full, not made for speech" }
                 task: { type: string, description: "Run as this scheduled task, each run in a new conversation" }
+                interrupt_speech: { type: boolean, default: true, description: "Stop desktop speech before running (local only)" }
+                ui: { type: boolean, default: true, description: "Update the desktop dot and chat panel (local only)" }
+                history: { type: boolean, default: true, description: "Use and save conversation history/session (local only)" }
+                raw: { type: boolean, default: false, description: "Skip desktop prompt, skills, and JSON reply validation (local only)" }
+                async: { type: boolean, default: false, description: "Run in the background and return 202 with an id (local only)" }
+                system_prompt: { type: string, description: "Replace the system prompt for this run (local only)" }
+                harness: { type: string, description: "Override the harness for this run (local only)" }
+                model: { type: string, description: "Override the model for this run (local only)" }
+                effort: { type: string, description: "Override the effort level for this run (local only)" }
+                max_turns: { type: integer, minimum: 1, description: "Cap agent turns for this run (local only)" }
+                tools: { type: array, items: { type: string }, description: "Explicit built-in tool allow-list; [] disables built-in tools (local only)" }
+                mcp_servers:
+                  type: object
+                  description: "Per-run MCP servers keyed by name (local only)"
+                  additionalProperties:
+                    oneOf:
+                      - type: object
+                        required: [url]
+                        properties:
+                          url: { type: string }
+                          headers: { type: object, additionalProperties: { type: string } }
+                      - type: object
+                        required: [command]
+                        properties:
+                          command: { type: string }
+                          args: { type: array, items: { type: string } }
+                          env: { type: object, additionalProperties: { type: string } }
       responses:
         "200":
           content:
@@ -86,11 +113,54 @@ paths:
                 required: [input, text]
                 properties:
                   input: { type: string, description: The command, trimmed }
-                  text: { type: string, description: The reply to say }
-                  details: { type: [string, "null"], description: The rest of the reply, as text }
-                  ui: { description: "The rest of the reply, as a component (specs/components.schema.json, to come)" }
-                  next: { type: [string, "null"], description: The command the user would most likely send next }
-        "400": { description: Empty command }
+                  text: { type: string, description: The reply to say, or raw text when raw=true }
+                  details: { type: [string, "null"], description: The rest of the reply, as text (omitted when raw=true) }
+                  ui: { description: "The rest of the reply, as a component (omitted when raw=true)" }
+                  next: { type: [string, "null"], description: The command the user would most likely send next (omitted when raw=true) }
+        "202":
+          description: Async run started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string }
+        "400": { description: Empty command, invalid option, incompatible combination, or unsupported option for the chosen harness }
+        "403": { description: Local-only option sent from a remote device }
+  /command/{id}:
+    get:
+      summary: Status and result of an async command run (specs/command.md). Only from this machine.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string }
+                  status: { enum: [running, done, failed, cancelled] }
+                  result: { type: object, description: "Present when status is done; same shape as sync POST /command 200" }
+                  error: { type: string, description: "Present when status is failed" }
+        "403": { description: Not from this machine }
+        "404": { description: Unknown run id }
+    delete:
+      summary: Cancel an async command run (specs/command.md). Only from this machine.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "403": { description: Not from this machine }
+        "404": { description: Unknown run id }
   /voice:
     post:
       summary: The hotkey's recording, transcribed and answered like a spoken command.
@@ -138,8 +208,19 @@ paths:
                   has_session: { type: boolean, description: Whether a conversation is open }
   /stop:
     post:
-      summary: Stops the commands running, and any speech. Scheduled tasks' runs (`"task"`) go on.
-      responses: { "200": { description: '{"ok": true}' } }
+      summary: Stops active desktop (ui=true) commands and speech, or a single run when id is given (specs/command.md).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: { type: string, description: "Cancel only this run id (local only)" }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "403": { description: id given from a remote device }
+        "404": { description: Unknown run id }
   /restart:
     post:
       summary: Starts Saambha over with these command-line flags once it's idle. Only from this machine.

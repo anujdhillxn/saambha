@@ -103,3 +103,7 @@ path = "setup.rs"
 [[test]]
 name = "builtin_models"
 path = "builtin_models.rs"
+
+[[test]]
+name = "command"
+path = "command.rs"

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, McpServer, Options, PLAIN, TIMEOUT_REPLY, Usage, step, why_it_failed};
 use crate::agent::preferences::Picks;
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
@@ -44,48 +44,72 @@ impl ClaudeCode {
         ClaudeCode { base, binary, transcripts, new_session_id, tools: tools.join(","), allowed: tools.join(",") }
     }
 
-    /// Runs [text] in [conversation], in its session of it.
-    async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
-        if let Some(Err(why)) = self.base.skills_dir.as_ref().map(|skills| link_skills(&self.base.workspace, &skills.get())) {
+    /// Runs [text] in [conversation] with [options], in its session of it unless they're ephemeral.
+    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
+        if !options.raw && let Some(Err(why)) = self.base.skills_dir.as_ref().map(|skills| link_skills(&self.base.workspace, &skills.get())) {
             log::error!("Can't give Claude Code its skills: {why}");
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
-        let session = self.base.sessions.get(conversation);
-        let mut outcome = self.run(conversation, text, session.as_deref(), on_event).await;
+        let session = if options.ephemeral { None } else { self.base.sessions.get(conversation) };
+        let mut outcome = self.run(conversation, text, session.as_deref(), options, on_event).await;
         if outcome.is_err() && session.is_some() {
             // e.g. the session no longer exists: start a new one rather than fail.
             log::warn!("Resume failed, retrying with a new session");
-            outcome = self.run(conversation, text, None, on_event).await;
+            outcome = self.run(conversation, text, None, options, on_event).await;
         }
         outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
-    /// The reply to [text] in [conversation], run in [session] (None: a new one, which it's then carried
-    /// on in), or why it failed.
-    async fn run(&self, conversation: &str, text: &str, session: Option<&str>, on_event: EventHandler<'_>)
-                 -> Result<Answer, String> {
-        let Picks { model, effort, .. } = (self.base.picks)(conversation);
+    /// Claude Code's command for a run with [options] in [session] (None: a new one, kept unless they're
+    /// ephemeral).
+    fn command(&self, conversation: &str, session: Option<&str>, options: &Options) -> Vec<String> {
+        let Picks { model, effort, .. } = self.base.picks_for(conversation, options);
         let effort = if effort == "off" { "low".to_string() } else { effort }; // Claude Code can't turn it off
+        let (mut tools, mut allowed) = match &options.tools {
+            Some(tools) => (tools.join(","), tools.clone()), // the caller's choice: nobody is there to ask
+            None => (self.tools.clone(), self.allowed.split(',').map(String::from).collect()),
+        };
+        if options.raw && options.tools.is_none() {
+            tools = without_skills(&tools);
+            allowed.retain(|tool| tool != "Skill");
+        }
+        allowed.extend(options.mcp_servers.keys().map(|name| format!("mcp__{name}")));
         let mut cmd: Vec<String> = [
             &self.binary, "-p", // the prompt is on its stdin: an argument can only be so long
             "--output-format", "stream-json",
             "--model", &model,
             "--effort", &effort,
-            "--tools", &self.tools, // the only ones it has
-            "--allowedTools", &self.allowed, // and these run without asking
+            "--tools", &tools, // the only ones it has
+            "--allowedTools", &allowed.join(","), // and these run without asking
             "--setting-sources", "project",
             "--strict-mcp-config",
-            "--system-prompt", &self.base.system_prompt(),
             "--verbose",
         ].map(String::from).into();
+        if let Some(prompt) = self.base.prompt_for(options) {
+            cmd.extend(["--system-prompt".to_string(), prompt]);
+        }
+        if let Some(turns) = options.max_turns {
+            cmd.extend(["--max-turns".to_string(), turns.to_string()]);
+        }
+        if !options.mcp_servers.is_empty() {
+            cmd.extend(["--mcp-config".to_string(), mcp_config(&options.mcp_servers).to_string()]);
+        }
         match session {
             Some(session) => {
                 log::info!("Resuming session {session}");
                 cmd.extend(["--resume".to_string(), session.to_string()]);
             }
+            None if options.ephemeral => cmd.push("--no-session-persistence".into()),
             None => cmd.extend(["--session-id".to_string(), (self.new_session_id)()]),
         }
+        cmd
+    }
 
+    /// The reply to [text] in [conversation], run with [options] in [session] (None: a new one, which
+    /// it's then carried on in unless they're ephemeral), or why it failed.
+    async fn run(&self, conversation: &str, text: &str, session: Option<&str>, options: &Options, on_event: EventHandler<'_>)
+                 -> Result<Answer, String> {
+        let cmd = self.command(conversation, session, options);
         let previous = session.and_then(|id| {
             self.base.sessions.totals(conversation, id).map(|usage| usage.cost_usd).or_else(|| {
                 // Recover a missing baseline to avoid charging the whole session.
@@ -123,7 +147,7 @@ impl ClaudeCode {
                     reply = result.to_string();
                 }
                 let mut used = usage(event);
-                if let Some(id) = event["session_id"].as_str() {
+                if let Some(id) = event["session_id"].as_str().filter(|_| !options.ephemeral) {
                     // Only the price is cumulative. The duration, turns and tokens are this invocation's.
                     let sessions = &self.base.sessions;
                     sessions.set(conversation, id);
@@ -159,8 +183,12 @@ impl Assistant for ClaudeCode {
         self.base.knows(conversation)
     }
 
-    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
+    }
+
+    fn check(&self, options: &Options) -> Result<(), String> {
+        options.only(&["system_prompt", "raw", "history", "max_turns", "tools", "mcp_servers"])
     }
 
     fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -170,7 +198,7 @@ impl Assistant for ClaudeCode {
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(self.base.one_at_a_time(conversation, async move {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
-            self.run(conversation, "/compact", Some(&session), &|_| {}).await.map(|_| ())
+            self.run(conversation, "/compact", Some(&session), &PLAIN, &|_| {}).await.map(|_| ())
         }))
     }
 
@@ -201,6 +229,20 @@ impl Assistant for ClaudeCode {
     fn busy(&self) -> bool {
         self.base.busy()
     }
+}
+
+/// Claude Code's [tools] (comma-separated) but Skill.
+fn without_skills(tools: &str) -> String {
+    tools.split(',').filter(|tool| *tool != "Skill").collect::<Vec<_>>().join(",")
+}
+
+/// [servers] as Claude Code's --mcp-config takes them.
+fn mcp_config(servers: &std::collections::BTreeMap<String, McpServer>) -> Value {
+    let servers: serde_json::Map<String, Value> = servers.iter().map(|(name, server)| (name.clone(), match server {
+        McpServer::Http { url, headers } => serde_json::json!({"type": "http", "url": url, "headers": headers}),
+        McpServer::Stdio { command, args, env } => serde_json::json!({"type": "stdio", "command": command, "args": args, "env": env}),
+    })).collect();
+    serde_json::json!({"mcpServers": servers})
 }
 
 /// What a run took, from its result event.
@@ -270,6 +312,52 @@ mod tests {
 
     fn claude(fakes: &Fakes) -> ClaudeCode {
         claude_with(fakes, harness(fakes, "claude", "test-model", "off"))
+    }
+
+    // CMD-1, CMD-2
+    #[tokio::test]
+    async fn a_run_with_options_has_them_for_that_run_and_keeps_no_session() {
+        let fakes = Fakes::default();
+        let claude = claude(&fakes);
+        let options = Options {
+            picks: Some(Picks { harness: "claude".into(), model: "sonnet".into(), effort: "high".into() }),
+            system_prompt: Some("Be terse.".into()),
+            ephemeral: true,
+            max_turns: Some(2),
+            tools: Some(vec!["Read".into()]),
+            mcp_servers: [("files".to_string(), McpServer::Stdio { command: "mcp-files".into(), args: vec!["--ro".into()], env: Default::default() })].into(),
+            ..Options::default()
+        };
+
+        claude.ask_with("c1", "hi", &options, &|_| {}).await;
+
+        let [call] = fakes.calls("claude").try_into().unwrap();
+        assert_eq!((call.after("--model"), call.after("--effort"), call.after("--system-prompt")), ("sonnet", "high", "Be terse."));
+        assert_eq!((call.after("--max-turns"), call.after("--tools"), call.after("--allowedTools")), ("2", "Read", "Read,mcp__files"));
+        let config: Value = serde_json::from_str(call.after("--mcp-config")).unwrap();
+        assert_eq!(config, serde_json::json!({"mcpServers": {"files": {"type": "stdio", "command": "mcp-files", "args": ["--ro"], "env": {}}}}));
+        assert!(call.args.contains(&"--no-session-persistence".to_string()) && !call.args.contains(&"--session-id".to_string()));
+        assert!(!claude.knows("c1"));
+    }
+
+    // CMD-1, CMD-2
+    #[tokio::test]
+    async fn a_raw_run_has_neither_saambhas_prompt_nor_its_skills_and_no_tools_means_none() {
+        let fakes = Fakes::default();
+        let claude = claude(&fakes);
+
+        claude.ask_with("c1", "hi", &Options { raw: true, ..Options::default() }, &|_| {}).await;
+        assert!(!fakes.workspace.join(".claude/skills").exists());
+        claude.ask_with("c2", "hi", &Options { tools: Some(Vec::new()), mcp_servers: [("web".to_string(), McpServer::Http {
+            url: "https://mcp.example".into(), headers: [("A".to_string(), "b".to_string())].into() })].into(), ..Options::default() }, &|_| {}).await;
+
+        let [raw, bare] = fakes.calls("claude").try_into().unwrap();
+        assert!(!raw.args.contains(&"--system-prompt".to_string()));
+        assert_eq!((raw.after("--tools"), raw.after("--allowedTools")), ("Bash,WebSearch,WebFetch,Read,Edit", "Bash,WebSearch,Read,Edit"));
+        assert!(claude.knows("c1")); // kept, as it's not ephemeral
+        assert_eq!((bare.after("--tools"), bare.after("--allowedTools")), ("", "mcp__web"));
+        let config: Value = serde_json::from_str(bare.after("--mcp-config")).unwrap();
+        assert_eq!(config["mcpServers"]["web"], serde_json::json!({"type": "http", "url": "https://mcp.example", "headers": {"A": "b"}}));
     }
 
     #[tokio::test]

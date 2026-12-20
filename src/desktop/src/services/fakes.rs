@@ -11,7 +11,7 @@ use crate::BoxFuture;
 use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::Preferences;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Options};
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::server::auth::{Ask, DeviceRegistry, Pairing};
@@ -43,17 +43,35 @@ pub struct FakeAssistant {
     pub holding: AtomicBool,
     pub fail_branch: AtomicBool,
     pub hold: tokio::sync::Notify,
+    /// The options each command ran with.
+    pub options: Mutex<Vec<Options>>,
+    /// The options it can't run with.
+    pub unsupported: Mutex<Vec<&'static str>>,
+    /// Commands it was asked that were dropped before they were answered.
+    pub dropped: AtomicUsize,
+}
+
+/// Counts a command dropped before it's answered.
+struct Dropped<'a>(&'a AtomicUsize);
+
+impl Drop for Dropped<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Assistant for FakeAssistant {
-    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
+            self.options.lock().unwrap().push(options.clone());
             let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().work_in(conversation).map(|work| work.task.clone()));
             self.tasks.lock().unwrap().extend(shown());
             self.asked.lock().unwrap().push(text.into());
             self.ran_in.lock().unwrap().push(conversation.into());
             if self.holding.load(Ordering::SeqCst) {
+                let dropped = Dropped(&self.dropped);
                 self.hold.notified().await;
+                std::mem::forget(dropped);
             }
             let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().work_in(conversation).map(|work| work.steps.clone()).unwrap_or_default());
             on_event(Event::ToolUse("skill spotify".into()));
@@ -63,6 +81,11 @@ impl Assistant for FakeAssistant {
             self.steps.lock().unwrap().extend(steps());
             Answer::Agent(self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string()))
         })
+    }
+
+    fn check(&self, options: &Options) -> Result<(), String> {
+        let unsupported = self.unsupported.lock().unwrap();
+        options.only(&["system_prompt", "raw", "history", "max_turns", "tools", "mcp_servers"].into_iter().filter(|o| !unsupported.contains(o)).collect::<Vec<_>>())
     }
 
     fn knows(&self, conversation: &str) -> bool {
@@ -307,6 +330,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
             Box::new(move |picks| Ok(if picks.harness == "claude" { claude.clone() } else { assistant.clone() } as Arc<dyn crate::agent::Assistant>))
         }, Box::new(NoTimers)),
         runs,
+        commands: Default::default(),
         watches,
         restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
     });

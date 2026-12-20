@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, SILENT_REPLY, SkillsDir, TIMEOUT_REPLY};
+use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, Options, PLAIN, SILENT_REPLY, SkillsDir, TIMEOUT_REPLY};
 use crate::agent::preferences::AutoCompact;
 use chat::{Chat, Completion};
 use conversation::Conversation;
@@ -41,28 +41,41 @@ pub struct Builtin {
 }
 
 impl Builtin {
-    fn system_prompt(&self) -> String {
-        format!("{}\n\n{}", self.base.system_prompt(), skills::prompt(&skills::find(&self.base.skills_dir.as_ref().map(SkillsDir::get).unwrap_or_default())))
+    /// The system prompt a run with [options] has, with the skills unless it's raw.
+    fn system_prompt(&self, options: &Options) -> String {
+        let prompt = self.base.prompt_for(options).unwrap_or_default();
+        if options.raw {
+            return prompt;
+        }
+        format!("{prompt}\n\n{}", skills::prompt(&skills::find(&self.base.skills_dir.as_ref().map(SkillsDir::get).unwrap_or_default())))
     }
 
-    /// What the model is given: the system prompt, then [saved], the conversation so far.
-    fn with_prompt(&self, saved: Vec<Value>) -> Vec<Value> {
-        [json!({"role": "system", "content": self.system_prompt()})].into_iter().chain(saved).collect()
+    /// What the model is given in a run with [options]: the system prompt (empty in a raw run without one,
+    /// so it's always first), then [saved], the conversation so far.
+    fn with_prompt(&self, saved: Vec<Value>, options: &Options) -> Vec<Value> {
+        [json!({"role": "system", "content": self.system_prompt(options)})].into_iter().chain(saved).collect()
     }
 
     fn conversation(&self, session: &str) -> Conversation {
         Conversation { path: self.session_dir.join(format!("{session}.jsonl")) }
     }
 
-    /// Runs [text] in [conversation], in its session of it (a new one, if it has none).
-    async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
-        let session = self.base.sessions.get(conversation).unwrap_or_else(|| {
-            let new = (self.new_session_id)();
-            self.base.sessions.set(conversation, &new);
-            new
-        });
-        let messages = self.conversation(&session);
-        tokio::time::timeout(self.base.timeout, self.converse(conversation, &messages, text, on_event)).await
+    /// Runs [text] in [conversation] with [options], in its session of it (a new one, if it has none), or
+    /// in one thrown away after if they're ephemeral.
+    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
+        let throwaway = match options.ephemeral.then(tempfile::tempdir).transpose() {
+            Ok(throwaway) => throwaway,
+            Err(e) => return Answer::Saambha(format!("Sorry, something went wrong: {e}")),
+        };
+        let messages = match &throwaway {
+            Some(dir) => Conversation { path: dir.path().join("session.jsonl") },
+            None => self.conversation(&self.base.sessions.get(conversation).unwrap_or_else(|| {
+                let new = (self.new_session_id)();
+                self.base.sessions.set(conversation, &new);
+                new
+            })),
+        };
+        tokio::time::timeout(self.base.timeout, self.converse(conversation, &messages, text, options, on_event)).await
             .unwrap_or_else(|_| {
                 log::error!("{} timed out after {}s", self.base.name, self.base.timeout.as_secs());
                 Answer::Saambha(TIMEOUT_REPLY.into())
@@ -110,17 +123,23 @@ impl Builtin {
         Ok(())
     }
 
-    /// Asks the model in [conversation] (Saambha's [id]), runs the tools it calls, and asks again until it
-    /// answers. Each step is saved whole (the model's message with what its tools gave back), so a timeout
-    /// leaves the conversation as it was after the last.
-    async fn converse(&self, id: &str, conversation: &Conversation, text: &str, on_event: EventHandler<'_>) -> Answer {
+    /// Asks the model in [conversation] (Saambha's [id]) with [options], runs the tools it calls, and asks
+    /// again until it answers, or has been asked max_turns times. Each step is saved whole (the model's
+    /// message with what its tools gave back), so a timeout leaves the conversation as it was after the last.
+    async fn converse(&self, id: &str, conversation: &Conversation, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
         let user = json!({"role": "user", "content": text});
         conversation.append(std::slice::from_ref(&user));
-        let mut messages = self.with_prompt(conversation.load());
-        let tools = tools::definitions();
+        let mut messages = self.with_prompt(conversation.load(), options);
+        let tools = tools_for(options);
         let mut acted = false;
-        let picks = (self.base.picks)(id);
+        let picks = self.base.picks_for(id, options);
+        let mut turns = 0;
         loop {
+            if options.max_turns.is_some_and(|max| turns >= max) {
+                log::info!("Stopped at the limit of {turns} turns");
+                return Answer::Saambha(format!("I stopped at the limit of {turns} turns."));
+            }
+            turns += 1;
             let past = (self.context_window as f64 * self.auto_compact.get()) as usize;
             if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, past, self.context_window / 4).await {
                 log::warn!("Can't compact the conversation: {why}");
@@ -163,7 +182,10 @@ impl Builtin {
                     args => args.clone(),
                 };
                 on_event(Event::ToolUse(super::step(name, &args)));
-                let result = self.tools.run(name, &args, id).await;
+                let result = match tools.iter().any(|tool| tool["function"]["name"] == name) {
+                    true => self.tools.run(name, &args, id).await,
+                    false => format!("Error: there's no tool {name:?}"),
+                };
                 step.push(json!({"role": "tool", "tool_call_id": call["id"], "content": result}));
             }
             conversation.append(&step);
@@ -172,13 +194,31 @@ impl Builtin {
     }
 }
 
+/// The tools a run with [options] has.
+fn tools_for(options: &Options) -> Vec<Value> {
+    let mut tools = tools::definitions();
+    if let Some(only) = &options.tools {
+        tools.retain(|tool| only.iter().any(|name| tool["function"]["name"] == name.as_str()));
+    }
+    tools
+}
+
 impl Assistant for Builtin {
     fn knows(&self, conversation: &str) -> bool {
         self.base.knows(conversation)
     }
 
-    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
+    }
+
+    fn check(&self, options: &Options) -> Result<(), String> {
+        options.only(&["system_prompt", "raw", "history", "max_turns", "tools"])?;
+        let known: Vec<Value> = tools::definitions().iter().map(|tool| tool["function"]["name"].clone()).collect();
+        match options.tools.iter().flatten().find(|tool| !known.contains(&Value::from(tool.as_str()))) {
+            Some(tool) => Err(format!("the builtin harness has no tool {tool:?}: it has {}", known.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))),
+            None => Ok(()),
+        }
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -186,7 +226,7 @@ impl Assistant for Builtin {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
             let model = (self.base.picks)(conversation).model;
             let conversation = self.conversation(&session);
-            let mut messages = self.with_prompt(conversation.load());
+            let mut messages = self.with_prompt(conversation.load(), &PLAIN);
             let tools = tools::definitions();
             // Asked for, it keeps a quarter of what's there, however little.
             let keep = compaction::used(&messages, &tools) / 4;
@@ -201,7 +241,7 @@ impl Assistant for Builtin {
     fn context(&self, conversation: &str) -> Option<Context> {
         let saved = self.base.sessions.get(conversation).map(|session| self.conversation(&session));
         let used = saved.as_ref().and_then(Conversation::used).unwrap_or_else(|| {
-            let messages = self.with_prompt(saved.map(|saved| saved.load()).unwrap_or_default());
+            let messages = self.with_prompt(saved.map(|saved| saved.load()).unwrap_or_default(), &PLAIN);
             compaction::used(&messages, &tools::definitions())
         });
         Some(Context { used, window: self.context_window })
@@ -303,6 +343,70 @@ mod tests {
         let events = Mutex::new(Vec::new());
         let reply = builtin.ask("c1", text, &|e| events.lock().unwrap().push(e)).await;
         (reply, events.into_inner().unwrap())
+    }
+
+    fn tool_names(request: &Value) -> Vec<Value> {
+        request["tools"].as_array().unwrap().iter().map(|tool| tool["function"]["name"].clone()).collect()
+    }
+
+    // CMD-1, CMD-2
+    #[tokio::test]
+    async fn a_raw_ephemeral_run_has_no_prompt_nor_skills_only_its_tools_and_keeps_nothing() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        let builtin = builtin(&fakes, chat.clone());
+        let options = Options { raw: true, ephemeral: true, tools: Some(vec!["read".into()]), ..Options::default() };
+
+        let reply = builtin.ask_with("c1", "hello", &options, &|_| {}).await;
+
+        assert_eq!(reply, Answer::Agent("You said: hello".into()));
+        let request = chat.requests.lock().unwrap()[0].clone();
+        assert_eq!(request["messages"][0], json!({"role": "system", "content": ""}));
+        assert_eq!(tool_names(&request), [json!("read")]);
+        assert!(!builtin.knows("c1"));
+        assert!(!builtin.session_dir.exists());
+    }
+
+    // CMD-2
+    #[tokio::test]
+    async fn a_system_prompt_given_replaces_saambhas_and_the_skills_stay() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        let picks = crate::agent::preferences::Picks { harness: "builtin".into(), model: "gemma4:12b".into(), effort: "low".into() };
+
+        builtin(&fakes, chat.clone()).ask_with("c1", "hello", &Options { system_prompt: Some("Be terse.".into()), picks: Some(picks), ..Options::default() }, &|_| {}).await;
+
+        let request = chat.requests.lock().unwrap()[0].clone();
+        assert_eq!((&request["model"], &request["effort"]), (&json!("gemma4:12b"), &json!("low")));
+        assert!(request["messages"][0]["content"].as_str().unwrap().starts_with("Be terse.\n\n<skills>"));
+    }
+
+    // CMD-2
+    #[tokio::test]
+    async fn a_run_stops_at_its_turn_limit_and_has_only_the_tools_it_was_given() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        chat.calls("", &[("bash", json!({"command": "true"}))]).calls("", &[("bash", json!({"command": "true"}))]);
+        let options = Options { max_turns: Some(1), tools: Some(vec!["read".into()]), ..Options::default() };
+
+        let reply = builtin(&fakes, chat.clone()).ask_with("c1", "go", &options, &|_| {}).await;
+
+        assert_eq!(reply, Answer::Saambha("I stopped at the limit of 1 turns.".into()));
+        assert_eq!(chat.requests.lock().unwrap().len(), 1);
+        let saved = std::fs::read_to_string(fakes.dir.path().join("sessions/session-1.jsonl")).unwrap();
+        assert!(saved.contains(r#"Error: there's no tool \"bash\""#), "{saved}");
+    }
+
+    // CMD-5
+    #[test]
+    fn it_turns_away_mcp_servers_and_tools_it_does_not_have() {
+        let fakes = Fakes::default();
+        let builtin = builtin(&fakes, Arc::default());
+        let server = crate::agent::McpServer::Stdio { command: "x".into(), args: Vec::new(), env: Default::default() };
+
+        assert!(builtin.check(&Options { raw: true, ephemeral: true, max_turns: Some(1), tools: Some(vec!["bash".into()]), ..Options::default() }).is_ok());
+        assert!(builtin.check(&Options { mcp_servers: [("x".to_string(), server)].into(), ..Options::default() }).unwrap_err().contains("mcp_servers"));
+        assert!(builtin.check(&Options { tools: Some(vec!["Bash".into()]), ..Options::default() }).unwrap_err().contains("\"Bash\""));
     }
 
     #[tokio::test]

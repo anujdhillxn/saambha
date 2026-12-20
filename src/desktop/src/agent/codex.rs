@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, SkillsDir, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, SkillsDir, TIMEOUT_REPLY, Usage, step, why_it_failed};
 use crate::agent::preferences::Picks;
 use app_server::AppServer;
 
@@ -81,25 +81,26 @@ impl Codex {
     }
 
     /// Runs [text] in [conversation], in its thread of it.
-    async fn ask_locked(&self, conversation: &str, text: &str, on_event: EventHandler<'_>) -> Answer {
+    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
+        let picks = self.base.picks_for(conversation, options);
         if let Err(why) = self.prepare() {
             log::error!("Can't set up Codex's home: {why}");
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
         let thread = self.base.sessions.get(conversation);
-        let mut outcome = self.run(conversation, text, thread.as_deref(), on_event).await;
+        let mut outcome = self.run(conversation, text, thread.as_deref(), &picks, on_event).await;
         if outcome.is_err() && thread.is_some() {
             // e.g. the thread no longer exists: start a new one rather than fail.
             log::warn!("Resume failed, retrying in a new thread");
-            outcome = self.run(conversation, text, None, on_event).await;
+            outcome = self.run(conversation, text, None, &picks, on_event).await;
         }
         outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
     /// The reply to [text] in [conversation], run in Codex's [thread] (None: a new one, which it's then
     /// carried on in), or why it failed.
-    async fn run(&self, conversation: &str, text: &str, thread: Option<&str>, on_event: EventHandler<'_>) -> Result<Answer, String> {
-        let Picks { model, effort, .. } = (self.base.picks)(conversation);
+    async fn run(&self, conversation: &str, text: &str, thread: Option<&str>, picks: &Picks, on_event: EventHandler<'_>) -> Result<Answer, String> {
+        let Picks { model, effort, .. } = picks.clone();
         let effort = if effort == "off" { "low".to_string() } else { effort }; // Codex can't turn it off
         let mut cmd: Vec<String> = vec![self.binary.clone(), "exec".into()];
         if thread.is_some() {
@@ -334,8 +335,8 @@ impl Assistant for Codex {
         self.base.knows(conversation)
     }
 
-    fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, on_event)))
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
     }
 
     fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
