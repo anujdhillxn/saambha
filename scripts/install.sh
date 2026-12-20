@@ -65,6 +65,8 @@ fi
 PATH="$HOME/.cargo/bin:$PATH" cargo build --release
 # Beside the binary, where a packaged app keeps it, so the app can show the command that runs it.
 ln -sfn ../../../../scripts/speech.sh target/release/speech.sh
+mkdir -p "$HOME/.local/bin"
+ln -sfn "$PWD/target/release/saambha" "$HOME/.local/bin/saambha"
 echo "ok"
 
 step "App icon and desktop entry (the chat's window, in Alt+Tab and the dock)"
