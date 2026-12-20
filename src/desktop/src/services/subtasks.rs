@@ -1,15 +1,36 @@
+//! Subtasks: Saambha's own, and the tasks handed to the agents, each in a conversation of its own.
+
 use std::sync::Arc;
 
-use super::steps::StepTracker;
-use super::{How, Services, Source};
+use crate::agent::harnesses::Overrides;
 use crate::agent::reply;
 use crate::agent::{Answer, Options};
+use super::steps::StepTracker;
+use super::{How, Services, Source};
 
 impl Services {
+    /// Starts [text] as a subtask of [parent], in a new conversation of its own (returned) that works on
+    /// it in the background, its reply going back to [parent]: run by the agent [agent], or else by
+    /// Saambha with [parent]'s picks as [overrides] changes them.
+    pub async fn subtask(self: &Arc<Self>, parent: &str, text: &str, agent: Option<&str>, overrides: &Overrides) -> Result<String, String> {
+        match agent {
+            Some(_) if overrides.any() => Err("an agent's subtask runs with the harness, model and effort its AGENT.md gives it".into()),
+            Some(name) => self.delegate(name, parent, text).await,
+            None => {
+                let picks = self.harnesses.overridden(Some(parent), overrides).await?;
+                let conversation = (self.new_conversation_id)();
+                self.harnesses.ran_with(&conversation, &picks);
+                self.subtasks.start(&conversation, parent);
+                tokio::spawn(self.clone().run_subtask(conversation.clone(), text.to_string()));
+                Ok(conversation)
+            }
+        }
+    }
+
     /// Hands [text] to the agent [name] as a task, for [parent]: the task's conversation, once its
     /// workspace is made. The agent works on it in the background; what it replies, and what it
     /// changed, come back to [parent].
-    pub(super) async fn delegate(self: &Arc<Self>, name: &str, parent: &str, text: &str) -> Result<String, String> {
+    async fn delegate(self: &Arc<Self>, name: &str, parent: &str, text: &str) -> Result<String, String> {
         let conversation = (self.new_conversation_id)();
         let (me, made) = (self.clone(), conversation.clone());
         let (name, parent) = (name.to_string(), parent.to_string());
@@ -45,7 +66,7 @@ impl Services {
     }
 
     /// Saambha works on [text] in the plain subtask's [conversation], and its parent is told the reply.
-    pub(super) async fn run_subtask(self: Arc<Self>, conversation: String, text: String) {
+    async fn run_subtask(self: Arc<Self>, conversation: String, text: String) {
         let Some(parent) = self.subtasks.parent(&conversation) else { return };
         log::info!("SUBTASK in {conversation} for {parent}: {text:?}");
         let reply = self.run_in(&conversation, &text, false, Source::Subtask, &How::desktop()).await;
@@ -93,5 +114,222 @@ impl Services {
         self.status.done(&conversation);
         let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{said}\n\n{changes}", task.agent);
         self.run_in(&task.parent, &message, false, Source::Saambha, &How::desktop()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::agent::preferences::Preferences;
+    use crate::status::{State, Step};
+    use crate::services::fakes::{picks, soon, title_with, titles, world};
+
+    #[tokio::test]
+    async fn an_agent_works_on_its_task_then_its_parent_is_told() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        *w.agent.reply.lock().unwrap() = Some("done: nothing needed changing".into());
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(*w.agent.ran_in.lock().unwrap(), std::slice::from_ref(&task));
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["parent"]);
+        let told = w.assistant.asked.lock().unwrap()[0].clone();
+        assert!(told.contains(&format!("[The agent saambha-code replied in its task's conversation {task}]")), "{told}");
+        assert!(told.contains("done: nothing needed changing") && told.contains("It changed nothing."), "{told}");
+        let exchange = w.services.history.entries().into_iter().find(|e| e.session == task).unwrap();
+        assert_eq!((exchange.said.as_str(), exchange.reply.as_str()), ("Turn strangers away", "done: nothing needed changing"));
+        assert_eq!(w.services.open.get(), None); // what's open in the chat is left as it was
+    }
+
+    // TASK-5
+    #[tokio::test]
+    async fn an_agents_task_started_by_a_task_run_cannot_be_deleted() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+        let run = w.services.tasks.runs("job-search").remove(0);
+
+        let task = w.services.delegate("saambha-code", &run, "Apply").await.unwrap();
+        let own = w.services.delegate("saambha-code", "chat", "Apply").await.unwrap();
+
+        let kept = |session: &str| w.services.history.has(session);
+        soon(|| kept(&task) && kept(&own)).await;
+        assert!(!w.services.delete_conversation(&task));
+        assert!(kept(&task));
+        assert!(w.services.delete_conversation(&own));
+    }
+
+    // TASK-4, TASK-5
+    #[tokio::test]
+    async fn an_agents_task_started_by_a_finished_task_run_runs_until_it_answers() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+        let run = w.services.tasks.runs("job-search").remove(0);
+        w.agent.holding.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let task = w.services.delegate("saambha-code", &run, "Apply").await.unwrap();
+
+        soon(|| !w.agent.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(w.services.status.activity().running, [task]);
+    }
+
+    #[tokio::test]
+    async fn an_agents_task_shows_as_work_until_its_changes_are_handed_back() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let mut activity = w.services.status.subscribe();
+        let shown = tokio::spawn(async move {
+            let mut shown = Vec::new();
+            while activity.changed().await.is_ok() {
+                let look = activity.borrow_and_update().look();
+                shown.push(look.clone());
+                if look.0 == State::Ready {
+                    return shown;
+                }
+            }
+            shown
+        });
+
+        w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        let shown = shown.await.unwrap();
+        let handing_back = shown.iter().position(|look| *look == (State::Working, "Handing back".into()));
+        assert!(handing_back.is_some_and(|at| shown[at + 1].0 == State::Ready), "{shown:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agents_steps_show_as_it_works_and_stay_with_its_reply() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(*w.agent.tasks.lock().unwrap(), [Some("Working".into()), Some("Running skill spotify".into())]);
+        let running = Step { what: "skill spotify".into(), done: false };
+        assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }]]);
+        let exchange = w.services.history.entries().into_iter().find(|e| e.session == task).unwrap();
+        assert_eq!(exchange.steps, ["skill spotify"]);
+    }
+
+    #[tokio::test]
+    async fn an_agents_task_is_kept_by_the_time_its_conversation_is_handed_out() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+
+        assert_eq!(w.services.history.first_said(&task).as_deref(), Some("Turn strangers away"));
+    }
+
+    #[tokio::test]
+    async fn a_task_is_carried_on_in_its_own_conversation() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+        soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
+
+        w.services.continue_subtask(&task, "Log them too").unwrap();
+
+        soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
+        assert_eq!(*w.agent.ran_in.lock().unwrap(), [task.clone(), task]);
+        assert!(w.services.continue_subtask("conv-99", "more").unwrap_err().contains("no subtask"));
+    }
+
+    // SUBTASK-1, SUBTASK-2, SUBTASK-5
+    #[tokio::test]
+    async fn a_plain_subtask_runs_as_saambha_with_its_own_picks_then_its_parent_is_told() {
+        let w = world();
+        w.services.harnesses.ran_with("parent", &picks("builtin", "saambha-gemma4:e4b", "low"));
+        w.services.resume("parent");
+        let chats = w.services.shown_picks();
+        *w.claude.reply.lock().unwrap() = Some(json!({"say": "Found it."}).to_string());
+        let overrides = Overrides { harness: Some("claude".into()), ..Overrides::default() };
+
+        let subtask = w.services.subtask("parent", "Look it up", None, &overrides).await.unwrap();
+
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        assert_eq!(*w.claude.ran_in.lock().unwrap(), std::slice::from_ref(&subtask));
+        assert!(w.claude.asked.lock().unwrap()[0].ends_with("] Look it up"));
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["parent"]);
+        let told = w.assistant.asked.lock().unwrap()[0].clone();
+        assert!(told.contains(&format!("[The subtask replied in its conversation {subtask}]")) && told.contains("Found it."), "{told}");
+        let exchange = w.services.history.entries().into_iter().find(|e| e.session == subtask).unwrap();
+        assert_eq!((exchange.said.as_str(), exchange.automatic), ("Look it up", false));
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.conversation(&subtask), Some(picks("claude", "haiku", "low")));
+        assert_eq!(kept.conversation("parent"), Some(picks("builtin", "saambha-gemma4:e4b", "low")));
+        assert_eq!(w.services.shown_picks(), chats);
+        assert_eq!(w.services.open.shown().as_deref(), Some("parent"));
+    }
+
+    // SUBTASK-4
+    #[tokio::test]
+    async fn a_plain_subtask_is_carried_on_in_its_own_conversation() {
+        let w = world();
+        let subtask = w.services.subtask("parent", "Look it up", None, &Overrides::default()).await.unwrap();
+        soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
+
+        w.services.continue_subtask(&subtask, "And the next").unwrap();
+
+        soon(|| w.assistant.asked.lock().unwrap().len() == 4).await;
+        let ran_in = w.assistant.ran_in.lock().unwrap().clone();
+        assert_eq!(ran_in, [subtask.clone(), "parent".into(), subtask, "parent".into()]);
+    }
+
+    // SUBTASK-3
+    #[tokio::test]
+    async fn an_agents_subtask_takes_no_picks() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let overrides = Overrides { effort: Some("low".into()), ..Overrides::default() };
+
+        assert!(w.services.subtask("parent", "Code", Some("saambha-code"), &overrides).await.is_err());
+        assert!(w.services.team.tasks().is_empty());
+    }
+
+    // TASK-4
+    #[tokio::test]
+    async fn a_plain_subtask_started_by_a_task_run_cannot_be_deleted() {
+        let w = world();
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+        let run = w.services.tasks.runs("job-search").remove(0);
+
+        let subtask = w.services.subtask(&run, "Apply", None, &Overrides::default()).await.unwrap();
+
+        let kept = |session: &str| w.services.history.has(session);
+        soon(|| kept(&subtask)).await;
+        assert!(!w.services.delete_conversation(&subtask));
+    }
+
+    #[tokio::test]
+    async fn there_is_no_agent_by_another_name() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+
+        assert!(w.services.delegate("coder", "parent", "Code").await.unwrap_err().contains("no agent \"coder\""));
+    }
+
+    #[tokio::test]
+    async fn an_agents_task_is_titled_from_the_task_and_a_scheduled_tasks_conversation_is_not_asked_for_one() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        title_with(&w, Ok("Turning strangers away"));
+
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
+        w.services.run_task("job-search", "Run the job-search skill", Arc::default()).await.unwrap();
+
+        let asked: Vec<String> = w.titles.asked.lock().unwrap().iter().map(|(_, messages)| messages[1]["content"].as_str().unwrap().into()).collect();
+        assert!(asked.contains(&"Turn strangers away".to_string()), "{asked:?}");
+        assert!(!asked.iter().any(|a| a.contains("job-search")), "{asked:?}");
+        assert!(titles(&w, 2).await.contains(&(task, "Turning strangers away".to_string())));
     }
 }

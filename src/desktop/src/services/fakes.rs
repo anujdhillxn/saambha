@@ -336,3 +336,34 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     });
     World { services, assistant, claude, agent, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, titles, dir }
 }
+
+/// Waits for [done], a while.
+pub async fn soon(done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("it never happened");
+}
+
+pub fn picks(harness: &str, model: &str, effort: &str) -> crate::agent::preferences::Picks {
+    crate::agent::preferences::Picks { harness: harness.into(), model: model.into(), effort: effort.into() }
+}
+
+/// The title each conversation has, once [n] have one.
+pub async fn titles(w: &World, n: usize) -> Vec<(String, String)> {
+    let titled = || {
+        let mut titled: Vec<(String, String)> = w.services.history.summaries().iter()
+            .map(|c| (c.session.clone(), crate::ui::chat::title(&c.title, || w.services.history.first_said(&c.session)))).collect();
+        titled.sort();
+        titled
+    };
+    soon(|| w.services.history.summaries().iter().filter(|c| !c.title.is_empty()).count() >= n).await;
+    titled()
+}
+
+pub fn title_with(w: &World, answer: Result<&str, &str>) {
+    *w.titles.answer.lock().unwrap() = Some(answer.map(String::from).map_err(String::from));
+}
