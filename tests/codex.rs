@@ -912,6 +912,6 @@ fn check_contract(call: &Value, prompt: &str, sent: &str) {
     component_types(&schema, &props["reply"], &mut types);
     types.sort_unstable();
     types.dedup();
-    assert_eq!(types, ["badge","card","check","choices","fields","grid","list","ref","stack","table","text"],
+    assert_eq!(types, ["badge","card","check","choices","fields","grid","image","list","ref","stack","table","text"],
         "CHAT-18: {sent}; expected exactly the reply component types; got {types:?} from {schema}");
 }
