@@ -338,8 +338,8 @@ async fn stop_cancels_desktop_runs_or_the_one_named() {
 }
 
 /// CMD-5: a harness that doesn't support an option refuses it by name. The spec doesn't say which harness
-/// lacks which option, so each is tried on every harness but the fully featured claude: any 400 must name the
-/// option, a 200 means it's supported, and at least one harness must refuse at least one of them.
+/// lacks which option, so each is tried on every harness but the fully featured claude and agy (CMD-6): any 400
+/// must name the option, a 200 means it's supported, and at least one harness must refuse at least one of them.
 #[tokio::test]
 async fn an_unsupported_option_is_refused_by_name() {
     let app = App::start("claude", &[("CODEX_BIN", &support::fake_codex())], &[]).await;
@@ -351,7 +351,7 @@ async fn an_unsupported_option_is_refused_by_name() {
     ];
     let mut refused = Vec::new();
     let mut answers = Vec::new();
-    for harness in ["agy", "codex", "builtin"] {
+    for harness in ["codex", "builtin"] {
         for (name, value) in &options {
             let body = json!({"text": word(), "speak": "none", "harness": harness, name.to_string(): value});
             let request = here.http.post(format!("{}/command", app.url)).json(&body).timeout(Duration::from_secs(10)).send().await;
@@ -365,5 +365,92 @@ async fn an_unsupported_option_is_refused_by_name() {
             }
         }
     }
-    assert!(!refused.is_empty(), "CMD-5: tried mcp_servers, max_turns and tools on agy, codex and builtin; expected some harness to refuse some unsupported option with 400 naming it; none did: {answers:?}");
+    assert!(!refused.is_empty(), "CMD-5: tried mcp_servers, max_turns and tools on codex and builtin; expected some harness to refuse some unsupported option with 400 naming it; none did: {answers:?}");
 }
+
+/// The app, with agy's folder (its AGY_WORKSPACE) in place, where the fake agy logs runs made in their own folders.
+async fn start_with_agy() -> App {
+    let app = App::start("claude", &[], &[]).await;
+    std::fs::create_dir_all(app.work.path().join("agy")).unwrap();
+    app
+}
+
+/// The fake agy's calls, as logged in agy's folder: args, input, the prompt it saw, its MCP servers, and
+/// whether it was denied the shell.
+fn agy_calls(app: &App) -> Vec<Value> {
+    app.file("agy/agy_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// Sends [body] (with harness agy) from this machine, expecting 200, and returns the reply and agy's call for it.
+async fn run_on_agy(app: &App, mut body: Value) -> (Value, Value) {
+    let text = word();
+    body["text"] = json!(text);
+    body["speak"] = json!("none");
+    body["harness"] = json!("agy");
+    let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "CMD-6: sent POST /command {body} from this machine; agy supports every run option, so expected 200; got {status} {reply}, {}", app.report());
+    let call = agy_calls(app).into_iter().find(|c| c["input"].as_str().unwrap_or_default().contains(&text));
+    let call = call.unwrap_or_else(|| panic!("CMD-6: sent POST /command {body}; got 200 {reply} but agy was never run with {text:?}; agy calls: {:?}", agy_calls(app)));
+    (reply, call)
+}
+
+/// CMD-6, CMD-1, CMD-2: on agy, each run option takes effect (one app for all, to save startups):
+/// - history: false runs without resuming the active conversation's session.
+/// - raw: true returns the plain text reply, without Saambha's prompt or details/ui/next.
+/// - a per-run system_prompt is the prompt agy sees.
+/// - tools: [] takes away the shell.
+/// - mcp_servers attaches exactly the servers given, url and command alike.
+#[tokio::test]
+async fn agy_takes_every_run_option() {
+    let app = start_with_agy().await;
+    {
+        let (_, first) = run_on_agy(&app, json!({})).await;
+        let (_, second) = run_on_agy(&app, json!({})).await;
+        let resumes = |c: &Value| c["args"].as_array().is_some_and(|a| a.iter().any(|x| x == "-r"));
+        assert!(resumes(&second), "CMD-6: sent two POST /command runs on agy with history (the default); expected the second to resume the first's session ({first}); agy was given {second}");
+        let (_, ephemeral) = run_on_agy(&app, json!({"history": false})).await;
+        assert!(!resumes(&ephemeral), "CMD-6: sent POST /command with history: false on agy after earlier runs; expected it not to resume their session; agy was given {ephemeral}");
+    }
+    {
+        let (reply, call) = run_on_agy(&app, json!({"raw": true})).await;
+        let said = format!("You said: {}", reply["input"].as_str().unwrap_or_default());
+        assert_eq!(reply["text"].as_str(), Some(said.as_str()), "CMD-6: sent POST /command with raw: true on agy, whose reply is {said:?}; expected text to be that plain reply; got {reply}");
+        for key in ["details", "ui", "next"] {
+            assert!(reply.get(key).is_none(), "CMD-6: sent POST /command with raw: true on agy; expected no {key:?} in the reply; got {reply}");
+        }
+        assert!(call["prompt"].is_null(), "CMD-6: sent POST /command with raw: true on agy; expected Saambha's desktop system prompt omitted; agy saw prompt {}", call["prompt"]);
+    }
+    {
+        let marker = word();
+        let (_, call) = run_on_agy(&app, json!({"system_prompt": format!("Always say {marker}.")})).await;
+        assert!(call["prompt"].as_str().unwrap_or_default().contains(&marker), "CMD-6: sent POST /command with system_prompt \"Always say {marker}.\" on agy; expected agy's prompt to contain {marker:?}; agy saw prompt {}", call["prompt"]);
+    }
+    {
+        let (_, call) = run_on_agy(&app, json!({"tools": []})).await;
+        assert_eq!(call["run_command_denied"], json!(true), "CMD-6: sent POST /command with tools: [] on agy; expected its shell (run_command) denied; agy was given {call}");
+    }
+    {
+        let (remote, local, arg, url) = (word(), word(), word(), format!("https://127.0.0.1:9/{}", word()));
+        let servers = json!({remote.clone(): {"url": url}, local.clone(): {"command": "true", "args": [arg]}});
+        let (_, call) = run_on_agy(&app, json!({"mcp_servers": servers})).await;
+        let got = &call["mcp_servers"];
+        let attached = |name: &str, want: &str| got.get(name).is_some_and(|s| s.to_string().contains(want));
+        assert!(attached(&remote, &url) && attached(&local, &arg), "CMD-6: sent POST /command with mcp_servers {servers} on agy; expected agy given server {remote:?} at {url:?} and {local:?} running `true {arg}`; agy was given MCP servers {got}");
+    }
+}
+
+/// CMD-6, CMD-2: on agy, max_turns caps the agent's turns: with an agent that needs two turns, max_turns: 1
+/// ends the run before its reply, and max_turns: 2 lets it finish.
+#[tokio::test]
+async fn agy_stops_at_max_turns() {
+    let app = start_with_agy().await;
+    std::fs::write(app.work.path().join("agy/agy_mode"), "two-turns").unwrap();
+    let (reply, call) = run_on_agy(&app, json!({"max_turns": 2, "raw": true})).await;
+    let said = format!("You said: {}", reply["input"].as_str().unwrap_or_default());
+    assert_eq!(reply["text"].as_str(), Some(said.as_str()), "CMD-6: sent POST /command with max_turns: 2 (and raw) on agy, to an agent taking two turns; expected it to finish with {said:?}; got {reply}; agy was given {call}");
+    let text = word();
+    let body = json!({"text": text, "speak": "none", "harness": "agy", "max_turns": 1, "raw": true});
+    let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
+    assert!(!reply.to_string().contains(&format!("You said: {text}")), "CMD-6: sent POST /command {body} on agy, to an agent taking two turns; expected the run stopped after one turn, before its reply; got {status} {reply}; agy calls: {:?}", agy_calls(&app));
+}
+

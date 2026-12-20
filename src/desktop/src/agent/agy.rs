@@ -5,14 +5,23 @@
 //! there what agy reads: the system prompt as AGENTS.md, the guard (.agy/hooks.json in the agent's
 //! workspace, which blocks sudo and rm -rf) and each skill's SKILL.md. They're copies, as agy skips
 //! symlinks, and it loads them only in a folder it trusts, which its settings name.
+//!
+//! A run with options of its own (another prompt or none, no history, its own tools, turns or MCP
+//! servers) runs in a folder made for it beside agy's, so it changes nothing another run reads: there
+//! its hooks hold it to its tools and turns, and a workspace plugin attaches its MCP servers.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, McpServer, Options, PLAIN, TIMEOUT_REPLY, Usage, step, why_it_failed};
 use crate::agent::preferences::Picks;
+
+/// Held while agy's settings are read and written, as runs side by side each trust their own folder.
+static SETTINGS: Mutex<()> = Mutex::new(());
 
 pub struct Agy {
     /// Its workspace is agy's own folder.
@@ -24,23 +33,68 @@ pub struct Agy {
     pub settings: PathBuf,
 }
 
+/// Where and how a run goes: in [folder], for Saambha's [conversation], with [picks] and [options].
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    folder: &'a Path,
+    conversation: &'a str,
+    picks: &'a Picks,
+    options: &'a Options,
+}
+
+/// The folder a run with options of its own runs in; it's gone, and no longer trusted, once dropped.
+struct RunFolder<'a> {
+    folder: tempfile::TempDir,
+    settings: &'a Path,
+}
+
+impl Drop for RunFolder<'_> {
+    fn drop(&mut self) {
+        if let Err(why) = distrust(self.settings, self.folder.path()) {
+            log::warn!("{why}");
+        }
+    }
+}
+
 impl Agy {
-    /// Makes agy's folder, has agy trust it, and writes the prompt, guard and skills into it, as they
-    /// are now: only once it runs, so an agy that's never used leaves no trace.
-    fn prepare(&self) -> Result<(), String> {
-        let folder = &self.base.workspace;
+    /// Has agy trust [folder] and writes into it the prompt, guard and skills (as they are at that moment) for a run
+    /// with [options], with the hooks and MCP servers they ask for: only once it runs, so an agy that's
+    /// never used leaves no trace.
+    fn prepare(&self, folder: &Path, options: &Options) -> Result<(), String> {
         std::fs::create_dir_all(folder).map_err(|e| format!("Can't make {}: {e}", folder.display()))?;
         trust(&self.settings, folder)?;
         let write = |path: &Path, text: &str| {
             std::fs::create_dir_all(path.parent().expect("a folder")).and_then(|_| std::fs::write(path, text))
                 .map_err(|e| format!("can't write {}: {e}", path.display()))
         };
-        write(&folder.join("AGENTS.md"), &self.base.system_prompt())?;
+        if let Some(prompt) = self.base.prompt_for(options) {
+            write(&folder.join("AGENTS.md"), &prompt)?;
+        }
         let guard = std::fs::read_to_string(&self.guard).map_err(|e| format!("can't read {}: {e}", self.guard.display()))?;
-        write(&folder.join(".agents/hooks.json"), &guard)?;
+        let limits = limits(folder, options);
+        let hooks = match limits.as_object().is_some_and(|limits| limits.is_empty()) {
+            true => guard,
+            false => {
+                let mut hooks: Value = serde_json::from_str(&guard).map_err(|e| format!("{} isn't JSON: {e}", self.guard.display()))?;
+                hooks["saambha-run"] = limits;
+                serde_json::to_string_pretty(&hooks).expect("hooks as JSON")
+            }
+        };
+        write(&folder.join(".agents/hooks.json"), &hooks)?;
+        if let Some(tools) = &options.tools {
+            write(&folder.join(ALLOWED), &json!({"tools": tools, "servers": options.mcp_servers.keys().collect::<Vec<_>>()}).to_string())?;
+        }
+        if !options.mcp_servers.is_empty() {
+            let plugin = folder.join(".agents/plugins/saambha-run");
+            write(&plugin.join("plugin.json"), &json!({"name": "saambha-run"}).to_string())?;
+            write(&plugin.join("mcp_config.json"), &mcp_config(&options.mcp_servers).to_string())?;
+        }
 
         let skills = folder.join(".agents/skills");
         let _ = std::fs::remove_dir_all(&skills); // so a removed skill goes too; the folder is only ever these copies
+        if options.raw {
+            return Ok(());
+        }
         for entry in self.base.skills_dir.iter().filter_map(|dir| std::fs::read_dir(dir.get()).ok()).flatten().flatten() {
             if let Ok(text) = std::fs::read_to_string(entry.path().join("SKILL.md")) {
                 write(&skills.join(entry.file_name()).join("SKILL.md"), &text)?;
@@ -49,27 +103,46 @@ impl Agy {
         Ok(())
     }
 
-    /// Runs [text] in [conversation], in its own conversation of it.
+    /// A folder of its own for a run with [options], beside agy's (outside any repo, as agy's is).
+    fn run_folder(&self) -> Result<RunFolder<'_>, String> {
+        let beside = self.base.workspace.parent().expect("agy's folder is in one");
+        std::fs::create_dir_all(beside).map_err(|e| format!("Can't make {}: {e}", beside.display()))?;
+        let folder = tempfile::Builder::new().prefix("agy-run-").tempdir_in(beside)
+            .map_err(|e| format!("Can't make a folder for the run in {}: {e}", beside.display()))?;
+        Ok(RunFolder { folder, settings: &self.settings })
+    }
+
+    /// Runs [text] in [conversation] with [options], in its own conversation of it unless they're ephemeral.
     async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
         let picks = self.base.picks_for(conversation, options);
-        if let Err(why) = self.prepare() {
+        let own = match options.set().is_empty() {
+            true => None,
+            false => match self.run_folder() {
+                Ok(own) => Some(own),
+                Err(why) => return Answer::Saambha(format!("Sorry, something went wrong: {why}")),
+            },
+        };
+        let folder = own.as_ref().map_or(self.base.workspace.as_path(), |own| own.folder.path());
+        if let Err(why) = self.prepare(folder, options) {
             log::error!("Can't set up agy's folder: {why}");
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
-        let session = self.base.sessions.get(conversation);
-        let mut outcome = self.run(conversation, text, session.as_deref(), &picks, on_event).await;
+        let how = Run { folder, conversation, picks: &picks, options };
+        let session = if options.ephemeral { None } else { self.base.sessions.get(conversation) };
+        let mut outcome = self.run(&how, text, session.as_deref(), on_event).await;
         if outcome.is_err() && session.is_some() {
             // e.g. agy's conversation no longer exists: start a new one rather than fail.
             log::warn!("Resume failed, retrying in a new conversation");
-            outcome = self.run(conversation, text, None, &picks, on_event).await;
+            let _ = std::fs::remove_file(folder.join(STOPPED));
+            outcome = self.run(&how, text, None, on_event).await;
         }
         outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
     }
 
-    /// The reply to [text] in [conversation], run in agy's conversation [session] (None: a new one, which
-    /// it's then carried on in), or why it failed.
-    async fn run(&self, conversation: &str, text: &str, session: Option<&str>, picks: &Picks, on_event: EventHandler<'_>)
-                 -> Result<Answer, String> {
+    /// The reply to [text] in [conversation], run in [folder] with [options] in agy's conversation
+    /// [session] (None: a new one, which it's then carried on in unless they're ephemeral), or why it failed.
+    async fn run(&self, how: &Run<'_>, text: &str, session: Option<&str>, on_event: EventHandler<'_>) -> Result<Answer, String> {
+        let Run { folder, conversation, picks, options } = *how;
         let Picks { model, effort, .. } = picks.clone();
         let effort = if effort == "off" { "low".to_string() } else { effort }; // agy can't turn it off
         let mut cmd: Vec<String> = [
@@ -91,7 +164,7 @@ impl Agy {
         let (mut reply, mut said, mut error, mut succeeded) = (String::new(), String::new(), None::<String>, false);
         let mut context_used = None::<usize>;
         let started = std::time::Instant::now();
-        let run = self.base.run(&cmd, conversation, &input, &[], &mut |event: &Value| match event["event"].as_str() {
+        let run = self.base.run_in(folder, &cmd, conversation, &input, &[], &mut |event: &Value| match event["event"].as_str() {
             Some("step_update") => {
                 let update = &event["step_update"];
                 if let Some(used) = step_context(update) {
@@ -119,7 +192,7 @@ impl Agy {
                 if result["status"] == "SUCCESS" {
                     succeeded = true;
                     reply = result["response"].as_str().unwrap_or_default().trim().to_string();
-                    if let Some(id) = result["conversation_id"].as_str() {
+                    if let Some(id) = result["conversation_id"].as_str().filter(|_| !options.ephemeral) {
                         self.base.sessions.set(conversation, id);
                     }
                     on_event(Event::Usage(usage(result, started.elapsed().as_secs_f64())));
@@ -131,6 +204,13 @@ impl Agy {
         }).await;
         if run.timed_out {
             return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
+        }
+        if let Some(max) = options.max_turns && stopped(folder) {
+            log::info!("Stopped at the limit of {max} turns");
+            return Ok(Answer::Saambha(format!("I stopped at the limit of {max} turns.")));
+        }
+        if succeeded && options.ephemeral && run.code == Some(0) {
+            return Ok(Answer::Agent(reply));
         }
         if succeeded && run.code == Some(0) {
             if let Some(used) = context_used {
@@ -163,6 +243,10 @@ impl Assistant for Agy {
         Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
     }
 
+    fn check(&self, options: &Options) -> Result<(), String> {
+        options.only(&["system_prompt", "raw", "history", "max_turns", "tools", "mcp_servers"])
+    }
+
     fn branch<'a>(&'a self, _from: &'a str, _to: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { Err("agy can't copy a conversation".to_string()) })
     }
@@ -170,7 +254,9 @@ impl Assistant for Agy {
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(self.base.one_at_a_time(conversation, async move {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
-            self.run(conversation, "/compact", Some(&session), &(self.base.picks)(conversation), &|_| {}).await.map(|_| ())
+            let picks = (self.base.picks)(conversation);
+            let how = Run { folder: &self.base.workspace, conversation, picks: &picks, options: &PLAIN };
+            self.run(&how, "/compact", Some(&session), &|_| {}).await.map(|_| ())
         }))
     }
 
@@ -228,20 +314,75 @@ fn usage(result: &Value, seconds: f64) -> Usage {
     }
 }
 
+/// In a run's folder: the tools and MCP servers it may use, which its hook reads.
+const ALLOWED: &str = ".agents/allowed.json";
+/// In a run's folder: what its hook answered when it stopped the run at its turns, if it did.
+const STOPPED: &str = ".agents/stopped";
+
+/// The hooks that hold a run in [folder] to [options]' tools and turns, by event.
+fn limits(folder: &Path, options: &Options) -> Value {
+    let mut hooks = serde_json::Map::new();
+    if options.tools.is_some() {
+        // A tool of the run's MCP servers is named with its server's name.
+        let check = r#"(.toolCall.name // "") as $t | if ($run[0].tools | index($t)) != null or any($run[0].servers[]; . as $s | $t | contains($s)) then empty else {decision: "deny", reason: ($t + " is not among this run's tools")} end"#;
+        let command = format!("jq -c --slurpfile run {} {}", quoted(&folder.join(ALLOWED)), quoted(Path::new(check)));
+        hooks.insert("PreToolUse".into(), json!([{"matcher": ".*", "hooks": [{"command": command}]}]));
+    }
+    if let Some(max) = options.max_turns {
+        // What it answers with when it stops the run is kept, so the run's ending is known for what it is.
+        let stop = format!(r#"if .invocationNum >= {max} then {{terminationBehavior: "terminate", injectSteps: [{{errorMessage: {{userMessage: "The run has had its {max} turns."}}}}]}} else empty end"#);
+        let command = format!("jq -c {} | tee {}", quoted(Path::new(&stop)), quoted(&folder.join(STOPPED)));
+        hooks.insert("PreInvocation".into(), json!([{"hooks": [{"command": command}]}]));
+    }
+    Value::Object(hooks)
+}
+
+/// Whether the run in [folder] was stopped at its turns.
+fn stopped(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join(STOPPED)).is_ok_and(|said| !said.trim().is_empty())
+}
+
+/// [text] quoted for the shell.
+fn quoted(text: &Path) -> String {
+    format!("'{}'", text.to_string_lossy().replace('\'', r"'\''"))
+}
+
+/// [servers] as an agy plugin's mcp_config.json has them.
+fn mcp_config(servers: &BTreeMap<String, McpServer>) -> Value {
+    let servers: serde_json::Map<String, Value> = servers.iter().map(|(name, server)| (name.clone(), match server {
+        McpServer::Http { url, headers } => json!({"url": url, "headers": headers}),
+        McpServer::Stdio { command, args, env } => json!({"command": command, "args": args, "env": env}),
+    })).collect();
+    json!({"mcpServers": servers})
+}
+
 /// Adds [folder] to the folders agy trusts in its settings at [path], keeping the rest.
 fn trust(path: &Path, folder: &Path) -> Result<(), String> {
+    let _held = SETTINGS.lock().unwrap();
     let mut settings: Value = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(json!({}));
     let folder = json!(folder.to_string_lossy());
     let trusted = settings["trustedWorkspaces"].as_array().cloned().unwrap_or_default();
     if trusted.contains(&folder) {
         return Ok(());
     }
-    settings["trustedWorkspaces"] = json!(trusted.into_iter().chain([folder]).collect::<Vec<_>>());
+    settings["trustedWorkspaces"] = json!(trusted.into_iter().chain([folder.clone()]).collect::<Vec<_>>());
     std::fs::create_dir_all(path.parent().expect("agy's settings folder"))
         .and_then(|_| std::fs::write(path, serde_json::to_string_pretty(&settings).expect("agy's settings as JSON") + "\n"))
         .map_err(|e| format!("Can't have agy trust its folder in {}: {e}", path.display()))?;
-    log::info!("agy trusts {} now", path.display());
+    log::info!("agy trusts {folder}");
     Ok(())
+}
+
+/// Takes [folder] off the folders agy trusts in its settings at [path].
+fn distrust(path: &Path, folder: &Path) -> Result<(), String> {
+    let _held = SETTINGS.lock().unwrap();
+    let Some(mut settings) = std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { return Ok(()) };
+    let folder = json!(folder.to_string_lossy());
+    if let Some(trusted) = settings["trustedWorkspaces"].as_array_mut() {
+        trusted.retain(|trusted| *trusted != folder);
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&settings).expect("agy's settings as JSON") + "\n")
+        .map_err(|e| format!("Can't have agy stop trusting {folder} in {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -329,6 +470,83 @@ mod tests {
         assert!(!folder.join(".agents/skills/gone").exists());
         let settings: Value = serde_json::from_str(&std::fs::read_to_string(fakes.dir.path().join("agy-settings.json")).unwrap()).unwrap();
         assert_eq!(settings["trustedWorkspaces"], json!([folder]));
+    }
+
+    // CMD-1, CMD-2, CMD-6
+    #[tokio::test]
+    async fn a_run_with_options_has_them_in_a_folder_of_its_own() {
+        let fakes = Fakes::default();
+        let agy = agy(&fakes);
+        let options = Options {
+            picks: Some(Picks { harness: "agy".into(), model: "gemini-4-neon".into(), effort: "high".into() }),
+            system_prompt: Some("Be terse.".into()),
+            ephemeral: true,
+            max_turns: Some(2),
+            tools: Some(vec!["view_file".into()]),
+            mcp_servers: [
+                ("files".to_string(), McpServer::Stdio { command: "mcp-files".into(), args: vec!["--ro".into()], env: Default::default() }),
+                ("web".to_string(), McpServer::Http { url: "https://mcp.example".into(), headers: [("A".to_string(), "b".to_string())].into() }),
+            ].into(),
+            ..Options::default()
+        };
+        assert!(agy.check(&options).is_ok());
+
+        let reply = agy.ask_with("c1", "hi", &options, &|_| {}).await;
+
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: hi"}"#.into()));
+        let [call] = fakes.calls("agy").try_into().unwrap();
+        assert_eq!((call.after("--model"), call.after("--effort")), ("gemini-4-neon", "high"));
+        assert_eq!(call.cwd.parent(), fakes.workspace.parent());
+        assert!(!call.cwd.exists(), "the run's folder is cleared away");
+        let settings: Value = serde_json::from_str(&std::fs::read_to_string(fakes.dir.path().join("agy-settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["trustedWorkspaces"], json!([]));
+        assert_eq!(call.prompt.as_deref(), Some("Be terse."));
+        assert_eq!(call.skills, ["alarms", "spotify"]);
+        assert!(call.run_command_denied);
+        assert_eq!(call.mcp_servers, json!({
+            "files": {"command": "mcp-files", "args": ["--ro"], "env": {}},
+            "web": {"url": "https://mcp.example", "headers": {"A": "b"}},
+        }));
+        assert!(!agy.knows("c1"));
+        assert!(!fakes.workspace.join("AGENTS.md").exists(), "agy's own folder is left as it was");
+
+        let reply = agy.ask_with("c2", "hi", &Options { raw: true, ..Options::default() }, &|_| {}).await;
+
+        assert_eq!(reply, Answer::Agent("You said: hi".into()));
+        let call = fakes.calls("agy").pop().unwrap();
+        assert_eq!((call.prompt, call.skills, call.run_command_denied), (None, Vec::<String>::new(), false));
+        assert!(agy.knows("c2"));
+
+        fakes.set_mode("agy", "two-turns");
+
+        let capped = agy.ask_with("c3", "hi", &Options { max_turns: Some(1), ephemeral: true, ..Options::default() }, &|_| {}).await;
+        let enough = agy.ask_with("c4", "hi", &Options { max_turns: Some(2), ephemeral: true, ..Options::default() }, &|_| {}).await;
+
+        assert_eq!(capped, Answer::Saambha("I stopped at the limit of 1 turns.".into()));
+        assert_eq!(enough, Answer::Agent(r#"{"say":"You said: hi"}"#.into()));
+    }
+
+    // CMD-2, CMD-6
+    #[test]
+    fn a_run_may_use_only_its_tools_and_its_mcp_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options { tools: Some(vec!["view_file".into()]),
+            mcp_servers: [("web".to_string(), McpServer::Http { url: "https://mcp.example".into(), headers: Default::default() })].into(),
+            ..Options::default() };
+        std::fs::create_dir_all(dir.path().join(".agents")).unwrap();
+        std::fs::write(dir.path().join(ALLOWED), json!({"tools": ["view_file"], "servers": ["web"]}).to_string()).unwrap();
+        let command = limits(dir.path(), &options)["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
+        let decide = |tool: &str| {
+            let mut hook = std::process::Command::new("bash").args(["-c", &command])
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            use std::io::Write;
+            hook.stdin.take().unwrap().write_all(json!({"toolCall": {"name": tool, "args": {}}}).to_string().as_bytes()).unwrap();
+            String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap()
+        };
+
+        assert_eq!(decide("view_file"), "");
+        assert_eq!(decide("mcp_web_search"), "");
+        assert!(decide("run_command").contains("deny"));
     }
 
     #[test]
