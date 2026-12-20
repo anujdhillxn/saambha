@@ -1,0 +1,264 @@
+//! Conversations: opening, branching, titling, compacting and deleting them, and handing one to another harness.
+
+use std::sync::Arc;
+
+use crate::history::ChatHistory;
+use super::{How, Services, Source};
+
+/// Of a conversation carried on in another harness, the most of its chat the new one is given.
+const HANDOFF_CHARS: usize = 24_000;
+
+impl Services {
+    /// Asks for a title for [conversation] from [request], its first message, in the background, and
+    /// keeps it once it comes.
+    pub(super) fn title(self: &Arc<Self>, conversation: &str, request: &str) {
+        let (me, conversation, request) = (self.clone(), conversation.to_string(), request.to_string());
+        tokio::spawn(async move {
+            match me.titler.title(&request).await {
+                Ok(title) => {
+                    let titled = conversation.clone();
+                    me.in_history(move |history| history.titled(&titled, &title)).await;
+                    me.status.titled();
+                }
+                Err(why) => log::warn!("Can't title the conversation {conversation}: {why}"),
+            }
+        });
+    }
+
+    /// Branches [conversation] and runs [text] there. Boxed, as the command can branch again.
+    pub(super) fn carry_on_in_branch(self: Arc<Self>, conversation: String, text: String) -> crate::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if let Some(to) = self.branch_off(&conversation).await {
+                self.run_in(&to, &text, false, Source::Typed, &How::desktop()).await;
+            }
+        })
+    }
+
+    /// Copy history alone when there's no session. A failed session copy must stop the follow-up.
+    pub async fn branch_off(self: &Arc<Self>, from: &str) -> Option<String> {
+        let to = (self.new_conversation_id)();
+        let (picks, assistant) = self.harnesses.running(from);
+        if assistant.knows(from) && let Err(why) = assistant.branch(from, &to).await {
+            if matches!(picks.harness.as_str(), "claude" | "codex") {
+                log::warn!("Can't branch the conversation {from}: {why}");
+                self.status.branch_failed();
+                return None;
+            }
+            log::info!("The harness can't copy the conversation ({why}): it's handed the chat instead");
+        }
+        let (original, copy) = (from.to_string(), to.clone());
+        self.in_history(move |history| history.branch(&original, &copy)).await;
+        self.harnesses.ran_with(&to, &picks);
+        self.open.open(&to);
+        log::info!("Branched the conversation {from} as {to}");
+        Some(to)
+    }
+
+    /// Compacts the conversation the chat shows, to free the model's context.
+    pub async fn compact(&self) -> Result<(), String> {
+        let conversation = self.open.shown().ok_or("there's no conversation to compact")?;
+        self.status.set_task(&conversation, "Compacting");
+        let (_, assistant) = self.harnesses.running(&conversation);
+        let compacted = assistant.compact(&conversation).await;
+        self.status.done(&conversation);
+        match &compacted {
+            Ok(()) => log::info!("Compacted the conversation"),
+            Err(why) => log::warn!("Can't compact the conversation: {why}"),
+        }
+        compacted
+    }
+
+    /// Closes the open conversation: the next command starts a new one.
+    pub fn new_conversation(&self) {
+        self.open.close();
+        self.harnesses.open(None);
+    }
+
+    /// Carries on [conversation] with the next command.
+    pub fn resume(&self, conversation: &str) {
+        log::info!("Resuming the conversation {conversation}");
+        self.harnesses.open(Some(conversation));
+        self.open.open(conversation);
+    }
+
+    /// Erases [conversation] from Saambha's history without touching the underlying harness session,
+    /// stopping any active run in it and closing it if open. Scheduled tasks' runs, and the agents' tasks
+    /// they started, are refused.
+    pub fn delete_conversation(&self, conversation: &str) -> bool {
+        let runs: Vec<String> = self.tasks.list().into_iter().flat_map(|task| task.runs).collect();
+        if runs.iter().any(|run| run == conversation) || crate::agents::team::started_from(&runs, &self.subtask_parents()).iter().any(|c| c == conversation) {
+            return false;
+        }
+        self.stop_in(conversation);
+        let removed = self.history.delete(conversation);
+        if self.open.shown().as_deref() == Some(conversation) {
+            self.new_conversation();
+        }
+        removed
+    }
+}
+
+/// The chat so far of [conversation] in [history], for a harness that carries it on from another.
+pub(super) fn handoff(history: &ChatHistory, conversation: &str) -> String {
+    let mut exchanges = Vec::new();
+    let mut length = 0;
+    history.backwards(conversation, |entry| {
+        let reply = [entry.reply.as_str(), entry.details.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+        let said = if entry.automatic { String::new() } else { format!("User: {}\n", entry.said) };
+        let exchange = format!("{said}You: {reply}\n\n");
+        length += exchange.len();
+        if length > HANDOFF_CHARS {
+            return false;
+        }
+        exchanges.push(exchange);
+        true
+    });
+    let chat: String = exchanges.into_iter().rev().collect();
+    format!("[Saambha] This conversation was had with another agent harness until now, and carries on with you. \
+             Its chat so far, oldest first (only what was said: not what was run or read on the way):\n\n{chat}\
+             [End of the chat so far. The new message follows.]\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::agent::reply;
+    use crate::services::Source;
+    use crate::services::fakes::{self, soon, title_with, titles, world};
+
+    /// Keeps an exchange in [conversation]: [said] (by Saambha itself if [automatic]) and the reply [reply].
+    fn exchange(w: &fakes::World, conversation: &str, said: &str, reply: &str, automatic: bool) {
+        w.now.fetch_add(1, Ordering::SeqCst);
+        let time = w.services.history.asked(said, automatic, conversation);
+        w.services.history.answered(conversation, time, &reply::plain(reply), Vec::new(), None);
+    }
+
+    #[test]
+    fn the_handoff_is_the_chat_oldest_first_with_saambhas_own_commands_unmarked() {
+        let w = world();
+        exchange(&w, "c1", "play Starboy", "Playing.", false);
+        exchange(&w, "c1", "check the jobs", "Two new.", true);
+        exchange(&w, "other", "elsewhere", "Not this one.", false);
+
+        let handoff = handoff(&w.services.history, "c1");
+
+        let chat = handoff.split_once("\n\n").unwrap().1.rsplit_once("[End of the chat so far").unwrap().0;
+        assert_eq!(chat, "User: play Starboy\nYou: Playing.\n\nYou: Two new.\n\n");
+        assert!(handoff.ends_with("The new message follows.]\n\n"));
+    }
+
+    #[test]
+    fn the_handoff_keeps_the_newest_of_a_long_chat_that_fit() {
+        let w = world();
+        let long = "word ".repeat(HANDOFF_CHARS / 5 / 3);
+        for i in 0..5 {
+            exchange(&w, "c1", &format!("ask {i}"), &long, false);
+        }
+
+        let handoff = handoff(&w.services.history, "c1");
+
+        assert!(handoff.len() < HANDOFF_CHARS + 1000, "{}", handoff.len());
+        assert!(!handoff.contains("User: ask 2\n") && handoff.contains("User: ask 3\n") && handoff.contains("User: ask 4\n"));
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_branches_carries_on_in_a_copy_of_the_conversation() {
+        let w = world();
+        *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
+        w.services.run_command("let's discuss options elsewhere", false, Source::Typed).await;
+        *w.assistant.reply.lock().unwrap() = None;
+
+        while w.assistant.asked.lock().unwrap().len() < 2 || w.services.history.entries().len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(w.assistant.asked.lock().unwrap()[1], "[typed] Discuss options");
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-2"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
+        let mut conversations: Vec<(String, Vec<String>)> = w.services.history.summaries().iter()
+            .map(|c| (c.session.clone(), w.services.history.page(&c.session, None, 100).entries.iter().map(|e| e.said.clone()).collect())).collect();
+        conversations.sort();
+        assert_eq!(conversations, [
+            ("conv-1".to_string(), vec!["let's discuss options elsewhere".to_string()]),
+            ("conv-2".to_string(), vec!["let's discuss options elsewhere".to_string(), "Discuss options".to_string()]),
+        ]);
+    }
+
+    // CHAT-14
+    #[tokio::test]
+    async fn a_failed_branch_reports_an_error_and_never_sends_the_follow_up() {
+        let w = world();
+        w.services.harnesses.switch_harness("claude", None);
+        w.claude.fail_branch.store(true, Ordering::SeqCst);
+        *w.claude.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
+
+        w.services.run_command("branch off", false, Source::Typed).await;
+        soon(|| w.services.status.activity().branch_failures == 1).await;
+
+        assert_eq!(*w.claude.asked.lock().unwrap(), ["[typed] branch off"]);
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
+        assert_eq!(w.services.history.summaries().len(), 1);
+    }
+
+    // CHAT-14
+    #[tokio::test]
+    async fn a_conversation_without_a_harness_session_branches_with_history() {
+        let w = world();
+        w.services.run_command("first", false, Source::Typed).await;
+        w.services.harnesses.switch_harness("claude", Some("conv-1"));
+        w.claude.fail_branch.store(true, Ordering::SeqCst);
+
+        w.services.branch_off("conv-1").await;
+
+        assert_eq!(w.services.open.get().as_deref(), Some("conv-2"));
+        assert_eq!(w.services.history.entries().len(), 2);
+        assert_eq!(w.services.status.activity().branch_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn a_conversations_first_message_titles_it_with_the_builtin_model_whatever_the_harness() {
+        let w = world();
+        title_with(&w, Ok("Music playback"));
+        w.services.harnesses.switch_harness("claude", None);
+        let status = w.services.status.subscribe();
+
+        w.services.run_command("play  some music", false, Source::Typed).await;
+        assert_eq!(titles(&w, 1).await, [("conv-1".to_string(), "Music playback".to_string())]);
+        w.services.run_command("louder", false, Source::Typed).await;
+
+        let asked = w.titles.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, "saambha-gemma4:e4b");
+        assert_eq!(asked[0].1[1]["content"], "play  some music");
+        assert!(status.has_changed().unwrap());
+        assert!(w.claude.asked.lock().unwrap().iter().all(|asked| !asked.contains("title")));
+    }
+
+    #[tokio::test]
+    async fn without_a_title_a_conversation_is_named_by_its_first_message() {
+        let w = world();
+        title_with(&w, Err("down"));
+
+        w.services.run_command("play  some music", false, Source::Typed).await;
+        soon(|| !w.titles.asked.lock().unwrap().is_empty()).await;
+
+        assert_eq!(titles(&w, 0).await, [("conv-1".to_string(), "play some music".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn a_branch_keeps_its_conversations_title_and_asks_for_none() {
+        let w = world();
+        title_with(&w, Ok("Weighing options"));
+        *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Over there.", "branch": "Discuss options"}).to_string());
+        w.services.run_command("let's discuss options elsewhere", false, Source::Typed).await;
+        *w.assistant.reply.lock().unwrap() = None;
+        soon(|| w.services.history.entries().len() == 3).await;
+
+        assert_eq!(titles(&w, 2).await, [("conv-1".to_string(), "Weighing options".to_string()), ("conv-2".to_string(), "Weighing options".to_string())]);
+        assert_eq!(w.titles.asked.lock().unwrap().len(), 1);
+    }
+}
