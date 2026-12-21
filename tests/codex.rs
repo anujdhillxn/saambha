@@ -205,23 +205,22 @@ async fn default_harnesses(app: &App) -> Vec<String> {
     app.on_screen().await
 }
 
-/// CHAT-18: with SAAMBHA_CODEX_BIN installed, codex is offered in the chat with SAAMBHA_CODEX_MODELS and
-/// its four efforts, and the picks it runs with; and under Defaults for new conversations.
+/// CHAT-18, CHAT-29: with SAAMBHA_CODEX_BIN installed, codex is offered in the chat with the models
+/// Codex itself reports and its four efforts, and runs with the picks; and under Defaults for new conversations.
 #[tokio::test]
 async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() {
-    let (first, second) = (format!("gpt-{}", word()), format!("gpt-{}-mini", word()));
-    let models = format!("{first},{second}");
+    let (first, second) = ("gpt-6.3-astra".to_string(), "gpt-5.6-luna".to_string());
     let effort = EFFORTS[random(3) as usize % 4];
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let app = App::start("claude", &[("CODEX_BIN", &fake_codex()), ("CODEX_HOME", home.to_str().unwrap()), ("CODEX_MODELS", &models), ("CODEX_MODEL", &first)], &[]).await;
-    let given = format!("SAAMBHA_CODEX_BIN installed, SAAMBHA_CODEX_MODELS={models}, SAAMBHA_CODEX_MODEL={first}");
+    let app = App::start("claude", &[("CODEX_BIN", &fake_codex()), ("CODEX_HOME", home.to_str().unwrap()), ("CODEX_MODEL", &first)], &[]).await;
+    let given = format!("SAAMBHA_CODEX_BIN installed, SAAMBHA_CODEX_MODEL={first}");
     app.click_dot().await;
     app.click("New conversation").await;
 
     let text = open_picker(&app, "claude · ", "codex").await;
     let (models_offered, _) = offered(&text);
-    assert_eq!(models_offered, [first.clone(), second.clone()], "CHAT-18: {given}; picked codex in the chat's picker; expected models {models}; it offers: {text:?}");
+    assert_eq!(models_offered, ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"], "CHAT-18, CHAT-29: {given}; picked codex in the chat's picker; expected models from codex app-server; it offers: {text:?}");
     app.click(&second).await;
     let efforts_offered = efforts(&app).await;
     assert_eq!(efforts_offered, EFFORTS, "CHAT-18: {given}; picked codex in the chat's picker and moved its Effort slider through each step; expected efforts {EFFORTS:?} (as the picker's description names them); got {efforts_offered:?}");
@@ -267,7 +266,7 @@ async fn codex_is_offered_in_the_chat_only_when_installed_or_configured_with_its
         "CHAT-18: SAAMBHA_HARNESS=codex (not installed), no SAAMBHA_CODEX_MODEL; expected New conversation's pick \"codex · gpt-6-luna\"; on screen: {:?}", app.on_screen().await);
     let text = open_picker(&app, "codex · ", "codex").await;
     let (models, _) = offered(&text);
-    assert_eq!(models, ["gpt-6-luna", "gpt-5.6-luna"], "CHAT-18: SAAMBHA_HARNESS=codex, no SAAMBHA_CODEX_MODELS; expected the default models; it offers: {text:?}");
+    assert_eq!(models, ["gpt-6-luna"], "CHAT-18, CHAT-29: SAAMBHA_HARNESS=codex (not installed); expected only the current pick and no static fallback models; it offers: {text:?}");
 }
 
 /// CHAT-18: the default CODEX_HOME carries Saambha's prompt, skills and login; a follow-up continues the same
@@ -354,7 +353,7 @@ async fn codex_context_bar_shows_272k_for_models_with_no_advertised_window_acros
     let (first_model, second_model) = (format!("gpt-{}", word()), format!("gpt-{}-x", word()));
     let home = tempfile::tempdir().unwrap();
     let settings = [("CODEX_BIN", fake_codex()), ("CODEX_HOME", home.path().to_string_lossy().into_owned()),
-        ("CODEX_MODELS", format!("{first_model},{second_model}")), ("CODEX_MODEL", first_model.clone())];
+        ("CODEX_MODEL", first_model.clone())];
     let settings: Vec<(&str, &str)> = settings.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let app = App::start("codex", &settings, &[]).await;
     app.click_dot().await;
@@ -519,7 +518,7 @@ fn between(low: u64, high: u64, salt: u8) -> u64 {
 /// Starts the app on codex (the tests' fake, in its own CODEX_HOME), with [model] its only model, and [extra].
 async fn start_codex(home: &Path, model: &str, extra: &[(&str, &str)]) -> (App, Vec<(String, String)>) {
     let mut settings = vec![("CODEX_BIN".to_string(), fake_codex()), ("CODEX_HOME".into(), home.to_string_lossy().into_owned()),
-        ("CODEX_MODELS".into(), model.to_string()), ("CODEX_MODEL".into(), model.to_string())];
+        ("CODEX_MODEL".into(), model.to_string())];
     settings.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let borrowed: Vec<(&str, &str)> = settings.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let app = App::start("codex", &borrowed, &[]).await;

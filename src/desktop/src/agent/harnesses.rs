@@ -20,6 +20,10 @@ pub enum Models {
     /// What `agy models` (this command) lists, without the effort each name ends in, as agy takes that
     /// apart.
     Agy(Vec<String>),
+    /// What `codex app-server` returns from `model/list`.
+    Codex(String),
+    /// What `claude -p --input-format stream-json --output-format stream-json --verbose` returns from `initialize`.
+    Claude(String),
 }
 
 /// A harness the chat can switch to.
@@ -351,6 +355,26 @@ impl Harnesses {
                 }
                 models
             }
+            Models::Codex(binary) => {
+                if let Some(models) = self.listed.lock().unwrap().get(agent.name) {
+                    return models.clone();
+                }
+                let models = codex_models(binary).await;
+                if !models.is_empty() {
+                    self.listed.lock().unwrap().insert(agent.name, models.clone());
+                }
+                models
+            }
+            Models::Claude(binary) => {
+                if let Some(models) = self.listed.lock().unwrap().get(agent.name) {
+                    return models.clone();
+                }
+                let models = claude_models(binary).await;
+                if !models.is_empty() {
+                    self.listed.lock().unwrap().insert(agent.name, models.clone());
+                }
+                models
+            }
         }
     }
 
@@ -398,6 +422,80 @@ async fn agy_models(command: &[String]) -> Vec<String> {
         }
     }
     models
+}
+
+/// The models `codex app-server` reports from `model/list`.
+async fn codex_models(binary: &str) -> Vec<String> {
+    let run = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let child = tokio::process::Command::new(binary)
+            .arg("app-server")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("can't run {binary} app-server: {e}"))?;
+        let mut server = crate::agent::codex::app_server::AppServer::start(child).await?;
+        let result = server.request("model/list", serde_json::json!({})).await?;
+        Ok::<Vec<String>, String>(result["data"].as_array().into_iter().flatten()
+            .filter_map(|m| m["id"].as_str().map(String::from))
+            .collect())
+    }).await;
+    match run {
+        Ok(Ok(models)) => models,
+        Ok(Err(e)) => {
+            log::warn!("Can't list Codex's models: {e}");
+            Vec::new()
+        }
+        Err(_) => {
+            log::warn!("Can't list Codex's models: timed out");
+            Vec::new()
+        }
+    }
+}
+
+/// The models `claude` reports from its stream-json `initialize` control request.
+async fn claude_models(binary: &str) -> Vec<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let run = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let mut child = tokio::process::Command::new(binary)
+            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("can't run {binary}: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let mut stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
+        let req = "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n";
+        stdin.write_all(req.as_bytes()).await.map_err(|e| format!("can't write to {binary}: {e}"))?;
+        stdin.flush().await.map_err(|e| format!("can't flush {binary}: {e}"))?;
+        while let Some(line) = stdout.next_line().await.map_err(|e| format!("can't read {binary}: {e}"))? {
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            if msg["type"] != "control_response" || msg["response"]["request_id"] != "1" {
+                continue;
+            }
+            if msg["response"]["subtype"] == "error" {
+                return Err(msg["response"]["error"].as_str().unwrap_or("initialize failed").to_string());
+            }
+            return Ok(msg["response"]["response"]["models"].as_array().into_iter().flatten()
+                .filter_map(|m| m["value"].as_str().map(String::from))
+                .collect());
+        }
+        Err(format!("{binary} exited before answering initialize"))
+    }).await;
+    match run {
+        Ok(Ok(models)) => models,
+        Ok(Err(e)) => {
+            log::warn!("Can't list Claude's models: {e}");
+            Vec::new()
+        }
+        Err(_) => {
+            log::warn!("Can't list Claude's models: timed out");
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -662,5 +760,28 @@ mod tests {
         let h = Harnesses::new(vec![agent], "builtin", "off", Arc::new(Preferences::new(dir.path().join("preferences.json")))).unwrap();
 
         assert_eq!(h.models_of(h.get("builtin").unwrap()).await, ["gemma4:e4b", "gpt-oss:120b-cloud", "qwen3:8b"]);
+    }
+
+    // CHAT-29
+    #[tokio::test]
+    async fn codex_and_claude_list_models_from_their_binaries_with_no_fallback() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let mut codex = harnesses(&fakes, dir.path()).agents.remove(0);
+        codex.name = "codex";
+        codex.models = Models::Codex(crate::agent::tests::fake("codex"));
+        let mut claude = harnesses(&fakes, dir.path()).agents.remove(0);
+        claude.name = "claude";
+        claude.models = Models::Claude(crate::agent::tests::fake("claude"));
+        let h = Harnesses::new(vec![codex, claude], "codex", "low", Arc::new(Preferences::new(dir.path().join("preferences.json")))).unwrap();
+
+        assert_eq!(h.models_of(h.get("codex").unwrap()).await, ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"]);
+        assert_eq!(h.models_of(h.get("claude").unwrap()).await, ["default", "opus", "sonnet", "claude-haiku-5-5"]);
+
+        let missing = Harnesses::new(vec![
+            Agent { name: "codex", models: Models::Codex("/no/such/codex".into()), ..harnesses(&fakes, dir.path()).agents.remove(0) },
+            Agent { name: "claude", models: Models::Claude("/no/such/claude".into()), ..harnesses(&fakes, dir.path()).agents.remove(0) },
+        ], "codex", "low", Arc::new(Preferences::new(dir.path().join("p2.json")))).unwrap();
+        assert!(missing.models_of(missing.get("codex").unwrap()).await.is_empty());
+        assert!(missing.models_of(missing.get("claude").unwrap()).await.is_empty());
     }
 }

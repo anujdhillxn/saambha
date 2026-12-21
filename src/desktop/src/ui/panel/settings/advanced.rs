@@ -21,8 +21,6 @@ pub(super) fn show(server: &Server, body: &gtk::Box) {
     for (key, title, active) in [
         ("skills_dir", "Skills directory", crate::settings::show_paths(&settings.skills_dir)),
         ("agent_timeout", "Agent timeout (seconds)", settings.agent_timeout.to_string()),
-        ("claude_models", "Claude models", settings.claude_models.clone()),
-        ("codex_models", "Codex models", settings.codex_models.clone()),
     ] {
         let row = group(body);
         row.append(&label(title, "setting-name"));
@@ -35,9 +33,6 @@ pub(super) fn show(server: &Server, body: &gtk::Box) {
         entry.add_css_class(&key.replace('_', "-"));
         entry.update_property(&[gtk::accessible::Property::Label(title)]);
         row.append(&entry);
-        if key.ends_with("_models") {
-            row.append(&label("Separate model names with commas.", "setting-note"));
-        }
         if key == "skills_dir" {
             row.append(&label("Separate folders with colons: a skill in a later folder overrides one of the same name.", "setting-note"));
         }
@@ -85,8 +80,6 @@ fn parse(key: &str, text: &str) -> Result<Value, String> {
                 _ => Value::from(paths),
             })
         }
-        "claude_models" | "codex_models" if text.split(',').any(|name| name.trim().is_empty()) =>
-            Err("Enter a model name between each comma.".into()),
         _ => Ok(Value::from(text)),
     }
 }
