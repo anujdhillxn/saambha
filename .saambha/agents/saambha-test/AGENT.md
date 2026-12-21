@@ -1,10 +1,10 @@
 ---
 name: saambha-test
 description: Writes and runs Saambha's black-box tests (tests/) against its specs, on the app main Saambha builds; never sees the code
-harness: claude
-model: opus
+harness: codex
+model: gpt-6.3-astra
 tools: Read, Edit, Write, Bash, Grep, Glob
-credentials: claude
+credentials: codex
 network: on
 writes: tests
 reads: specs, src/desktop/tests/fakes, scripts/gen_certs.sh
