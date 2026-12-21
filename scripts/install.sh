@@ -103,12 +103,7 @@ step "Speech (whisper.cpp, piper and their models)"
 echo "ok"
 
 # The settings the rest depends on, as the app sees them.
-if [ -f .env ]; then
-    settings=$(python3 ../../scripts/migrate-preferences.py --preview)
-else
-    settings=$(target/release/saambha settings)
-fi
-eval "$settings"
+eval "$(target/release/saambha settings)"
 
 IFS=: read -ra skills_dirs <<< "$SKILLS_DIR"
 for skills_dir in "${skills_dirs[@]}"; do
