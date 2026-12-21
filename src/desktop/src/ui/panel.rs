@@ -259,6 +259,7 @@ impl Panel {
         let pop_button = icon_button(icon::POP_OUT, POP_OUT);
         let doing_state = Rc::new(std::cell::Cell::new((State::Ready, 0)));
         let doing = gtk::DrawingArea::builder()
+            .css_classes(["doing"])
             .content_width(theme::ICON)
             .content_height(theme::ICON)
             .valign(gtk::Align::Center)
@@ -277,18 +278,22 @@ impl Panel {
             cr.set_source_rgba(color.red, color.green, color.blue, color.alpha);
             let _ = cr.fill();
         }));
-        // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room:
-        // the box it's in takes what's left of the header.
+        // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room.
         title.set_hexpand(false);
         title.set_max_width_chars(-1);
         let toggle = icon_button(icon::COLLAPSE, "Hide the task's details");
         toggle.set_visible(false);
         toggle.add_css_class("toggle");
-        let named = gtk::Box::builder().hexpand(true).build();
+        let named = gtk::Box::builder().build();
         named.append(&title);
         named.append(&toggle);
+        // Taking what's left of the header, this box keeps the status dot in the window right after the
+        // title, rather than before the Pop out button at the header's end.
+        let heading = gtk::Box::builder().hexpand(true).build();
+        heading.append(&named);
+        heading.append(&doing);
         let controls = [icon_button(icon::MINIMIZE, "Minimize"), icon_button(icon::MAXIMIZE, "Maximize"), icon_button(icon::QUIT, "Close the window")];
-        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), pop_button.clone().upcast(), close_button.clone().upcast()];
+        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), heading.upcast(), pop_button.clone().upcast(), close_button.clone().upcast()];
         parts.extend(controls.iter().map(|button| button.clone().upcast()));
         let header = bar(&parts);
         let [minimize, maximize, quit] = &controls;

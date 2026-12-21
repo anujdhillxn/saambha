@@ -777,6 +777,15 @@ fn in_the_window_the_header_is_its_title_bar(world: &World) -> Result<(), String
     }
     let glyphs: Vec<graphene::Rect> = shown_children(&header).iter().filter(|i| i.has_css_class("icon"))
         .map(|button| bounds(&button.first_child().unwrap(), &world.card)).collect();
+    let dot = bounds(&find(&header, "doing").unwrap(), &world.card);
+    let title = bounds(&find(&header, "title").unwrap(), &world.card);
+    if dot.x() < title.x() + title.width() {
+        problems.push(format!("the status dot is at {}, not right of the title, ending at {}", dot.x(), title.x() + title.width()));
+    }
+    let pop = bounds(&button(&header, "Back to the card").unwrap(), &world.card);
+    if dot.x() + dot.width() > pop.x() {
+        problems.push(format!("the status dot ends at {}, not left of Back to the card at {}", dot.x() + dot.width(), pop.x()));
+    }
     let (edge, card) = (theme::EDGE as f32, bounds(&world.card, &world.card));
     let last = glyphs.last().unwrap();
     for (what, at, on) in [("first", glyphs[0].x(), card.x() + (theme::SPACE_S + theme::ICON_PAD) as f32), ("last", last.x() + last.width(), card.x() + card.width() - edge)] {
