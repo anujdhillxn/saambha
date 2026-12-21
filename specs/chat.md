@@ -14,7 +14,11 @@
   usage exceeds 200K). For `codex`, the bar uses the latest request's input and effective window,
   including after tool calls. If Codex gives no request size for the current turn, the bar shows that
   turn's combined input tokens, even if they exceed the window. If the effective window is unavailable,
-  the bar uses the model's advertised window (272K if unknown). Usage totals include all calls.
+  the bar uses the model's advertised window (272K if unknown). For `builtin`, every model uses the context
+  length Ollama reports for it at `SAAMBHA_OLLAMA_URL` (`num_ctx` in `POST /api/show`'s `parameters` if set,
+  else `details.context_length` in `GET /api/tags` or `<family>.context_length` in `POST /api/show`'s
+  `model_info`, falling back to 4096 if unavailable), for both the context bar and auto-compaction (CHAT-4).
+  Usage totals include all calls.
 - **CHAT-4** Clicking the context bar compacts the current conversation. At or above the saved threshold
   (CHAT-15), compaction runs before the next message. In `agy` this sends `/compact` to its session.
   In `codex` it compacts the same thread through Codex's native compaction (CHAT-18), preserving the
@@ -202,8 +206,8 @@
 
 - **CHAT-26** Desktop preferences share one `preferences.json`. The optional `advanced` object
   holds application overrides and survives changes to regular settings. *Advanced* lets users edit
-  the skills directory, agent timeout in seconds, Ollama context in tokens and comma-separated
-  Claude and Codex model lists. Enter or leaving a field stores a valid edit for the next start.
+  the skills directory, agent timeout in seconds and comma-separated Claude and Codex model lists.
+  Enter or leaving a field stores a valid edit for the next start.
   Invalid edits show an explanation and leave the saved value intact. Flags override environment
   variables, which override advanced values. On upgrade, setup imports legacy application settings
   without replacing saved choices. The app leaves credential management to each skill.
@@ -212,7 +216,4 @@
   totals (Claude session cost and Codex thread tokens), each reply accounts for the increase during
   that message. Codex cached input counts only as cache reads.
 - **CHAT-28** The `builtin` harness's model list (in the chat and under Defaults) holds every model Ollama
-  reports as installed (`GET /api/tags` at `SAAMBHA_OLLAMA_URL`) whose name starts with `saambha-` (a local
-  model prepared with Saambha's context size, AISET-4), and every one whose name ends in `:cloud` or
-  `-cloud` (an Ollama cloud model, run on Ollama's servers under its own name), each by its name as Ollama
-  reports it. No other installed model is listed.
+  reports as installed (`GET /api/tags` at `SAAMBHA_OLLAMA_URL`), each by its name as Ollama reports it.
