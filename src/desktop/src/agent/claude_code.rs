@@ -53,13 +53,9 @@ impl ClaudeCode {
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
         let session = if options.ephemeral { None } else { self.base.sessions.get(conversation) };
-        let mut outcome = self.run(conversation, text, session.as_deref(), options, on_event).await;
-        if outcome.is_err() && session.is_some() {
-            // e.g. the session no longer exists: start a new one rather than fail.
-            log::warn!("Resume failed, retrying with a new session");
-            outcome = self.run(conversation, text, None, options, on_event).await;
-        }
-        outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
+        self.base.resume_or_start(session, |session| async move {
+            self.run(conversation, text, session.as_deref(), options, on_event).await
+        }).await
     }
 
     /// Claude Code's command for a run with [options] in [session] (None: a new one, kept unless they're

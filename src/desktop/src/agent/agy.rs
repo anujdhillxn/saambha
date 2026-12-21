@@ -129,14 +129,13 @@ impl Agy {
         }
         let how = Run { folder, conversation, picks: &picks, options };
         let session = if options.ephemeral { None } else { self.base.sessions.get(conversation) };
-        let mut outcome = self.run(&how, text, session.as_deref(), on_event).await;
-        if outcome.is_err() && session.is_some() {
-            // e.g. agy's conversation no longer exists: start a new one rather than fail.
-            log::warn!("Resume failed, retrying in a new conversation");
-            let _ = std::fs::remove_file(folder.join(STOPPED));
-            outcome = self.run(&how, text, None, on_event).await;
-        }
-        outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
+        let (how, retry) = (&how, session.is_some());
+        self.base.resume_or_start(session, |session| async move {
+            if retry && session.is_none() {
+                let _ = std::fs::remove_file(folder.join(STOPPED)); // the failed run's
+            }
+            self.run(how, text, session.as_deref(), on_event).await
+        }).await
     }
 
     /// The reply to [text] in [conversation], run in [folder] with [options] in agy's conversation
