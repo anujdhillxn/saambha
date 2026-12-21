@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, HERE, LAN, STRANGER, eventually};
+use support::{App, HERE, STRANGER, eventually};
 
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
@@ -73,7 +73,6 @@ async fn start_async(here: &support::Client, mut body: Value) -> String {
 #[tokio::test]
 async fn local_only_options_are_refused_from_other_devices() {
     let app = App::start("claude", &[], &[]).await;
-    let paired = app.device(LAN, Some(&app.pair(&format!("Phone {}", word())).await));
     let stranger = app.device(STRANGER, None);
     let text = word();
     let options = [
@@ -84,20 +83,16 @@ async fn local_only_options_are_refused_from_other_devices() {
     for option in options {
         let mut body = option.clone();
         body["text"] = json!(text);
-        let (status, reply) = paired.post("/command", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "CMD-5: sent POST /command {body} from a paired remote device; expected 403; got {status} {reply}");
         let (status, reply) = stranger.post("/command", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "CMD-5: sent POST /command {body} from an unpaired remote device; expected 401; got {status} {reply}");
+        assert_eq!(status, StatusCode::FORBIDDEN, "CMD-5: sent POST /command {body} from a remote device; expected 403; got {status} {reply}");
     }
     let id = word();
-    for (device, expected, who) in [(&paired, StatusCode::FORBIDDEN, "a paired remote device"), (&stranger, StatusCode::UNAUTHORIZED, "an unpaired remote device")] {
-        let got = device.get(&format!("/command/{id}")).await.0;
-        assert_eq!(got, expected, "CMD-5: sent GET /command/{id} from {who}; expected {expected}; got {got}");
-        let got = device.delete(&format!("/command/{id}")).await.0;
-        assert_eq!(got, expected, "CMD-5: sent DELETE /command/{id} from {who}; expected {expected}; got {got}");
-        let got = device.post("/stop", Some(json!({"id": id}))).await.0;
-        assert_eq!(got, expected, "CMD-5: sent POST /stop {{\"id\": \"{id}\"}} from {who}; expected {expected}; got {got}");
-    }
+    let got = stranger.get(&format!("/command/{id}")).await.0;
+    assert_eq!(got, StatusCode::FORBIDDEN, "CMD-5: sent GET /command/{id} from a remote device; expected 403; got {got}");
+    let got = stranger.delete(&format!("/command/{id}")).await.0;
+    assert_eq!(got, StatusCode::FORBIDDEN, "CMD-5: sent DELETE /command/{id} from a remote device; expected 403; got {got}");
+    let got = stranger.post("/stop", Some(json!({"id": id}))).await.0;
+    assert_eq!(got, StatusCode::FORBIDDEN, "CMD-5: sent POST /stop {{\"id\": \"{id}\"}} from a remote device; expected 403; got {got}");
     assert!(calls(&app).is_empty(), "CMD-5: every request above should have been refused; the agent was run anyway: {:?}", calls(&app));
 }
 

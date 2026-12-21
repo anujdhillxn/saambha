@@ -79,8 +79,7 @@ async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
 #[tokio::test]
 async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local_only() {
     let app = App::start("claude", &[], &[]).await;
-    let token = app.pair("Watch test phone").await;
-    let lan = app.device(LAN, Some(&token));
+    let lan = app.device(LAN, None);
     let here = app.device(HERE, None);
 
     // WATCH-5: /watch is local-only and rejects empty command/conversation.
@@ -91,7 +90,8 @@ async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local
     let (status, _) = here.post("/watch", Some(json!({"command": "true", "conversation": ""}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "WATCH-5: empty conversation must be 400");
 
-    // Open a conversation in the chat (already open from pairing) so we can see and click the watch's stop button.
+    // Open the chat panel so we can see and click the watch's stop button.
+    app.click_dot().await;
     let (status, _) = here.post("/command", Some(json!({"text": "open chat", "speak": "none", "typed": true}))).await;
     assert_eq!(status, StatusCode::OK);
     let conversation = last_session(&app);

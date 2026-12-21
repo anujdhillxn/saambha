@@ -197,7 +197,6 @@ settings! {
     port: u16 = |_, _| 8765,
     cert_file: PathBuf = |root: &Path, _| root.join("cert.pem"),
     key_file: PathBuf = |root: &Path, _| root.join("key.pem"),
-    devices_file: PathBuf = |root: &Path, _| root.join("devices.json"),
     /// The conversation open in the chat.
     conversation_file: PathBuf = |_, home: &Path| home.join(".config/saambha/conversation"),
     /// Each harness's session of each conversation: <harness_sessions_dir>/<harness>/<conversation>.
@@ -286,16 +285,6 @@ settings! {
     /// The script the user runs to install speech: the one packaged beside the app (a development build points
     /// this at the repo's scripts/speech.sh).
     speech_script: PathBuf = |_, _| std::env::current_exe().unwrap_or_default().with_file_name("speech.sh"),
-    /// Seconds a new device waits to be allowed on the desktop before it's denied.
-    approval_timeout: u64 = |_, _| 60,
-    /// Seconds before a denied device can ask again.
-    deny_cooldown: u64 = |_, _| 300,
-    /// Where the kernel makes virtual input devices: the apps' mouse is one.
-    uinput_path: PathBuf = |_, _| PathBuf::from("/dev/uinput"),
-    /// The touchpad's moves are held back by as much as the network bunches them (see mouse::Pacer):
-    /// seconds of recent moves that tell how much that is, and the most they're held back.
-    mouse_jitter_window: f64 = |_, _| 1.0,
-    mouse_max_delay: f64 = |_, _| 0.15,
     /// Keeping a local (Ollama) model loaded, except while something heavy runs.
     ollama_url: String = |_, _| "http://127.0.0.1:11434".to_string(),
     /// Seconds between looks at what the user is running.
@@ -391,7 +380,6 @@ mod tests {
         let s = settings(&[]).unwrap();
 
         assert_eq!(s.port, 8765);
-        assert_eq!(s.devices_file, PathBuf::from("/repo/src/desktop/devices.json"));
         assert_eq!(s.workspace, PathBuf::from("/repo/agent"));
         assert_eq!(s.skills_dir, [PathBuf::from("/home/me/saambha-skills")]);
         assert_eq!(s.builtin_skills_dir, PathBuf::from("/home/me/.local/share/saambha/skills"));

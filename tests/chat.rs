@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::model::{Answer, Context, Model};
-use support::{App, LAN, desktop, eventually};
+use support::{App, HERE, desktop, eventually};
 
 /// A fresh lower-case word, so nothing can be special-cased to pass.
 fn word() -> String {
@@ -115,7 +115,7 @@ async fn a_typed_message_in_a_new_conversation_starts_one() {
 #[tokio::test]
 async fn a_spoken_command_after_an_hour_unused_starts_a_new_conversation_and_the_chat_shows_it() {
     let (app, session, earlier) = showing_an_old_conversation().await;
-    let phone = app.device(LAN, Some(&app.pair(&format!("Phone {}", word())).await));
+    let phone = app.device(HERE, None);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
     let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
@@ -143,7 +143,7 @@ async fn a_spoken_command_within_the_hour_goes_to_the_conversation_last_used() {
     let app = App::start("claude", &[("OPEN_CONVERSATION", &session), ("CONVERSATION_TTL", &ttl.to_string())], &history).await;
     assert!(eventually(async || app.on_screen().await.contains(&earlier)).await,
         "test setup: started showing conversation {session} (replied {earlier:?}); it isn't on screen: {:?}", app.on_screen().await);
-    let phone = app.device(LAN, Some(&app.pair(&format!("Phone {}", word())).await));
+    let phone = app.device(HERE, None);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
     let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
@@ -257,7 +257,7 @@ async fn the_chat_keeps_a_new_conversation_when_hidden_and_shown_again() {
 #[tokio::test]
 async fn the_chat_keeps_the_conversation_a_spoken_command_starts() {
     let (app, session, earlier) = showing_an_old_conversation().await;
-    let phone = app.device(LAN, Some(&app.pair(&format!("Phone {}", word())).await));
+    let phone = app.device(HERE, None);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
     let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;

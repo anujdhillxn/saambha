@@ -206,7 +206,6 @@ impl App {
             ("HARNESS", harness.into()),
             ("CERT_FILE", path("cert.pem")),
             ("KEY_FILE", path("key.pem")),
-            ("DEVICES_FILE", path("devices.json")),
             ("HISTORY_DATABASE", path(HISTORY_DATABASE)),
             ("LOG_FILE", path("saambha.log")),
             ("WORKSPACE", path("agent")),
@@ -221,7 +220,6 @@ impl App {
             ("APLAY_BIN", fake("aplay")),
             ("WHISPER_BIN", fake("whisper-cli")),
             ("WHISPER_MODEL", path("whisper/model.bin")),
-            ("UINPUT_PATH", path("no-uinput")), // so it can't move the real mouse
             ("OLLAMA_URL", "http://127.0.0.1:9".into()), // no builtin model (titles.rs gives its own), so no real one answers
         ];
         let mut command = Command::new(binary());
@@ -255,7 +253,7 @@ impl App {
             let out = desktop(pid, &["names"]).await;
             out.status.success() && !out.stdout.is_empty()
         } else {
-            probe.http.get(format!("{}/discover", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK)
+            probe.http.get(format!("{}/status", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK)
         };
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
@@ -457,33 +455,6 @@ impl App {
             let tree = desktop(self.pid(), &["send", text]).await;
             panic!("no text field to type {text:?} into; on screen: {:?}; {}", self.on_screen().await, String::from_utf8_lossy(&tree.stderr));
         }
-    }
-
-    /// POST /pair from [ip], answered on the desktop as a person would: the reply, and what it asked.
-    pub async fn ask_to_pair(&self, ip: [u8; 4], name: &str, allow: bool) -> (StatusCode, Value, Option<String>) {
-        let device = self.device(ip, None);
-        let body = json!({ "name": name });
-        let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
-        let asked = self.prompt().await;
-        self.click(if allow { "Allow" } else { "Deny" }).await;
-        let (status, reply) = asking.await.unwrap();
-        (status, reply, asked)
-    }
-
-    /// The pairing prompt it comes to show on the desktop.
-    pub async fn prompt(&self) -> Option<String> {
-        let found = std::cell::RefCell::new(None);
-        eventually(async || {
-            *found.borrow_mut() = self.on_screen().await.into_iter().find(|shown| shown.ends_with("wants to connect"));
-            found.borrow().is_some()
-        }).await;
-        found.into_inner()
-    }
-
-    pub async fn pair(&self, name: &str) -> String {
-        let (status, reply, _) = self.ask_to_pair(LAN, name, true).await;
-        assert_eq!(status, StatusCode::OK, "{reply}");
-        reply["token"].as_str().unwrap().to_string()
     }
 }
 

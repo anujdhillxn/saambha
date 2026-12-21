@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, LAN, eventually};
+use support::{App, HERE, eventually};
 
 /// How long a run is watched to stay shown as work, for the whole of it.
 const WATCH: Duration = Duration::from_secs(3);
@@ -40,8 +40,7 @@ async fn dot(app: &App) -> Option<String> {
 async fn a_run_shows_on_the_dot(kind: &str, body: Value) {
     let task = body.get("task").is_some();
     let app = App::start("claude", &[], &[]).await;
-    let token = app.pair(&format!("Phone {}", word())).await;
-    let device = app.device(LAN, Some(&token));
+    let device = app.device(HERE, None);
     let sent = format!("POST /command {body}");
 
     assert!(eventually(async || dot(&app).await.as_deref() == Some("Ready")).await,
@@ -49,7 +48,7 @@ async fn a_run_shows_on_the_dot(kind: &str, body: Value) {
         dot(&app).await, app.descriptions().await);
 
     app.write("agent/claude_mode", "hang");
-    let asker = app.device(LAN, Some(&token));
+    let asker = app.device(HERE, None);
     let asked = body.clone();
     let asking = tokio::spawn(async move { asker.post("/command", Some(asked)).await });
     assert!(eventually(async || !app.agent_calls().is_empty()).await, "DOT-1: sent {sent}; the agent was never run");

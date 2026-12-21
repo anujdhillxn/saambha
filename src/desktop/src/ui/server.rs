@@ -432,10 +432,6 @@ impl Server {
         self.services.log.read(offset)
     }
 
-    pub fn answer_pairing(&self, allow: bool) {
-        self.services.status.answer(allow);
-    }
-
     /// Pauses the reply being spoken, if [paused], else carries it on.
     pub fn pause_speaking(&self, paused: bool) {
         self.services.speaker.pause(paused);

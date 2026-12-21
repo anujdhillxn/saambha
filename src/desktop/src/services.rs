@@ -4,12 +4,10 @@
 use std::sync::Arc;
 
 use crate::agent::{Answer, Assistant, EventHandler, Options};
-use crate::server::auth::{DeviceRegistry, Pairing};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::harnesses::{Harnesses, Overrides};
-use crate::server::mouse::{Mouse, Pacer};
 use crate::agent::reply::{self, Reply};
 use crate::runs::{Run, Runs};
 use crate::status::Status;
@@ -27,8 +25,6 @@ pub struct Services {
     /// The harnesses that can run commands, and the one that runs them now.
     pub harnesses: Harnesses,
     pub preferences: Arc<crate::agent::preferences::Preferences>,
-    pub devices: Arc<DeviceRegistry>,
-    pub pairing: Pairing,
     pub speaker: Arc<dyn Speaker>,
     pub status: Arc<Status>,
     /// The conversation the next command carries on.
@@ -40,11 +36,6 @@ pub struct Services {
     pub titler: Arc<crate::titles::Titler>,
     pub log: LogFile,
     pub transcriber: Box<dyn Transcriber>,
-    /// A new mouse on the desktop, there while it's kept.
-    pub mouse: Box<dyn Fn() -> std::io::Result<Box<dyn Mouse>> + Send + Sync>,
-    /// One for each touchpad connection.
-    pub pacer: Box<dyn Fn() -> Pacer + Send + Sync>,
-    pub hostname: String,
     /// Commands run on a schedule, each in a conversation of its own.
     pub tasks: crate::tasks::Tasks,
     /// Where the skills are: the only scripts a check's on_done may run.

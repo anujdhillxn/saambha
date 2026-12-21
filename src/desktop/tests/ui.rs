@@ -193,7 +193,6 @@ fn world() -> World {
             ],
         }],
         speaking: true,
-        pairing: Some("Pixel Watch 4 (192.168.0.12)".into()),
         running: vec!["current".into(), "earlier".into()],
         ..Activity::default()
     };
@@ -407,9 +406,6 @@ fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
     on("the last of Send, Stop and Pause", last.x() + last.width(), right);
     let meta = bounds(&find(&world.card, "meta").unwrap().parent().unwrap(), &world.card);
     on("the context count and model", meta.x() + meta.width(), right);
-    let pairing = bounds(&find(&world.card, "pairing").unwrap(), &world.card);
-    on("the pairing request (left)", pairing.x(), left);
-    on("the pairing request (right)", pairing.x() + pairing.width(), right);
     if let Some(sidebar) = find(&world.card, "sidebar").filter(|s| s.get_visible()) {
         let side = bounds(&sidebar, &world.card);
         let title = bounds(&all(&sidebar, "sidebar-title").into_iter().find(|t| shown_in(t, &sidebar)).unwrap(), &world.card);

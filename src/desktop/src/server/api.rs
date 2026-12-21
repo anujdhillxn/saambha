@@ -1,4 +1,4 @@
-//! The HTTP API the phone and watch apps, the hotkey and the agent use, served over HTTPS.
+//! The local HTTPS API the hotkey, CLI, and agent use.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -19,24 +19,17 @@ use tokio::sync::Notify;
 
 use crate::agent::harnesses::Overrides;
 use crate::agent::Options;
-use crate::server::auth::{Refused, bearer_token, is_local};
-use crate::server::touchpad;
 use crate::server::commands::State as Run;
 use crate::services::{Command, Services, Source, VoiceError};
 
 type Shared = State<Arc<Services>>;
 
-/// Reachable without a token: the apps' LAN scan and the pairing request.
 mod command;
 
 use command::{CommandRequest, StopOnDrop, answered, max_turns, mcp_servers};
 
-const PUBLIC_PATHS: [&str; 2] = ["/discover", "/pair"];
-
 pub fn router(services: Arc<Services>) -> Router {
     Router::new()
-        .route("/discover", get(discover))
-        .route("/pair", post(pair))
         .route("/listen", post(listen).delete(stop_listening))
         .route("/voice", post(voice))
         .route("/command", post(command))
@@ -46,12 +39,11 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/restart", post(restart))
         .route("/stop", post(stop))
         .route("/watch", post(watch))
-        .route("/mouse", get(touchpad::touchpad))
         .route("/agents", get(agents))
         .route("/subtasks", post(subtask))
         .route("/subtasks/continue", post(continue_subtask))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
-        .layer(middleware::from_fn_with_state(services.clone(), require_paired_device))
+        .layer(middleware::from_fn(require_local))
         .layer(middleware::from_fn(log_request))
         .with_state(services)
 }
@@ -74,12 +66,15 @@ fn peer(request: &Request) -> IpAddr {
     request.extensions().get::<ConnectInfo<SocketAddr>>().map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip().to_canonical())
 }
 
-async fn require_paired_device(State(s): Shared, request: Request, next: Next) -> Response {
-    let token = bearer_token(request.headers().get("authorization").and_then(|v| v.to_str().ok()));
-    if is_local(peer(&request)) || PUBLIC_PATHS.contains(&request.uri().path()) || s.devices.is_valid(token) {
+fn is_local(ip: IpAddr) -> bool {
+    ip.to_canonical() == IpAddr::from([127, 0, 0, 1]) || (ip.is_loopback() && ip.is_ipv6())
+}
+
+async fn require_local(request: Request, next: Next) -> Response {
+    if is_local(peer(&request)) {
         return next.run(request).await;
     }
-    error(StatusCode::UNAUTHORIZED, "Not paired").into_response()
+    error(StatusCode::FORBIDDEN, "Only from this machine").into_response()
 }
 
 async fn log_request(request: Request, next: Next) -> Response {
@@ -92,33 +87,6 @@ async fn log_request(request: Request, next: Next) -> Response {
 /// A JSON body, or 422 saying what's wrong with it.
 fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Refusal> {
     body.map(|Json(body)| body).map_err(|e| error(StatusCode::UNPROCESSABLE_ENTITY, &e.body_text()))
-}
-
-/// Identifies this server to the apps' LAN scan.
-async fn discover(State(s): Shared) -> Json<Value> {
-    Json(json!({ "service": "saambha", "name": s.hostname }))
-}
-
-#[derive(Deserialize)]
-struct PairRequest {
-    #[serde(default = "unknown_device")]
-    name: String,
-}
-
-fn unknown_device() -> String {
-    "Unknown device".into()
-}
-
-/// Asks on the desktop whether to allow this device (waiting up to a minute for the answer); its token
-/// if allowed.
-async fn pair(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, request: Result<Json<PairRequest>, JsonRejection>)
-              -> Result<Json<Value>, Refusal> {
-    let request = body(request)?;
-    match s.pairing.request(&from.ip().to_canonical().to_string(), request.name.trim()).await {
-        Ok(token) => Ok(Json(json!({ "token": token, "name": s.hostname }))),
-        Err(Refused::Busy) => Err(error(StatusCode::TOO_MANY_REQUESTS, "Another device is awaiting approval")),
-        Err(Refused::Denied) => Err(error(StatusCode::FORBIDDEN, "Denied on the desktop")),
-    }
 }
 
 /// The hotkey started recording: cut off the narration and show that it's listening.
@@ -304,7 +272,7 @@ async fn watch(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, req
 
 /// Refused unless [from] is this machine: what only main Saambha, and the agents it runs, may do.
 fn only_here(from: SocketAddr) -> Result<(), Refusal> {
-    if crate::server::auth::is_local(from.ip()) { Ok(()) } else { Err(error(StatusCode::FORBIDDEN, "Only from this machine")) }
+    if is_local(from.ip()) { Ok(()) } else { Err(error(StatusCode::FORBIDDEN, "Only from this machine")) }
 }
 
 /// The agents tasks can be handed to (`saambha agents`).
@@ -411,26 +379,13 @@ pub mod tests {
         IpAddr::from([127, 0, 0, 1])
     }
 
-    /// A device on the LAN, paired: its token.
-    pub fn paired(w: &World) -> String {
-        w.services.devices.add("Phone", "192.168.0.12").unwrap()
-    }
-
     #[tokio::test]
-    async fn discover_identifies_the_server_without_a_token() {
-        let w = world();
-
-        assert_eq!(call(&w, Method::GET, "/discover", None, lan(), None).await, (StatusCode::OK, json!({"service": "saambha", "name": "desktop"})));
-    }
-
-    #[tokio::test]
-    async fn an_unpaired_device_is_turned_away() {
+    async fn non_local_requests_are_forbidden() {
         let w = world();
         for (method, path) in [(Method::GET, "/status"), (Method::POST, "/command"), (Method::POST, "/voice"), (Method::POST, "/reset"),
-                               (Method::POST, "/listen"), (Method::DELETE, "/listen"), (Method::GET, "/mouse"), (Method::GET, "/docs")] {
-            assert_eq!(call(&w, method.clone(), path, None, lan(), None).await.0, StatusCode::UNAUTHORIZED, "{method} {path}");
+                               (Method::POST, "/listen"), (Method::DELETE, "/listen"), (Method::GET, "/docs")] {
+            assert_eq!(call(&w, method.clone(), path, None, lan(), None).await.0, StatusCode::FORBIDDEN, "{method} {path}");
         }
-        assert_eq!(call(&w, Method::GET, "/status", None, lan(), Some("nope")).await.0, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -442,42 +397,10 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn pairing_returns_a_working_token_when_allowed() {
-        let w = world();
-
-        let (status, reply) = call(&w, Method::POST, "/pair", Some(json!({"name": " Pixel Watch 4 "})), lan(), None).await;
-
-        assert_eq!((status, &reply["name"]), (StatusCode::OK, &json!("desktop")));
-        let token = reply["token"].as_str().unwrap();
-        assert_eq!(call(&w, Method::GET, "/status", None, lan(), Some(token)).await.0, StatusCode::OK);
-        assert_eq!(*w.asked.lock().unwrap(), [("192.168.0.12".to_string(), "Pixel Watch 4".to_string())]);
-    }
-
-    #[tokio::test]
-    async fn pairing_without_a_name_says_unknown_device() {
-        let w = world();
-
-        call(&w, Method::POST, "/pair", Some(json!({})), "::ffff:192.168.0.12".parse().unwrap(), None).await;
-
-        assert_eq!(*w.asked.lock().unwrap(), [("192.168.0.12".to_string(), "Unknown device".to_string())]);
-    }
-
-    #[tokio::test]
-    async fn pairing_denied() {
-        let w = world();
-        w.allow.store(false, Ordering::SeqCst);
-
-        let (status, reply) = call(&w, Method::POST, "/pair", Some(json!({"name": "Phone"})), lan(), None).await;
-
-        assert_eq!((status, reply), (StatusCode::FORBIDDEN, json!({"detail": "Denied on the desktop"})));
-    }
-
-    #[tokio::test]
     async fn a_typed_command_is_marked_for_the_agent() {
         let w = world();
-        let token = paired(&w);
 
-        call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none", "typed": true})), lan(), Some(&token)).await;
+        call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none", "typed": true})), local(), None).await;
 
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] hi"]);
     }
@@ -485,9 +408,8 @@ pub mod tests {
     #[tokio::test]
     async fn a_command_replies_and_speaks_on_the_desktop() {
         let w = world();
-        let token = paired(&w);
 
-        let reply = call(&w, Method::POST, "/command", Some(json!({"text": "  play music  "})), lan(), Some(&token)).await;
+        let reply = call(&w, Method::POST, "/command", Some(json!({"text": "  play music  "})), local(), None).await;
 
         assert_eq!(reply, (StatusCode::OK, json!({"input": "play music", "text": "You said: play music", "details": "", "ui": null, "next": ""})));
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["play music"]);
@@ -672,7 +594,6 @@ pub mod tests {
     async fn agents_are_listed_given_subtasks_and_carried_on_from_this_machine_only() {
         let w = world();
         crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
-        let token = paired(&w);
 
         let (status, listed) = call(&w, Method::GET, "/agents", None, local(), None).await;
         assert_eq!((status, &listed[0]["name"], &listed[0]["description"]), (StatusCode::OK, &json!("saambha-code"), &json!("Codes")));
@@ -683,9 +604,9 @@ pub mod tests {
         let (status, _) = call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": task, "text": "More"})), local(), None).await;
         assert_eq!(status, StatusCode::OK);
 
-        assert_eq!(call(&w, Method::GET, "/agents", None, lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/subtasks", Some(json!({"text": "Code", "parent": "p"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": task, "text": "More"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::GET, "/agents", None, lan(), None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/subtasks", Some(json!({"text": "Code", "parent": "p"})), lan(), None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": task, "text": "More"})), lan(), None).await.0, StatusCode::FORBIDDEN);
     }
 
     // SUBTASK-2, SUBTASK-4, SUBTASK-6
@@ -728,9 +649,8 @@ pub mod tests {
     #[tokio::test]
     async fn only_this_machine_can_restart() {
         let w = world();
-        let token = paired(&w);
 
-        let reply = call(&w, Method::POST, "/restart", Some(json!({"args": []})), lan(), Some(&token)).await;
+        let reply = call(&w, Method::POST, "/restart", Some(json!({"args": []})), lan(), None).await;
 
         assert_eq!(reply.0, StatusCode::FORBIDDEN);
     }
@@ -785,11 +705,10 @@ pub mod tests {
     #[tokio::test]
     async fn watch_is_local_only_and_validates_inputs() {
         let w = world();
-        let token = paired(&w);
 
         let (status, _) = call(&w, Method::POST, "/watch",
                                Some(json!({"command": "true", "conversation": "c1"})),
-                               lan(), Some(&token)).await;
+                               lan(), None).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
 
         let (status, _) = call(&w, Method::POST, "/watch",

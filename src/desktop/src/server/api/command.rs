@@ -127,7 +127,7 @@ mod tests {
     use axum::http::{Method, StatusCode};
 
     use super::*;
-    use crate::server::api::tests::{call, lan, local, paired, serve_as, soon};
+    use crate::server::api::tests::{call, lan, local, serve_as, soon};
     use crate::services::fakes::world;
 
     // CMD-1
@@ -194,19 +194,16 @@ mod tests {
     #[tokio::test]
     async fn the_options_are_for_this_machine_only() {
         let w = world();
-        let token = paired(&w);
         for option in [json!({"ui": true}), json!({"interrupt_speech": false}), json!({"history": true}), json!({"raw": false}), json!({"async": false}),
                        json!({"system_prompt": "x"}), json!({"harness": "claude"}), json!({"model": "haiku"}), json!({"effort": "off"}),
                        json!({"max_turns": 1}), json!({"tools": []}), json!({"mcp_servers": {}})] {
             let mut request = option.clone();
             request["text"] = json!("hi");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request.clone()), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN, "{option}");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request), lan(), None).await.0, StatusCode::UNAUTHORIZED, "{option}");
+            assert_eq!(call(&w, Method::POST, "/command", Some(request), lan(), None).await.0, StatusCode::FORBIDDEN, "{option}");
         }
-        assert_eq!(call(&w, Method::GET, "/command/run-1", None, lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::DELETE, "/command/run-1", None, lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/stop", Some(json!({"id": "run-1"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/stop", None, lan(), Some(&token)).await.0, StatusCode::OK);
+        assert_eq!(call(&w, Method::GET, "/command/run-1", None, lan(), None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::DELETE, "/command/run-1", None, lan(), None).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/stop", Some(json!({"id": "run-1"})), lan(), None).await.0, StatusCode::FORBIDDEN);
         assert!(w.assistant.asked.lock().unwrap().is_empty());
     }
 

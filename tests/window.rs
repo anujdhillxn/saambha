@@ -212,7 +212,7 @@ async fn back_to_the_card_or_closing_the_window_brings_the_dot_back() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (send, pop) = (count(&app, "Send").await, count(&app, "Pop out").await);
     assert_eq!((send, pop), (0, 0), "WIN-2: closed the chat's window from its title bar; expected the chat back in its card, which stays hidden (no Send or Pop out button on screen); found {send} Send and {pop} Pop out; on screen: {:?}", app.on_screen().await);
-    assert!(app.device(HERE, None).get("/discover").await.0.is_success(), "WIN-2: closed the chat's window from its title bar; expected Saambha still running; it no longer answers");
+    assert!(app.device(HERE, None).get("/status").await.0.is_success(), "WIN-2: closed the chat's window from its title bar; expected Saambha still running; it no longer answers");
 }
 
 /// WIN-4

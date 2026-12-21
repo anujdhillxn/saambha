@@ -5,7 +5,7 @@ edition = "2024"
 description = "Saambha: the server the phone, watch and hotkey talk to, and the dot and chat panel on the desktop"
 
 [dependencies]
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "query", "tokio", "ws"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
 gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_12"] }
 gdk4-x11 = { version = "=0.11.5", features = ["xlib"] }  # the windows' hints to X11 window managers
 hyper = { version = "=1.12.0", features = ["http1", "server"] }
@@ -28,7 +28,6 @@ schemars = "=1.2.3"
 [dev-dependencies]
 futures-util = "=0.3.34"
 tokio = { version = "=1.53.1", features = ["test-util"] }
-tokio-tungstenite = "=0.29.0"  # the touchpad's WebSocket, as the apps open it
 
 [[test]]
 name = "models"  # how well the real agent models do the job: on demand, see tests/models.rs
