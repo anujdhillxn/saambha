@@ -60,12 +60,13 @@ if [ "${1:-}" = app-server ]; then
     rpc() { echo "$1"; }
     models="[]"
     record() { # event, thread, outcome
+        [ -n "$home" ] || return 0
         jq -nc --arg e "$1" --arg t "$2" --arg o "${3:-}" --argjson models "$models" --arg program "$0" --arg cwd "$PWD" --arg home "$home" \
             '{event: $e, thread: $t, outcome: $o, models: $models, args: $ARGS.positional, program: $program, cwd: $cwd, codex_home: $home}' --args -- "${args[@]}" >> "$home/codex_compactions.jsonl"
     }
     args=("$@")
     trap 'exit 1' PIPE
-    trap 'record exited "" "$(cat "$home/.codex_current_$$" 2>/dev/null || true)"; rm -f "$home/.codex_current_$$"' EXIT
+    trap '[ -n "$home" ] && { record exited "" "$(cat "$home/.codex_current_$$" 2>/dev/null || true)"; rm -f "$home/.codex_current_$$"; } || true' EXIT
     while IFS= read -r msg; do
         [ -n "$msg" ] || continue
         models=$(jq -c --argjson m "$models" '$m + [.. | objects | .model? | strings]' <<<"$msg" 2>/dev/null || echo "$models")
@@ -74,6 +75,8 @@ if [ "${1:-}" = app-server ]; then
         [ -n "$id" ] || continue # a notification (initialized)
         case "$method" in
         initialize) rpc "$(jq -nc --argjson id "$id" '{id: $id, result: {userAgent: "codex_cli_rs/0.177.4", codexHome: $home, platformFamily: "unix", platformOs: "linux"}}' --arg home "$home")" ;;
+        model/list)
+            rpc "$(jq -nc --argjson id "$id" '{id: $id, result: {data: [{id: "gpt-6.3-astra"}, {id: "gpt-6-luna"}, {id: "gpt-5.6-luna"}]}}')" ;;
         thread/resume)
             t=$(jq -r '.params.threadId' <<<"$msg"); m=$(jq -r '.params.model // "gpt-5"' <<<"$msg")
             rpc "$(jq -nc --argjson id "$id" --arg t "$t" --arg m "$m" --arg cwd "$PWD" '{id: $id, result: {thread: {id: $t, sessionId: $t, projectId: null, preview: "", ephemeral: false, modelProvider: "openai", createdAt: 0, updatedAt: 0, status: {type: "idle"}, path: null, cwd: $cwd, cliVersion: "0.177.4", source: "appServer", gitInfo: null, turns: []}, model: $m, modelProvider: "openai", cwd: $cwd, approvalPolicy: "never", approvalsReviewer: "user", sandbox: {type: "dangerFullAccess"}, reasoningEffort: null}}')"

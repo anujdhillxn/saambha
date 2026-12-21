@@ -30,6 +30,12 @@ if [ "${1:-}" = app-server ]; then
         thread=$(jq -r '.params.threadId // ""' <<< "$line")
         case $(jq -r .method <<< "$line") in
             initialize) jq -nc --argjson id "$id" '{id: $id, result: {userAgent: "fake"}}' ;;
+            model/list)
+                if [ "$mode" = fail ]; then
+                    jq -nc --argjson id "$id" '{id: $id, error: {message: "not logged in"}}'
+                else
+                    jq -nc --argjson id "$id" '{id: $id, result: {data: [{id: "gpt-6.3-astra"}, {id: "gpt-6-luna"}, {id: "gpt-5.6-luna"}]}}'
+                fi ;;
             thread/fork)
                 if [ "$mode" = fail-fork ]; then
                     jq -nc --argjson id "$id" '{id: $id, error: {message: "fork failed"}}'

@@ -10,6 +10,20 @@
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
 if [[ "$*" == "auth status" ]]; then [[ "$mode" != fail ]]; exit; fi
+if [[ " $* " == *" --input-format stream-json "* ]]; then
+    while IFS= read -r line; do
+        req_id=$(jq -r '.request_id // ""' <<< "$line")
+        if [ "$(jq -r '.request.subtype // ""' <<< "$line")" = initialize ]; then
+            if [ "$mode" = fail ]; then
+                jq -nc --arg id "$req_id" '{type: "control_response", response: {subtype: "error", request_id: $id, error: "Not logged in"}}'
+                exit 1
+            fi
+            jq -nc --arg id "$req_id" '{type: "control_response", response: {subtype: "success", request_id: $id, response: {models: [{value: "default"}, {value: "opus"}, {value: "sonnet"}, {value: "claude-haiku-5-5"}]}}}'
+            exit 0
+        fi
+    done
+    exit 0
+fi
 input=$(mktemp)
 trap 'rm -f "$input"' EXIT
 cat > "$input"

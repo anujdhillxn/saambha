@@ -121,7 +121,7 @@
   runs. *New conversation* has its own. Sending clears only the shown conversation's.
 - **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, always offered under
   *Defaults for new conversations* (dimmed while not ready, CHAT-22), and offered in the chat whenever
-  `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as `SAAMBHA_HARNESS`, with models from `SAAMBHA_CODEX_MODELS` (default `gpt-6-luna,gpt-5.6-luna`), default
+  `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as `SAAMBHA_HARNESS`, with models from Codex itself (CHAT-29), default
   model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
   Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
   in an isolated `CODEX_HOME` (`SAAMBHA_CODEX_HOME`, default `~/.local/share/saambha/codex`) carrying
@@ -206,7 +206,7 @@
 
 - **CHAT-26** Desktop preferences share one `preferences.json`. The optional `advanced` object
   holds application overrides and survives changes to regular settings. *Advanced* lets users edit
-  the skills directory, agent timeout in seconds and comma-separated Claude and Codex model lists.
+  the skills directory and agent timeout in seconds.
   Enter or leaving a field stores a valid edit for the next start.
   Invalid edits show an explanation and leave the saved value intact. Flags override environment
   variables, which override advanced values. The app leaves credential management to each skill.
@@ -216,3 +216,8 @@
   that message. Codex cached input counts only as cache reads.
 - **CHAT-28** The `builtin` harness's model list (in the chat and under Defaults) holds every model Ollama
   reports as installed (`GET /api/tags` at `SAAMBHA_OLLAMA_URL`), each by its name as Ollama reports it.
+- **CHAT-29** Every harness lists the models that harness itself reports, with no static list,
+  fallback list, or extra filtering in Saambha: `builtin` from Ollama (`GET /api/tags`, CHAT-28),
+  `agy` from `SAAMBHA_AGY_BIN models`, `codex` from `SAAMBHA_CODEX_BIN app-server` (`model/list`
+  RPC), and `claude` from `SAAMBHA_CLAUDE_BIN` (`initialize` control request in stream-json mode).
+  If listing models fails, the list is empty and the error is reported.

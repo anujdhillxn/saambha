@@ -270,14 +270,10 @@ settings! {
     /// A command to run at start, typed (in the open conversation if there is one): e.g. after a restart,
     /// `saambha --open-conversation <id> --prompt "carry on"` lets the agent continue its work.
     prompt: String = |_, _| String::new(),
-    /// The Claude models the chat panel can switch to, comma-separated (aliases like "sonnet" work too).
-    claude_models: String = |_, _| "claude-haiku-5-5,sonnet,opus".to_string(),
     codex_bin: String = |_, home: &Path| which("codex", home),
     /// The command Settings shows and runs to install Codex, in place of the provider's own; empty for that.
     codex_install: String = |_, _| String::new(),
     codex_model: String = |_, _| "gpt-6-luna".to_string(),
-    /// The Codex models the chat panel can switch to, comma-separated.
-    codex_models: String = |_, _| "gpt-6-luna,gpt-5.6-luna".to_string(),
     /// Codex's own CODEX_HOME, apart from the user's ~/.codex (see agent/codex.rs).
     codex_home: PathBuf = |_, home: &Path| home.join(".local/share/saambha/codex"),
     /// Speech, and the voice it speaks in (scripts/speech.sh installs both).

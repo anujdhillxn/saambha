@@ -192,18 +192,13 @@ fn harnesses(settings: &Settings, preferences: Arc<Preferences>, auto_compact: &
         let (models, efforts): (Models, &'static [&'static str]) = match name {
             "builtin" => (Models::Local(Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10)))), &["off", "low", "medium", "high"]),
             "agy" => (Models::Agy(vec![settings.agy_bin.clone(), "models".into()]), &["low", "medium", "high"]),
-            "codex" => (Models::Listed(list(&settings.codex_models)), &["low", "medium", "high", "xhigh"]),
-            _ => (Models::Listed(list(&settings.claude_models)), &["low", "medium", "high"]),
+            "codex" => (Models::Codex(settings.codex_bin.clone()), &["low", "medium", "high", "xhigh"]),
+            _ => (Models::Claude(settings.claude_bin.clone()), &["low", "medium", "high"]),
         };
         let picks = picks(settings, name);
         agents.push(Agent { name, assistant: harness(settings, name, preferences.picked(picks.clone()), auto_compact, skills_dir)?, model: picks.model, models, efforts, binary });
     }
     Harnesses::new(agents, &settings.harness, &settings.effort, preferences)
-}
-
-/// The names in a comma-separated [list].
-fn list(list: &str) -> Vec<String> {
-    list.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect()
 }
 
 /// For the builtin harness's local model: keeps it loaded except while something heavy runs, or another

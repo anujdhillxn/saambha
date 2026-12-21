@@ -7,7 +7,7 @@
 //!
 //! Forking and compaction use `codex app-server` in the same home and workspace.
 
-mod app_server;
+pub(crate) mod app_server;
 mod schema;
 
 use std::collections::HashSet;
