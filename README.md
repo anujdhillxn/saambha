@@ -53,7 +53,7 @@ After first launch, open the gear at the bottom left. Settings replaces the chat
 - **The dot** floats above your windows; drag it anywhere. Click it to open the chat: type a command, pick up an earlier conversation from the list, or start a new one with **+**. **Pop out** (beside the close button) moves the chat into a window of its own, resizable and in Alt+Tab, with the dot put away until you close it or go **Back to the card**; F11 makes it fullscreen.
 - **Hotkey:** Super+C by default (set in *Settings → Desktop*, which binds it for you): press it, speak, press it again.
 - **Preferences** live in `~/.local/share/saambha/preferences.json`. Use Settings for everyday choices. For other overrides, close Saambha, edit the `advanced` object, then start it again. For example, `"advanced": {"agent_timeout": 300, "skills_dir": "~/projects/my-skills"}`. Omitted keys use the defaults in `src/desktop/src/settings.rs`. Command-line flags take precedence over environment variables such as `SAAMBHA_AGENT_TIMEOUT`, which take precedence over advanced preferences.
-- **Credentials** belong to each skill. Keep secrets out of preferences. On upgrade, setup imports legacy settings without replacing your saved choices and archives `src/desktop/.env` as `.env.pre-preferences` with owner-only access. Move any remaining secrets into their skills before deleting the archive.
+- **Credentials** belong to each skill. Keep secrets out of preferences.
 - **Chat history** is kept in `~/.local/share/saambha/history.sqlite3` (`SAAMBHA_HISTORY_DATABASE` to move it). It needs SQLite 3.37 or later, which setup checks.
 
 ## Choosing the AI

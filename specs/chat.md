@@ -205,8 +205,7 @@
   the skills directory, agent timeout in seconds, Ollama context in tokens and comma-separated
   Claude and Codex model lists. Enter or leaving a field stores a valid edit for the next start.
   Invalid edits show an explanation and leave the saved value intact. Flags override environment
-  variables, which override advanced values. On upgrade, setup imports legacy application settings
-  without replacing saved choices. The app leaves credential management to each skill.
+  variables, which override advanced values. The app leaves credential management to each skill.
 - **CHAT-27** The usage shown under each reply and saved in history covers that message alone in every
   harness. This includes cost, time, turns, input, output, cache reads and cache writes. For running
   totals (Claude session cost and Codex thread tokens), each reply accounts for the increase during
