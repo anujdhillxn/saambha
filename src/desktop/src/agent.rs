@@ -258,6 +258,21 @@ pub fn fixed(picks: Picks) -> Picked {
 }
 
 impl Harness {
+    /// [run]'s answer in [session], else (e.g. it no longer exists) in a new one rather than fail.
+    pub async fn resume_or_start<F, Fut>(&self, session: Option<String>, run: F) -> Answer
+    where
+        F: Fn(Option<String>) -> Fut,
+        Fut: std::future::Future<Output = Result<Answer, String>>,
+    {
+        let resuming = session.is_some();
+        let mut outcome = run(session).await;
+        if outcome.is_err() && resuming {
+            log::warn!("{}: resume failed, retrying in a new session", self.name);
+            outcome = run(None).await;
+        }
+        outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
+    }
+
     /// The prompt file (read each time, so edits apply at once) with $names filled in.
     pub fn system_prompt(&self) -> String {
         let template = std::fs::read_to_string(&self.system_prompt_file).unwrap_or_else(|e| {
