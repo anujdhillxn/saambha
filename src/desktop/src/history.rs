@@ -570,7 +570,7 @@ mod tests {
     }
 
     fn reply(summary: &str, details: &str) -> Reply {
-        Reply { summary: summary.into(), details: details.into(), next: String::new(), branch: String::new() }
+        Reply { summary: summary.into(), details: details.into(), next: String::new(), branch: String::new(), error: None }
     }
 
     /// A history whose clock is moved on by hand, and the clock.

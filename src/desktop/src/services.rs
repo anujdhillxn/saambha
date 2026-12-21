@@ -245,6 +245,7 @@ impl Services {
         let on_event = |event| steps.on_event(event);
         let answer = self.ask(&*assistant, &conversation, &asked, options, &on_event, &run).await;
         let reply = match answer {
+            Answer::Error(why) => reply::error(&why),
             Answer::Agent(text) | Answer::Saambha(text) if options.raw => reply::plain(&text),
             answer => self.checked(&*assistant, &conversation, answer, options, &on_event, &run).await,
         };
@@ -329,6 +330,7 @@ impl Services {
         let mut tries = self.reply_tries;
         loop {
             let text = match answer {
+                Answer::Error(why) => return reply::error(&why),
                 Answer::Saambha(text) => return reply::plain(&text),
                 Answer::Agent(text) => text,
             };

@@ -50,7 +50,7 @@ impl ClaudeCode {
     async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
         if !options.raw && let Some(Err(why)) = self.base.skills_dir.as_ref().map(|dirs| link_skills(&self.base.workspace, &dirs.skills())) {
             log::error!("Can't give Claude Code its skills: {why}");
-            return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
+            return Answer::Error(why);
         }
         let session = if options.ephemeral { None } else { self.base.sessions.get(conversation) };
         self.base.resume_or_start(session, |session| async move {
@@ -167,7 +167,7 @@ impl ClaudeCode {
             _ => {}
         }).await;
         if run.timed_out {
-            return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
+            return Ok(Answer::Error(TIMEOUT_REPLY.into()));
         }
         if succeeded && run.code == Some(0) {
             return Ok(Answer::Agent(reply));
@@ -564,7 +564,7 @@ mod tests {
         let claude = claude(&fakes);
         fakes.set_mode("claude", "fail");
 
-        assert_eq!(claude.ask("c1", "hello", &|_| {}).await, Answer::Saambha("Sorry, something went wrong: Not logged in. Please run /login".into()));
+        assert_eq!(claude.ask("c1", "hello", &|_| {}).await, Answer::Error("Not logged in. Please run /login".into()));
         assert!(!claude.knows("c1"));
     }
 
@@ -574,7 +574,7 @@ mod tests {
         let mut claude = claude(&fakes);
         claude.binary = "/nowhere/claude".into();
 
-        assert!(matches!(claude.ask("c1", "hello", &|_| {}).await, Answer::Saambha(why) if why.starts_with("Sorry, something went wrong: can't run /nowhere/claude")));
+        assert!(matches!(claude.ask("c1", "hello", &|_| {}).await, Answer::Error(why) if why.starts_with("can't run /nowhere/claude")));
     }
 
     #[tokio::test]
@@ -587,7 +587,7 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), claude.ask("c1", "hello", &|_| {})).await;
 
-        assert_eq!(reply, Ok(Answer::Saambha(TIMEOUT_REPLY.into())));
+        assert_eq!(reply, Ok(Answer::Error(TIMEOUT_REPLY.into())));
     }
 
     #[tokio::test]

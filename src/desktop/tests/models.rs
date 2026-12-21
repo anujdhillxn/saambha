@@ -59,6 +59,7 @@ impl Agent {
         let mut reply = match self.harness.ask(&self.conversation, text, &|_| {}).await {
             Answer::Agent(raw) => replies::check(&raw, &["/nonexistent".into()], std::path::Path::new("/nonexistent")).unwrap_or_else(|_| plain(&raw)),
             Answer::Saambha(text) => plain(&text),
+            Answer::Error(why) => replies::error(&why),
         };
         reply.details = as_text(&reply.details);
         self.replies.push(Reply { said: text.into(), text: reply.summary.clone(), details: reply.details, seconds: start.elapsed().as_secs_f64() });

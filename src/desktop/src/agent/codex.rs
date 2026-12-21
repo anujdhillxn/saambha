@@ -85,7 +85,7 @@ impl Codex {
         let picks = self.base.picks_for(conversation, options);
         if let Err(why) = self.prepare() {
             log::error!("Can't set up Codex's home: {why}");
-            return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
+            return Answer::Error(why);
         }
         let thread = self.base.sessions.get(conversation);
         let picks = &picks;
@@ -178,7 +178,7 @@ impl Codex {
             }
         }).await;
         if run.timed_out {
-            return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
+            return Ok(Answer::Error(TIMEOUT_REPLY.into()));
         }
         if succeeded && run.code == Some(0) {
             if let Some(used) = used && let Some(thread) = self.base.sessions.get(conversation) {
@@ -542,7 +542,7 @@ mod tests {
         let fakes = Fakes::default();
         fakes.set_mode("codex", "fail");
 
-        assert_eq!(ask(&codex(&fakes), "c1", "hello").await.0, Answer::Saambha("Sorry, something went wrong: Not logged in: run codex login".into()));
+        assert_eq!(ask(&codex(&fakes), "c1", "hello").await.0, Answer::Error("Not logged in: run codex login".into()));
     }
 
     #[tokio::test]
@@ -555,7 +555,7 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), ask(&codex, "c1", "hello")).await.unwrap().0;
 
-        assert_eq!(reply, Answer::Saambha(TIMEOUT_REPLY.into()));
+        assert_eq!(reply, Answer::Error(TIMEOUT_REPLY.into()));
     }
 
     fn token_count(used: Option<u64>) -> String {

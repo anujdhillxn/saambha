@@ -96,6 +96,7 @@ impl Services {
         let said = match self.team.assistant(&conversation) {
             Ok(agent) => match self.ask(&*agent, &conversation, &text, &Options::default(), &|event| steps.on_event(event), &run).await {
                 Answer::Agent(text) | Answer::Saambha(text) => text,
+                Answer::Error(why) => reply::error(&why).summary,
             },
             Err(why) => format!("blocked: it couldn't start: {why}"),
         };

@@ -119,13 +119,13 @@ impl Agy {
             true => None,
             false => match self.run_folder() {
                 Ok(own) => Some(own),
-                Err(why) => return Answer::Saambha(format!("Sorry, something went wrong: {why}")),
+                Err(why) => return Answer::Error(why),
             },
         };
         let folder = own.as_ref().map_or(self.base.workspace.as_path(), |own| own.folder.path());
         if let Err(why) = self.prepare(folder, options) {
             log::error!("Can't set up agy's folder: {why}");
-            return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
+            return Answer::Error(why);
         }
         let how = Run { folder, conversation, picks: &picks, options };
         let session = if options.ephemeral { None } else { self.base.sessions.get(conversation) };
@@ -202,7 +202,7 @@ impl Agy {
             _ => {}
         }).await;
         if run.timed_out {
-            return Ok(Answer::Saambha(TIMEOUT_REPLY.into()));
+            return Ok(Answer::Error(TIMEOUT_REPLY.into()));
         }
         if let Some(max) = options.max_turns && stopped(folder) {
             log::info!("Stopped at the limit of {max} turns");
@@ -593,7 +593,7 @@ mod tests {
         fakes.set_mode("agy", "no-auth");
 
         assert_eq!(ask(&agy(&fakes), "hello").await.0,
-                   Answer::Saambha("Sorry, something went wrong: error: You are not logged into Antigravity. Run agy to sign in.".into()));
+                   Answer::Error("error: You are not logged into Antigravity. Run agy to sign in.".into()));
     }
 
     #[tokio::test]
@@ -605,7 +605,7 @@ mod tests {
 
         let reply = tokio::time::timeout(Duration::from_secs(5), ask(&agy, "hello")).await.unwrap().0;
 
-        assert_eq!(reply, Answer::Saambha(TIMEOUT_REPLY.into()));
+        assert_eq!(reply, Answer::Error(TIMEOUT_REPLY.into()));
     }
 
     #[tokio::test]
