@@ -350,7 +350,7 @@ async fn codex_command_executions_show_as_live_steps() {
 /// kept across restarts for each conversation.
 #[tokio::test]
 async fn codex_context_bar_shows_272k_for_models_with_no_advertised_window_across_restarts() {
-    let (first_model, second_model) = (format!("gpt-{}", word()), format!("gpt-{}-x", word()));
+    let (first_model, second_model) = ("gpt-6.3-astra".to_string(), "gpt-5.6-luna".to_string());
     let home = tempfile::tempdir().unwrap();
     let settings = [("CODEX_BIN", fake_codex()), ("CODEX_HOME", home.path().to_string_lossy().into_owned()),
         ("CODEX_MODEL", first_model.clone())];

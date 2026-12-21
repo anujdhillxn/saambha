@@ -679,7 +679,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         &["Harnesses", "Model", "Effort"][..],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
-        &["Skills directory", "Agent timeout (seconds)", "Claude models", "Codex models"],
+        &["Skills directory", "Agent timeout (seconds)"],
         &["About", "Copy version", concat!("Saambha ", env!("CARGO_PKG_VERSION"))],
     ]) {
         if row.index() == 2 {
@@ -702,11 +702,11 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
             let entry = find(&view, "agent-timeout").unwrap().downcast::<gtk::Entry>().unwrap();
             let path = world._dir.path().join("preferences.json");
             let saved = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
-            let models = find(&view, "claude-models").unwrap().downcast::<gtk::Entry>().unwrap();
-            models.grab_focus();
-            models.set_text("opus, haiku");
+            let skills = find(&view, "skills-dir").unwrap().downcast::<gtk::Entry>().unwrap();
+            skills.grab_focus();
+            skills.set_text("~/custom-skills");
             entry.grab_focus();
-            if saved()["advanced"]["claude_models"] != "opus, haiku" { problems.push("leaving the Claude models field did not save it".into()); }
+            if saved()["advanced"]["skills_dir"] != "~/custom-skills" { problems.push("leaving the Skills directory field did not save it".into()); }
             entry.set_text("901");
             entry.emit_activate();
             if saved()["advanced"]["agent_timeout"] != 901 { problems.push("timeout was not saved".into()); }
