@@ -7,7 +7,7 @@ use crate::history::Page;
 use crate::ui::chat::{self, Row};
 use crate::ui::theme;
 
-use super::sidebar::task_title;
+use super::listing::task_title;
 use super::widgets::{bubble, clear, taken};
 use super::window::Window;
 use super::{CHAT_BATCH, PLACEHOLDER, Panel, Shown};
