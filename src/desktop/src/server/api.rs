@@ -1,6 +1,5 @@
 //! The HTTP API the phone and watch apps, the hotkey and the agent use, served over HTTPS.
 
-use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -19,8 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::agent::harnesses::Overrides;
-use crate::agent::reply::Reply;
-use crate::agent::{McpServer, Options};
+use crate::agent::Options;
 use crate::server::auth::{Refused, bearer_token, is_local};
 use crate::server::touchpad;
 use crate::server::commands::State as Run;
@@ -29,6 +27,10 @@ use crate::services::{Command, Services, Source, VoiceError};
 type Shared = State<Arc<Services>>;
 
 /// Reachable without a token: the apps' LAN scan and the pairing request.
+mod command;
+
+use command::{CommandRequest, StopOnDrop, answered, max_turns, mcp_servers};
+
 const PUBLIC_PATHS: [&str; 2] = ["/discover", "/pair"];
 
 pub fn router(services: Arc<Services>) -> Router {
@@ -152,48 +154,6 @@ async fn voice(State(s): Shared, mut form: Multipart) -> Result<Json<Value>, Ref
     }
 }
 
-#[derive(Deserialize)]
-struct CommandRequest {
-    text: String,
-    /// "desktop": speak the reply here; "none": the app speaks it.
-    #[serde(default)]
-    speak: Option<String>,
-    /// Typed, not spoken (e.g. `saambha ask`): answered in full, not made for speech.
-    #[serde(default)]
-    typed: bool,
-    /// Run as this task, in its own conversation (`saambha task <name> ...`).
-    #[serde(default)]
-    task: Option<String>,
-    // The rest only from this machine (specs/command.md).
-    interrupt_speech: Option<bool>,
-    ui: Option<bool>,
-    history: Option<bool>,
-    raw: Option<bool>,
-    #[serde(rename = "async")]
-    background: Option<bool>,
-    system_prompt: Option<String>,
-    harness: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-    /// Checked here, so a wrong one is a 400 like the other options' wrong values.
-    max_turns: Option<Value>,
-    tools: Option<Vec<String>>,
-    mcp_servers: Option<Value>,
-}
-
-impl CommandRequest {
-    /// Whether it sets an option for this run only.
-    fn overrides(&self) -> bool {
-        self.system_prompt.is_some() || self.harness.is_some() || self.model.is_some() || self.effort.is_some()
-            || self.max_turns.is_some() || self.tools.is_some() || self.mcp_servers.is_some()
-    }
-
-    /// Whether it sets anything only this machine may.
-    fn local_only(&self) -> bool {
-        self.overrides() || [self.interrupt_speech, self.ui, self.history, self.raw, self.background].iter().any(Option::is_some)
-    }
-}
-
 /// A text command: from a client that does its own speech recognition (the apps), or from this machine
 /// with options for how it's run (specs/command.md). One run while the client waits is stopped if it
 /// gives up; one run in the background is followed by its id.
@@ -253,74 +213,6 @@ async fn command(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, r
     let _stopped = StopOnDrop(stop.clone());
     let reply = tokio::spawn(async move { s.command(command, stop).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
     Ok(Json(answered(&text, &reply, raw)).into_response())
-}
-
-/// Stops a run when the request waiting for it is dropped, as when its client gives up: once the run is
-/// done, it stops nothing.
-struct StopOnDrop(Arc<Notify>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.notify_one();
-    }
-}
-
-/// What a command [input] got as [reply]: only its text if [raw].
-fn answered(input: &str, reply: &Reply, raw: bool) -> Value {
-    if raw {
-        return json!({ "input": input, "text": reply.summary });
-    }
-    json!({ "input": input, "text": reply.summary, "details": crate::agent::reply::as_text(&reply.details),
-            "ui": crate::agent::reply::component(&reply.details), "next": reply.next })
-}
-
-/// The max_turns [given], if any: a whole number, at least 1.
-fn max_turns(given: Option<&Value>) -> Result<Option<u32>, String> {
-    given.map(|turns| turns.as_u64().filter(|&turns| turns >= 1).and_then(|turns| u32::try_from(turns).ok())
-        .ok_or_else(|| format!("max_turns must be a whole number of at least 1, not {turns}"))).transpose()
-}
-
-/// The MCP servers [given], by name, if any.
-fn mcp_servers(given: Option<&Value>) -> Result<BTreeMap<String, McpServer>, String> {
-    let Some(given) = given else { return Ok(BTreeMap::new()) };
-    let servers = given.as_object().ok_or("mcp_servers must map names to servers")?;
-    servers.iter().map(|(name, spec)| mcp_server(name, spec).map(|server| (name.clone(), server)).map_err(|why| format!("The MCP server {name:?} {why}"))).collect()
-}
-
-/// The MCP server [spec] describes: a URL, with headers, or a command, with args and env.
-fn mcp_server(name: &str, spec: &Value) -> Result<McpServer, String> {
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        return Err("needs a name of letters, digits, _ and - only".into());
-    }
-    let spec = spec.as_object().ok_or("must be an object")?;
-    let only = |keys: &[&str]| match spec.keys().find(|key| !keys.contains(&key.as_str())) {
-        Some(key) => Err(format!("has {key:?}, which it can't with {:?}", keys[0])),
-        None => Ok(()),
-    };
-    let texts = |key: &str| -> Result<BTreeMap<String, String>, String> {
-        let Some(given) = spec.get(key) else { return Ok(BTreeMap::new()) };
-        given.as_object().and_then(|map| map.iter().map(|(name, value)| Some((name.clone(), value.as_str()?.to_string()))).collect())
-            .ok_or_else(|| format!("needs {key} to map names to strings"))
-    };
-    match (spec.get("url"), spec.get("command")) {
-        (Some(url), None) => {
-            only(&["url", "headers"])?;
-            let url = url.as_str().filter(|url| ["http://", "https://"].iter().any(|scheme| url.strip_prefix(scheme).is_some_and(|rest| !rest.is_empty())))
-                .ok_or("needs an http(s) url")?;
-            Ok(McpServer::Http { url: url.into(), headers: texts("headers")? })
-        }
-        (None, Some(command)) => {
-            only(&["command", "args", "env"])?;
-            let command = command.as_str().filter(|command| !command.trim().is_empty()).ok_or("needs a command to run")?;
-            let args = match spec.get("args") {
-                None => Vec::new(),
-                Some(args) => args.as_array().and_then(|args| args.iter().map(|arg| arg.as_str().map(String::from)).collect())
-                    .ok_or("needs args to be strings")?,
-            };
-            Ok(McpServer::Stdio { command: command.into(), args, env: texts("env")? })
-        }
-        _ => Err("needs either a url or a command".into()),
-    }
 }
 
 /// How the background command [id] is going (only from this machine).
@@ -911,7 +803,7 @@ pub mod tests {
     const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
 
     /// Waits for [done], checked every WAIT_STEP, up to WAIT_LIMIT.
-    async fn until<F: std::future::Future<Output = bool>>(mut done: impl FnMut() -> F) {
+    pub async fn until<F: std::future::Future<Output = bool>>(mut done: impl FnMut() -> F) {
         let deadline = tokio::time::Instant::now() + WAIT_LIMIT;
         while !done().await {
             assert!(tokio::time::Instant::now() < deadline, "it never happened");
@@ -920,27 +812,8 @@ pub mod tests {
     }
 
     /// Waits for [done], as until does.
-    async fn soon(done: impl Fn() -> bool) {
+    pub async fn soon(done: impl Fn() -> bool) {
         until(|| std::future::ready(done())).await;
-    }
-
-    // CMD-1
-    #[tokio::test]
-    async fn a_raw_run_without_history_answers_in_plain_text_and_leaves_the_history_and_the_dot_be() {
-        let w = world();
-
-        let request = json!({"text": " hi ", "raw": true, "history": false, "ui": false, "interrupt_speech": false, "speak": "none"});
-        let reply = call(&w, Method::POST, "/command", Some(request), local(), None).await;
-
-        assert_eq!(reply, (StatusCode::OK, json!({"input": "hi", "text": r#"{"say":"You said: hi"}"#})));
-        assert_eq!(*w.assistant.asked.lock().unwrap(), ["hi"]); // not marked for Saambha's prompt
-        let options = w.assistant.options.lock().unwrap()[0].clone();
-        assert!(options.raw && options.ephemeral && options.picks.is_none());
-        assert!(w.services.history.entries().is_empty());
-        assert_eq!(w.services.open.get(), None);
-        assert!(w.assistant.tasks.lock().unwrap().iter().all(Option::is_none)); // the dot showed nothing
-        assert!(w.assistant.steps.lock().unwrap().iter().all(Vec::is_empty));
-        assert_eq!(w.speaker.stops.load(Ordering::SeqCst), 0);
     }
 
     // CMD-1
@@ -975,67 +848,6 @@ pub mod tests {
         assert_eq!((first.await.unwrap().0, second.await.unwrap().0), (200, 200));
         let ran_in = w.assistant.ran_in.lock().unwrap().clone();
         assert_ne!(ran_in[0], ran_in[1]);
-    }
-
-    // CMD-2
-    #[tokio::test]
-    async fn overrides_apply_to_the_run_only() {
-        let w = world();
-        let request = json!({"text": "hi", "history": false, "harness": "claude", "system_prompt": "Be terse.", "max_turns": 3,
-                             "tools": [], "mcp_servers": {"files": {"command": "mcp-files", "args": ["--ro"]}, "web": {"url": "https://mcp.example/x", "headers": {"A": "b"}}}});
-
-        assert_eq!(call(&w, Method::POST, "/command", Some(request), local(), None).await.0, StatusCode::OK);
-
-        let options = w.claude.options.lock().unwrap()[0].clone();
-        assert_eq!(options.picks.map(|p| (p.harness, p.model)), Some(("claude".to_string(), "haiku".to_string())));
-        assert_eq!((options.system_prompt.as_deref(), options.max_turns, options.tools), (Some("Be terse."), Some(3), Some(vec![])));
-        assert_eq!(options.mcp_servers["files"], McpServer::Stdio { command: "mcp-files".into(), args: vec!["--ro".into()], env: BTreeMap::new() });
-        assert_eq!(options.mcp_servers["web"], McpServer::Http { url: "https://mcp.example/x".into(), headers: BTreeMap::from([("A".into(), "b".into())]) });
-        assert!(w.assistant.asked.lock().unwrap().is_empty());
-        assert!(!w.dir.path().join("preferences.json").exists());
-    }
-
-    // CMD-2, CMD-5
-    #[tokio::test]
-    async fn wrong_options_and_what_the_harness_cant_do_are_turned_away() {
-        let w = world();
-        w.claude.unsupported.lock().unwrap().push("max_turns");
-        for wrong in [json!({"harness": "nope"}), json!({"model": "nope"}), json!({"effort": "nope"}), json!({"harness": "claude", "effort": "off"}),
-                      json!({"max_turns": 0}), json!({"max_turns": -1}), json!({"max_turns": "3"}),
-                      json!({"mcp_servers": []}), json!({"mcp_servers": {"x": {}}}), json!({"mcp_servers": {"x": {"url": "ftp://a"}}}),
-                      json!({"mcp_servers": {"x": {"url": "https://a", "command": "b"}}}), json!({"mcp_servers": {"x": {"command": ""}}}),
-                      json!({"mcp_servers": {"x": {"command": "a", "args": [1]}}}), json!({"mcp_servers": {"x": {"url": "https://a", "headers": {"A": 1}}}}),
-                      json!({"mcp_servers": {"x y": {"command": "a"}}}),
-                      json!({"task": "job-search", "history": false}), json!({"task": "job-search", "raw": true}),
-                      json!({"task": "job-search", "async": true}), json!({"task": "job-search", "model": "haiku"})] {
-            let mut request = wrong.clone();
-            request["text"] = json!("hi");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request), local(), None).await.0, StatusCode::BAD_REQUEST, "{wrong}");
-        }
-        let (status, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "harness": "claude", "max_turns": 2})), local(), None).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(reply["detail"].as_str().unwrap().contains("max_turns"), "{reply}");
-        assert!(w.assistant.asked.lock().unwrap().is_empty() && w.claude.asked.lock().unwrap().is_empty());
-    }
-
-    // CMD-5
-    #[tokio::test]
-    async fn the_options_are_for_this_machine_only() {
-        let w = world();
-        let token = paired(&w);
-        for option in [json!({"ui": true}), json!({"interrupt_speech": false}), json!({"history": true}), json!({"raw": false}), json!({"async": false}),
-                       json!({"system_prompt": "x"}), json!({"harness": "claude"}), json!({"model": "haiku"}), json!({"effort": "off"}),
-                       json!({"max_turns": 1}), json!({"tools": []}), json!({"mcp_servers": {}})] {
-            let mut request = option.clone();
-            request["text"] = json!("hi");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request.clone()), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN, "{option}");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request), lan(), None).await.0, StatusCode::UNAUTHORIZED, "{option}");
-        }
-        assert_eq!(call(&w, Method::GET, "/command/run-1", None, lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::DELETE, "/command/run-1", None, lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/stop", Some(json!({"id": "run-1"})), lan(), Some(&token)).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/stop", None, lan(), Some(&token)).await.0, StatusCode::OK);
-        assert!(w.assistant.asked.lock().unwrap().is_empty());
     }
 
     // CMD-3
@@ -1075,24 +887,6 @@ pub mod tests {
         soon(|| w.assistant.dropped.load(Ordering::SeqCst) == 1).await;
         assert_eq!(call(&w, Method::GET, &path, None, local(), None).await.1["status"], "cancelled");
         assert_eq!(call(&w, Method::DELETE, &path, None, local(), None).await.0, StatusCode::OK);
-    }
-
-    // CMD-3
-    #[tokio::test]
-    async fn a_client_that_gives_up_on_a_command_stops_its_run() {
-        let w = world();
-        w.assistant.holding.store(true, Ordering::SeqCst);
-        let address = serve_as(&w, local()).await;
-        let mut tcp = tokio::net::TcpStream::connect(address).await.unwrap();
-        let body = json!({"text": "hi", "speak": "none"}).to_string();
-        let request = format!("POST /command HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-        tokio::io::AsyncWriteExt::write_all(&mut tcp, request.as_bytes()).await.unwrap();
-        soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
-
-        drop(tcp);
-
-        soon(|| w.assistant.dropped.load(Ordering::SeqCst) == 1).await;
-        soon(|| w.services.history.entries().first().is_some_and(|e| e.reply == "Stopped.")).await;
     }
 
     // CMD-4
