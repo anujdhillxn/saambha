@@ -88,13 +88,10 @@ impl Codex {
             return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
         }
         let thread = self.base.sessions.get(conversation);
-        let mut outcome = self.run(conversation, text, thread.as_deref(), &picks, on_event).await;
-        if outcome.is_err() && thread.is_some() {
-            // e.g. the thread no longer exists: start a new one rather than fail.
-            log::warn!("Resume failed, retrying in a new thread");
-            outcome = self.run(conversation, text, None, &picks, on_event).await;
-        }
-        outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
+        let picks = &picks;
+        self.base.resume_or_start(thread, |thread| async move {
+            self.run(conversation, text, thread.as_deref(), picks, on_event).await
+        }).await
     }
 
     /// The reply to [text] in [conversation], run in Codex's [thread] (None: a new one, which it's then
