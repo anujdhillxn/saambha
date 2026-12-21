@@ -120,6 +120,7 @@ impl ClaudeCode {
         });
         let mut reply = String::new();
         let mut succeeded = false;
+        let mut error = None;
         let run = self.base.run(&cmd, conversation, text, &[], &mut |event: &Value| match event["type"].as_str() {
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
@@ -164,6 +165,12 @@ impl ClaudeCode {
                     let _ = std::fs::write(self.transcripts.join("saambha-context-window"), window.to_string());
                 }
             }
+            Some("result") if event["is_error"].as_bool().unwrap_or(false) => {
+                let reason = event["result"].as_str().unwrap_or_default().trim();
+                if !reason.is_empty() {
+                    error = Some(reason.to_string());
+                }
+            }
             _ => {}
         }).await;
         if run.timed_out {
@@ -172,7 +179,7 @@ impl ClaudeCode {
         if succeeded && run.code == Some(0) {
             return Ok(Answer::Agent(reply));
         }
-        Err(why_it_failed("claude", &run)) // e.g. not logged in: claude says why on stderr
+        Err(error.unwrap_or_else(|| why_it_failed("claude", &run))) // rate limits come in the result event; stderr has CLI errors like not logged in
     }
 }
 
@@ -565,6 +572,16 @@ mod tests {
         fakes.set_mode("claude", "fail");
 
         assert_eq!(claude.ask("c1", "hello", &|_| {}).await, Answer::Error("Not logged in. Please run /login".into()));
+        assert!(!claude.knows("c1"));
+    }
+
+    #[tokio::test]
+    async fn an_error_result_on_stdout_says_why() {
+        let fakes = Fakes::default();
+        let claude = claude(&fakes);
+        fakes.set_mode("claude", "rate-limit");
+
+        assert_eq!(claude.ask("c1", "hello", &|_| {}).await, Answer::Error("You've hit your weekly limit · resets Dec 24, 9:30am (Asia/Kolkata)".into()));
         assert!(!claude.knows("c1"));
     }
 
