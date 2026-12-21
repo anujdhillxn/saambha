@@ -177,6 +177,9 @@ async fn command(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, r
         let reply = tokio::spawn(async move { s.run_task(&task, &text, stop).await }).await
             .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The task failed"))?
             .map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+        if let Some(why) = reply.error {
+            return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &why));
+        }
         return Ok(Json(answered(request.text.trim(), &reply, false)).into_response());
     }
     let command = Command {
@@ -204,7 +207,10 @@ async fn command(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, r
             let runner = s.clone();
             let run = tokio::spawn(async move { runner.command(command, stop).await }).await;
             s.commands.finish(&started, match run {
-                Ok(reply) => Run::Done(answered(&text, &reply, raw)),
+                Ok(reply) => match reply.error {
+                    Some(why) => Run::Failed(why),
+                    None => Run::Done(answered(&text, &reply, raw)),
+                },
                 Err(why) => Run::Failed(why.to_string()),
             });
         });
@@ -212,6 +218,9 @@ async fn command(State(s): Shared, ConnectInfo(from): ConnectInfo<SocketAddr>, r
     }
     let _stopped = StopOnDrop(stop.clone());
     let reply = tokio::spawn(async move { s.command(command, stop).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
+    if let Some(why) = reply.error {
+        return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &why));
+    }
     Ok(Json(answered(&text, &reply, raw)).into_response())
 }
 
@@ -909,6 +918,25 @@ pub mod tests {
         soon(|| w.assistant.dropped.load(Ordering::SeqCst) == 2).await;
         assert_eq!((state(&w, &hidden).await, state(&w, &other).await), (json!("cancelled"), json!("running")));
         assert_eq!(call(&w, Method::POST, "/stop", Some(json!({"id": "nope"})), local(), None).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn harness_error_returns_500_for_sync_and_failed_for_async() {
+        let w = world();
+        *w.assistant.error.lock().unwrap() = Some("claude exited with code 1".into());
+        assert_eq!(
+            call(&w, Method::POST, "/command", Some(json!({"text": "hi", "raw": true, "history": false, "ui": false, "speak": "none"})), local(), None).await,
+            (StatusCode::INTERNAL_SERVER_ERROR, json!({"detail": "claude exited with code 1"}))
+        );
+        let (status, started) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "async": true, "raw": true, "history": false, "ui": false, "speak": "none"})), local(), None).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let id = started["id"].as_str().unwrap();
+        let path = format!("/command/{id}");
+        until(|| async { call(&w, Method::GET, &path, None, local(), None).await.1["status"] == "failed" }).await;
+        assert_eq!(
+            call(&w, Method::GET, &path, None, local(), None).await,
+            (StatusCode::OK, json!({"id": id, "status": "failed", "error": "claude exited with code 1"}))
+        );
     }
 
     /// How the background command [id] is going.

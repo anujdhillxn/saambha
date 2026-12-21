@@ -71,7 +71,7 @@ impl Builtin {
     async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
         let throwaway = match options.ephemeral.then(tempfile::tempdir).transpose() {
             Ok(throwaway) => throwaway,
-            Err(e) => return Answer::Saambha(format!("Sorry, something went wrong: {e}")),
+            Err(e) => return Answer::Error(e.to_string()),
         };
         let messages = match &throwaway {
             Some(dir) => Conversation { path: dir.path().join("session.jsonl") },
@@ -84,7 +84,7 @@ impl Builtin {
         tokio::time::timeout(self.base.timeout, self.converse(conversation, &messages, text, options, on_event)).await
             .unwrap_or_else(|_| {
                 log::error!("{} timed out after {}s", self.base.name, self.base.timeout.as_secs());
-                Answer::Saambha(TIMEOUT_REPLY.into())
+                Answer::Error(TIMEOUT_REPLY.into())
             })
     }
 
@@ -140,7 +140,7 @@ impl Builtin {
             Ok(servers) => servers,
             Err(why) => {
                 log::error!("{why}");
-                return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
+                return Answer::Error(why);
             }
         };
         let tools = tools_for(options, &servers);
@@ -168,7 +168,7 @@ impl Builtin {
                 }
                 Err(why) => {
                     log::error!("The model failed: {why}");
-                    return Answer::Saambha(format!("Sorry, something went wrong: {why}"));
+                    return Answer::Error(why);
                 }
             };
             let said = message["content"].as_str().unwrap_or_default().trim().to_string();
@@ -476,7 +476,7 @@ mod tests {
 
         let reply = builtin(&fakes, Arc::default()).ask_with("c1", "go", &options, &|_| {}).await;
 
-        assert!(matches!(&reply, Answer::Saambha(said) if said.contains("can't reach the MCP server \"x\"")), "{reply:?}");
+        assert!(matches!(&reply, Answer::Error(said) if said.contains("can't reach the MCP server \"x\"")), "{reply:?}");
     }
 
     // CMD-5
@@ -592,7 +592,7 @@ mod tests {
         let chat = Arc::new(FakeChat::default());
         chat.fails("model \"m\" not found", false);
 
-        assert_eq!(ask(&builtin(&fakes, chat.clone()), "hello").await.0, Answer::Saambha("Sorry, something went wrong: model \"m\" not found".into()));
+        assert_eq!(ask(&builtin(&fakes, chat.clone()), "hello").await.0, Answer::Error("model \"m\" not found".into()));
         assert_eq!(chat.requests.lock().unwrap().len(), 1);
     }
 
@@ -619,7 +619,7 @@ mod tests {
             chat.fails("connection refused", true);
         }
 
-        assert_eq!(ask(&builtin, "hello").await.0, Answer::Saambha("Sorry, something went wrong: connection refused".into()));
+        assert_eq!(ask(&builtin, "hello").await.0, Answer::Error("connection refused".into()));
         assert_eq!(chat.requests.lock().unwrap().len(), 4);
     }
 
@@ -829,7 +829,7 @@ mod tests {
         builtin.base.timeout = Duration::from_millis(300);
         chat.hang.store(true, Ordering::SeqCst);
 
-        assert_eq!(ask(&builtin, "hello").await.0, Answer::Saambha(TIMEOUT_REPLY.into()));
+        assert_eq!(ask(&builtin, "hello").await.0, Answer::Error(TIMEOUT_REPLY.into()));
         chat.hang.store(false, Ordering::SeqCst);
         assert_eq!(ask(&builtin, "again").await.0, Answer::Agent("You said: again".into()));
 

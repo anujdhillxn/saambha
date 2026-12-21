@@ -49,6 +49,8 @@ pub struct FakeAssistant {
     pub unsupported: Mutex<Vec<&'static str>>,
     /// Commands it was asked that were dropped before they were answered.
     pub dropped: AtomicUsize,
+    /// When set, ask_with returns Answer::Error with this reason.
+    pub error: Mutex<Option<String>>,
 }
 
 /// Counts a command dropped before it's answered.
@@ -79,6 +81,9 @@ impl Assistant for FakeAssistant {
             self.steps.lock().unwrap().extend(steps());
             on_event(Event::Text(format!("You said: {text}")));
             self.steps.lock().unwrap().extend(steps());
+            if let Some(why) = self.error.lock().unwrap().clone() {
+                return Answer::Error(why);
+            }
             Answer::Agent(self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string()))
         })
     }
