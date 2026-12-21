@@ -25,17 +25,25 @@ pub trait Chat: Send + Sync {
     /// thinks: "off", "low", "medium" or "high".
     fn complete<'a>(&'a self, model: &'a str, effort: &'a str, messages: &'a [Value], tools: &'a [Value])
                     -> BoxFuture<'a, Result<Completion, ChatError>>;
+
+    /// The tokens [model] can take in, as the API reports them; none if it can't say.
+    fn context_length<'a>(&'a self, _model: &'a str) -> BoxFuture<'a, Option<usize>> {
+        Box::pin(async { None })
+    }
 }
 
 pub struct OpenAiChat {
     url: String,
+    /// Ollama's own API, which says what each model is.
+    base_url: String,
     http: reqwest::Client,
 }
 
 impl OpenAiChat {
     /// The API at [base_url]; the harness times the whole command out, so a request has no timeout of its own.
     pub fn new(base_url: &str) -> OpenAiChat {
-        OpenAiChat { url: format!("{}/v1/chat/completions", base_url.trim_end_matches('/')), http: crate::http::client().build().expect("an HTTP client") }
+        let base_url = base_url.trim_end_matches('/').to_string();
+        OpenAiChat { url: format!("{base_url}/v1/chat/completions"), base_url, http: crate::http::client().build().expect("an HTTP client") }
     }
 
     async fn post(&self, model: &str, effort: &str, messages: &[Value], tools: &[Value]) -> Result<Completion, ChatError> {
@@ -57,12 +65,43 @@ impl OpenAiChat {
         let prompt_tokens = body["usage"]["prompt_tokens"].as_u64().map(|n| n as usize);
         if message.is_object() { Ok(Completion { message: message.clone(), prompt_tokens }) } else { Err(error(format!("no message in {body}"), false)) }
     }
+
+    /// [model]'s context length: from /api/tags if it lists one, else from /api/show's model_info.
+    async fn length(&self, model: &str) -> Option<usize> {
+        let positive = |n: &Value| n.as_u64().filter(|&n| n > 0).map(|n| n as usize);
+        let tags = self.json(self.http.get(format!("{}/api/tags", self.base_url))).await;
+        let listed = tags.as_ref().and_then(|tags| tags["models"].as_array()?.iter()
+            .find(|m| m["name"] == model || m["model"] == model)
+            .and_then(|m| positive(&m["details"]["context_length"])));
+        if listed.is_some() {
+            return listed;
+        }
+        let show = self.json(self.http.post(format!("{}/api/show", self.base_url)).json(&json!({"model": model}))).await?;
+        let info = &show["model_info"];
+        info["general.architecture"].as_str().and_then(|family| positive(&info[format!("{family}.context_length")]))
+            .or_else(|| info.as_object()?.iter().find(|(key, _)| key.ends_with(".context_length")).and_then(|(_, n)| positive(n)))
+    }
+
+    async fn json(&self, request: reqwest::RequestBuilder) -> Option<Value> {
+        let response = request.send().await.and_then(reqwest::Response::error_for_status);
+        match response {
+            Ok(response) => response.json().await.map_err(|e| log::warn!("Can't read what Ollama says of a model: {e}")).ok(),
+            Err(e) => {
+                log::warn!("Can't ask Ollama about a model: {e}");
+                None
+            }
+        }
+    }
 }
 
 impl Chat for OpenAiChat {
     fn complete<'a>(&'a self, model: &'a str, effort: &'a str, messages: &'a [Value], tools: &'a [Value])
                     -> BoxFuture<'a, Result<Completion, ChatError>> {
         Box::pin(self.post(model, effort, messages, tools))
+    }
+
+    fn context_length<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Option<usize>> {
+        Box::pin(self.length(model))
     }
 }
 
@@ -155,6 +194,39 @@ mod tests {
 
             assert!(OpenAiChat::new(&url).complete("m", "off", &[], &[]).await.unwrap_err().transient, "{status}");
         }
+    }
+
+    /// A fake Ollama API whose /api/tags and /api/show answer [tags] and [show].
+    async fn fake_ollama(tags: Value, show: Value) -> String {
+        let app = axum::Router::new()
+            .route("/api/tags", axum::routing::get(move || async move { Json(tags) }))
+            .route("/api/show", axum::routing::post(move |Json(request): Json<Value>| async move {
+                if request["model"] == "qwen3-coder:cloud" { (StatusCode::OK, Json(show)) } else { (StatusCode::NOT_FOUND, Json(json!({}))) }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    }
+
+    #[tokio::test]
+    async fn the_context_length_comes_from_the_models_listed() {
+        let tags = json!({"models": [{"name": "other:cloud", "details": {"context_length": 1}},
+                                     {"name": "qwen3-coder:cloud", "details": {"context_length": 262144}}]});
+        let url = fake_ollama(tags, json!({})).await;
+
+        assert_eq!(OpenAiChat::new(&url).context_length("qwen3-coder:cloud").await, Some(262144));
+    }
+
+    #[tokio::test]
+    async fn else_the_context_length_comes_from_the_models_info() {
+        let tags = json!({"models": [{"name": "qwen3-coder:cloud", "details": {}}]});
+        let show = json!({"model_info": {"general.architecture": "qwen3moe", "qwen3moe.context_length": 131072}});
+        let url = fake_ollama(tags, show).await;
+
+        assert_eq!(OpenAiChat::new(&url).context_length("qwen3-coder:cloud").await, Some(131072));
+        assert_eq!(OpenAiChat::new(&url).context_length("missing:cloud").await, None);
+        assert_eq!(OpenAiChat::new("http://127.0.0.1:1").context_length("qwen3-coder:cloud").await, None);
     }
 
     #[tokio::test]

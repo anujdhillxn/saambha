@@ -36,14 +36,27 @@ pub struct Builtin {
     pub mcp: Mcp,
     pub session_dir: PathBuf,
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
-    /// Tokens the model can take in.
+    /// Tokens a local model can take in, and a cloud model if Ollama can't say.
     pub context_window: usize,
     /// The share of the window past which the conversation is compacted (the rest is room for the reply),
     /// keeping about a quarter of the window as it was.
     pub auto_compact: Arc<AutoCompact>,
 }
 
+/// Whether [model] is one of Ollama's cloud models, run on its servers.
+pub fn cloud(model: &str) -> bool {
+    model.ends_with(":cloud") || model.ends_with("-cloud")
+}
+
 impl Builtin {
+    /// The tokens [model] can take in: a cloud model's own context length, a local one's what Saambha made it with.
+    async fn window(&self, model: &str) -> usize {
+        match cloud(model) {
+            true => self.chat.context_length(model).await.unwrap_or(self.context_window),
+            false => self.context_window,
+        }
+    }
+
     /// The system prompt a run with [options] has, with the skills unless it's raw.
     fn system_prompt(&self, options: &Options) -> String {
         let prompt = self.base.prompt_for(options).unwrap_or_default();
@@ -143,6 +156,8 @@ impl Builtin {
         let tools = tools_for(options, &servers);
         let mut acted = false;
         let picks = self.base.picks_for(id, options);
+        let window = self.window(&picks.model).await;
+        conversation.set_window(window);
         let mut turns = 0;
         loop {
             if options.max_turns.is_some_and(|max| turns >= max) {
@@ -150,8 +165,8 @@ impl Builtin {
                 return Answer::Saambha(format!("I stopped at the limit of {turns} turns."));
             }
             turns += 1;
-            let past = (self.context_window as f64 * self.auto_compact.get()) as usize;
-            if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, past, self.context_window / 4).await {
+            let past = (window as f64 * self.auto_compact.get()) as usize;
+            if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, past, window / 4).await {
                 log::warn!("Can't compact the conversation: {why}");
             }
             let message = match self.complete(&picks.model, &messages, &tools, &picks.effort).await {
@@ -263,10 +278,11 @@ impl Assistant for Builtin {
     fn context(&self, conversation: &str) -> Option<Context> {
         let saved = self.base.sessions.get(conversation).map(|session| self.conversation(&session));
         let used = saved.as_ref().and_then(Conversation::used).unwrap_or_else(|| {
-            let messages = self.with_prompt(saved.map(|saved| saved.load()).unwrap_or_default(), &PLAIN);
+            let messages = self.with_prompt(saved.as_ref().map(Conversation::load).unwrap_or_default(), &PLAIN);
             compaction::used(&messages, &tools::definitions())
         });
-        Some(Context { used, window: self.context_window })
+        let window = saved.as_ref().and_then(Conversation::window).unwrap_or(self.context_window);
+        Some(Context { used, window })
     }
 
     fn busy(&self) -> bool {
@@ -297,6 +313,8 @@ mod tests {
         hang: std::sync::atomic::AtomicBool,
         /// What it reports each request took of the context.
         prompt_tokens: Mutex<Option<usize>>,
+        /// The context length it reports for any model.
+        context_length: Option<usize>,
     }
 
     impl FakeChat {
@@ -345,6 +363,10 @@ mod tests {
                     Ok(json!({"role": "assistant", "content": format!("You said: {asked}")}))
                 }).map(|message| Completion { message, prompt_tokens })
             })
+        }
+
+        fn context_length<'a>(&'a self, _model: &'a str) -> BoxFuture<'a, Option<usize>> {
+            Box::pin(async { self.context_length })
         }
     }
 
@@ -636,6 +658,42 @@ mod tests {
         let saved = conversation.load();
         assert_eq!(saved[..saved.len() - 1], compacted[1..]);
         assert_eq!(saved.last().unwrap()["content"], "You said: the last");
+    }
+
+    /// The builtin harness running Ollama's cloud model [model], which Ollama says takes [length] tokens.
+    fn cloud_builtin(fakes: &Fakes, model: &str, length: Option<usize>) -> (Builtin, Arc<FakeChat>) {
+        let chat = Arc::new(FakeChat { context_length: length, ..FakeChat::default() });
+        (Builtin { base: harness(fakes, "builtin", model, "off"), ..builtin(fakes, chat.clone()) }, chat)
+    }
+
+    // CHAT-3, CHAT-4
+    #[tokio::test]
+    async fn a_cloud_model_is_compacted_by_its_own_context_length() {
+        let fakes = Fakes::default();
+        let (builtin, chat) = cloud_builtin(&fakes, "qwen3-coder:cloud", Some(4000));
+        long_session(&fakes, 8);
+        chat.says("## Facts and preferences\n- locker 4821");
+
+        ask(&builtin, "the last").await;
+
+        assert_eq!(chat.messages(1)[1], compaction::summary_message("## Facts and preferences\n- locker 4821"));
+        assert_eq!(builtin.context("c1").unwrap().window, 4000);
+    }
+
+    // CHAT-3
+    #[tokio::test]
+    async fn a_cloud_models_window_is_its_own_kept_across_restarts_else_the_configured_one() {
+        let fakes = Fakes::default();
+        ask(&cloud_builtin(&fakes, "gpt-oss:120b-cloud", Some(131072)).0, "hi").await;
+        assert_eq!(builtin(&fakes, Arc::new(FakeChat::default())).context("c1").unwrap().window, 131072);
+
+        let fakes = Fakes::default();
+        ask(&cloud_builtin(&fakes, "gpt-oss:120b-cloud", None).0, "hi").await;
+        assert_eq!(builtin(&fakes, Arc::new(FakeChat::default())).context("c1").unwrap().window, 16384);
+
+        let fakes = Fakes::default();
+        ask(&cloud_builtin(&fakes, "saambha-gemma4:e4b", Some(131072)).0, "hi").await;
+        assert_eq!(builtin(&fakes, Arc::new(FakeChat::default())).context("c1").unwrap().window, 16384);
     }
 
     #[tokio::test]

@@ -403,7 +403,7 @@ async fn agy_models(command: &[String]) -> Vec<String> {
 
 /// Whether an installed Ollama model is offered: one made for Saambha, or one of Ollama's cloud models.
 fn offered(model: &str) -> bool {
-    model.starts_with("saambha-") || model.ends_with(":cloud") || model.ends_with("-cloud")
+    model.starts_with("saambha-") || super::builtin::cloud(model)
 }
 
 #[cfg(test)]
