@@ -106,7 +106,7 @@ fn world() -> World {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let ollama = runtime.block_on(async {
         let app = axum::Router::new().route("/api/tags", axum::routing::get(|| async {
-            Json(json!({"models": [{"name": "saambha-gemma4:e4b"}, {"name": "saambha-gemma4:12b-it-qat"}]}))
+            Json(json!({"models": [{"name": "gemma4:e4b"}, {"name": "gemma4:12b-it-qat"}]}))
         })).route("/v1/chat/completions", axum::routing::post(|Json(request): Json<serde_json::Value>| async move {
             assert_eq!(request["messages"], json!([{"role":"user","content":"Reply with just the word Ready."}]));
             assert!(request.get("tools").is_none());
@@ -541,7 +541,7 @@ fn check_picks(root: &gtk::Widget) -> Result<(), String> {
     }
     let rows = all(root, "choice");
     let choices: Vec<_> = rows.iter().map(|row| first_of::<gtk::Label>(row).unwrap().label().to_string()).collect();
-    if choices != ["saambha-gemma4:e4b", "saambha-gemma4:12b-it-qat"] {
+    if choices != ["gemma4:e4b", "gemma4:12b-it-qat"] {
         return Err(format!("  the model list offers {choices:?}"));
     }
     for (index, row) in rows.iter().enumerate() {
@@ -679,7 +679,7 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
         &["Harnesses", "Model", "Effort"][..],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
-        &["Skills directory", "Agent timeout (seconds)", "Ollama context (tokens)", "Claude models", "Codex models"],
+        &["Skills directory", "Agent timeout (seconds)", "Claude models", "Codex models"],
         &["About", "Copy version", concat!("Saambha ", env!("CARGO_PKG_VERSION"))],
     ]) {
         if row.index() == 2 {
@@ -702,11 +702,11 @@ fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<()
             let entry = find(&view, "agent-timeout").unwrap().downcast::<gtk::Entry>().unwrap();
             let path = world._dir.path().join("preferences.json");
             let saved = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
-            let context = find(&view, "ollama-context").unwrap().downcast::<gtk::Entry>().unwrap();
-            context.grab_focus();
-            context.set_text("32768");
+            let models = find(&view, "claude-models").unwrap().downcast::<gtk::Entry>().unwrap();
+            models.grab_focus();
+            models.set_text("opus, haiku");
             entry.grab_focus();
-            if saved()["advanced"]["ollama_context"] != 32768 { problems.push("leaving the context field did not save it".into()); }
+            if saved()["advanced"]["claude_models"] != "opus, haiku" { problems.push("leaving the Claude models field did not save it".into()); }
             entry.set_text("901");
             entry.emit_activate();
             if saved()["advanced"]["agent_timeout"] != 901 { problems.push("timeout was not saved".into()); }

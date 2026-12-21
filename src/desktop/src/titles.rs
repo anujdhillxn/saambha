@@ -61,7 +61,7 @@ pub mod tests {
 
     async fn title(answer: Result<&str, &str>) -> (Result<String, String>, Vec<(String, Vec<Value>)>) {
         let chat = Arc::new(FakeChat { answer: Mutex::new(Some(answer.map(String::from).map_err(String::from))), ..FakeChat::default() });
-        let titler = Titler { chat: chat.clone(), model: Arc::new(Choice::new("saambha-gemma4:e4b")) };
+        let titler = Titler { chat: chat.clone(), model: Arc::new(Choice::new("gemma4:e4b")) };
         let title = titler.title("play\n some music please").await;
         (title, chat.asked.lock().unwrap().clone())
     }
@@ -72,7 +72,7 @@ pub mod tests {
 
         assert_eq!(titled.as_deref(), Ok("Playing music"));
         let (model, messages) = &asked[0];
-        assert_eq!(model, "saambha-gemma4:e4b");
+        assert_eq!(model, "gemma4:e4b");
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1], json!({"role": "user", "content": "play\n some music please"}));
     }

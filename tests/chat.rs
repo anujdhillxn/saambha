@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::model::{Answer, Model};
+use support::model::{Answer, Context, Model};
 use support::{App, LAN, desktop, eventually};
 
 /// A fresh lower-case word, so nothing can be special-cased to pass.
@@ -598,6 +598,9 @@ async fn dragging_the_auto_compact_mark_sets_a_clamped_saved_threshold_and_a_cli
 async fn a_threshold_dragged_below_the_context_used_compacts_builtin_before_the_next_command() {
     let model = Model::start(Answer::Text(json!({"say": word()}).to_string())).await;
     let name = format!("model-{}", word());
+    // A large window Ollama reports (CHAT-3), so the first turn alone stays well under the thresholds.
+    model.install(std::slice::from_ref(&name));
+    model.context(&name, Context { num_ctx: Some(100_000 + RandomState::new().hash_one(3u8) % 100_000), ..Default::default() });
     // SAAMBHA_AUTO_COMPACT at its top, so only the dragged threshold can compact.
     let app = App::start("builtin", &[("OLLAMA_URL", model.url.as_str()), ("BUILTIN_MODEL", name.as_str()), ("AUTO_COMPACT", "0.95")], &[]).await;
     app.click_dot().await;
@@ -613,6 +616,8 @@ async fn a_threshold_dragged_below_the_context_used_compacts_builtin_before_the_
     model.use_tokens(used);
     let second = format!("{} {}", word(), word());
     app.type_in_chat(&second).await;
+    let reached = async || model.requests().iter().any(|(_, b)| b["messages"].as_array().and_then(|m| m.last()).is_some_and(|m| m["content"].as_str().is_some_and(|c| c.contains(&second))));
+    assert!(eventually(reached).await, "CHAT-3: sent {second:?} in builtin; expected it to reach the model; it was asked {:?}", model.requests());
     assert!(eventually(async || context_bar(&app).await.and_then(|b| tokens(b.strip_prefix("Context: ")?.split(" of ").next()?)).is_some_and(|t| t / window > 0.5)).await,
         "CHAT-3: sent {second:?} with the builtin model using {used} of {window} tokens; expected the context bar to show about 60%; got {:?}", context_bar(&app).await);
     model.use_tokens(10);

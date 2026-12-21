@@ -36,7 +36,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_models_to_switch_to_are_those_made_for_saambha() {
-        assert_eq!(world().services.harnesses.models(None).await, ["saambha-gemma4:e4b", "saambha-gemma4:12b"]);
+        assert_eq!(world().services.harnesses.models(None).await, ["gemma4:e4b", "gemma4:12b"]);
     }
 
     #[tokio::test]
@@ -44,14 +44,14 @@ mod tests {
         let w = world();
         w.services.resume("conv-1");
 
-        w.services.switch_model("saambha-gemma4:12b").await;
-        w.services.switch_model("saambha-gemma4:12b").await;
+        w.services.switch_model("gemma4:12b").await;
+        w.services.switch_model("gemma4:12b").await;
 
-        assert_eq!(w.services.shown_picks().model, "saambha-gemma4:12b");
-        assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["saambha-gemma4:e4b"]);
+        assert_eq!(w.services.shown_picks().model, "gemma4:12b");
+        assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["gemma4:e4b"]);
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
         assert_eq!(kept.model("builtin"), None);
-        assert_eq!(kept.conversation("conv-1"), Some(picks("builtin", "saambha-gemma4:12b", "off")));
+        assert_eq!(kept.conversation("conv-1"), Some(picks("builtin", "gemma4:12b", "off")));
     }
 
     // CHAT-11
@@ -73,7 +73,7 @@ mod tests {
 
         // Switching to a new conversation returns to the default (builtin); resuming conv-1 returns to claude.
         w.services.new_conversation();
-        assert_eq!(w.services.shown_picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+        assert_eq!(w.services.shown_picks(), picks("builtin", "gemma4:e4b", "off"));
         w.services.resume("conv-1");
         assert_eq!(w.services.shown_picks(), picks("claude", "haiku", "low"));
     }
@@ -94,6 +94,6 @@ mod tests {
         assert_eq!(kept.conversation("conv-1"), Some(picks("claude", "haiku", "low")));
 
         w.services.new_conversation();
-        assert_eq!(w.services.shown_picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+        assert_eq!(w.services.shown_picks(), picks("builtin", "gemma4:e4b", "off"));
     }
 }

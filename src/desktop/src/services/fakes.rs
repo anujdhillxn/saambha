@@ -115,7 +115,7 @@ impl Assistant for FakeAssistant {
     }
 }
 
-/// Ollama with two models made for Saambha and one not; records what's unloaded.
+/// Ollama with two models; records what's unloaded.
 #[derive(Default)]
 pub struct FakeOllama {
     pub unloaded: Mutex<Vec<String>>,
@@ -123,7 +123,7 @@ pub struct FakeOllama {
 
 impl Ollama for FakeOllama {
     fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
-        Box::pin(async { Ok(vec!["gemma4:e4b".into(), "saambha-gemma4:e4b".into(), "saambha-gemma4:12b".into()]) })
+        Box::pin(async { Ok(vec!["gemma4:e4b".into(), "gemma4:12b".into()]) })
     }
 
     fn loaded_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> {
@@ -137,6 +137,10 @@ impl Ollama for FakeOllama {
     fn unload<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>> {
         self.unloaded.lock().unwrap().push(model.into());
         Box::pin(async { Ok(()) })
+    }
+
+    fn context_length<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<usize>> {
+        Box::pin(async { None })
     }
 }
 
@@ -290,7 +294,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
     let preferences = Arc::new(Preferences::new(dir.path().join("preferences.json")));
     let auto_compact = Arc::new(crate::agent::preferences::AutoCompact::new(preferences.clone(), 0.75));
     let harnesses = Harnesses::new(vec![
-            Agent { name: "builtin", assistant: assistant.clone(), model: "saambha-gemma4:e4b".into(),
+            Agent { name: "builtin", assistant: assistant.clone(), model: "gemma4:e4b".into(),
                     models: Models::Local(ollama.clone()), efforts: &["off", "low"], binary: None },
             Agent { name: "claude", assistant: claude.clone(), model: "haiku".into(),
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"], binary: None },
