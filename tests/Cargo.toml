@@ -105,6 +105,10 @@ name = "builtin_models"
 path = "builtin_models.rs"
 
 [[test]]
+name = "builtin_context"
+path = "builtin_context.rs"
+
+[[test]]
 name = "command"
 path = "command.rs"
 

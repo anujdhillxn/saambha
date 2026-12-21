@@ -247,7 +247,7 @@ mod tests {
     #[tokio::test]
     async fn a_plain_subtask_runs_as_saambha_with_its_own_picks_then_its_parent_is_told() {
         let w = world();
-        w.services.harnesses.ran_with("parent", &picks("builtin", "saambha-gemma4:e4b", "low"));
+        w.services.harnesses.ran_with("parent", &picks("builtin", "gemma4:e4b", "low"));
         w.services.resume("parent");
         let chats = w.services.shown_picks();
         *w.claude.reply.lock().unwrap() = Some(json!({"say": "Found it."}).to_string());
@@ -265,7 +265,7 @@ mod tests {
         assert_eq!((exchange.said.as_str(), exchange.automatic), ("Look it up", false));
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
         assert_eq!(kept.conversation(&subtask), Some(picks("claude", "haiku", "low")));
-        assert_eq!(kept.conversation("parent"), Some(picks("builtin", "saambha-gemma4:e4b", "low")));
+        assert_eq!(kept.conversation("parent"), Some(picks("builtin", "gemma4:e4b", "low")));
         assert_eq!(w.services.shown_picks(), chats);
         assert_eq!(w.services.open.shown().as_deref(), Some("parent"));
     }

@@ -232,7 +232,7 @@ mod tests {
 
         let asked = w.titles.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0].0, "saambha-gemma4:e4b");
+        assert_eq!(asked[0].0, "gemma4:e4b");
         assert_eq!(asked[0].1[1]["content"], "play  some music");
         assert!(status.has_changed().unwrap());
         assert!(w.claude.asked.lock().unwrap().iter().all(|asked| !asked.contains("title")));

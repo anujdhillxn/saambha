@@ -40,6 +40,23 @@ impl Conversation {
         }
     }
 
+    /// The tokens of context the model the conversation last ran with takes in, as Ollama told it then.
+    pub fn window(&self) -> Option<usize> {
+        std::fs::read_to_string(self.window_path()).ok()?.trim().parse().ok()
+    }
+
+    pub fn set_window(&self, tokens: usize) {
+        let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(self.window_path(), tokens.to_string()));
+        if let Err(e) = written {
+            log::error!("Can't save the context window beside {}: {e}", self.path.display());
+        }
+    }
+
+    fn window_path(&self) -> PathBuf {
+        self.path.with_extension("window")
+    }
+
     fn used_path(&self) -> PathBuf {
         self.path.with_extension("used")
     }
@@ -114,6 +131,18 @@ mod tests {
 
         conversation.replace(&[json!({"content": "summary"})]);
         assert_eq!(conversation.used(), None);
+    }
+
+    #[test]
+    fn the_context_window_is_kept_through_compaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let conversation = in_folder(&dir);
+        assert_eq!(conversation.window(), None);
+
+        conversation.set_window(40960);
+        conversation.replace(&[json!({"content": "summary"})]);
+
+        assert_eq!(in_folder(&dir).window(), Some(40960));
     }
 
     #[test]

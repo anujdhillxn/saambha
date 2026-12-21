@@ -87,7 +87,7 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
             mcp: Mcp { http: crate::http::client().build().expect("an HTTP client"), workspace: settings.workspace.clone() },
             session_dir: settings.builtin_session_dir.clone(),
             new_session_id: Box::new(sessions::uuid),
-            context_window: settings.ollama_context as usize,
+            ollama: Arc::new(OllamaClient::new(&settings.ollama_url, Duration::from_secs(10))),
             auto_compact: auto_compact.clone(),
         })),
         "agy" => Ok(Arc::new(Agy {

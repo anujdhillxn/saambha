@@ -177,6 +177,10 @@ mod tests {
                 Ok(())
             })
         }
+
+        fn context_length<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<usize>> {
+            Box::pin(async { None })
+        }
     }
 
     /// What the warden sees: the heavy task (if any), whether a command runs, and the time; and what

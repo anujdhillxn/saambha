@@ -131,21 +131,14 @@ setup_agy() {
     fi
 }
 
-setup_ollama() {  # $1: the model, e.g. saambha-gemma4:e4b
-    local model=$1 base=${1#saambha-}
+setup_ollama() {  # $1: the model, e.g. gemma4:e4b
+    local model=$1
     step "Ollama ($model)"
     if ! command -v ollama &>/dev/null; then
         echo "Installing Ollama with its official script, which needs your password (sudo) to install it system-wide"
         curl -fsSL https://ollama.com/install.sh | sh
     fi
-    ollama show "$base" &>/dev/null || ollama pull "$base"
-    if [ "$model" != "$base" ] && ! ollama show "$model" --parameters 2>/dev/null | grep -qE "^num_ctx +$OLLAMA_CONTEXT\$"; then
-        local modelfile
-        modelfile=$(mktemp)
-        printf 'FROM %s\nPARAMETER num_ctx %s\n' "$base" "$OLLAMA_CONTEXT" > "$modelfile"
-        ollama create "$model" -f "$modelfile"
-        rm "$modelfile"
-    fi
+    ollama show "$model" &>/dev/null || ollama pull "$model"
     echo "ok"
 }
 
