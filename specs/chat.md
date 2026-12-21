@@ -14,7 +14,12 @@
   usage exceeds 200K). For `codex`, the bar uses the latest request's input and effective window,
   including after tool calls. If Codex gives no request size for the current turn, the bar shows that
   turn's combined input tokens, even if they exceed the window. If the effective window is unavailable,
-  the bar uses the model's advertised window (272K if unknown). Usage totals include all calls.
+  the bar uses the model's advertised window (272K if unknown). For `builtin`, local models use
+  `SAAMBHA_OLLAMA_CONTEXT`, while Ollama cloud models (names ending in `:cloud` or `-cloud`, CHAT-28) use
+  the model's own context length as Ollama reports it at `SAAMBHA_OLLAMA_URL` (`details.context_length` in
+  `GET /api/tags` or `<family>.context_length` in `POST /api/show`'s `model_info`), falling back to
+  `SAAMBHA_OLLAMA_CONTEXT` if unavailable, for both the context bar and auto-compaction (CHAT-4). Usage
+  totals include all calls.
 - **CHAT-4** Clicking the context bar compacts the current conversation. At or above the saved threshold
   (CHAT-15), compaction runs before the next message. In `agy` this sends `/compact` to its session.
   In `codex` it compacts the same thread through Codex's native compaction (CHAT-18), preserving the
