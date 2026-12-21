@@ -1,6 +1,7 @@
 //! A stand-in for the `builtin` harness's model (specs/chat.md, CHAT-13): an OpenAI-compatible chat
 //! completions API over plain HTTP on a port of its own, for SAAMBHA_OLLAMA_URL, which also reports its
-//! installed models (`GET /api/tags`, CHAT-28; not kept as requests). It keeps every request it
+//! installed models (`GET /api/tags`, CHAT-28) and their context lengths (`POST /api/show`, CHAT-3), neither
+//! kept as requests. It keeps every request it
 //! gets, and answers each as it's told: with a given text, a failure, or not until released.
 
 use std::sync::{Arc, Mutex};
@@ -36,8 +37,21 @@ struct State {
     requests: Vec<(String, Value)>,
     /// The models `GET /api/tags` reports installed (CHAT-28), by name.
     tags: Vec<String>,
+    /// What Ollama reports of each model's context length (CHAT-3), by name.
+    contexts: std::collections::HashMap<String, Context>,
     /// Answers, in turn, to requests that offer tools, before [answer].
     script: std::collections::VecDeque<Step>,
+}
+
+/// Where Ollama reports a model's context length (CHAT-3); unset ones aren't reported.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    /// `num_ctx` in `POST /api/show`'s `parameters`.
+    pub num_ctx: Option<u64>,
+    /// `details.context_length` in `GET /api/tags`.
+    pub tags: Option<u64>,
+    /// (family, length): `<family>.context_length` in `POST /api/show`'s `model_info`.
+    pub family: Option<(String, u64)>,
 }
 
 #[derive(Clone)]
@@ -50,7 +64,7 @@ impl Model {
     pub async fn start(answer: Answer) -> Model {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let state = Arc::new(Mutex::new(State { answer, held: false, prompt_tokens: 10, requests: Vec::new(), tags: Vec::new(), script: Default::default() }));
+        let state = Arc::new(Mutex::new(State { answer, held: false, prompt_tokens: 10, requests: Vec::new(), tags: Vec::new(), contexts: Default::default(), script: Default::default() }));
         let shared = state.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -63,6 +77,11 @@ impl Model {
     /// Has `GET /api/tags` report these models installed, as Ollama names them (none unless set).
     pub fn install(&self, names: &[String]) {
         self.state.lock().unwrap().tags = names.to_vec();
+    }
+
+    /// Has Ollama report [context] for the model [name] (nothing, unless set: `POST /api/show` answers 404).
+    pub fn context(&self, name: &str, context: Context) {
+        self.state.lock().unwrap().contexts.insert(name.to_string(), context);
     }
 
     /// Answers the next requests that offer the model tools (a non-empty `tools`) with these steps, in turn.
@@ -120,7 +139,8 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         let line = head.lines().next().unwrap_or_default();
         let target = line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
         let body: Value = serde_json::from_slice(&raw[head_end..head_end + length]).unwrap_or(Value::Null);
-        let tags = target.starts_with("GET /api/tags");
+        let tags = target.starts_with("GET /api/tags") || target.starts_with("POST /api/show");
+        let show = target.starts_with("POST /api/show");
         if !tags {
             state.lock().unwrap().requests.push((target, body.clone()));
         }
@@ -128,10 +148,10 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let offers_tools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
-        let (answer, prompt, installed, step) = {
+        let (answer, prompt, installed, step, contexts) = {
             let mut s = state.lock().unwrap();
             let step = if offers_tools && !tags { s.script.pop_front() } else { None };
-            (s.answer.clone(), s.prompt_tokens, s.tags.clone(), step)
+            (s.answer.clone(), s.prompt_tokens, s.tags.clone(), step, s.contexts.clone())
         };
         let answer = match step {
             Some(Step::Say(text)) => Answer::Text(text),
@@ -143,8 +163,24 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
             }
             None => answer,
         };
-        let (status, reply) = if tags {
-            let models: Vec<Value> = installed.iter().map(|n| json!({"name": n, "model": n, "size": 1, "digest": "0", "details": {}})).collect();
+        let (status, reply) = if show {
+            let name = body["model"].as_str().or(body["name"].as_str()).unwrap_or_default();
+            match contexts.get(name) {
+                None => ("404 Not Found", json!({"error": format!("model '{name}' not found")})),
+                Some(c) => {
+                    let parameters = c.num_ctx.map(|n| format!("stop                           \"<|end|>\"\nnum_ctx                        {n}")).unwrap_or_default();
+                    let (family, info) = match &c.family {
+                        Some((f, n)) => (f.clone(), json!({"general.architecture": f, format!("{f}.context_length"): n, format!("{f}.embedding_length"): 4096})),
+                        None => ("llama".to_string(), json!({"general.architecture": "llama"})),
+                    };
+                    ("200 OK", json!({"modelfile": "", "parameters": parameters, "template": "", "details": {"format": "gguf", "family": family, "families": [family]}, "model_info": info}))
+                }
+            }
+        } else if tags {
+            let models: Vec<Value> = installed.iter().map(|n| {
+                let details = match contexts.get(n).and_then(|c| c.tags) { Some(l) => json!({"format": "gguf", "context_length": l}), None => json!({"format": "gguf"}) };
+                json!({"name": n, "model": n, "size": 1, "digest": "0", "details": details})
+            }).collect();
             ("200 OK", json!({"models": models}))
         } else { match answer {
             Answer::Text(text) => ("200 OK", json!({

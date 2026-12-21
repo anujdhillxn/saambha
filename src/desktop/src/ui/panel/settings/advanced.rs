@@ -21,7 +21,6 @@ pub(super) fn show(server: &Server, body: &gtk::Box) {
     for (key, title, active) in [
         ("skills_dir", "Skills directory", crate::settings::show_paths(&settings.skills_dir)),
         ("agent_timeout", "Agent timeout (seconds)", settings.agent_timeout.to_string()),
-        ("ollama_context", "Ollama context (tokens)", settings.ollama_context.to_string()),
         ("claude_models", "Claude models", settings.claude_models.clone()),
         ("codex_models", "Codex models", settings.codex_models.clone()),
     ] {
@@ -74,7 +73,7 @@ pub(super) fn show(server: &Server, body: &gtk::Box) {
 
 fn parse(key: &str, text: &str) -> Result<Value, String> {
     match key {
-        "agent_timeout" | "ollama_context" => text.parse::<u64>().ok().filter(|n| *n > 0)
+        "agent_timeout" => text.parse::<u64>().ok().filter(|n| *n > 0)
             .map(Value::from).ok_or_else(|| "Enter a whole number greater than zero.".into()),
         "skills_dir" => {
             let paths: Vec<&str> = text.split(':').collect();

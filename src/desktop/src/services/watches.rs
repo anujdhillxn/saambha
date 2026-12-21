@@ -93,7 +93,7 @@ mod tests {
         soon(|| !w.claude.asked.lock().unwrap().is_empty()).await;
 
         assert!(w.assistant.asked.lock().unwrap().is_empty());
-        assert_eq!(w.services.shown_picks(), picks("builtin", "saambha-gemma4:e4b", "off"));
+        assert_eq!(w.services.shown_picks(), picks("builtin", "gemma4:e4b", "off"));
         assert_eq!(w.services.harnesses.picks_for("c1"), picks("claude", "haiku", "low"));
     }
 
@@ -109,7 +109,7 @@ mod tests {
 
         assert!(w.claude.asked.lock().unwrap().is_empty());
         assert_eq!(w.services.shown_picks(), picks("claude", "haiku", "low"));
-        assert_eq!(w.services.harnesses.picks_for("c1"), picks("builtin", "saambha-gemma4:e4b", "off"));
+        assert_eq!(w.services.harnesses.picks_for("c1"), picks("builtin", "gemma4:e4b", "off"));
     }
 
     #[tokio::test]

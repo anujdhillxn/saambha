@@ -245,9 +245,8 @@ settings! {
     auto_compact: f64 = |_, _| 0.75,
     /// Seconds a card's on_done (run when it's ticked) may take.
     on_done_timeout: u64 = |_, _| 30,
-    /// The builtin harness's Ollama model, unloaded during heavy tasks; scripts/install.sh makes
-    /// "saambha-<model>" from "<model>" with ollama_context.
-    builtin_model: String = |_, _| "saambha-gemma4:e4b".to_string(),
+    /// The builtin harness's Ollama model, unloaded during heavy tasks.
+    builtin_model: String = |_, _| "gemma4:e4b".to_string(),
     builtin_session_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/sessions"),
     agy_bin: String = |_, home: &Path| which("agy", home),
     /// The command Settings shows and runs to install agy, in place of the provider's own; empty for that.
@@ -303,9 +302,6 @@ settings! {
     mouse_max_delay: f64 = |_, _| 0.15,
     /// Keeping a local (Ollama) model loaded, except while something heavy runs.
     ollama_url: String = |_, _| "http://127.0.0.1:11434".to_string(),
-    /// scripts/install.sh sets this context window on a local model "saambha-<model>" (made from "<model>"),
-    /// and the builtin harness compacts its conversation to fit it.
-    ollama_context: u64 = |_, _| 16384,
     /// Seconds between looks at what the user is running.
     heavy_check_interval: u64 = |_, _| 10,
     /// Seconds of nothing heavy before the model is loaded again.

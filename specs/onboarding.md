@@ -73,8 +73,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   models available to that account. If listing models fails, offer to retry or change harness.
 - **AISET-4** *Local model (Ollama)* (`builtin`) offers a compatible running local Ollama instance or a
   private runtime for this account. Show installed models first and offer compatible open-weight
-  models with download size, estimated memory needs and licence links. Prepare the selected model
-  with Saambha's context size without changing the user's original. The private runtime accepts only
+  models with download size, estimated memory needs and licence links. The private runtime accepts only
   local connections and is available again on relaunch. Prompts stay local, even on failure. No hosted account is required.
 
 ## Optional screens and completion

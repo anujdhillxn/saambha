@@ -58,7 +58,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("preferences.json"), r#"{"harness":"claude","effort":"low","models":{"claude":"haiku"}}"#).unwrap();
         let w = world_in(dir);
-        w.services.harnesses.ran_with("chat", &picks("builtin", "saambha-gemma4:e4b", "off"));
+        w.services.harnesses.ran_with("chat", &picks("builtin", "gemma4:e4b", "off"));
         w.services.resume("chat"); // the chat shows a conversation that runs elsewhere
         let chats = w.services.shown_picks();
 

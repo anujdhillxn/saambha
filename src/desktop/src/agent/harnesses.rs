@@ -15,8 +15,7 @@ use crate::agent::preferences::{Picks, Preferences};
 /// The models a harness can be switched to.
 pub enum Models {
     Listed(Vec<String>),
-    /// The local ones made for Saambha ("saambha-<model>", with the context window compaction counts
-    /// on) and Ollama's cloud ones; the one switched from is unloaded.
+    /// Every model Ollama has installed; the one switched from is unloaded.
     Local(Arc<dyn Ollama>),
     /// What `agy models` (this command) lists, without the effort each name ends in, as agy takes that
     /// apart.
@@ -336,7 +335,7 @@ impl Harnesses {
         match &agent.models {
             Models::Listed(models) => models.clone(),
             Models::Local(ollama) => match ollama.installed_models().await {
-                Ok(models) => models.into_iter().filter(|model| offered(model)).collect(),
+                Ok(models) => models,
                 Err(e) => {
                     log::warn!("Can't list Ollama's models: {e}");
                     Vec::new()
@@ -401,11 +400,6 @@ async fn agy_models(command: &[String]) -> Vec<String> {
     models
 }
 
-/// Whether an installed Ollama model is offered: one made for Saambha, or one of Ollama's cloud models.
-fn offered(model: &str) -> bool {
-    model.starts_with("saambha-") || model.ends_with(":cloud") || model.ends_with("-cloud")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,7 +418,7 @@ mod tests {
         let models = |list: &[&str]| Models::Listed(list.iter().map(|m| m.to_string()).collect());
         Harnesses::new(vec![
             agent("claude", "haiku", models(&["haiku", "opus"]), &["low", "medium", "high"]),
-            agent("builtin", "saambha-gemma", models(&["saambha-gemma", "saambha-big"]), &["off", "low", "medium", "high"]),
+            agent("builtin", "gemma4:e4b", models(&["gemma4:e4b", "gemma4:12b"]), &["off", "low", "medium", "high"]),
             agent("agy", "gemini", Models::Agy(vec![crate::agent::tests::fake("agy"), "models".into()]), &["low", "medium", "high"]),
         ], "builtin", "off", Arc::new(Preferences::new(preferences.join("preferences.json")))).unwrap()
     }
@@ -439,7 +433,7 @@ mod tests {
         let h = harnesses(&fakes, dir.path());
         let old = h.defaults();
         h.ran_with("old", &old);
-        let local = picks("builtin", "saambha-big", "medium");
+        let local = picks("builtin", "gemma4:12b", "medium");
         let hosted = picks("claude", "opus", "high");
         let both = [hosted.clone(), local.clone()];
         let skills = dir.path().join("skills");
@@ -461,12 +455,12 @@ mod tests {
     fn the_chat_offers_every_installed_harness_whichever_setup_picked() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        h.ran_with("old", &picks("builtin", "saambha-big", "medium"));
+        h.ran_with("old", &picks("builtin", "gemma4:12b", "medium"));
         let hosted = picks("claude", "opus", "high");
         h.finish_setup(&hosted, std::slice::from_ref(&hosted), std::slice::from_ref(&hosted), dir.path()).unwrap();
         let h = harnesses(&fakes, dir.path());
         assert_eq!(h.names(), ["claude", "builtin", "agy"]);
-        assert_eq!(h.picks_for("old"), picks("builtin", "saambha-big", "medium"));
+        assert_eq!(h.picks_for("old"), picks("builtin", "gemma4:12b", "medium"));
     }
 
     #[test]
@@ -492,15 +486,15 @@ mod tests {
         };
         assert_eq!(h.overridden(Some("parent"), &Overrides::default()).await.unwrap(), picks("claude", "opus", "high"));
         assert_eq!(h.overridden(Some("parent"), &overrides(None, Some("haiku"), Some("low"))).await.unwrap(), picks("claude", "haiku", "low"));
-        assert_eq!(h.overridden(Some("parent"), &overrides(Some("builtin"), None, None)).await.unwrap(), picks("builtin", "saambha-gemma", "high"));
-        assert_eq!(h.overridden(Some("parent"), &overrides(Some("builtin"), Some("saambha-big"), Some("off"))).await.unwrap(),
-                   picks("builtin", "saambha-big", "off"));
-        assert_eq!(h.overridden(Some("unknown"), &Overrides::default()).await.unwrap(), picks("builtin", "saambha-gemma", "off"));
-        for wrong in [overrides(Some("nope"), None, None), overrides(None, Some("saambha-big"), None), overrides(None, None, Some("off"))] {
+        assert_eq!(h.overridden(Some("parent"), &overrides(Some("builtin"), None, None)).await.unwrap(), picks("builtin", "gemma4:e4b", "high"));
+        assert_eq!(h.overridden(Some("parent"), &overrides(Some("builtin"), Some("gemma4:12b"), Some("off"))).await.unwrap(),
+                   picks("builtin", "gemma4:12b", "off"));
+        assert_eq!(h.overridden(Some("unknown"), &Overrides::default()).await.unwrap(), picks("builtin", "gemma4:e4b", "off"));
+        for wrong in [overrides(Some("nope"), None, None), overrides(None, Some("gemma4:12b"), None), overrides(None, None, Some("off"))] {
             assert!(h.overridden(Some("parent"), &wrong).await.is_err(), "{wrong:?}");
         }
         assert_eq!(h.picks_for("parent"), picks("claude", "opus", "high"));
-        assert_eq!(h.defaults(), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.defaults(), picks("builtin", "gemma4:e4b", "off"));
     }
 
     // CHAT-11
@@ -508,7 +502,7 @@ mod tests {
     async fn switching_the_harness_offers_its_models_and_efforts_and_leaves_defaults_untouched() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        assert_eq!(h.picks(Some("s1")), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.picks(Some("s1")), picks("builtin", "gemma4:e4b", "off"));
 
         h.switch_harness("claude", Some("s1"));
         h.switch_harness("codex", Some("s1")); // not one of them
@@ -518,7 +512,7 @@ mod tests {
         assert_eq!(h.picks(Some("s1")), picks("claude", "haiku", "low")); // it can't run "off"
         // Saved for s1 immediately, defaults unchanged
         let restarted = harnesses(&fakes, dir.path());
-        assert_eq!(restarted.picks(None), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(restarted.picks(None), picks("builtin", "gemma4:e4b", "off"));
         assert_eq!(restarted.picks(Some("s1")), picks("claude", "haiku", "low"));
     }
 
@@ -535,9 +529,9 @@ mod tests {
         h.switch_effort("off", Some("s1"));
 
         assert_eq!(h.picks(Some("s1")), picks("claude", "opus", "high"));
-        assert_eq!(h.picks(Some("s2")), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.picks(Some("s2")), picks("builtin", "gemma4:e4b", "off"));
         let restarted = harnesses(&fakes, dir.path());
-        assert_eq!(restarted.picks(None), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(restarted.picks(None), picks("builtin", "gemma4:e4b", "off"));
         assert_eq!(restarted.picks(Some("s1")), picks("claude", "opus", "high"));
     }
 
@@ -548,12 +542,12 @@ mod tests {
         let h = harnesses(&fakes, dir.path());
         h.switch_harness("claude", None);
         h.switch_model("opus", None).await;
-        assert_eq!(h.picks_for("s1"), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.picks_for("s1"), picks("builtin", "gemma4:e4b", "off"));
 
         h.start("s1");
         assert_eq!(h.picks(Some("s1")), picks("claude", "opus", "low"));
         h.open(None);
-        assert_eq!(h.picks(None), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.picks(None), picks("builtin", "gemma4:e4b", "off"));
         assert_eq!(h.picks(Some("s1")), picks("claude", "opus", "low"));
     }
 
@@ -575,11 +569,11 @@ mod tests {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         std::fs::write(dir.path().join("preferences.json"), r#"{"harness":"claude","effort":"low","models":{"claude":"opus"}}"#).unwrap();
         let h = harnesses(&fakes, dir.path());
-        h.ran_with("s1", &picks("builtin", "saambha-gemma", "off"));
+        h.ran_with("s1", &picks("builtin", "gemma4:e4b", "off"));
         h.ran_with("s2", &picks("agy", "gemini", "high"));
         h.ran_with("s3", &picks("codex", "gpt", "high")); // not one of them
 
-        assert_eq!(h.picks_for("s1"), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.picks_for("s1"), picks("builtin", "gemma4:e4b", "off"));
         assert_eq!(h.picks_for("s2"), picks("agy", "gemini", "high"));
         // the defaults from preferences.json
         assert_eq!(h.picks_for("new"), picks("claude", "opus", "low"));
@@ -590,14 +584,14 @@ mod tests {
     async fn the_local_model_follows_what_the_shown_conversation_runs_and_the_one_switched_from_is_stale() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
-        h.ran_with("s1", &picks("builtin", "saambha-big", "off"));
+        h.ran_with("s1", &picks("builtin", "gemma4:12b", "off"));
         h.ran_with("s2", &picks("claude", "haiku", "low"));
 
         h.open(Some("s1"));
-        assert_eq!(h.local_model().get(), "saambha-big");
+        assert_eq!(h.local_model().get(), "gemma4:12b");
         h.open(Some("s2"));
-        assert_eq!(h.local_model().get(), "saambha-gemma");
-        assert_eq!(*h.stale.lock().unwrap(), ["saambha-gemma", "saambha-big"]);
+        assert_eq!(h.local_model().get(), "gemma4:e4b");
+        assert_eq!(*h.stale.lock().unwrap(), ["gemma4:e4b", "gemma4:12b"]);
     }
 
     // AGENT-4, AGENT-5
@@ -608,7 +602,7 @@ mod tests {
         h.switch_harness("claude", Some("s1"));
         h.switch_model("opus", None).await;
         h.open(None);
-        assert_eq!(h.defaults(), picks("builtin", "saambha-gemma", "off"));
+        assert_eq!(h.defaults(), picks("builtin", "gemma4:e4b", "off"));
 
         h.set_default_harness("claude");
         assert_eq!(h.defaults(), picks("claude", "haiku", "low")); // its kept model; it can't run "off"
@@ -620,14 +614,14 @@ mod tests {
         h.set_default_harness("codex"); // not one of them
 
         assert_eq!(h.defaults(), picks("claude", "opus", "high"));
-        assert_eq!(h.picks(None), picks("builtin", "saambha-gemma", "off")); // the conversation shown keeps its own
+        assert_eq!(h.picks(None), picks("builtin", "gemma4:e4b", "off")); // the conversation shown keeps its own
         assert_eq!(h.picks_for("s1"), picks("claude", "haiku", "low"));
         let restarted = harnesses(&fakes, dir.path());
         assert_eq!(restarted.defaults(), picks("claude", "opus", "high"));
         restarted.open(None);
         assert_eq!(restarted.picks(None), picks("claude", "opus", "high"));
         h.set_default_harness("builtin");
-        assert_eq!(harnesses(&fakes, dir.path()).defaults(), picks("builtin", "saambha-gemma", "high"));
+        assert_eq!(harnesses(&fakes, dir.path()).defaults(), picks("builtin", "gemma4:e4b", "high"));
     }
 
     #[tokio::test]
@@ -648,24 +642,25 @@ mod tests {
 
     // CHAT-28
     #[tokio::test]
-    async fn the_local_harness_offers_saambhas_and_ollamas_cloud_models_only() {
+    async fn the_local_harness_offers_every_model_ollama_has_installed() {
         struct Installed;
         impl Ollama for Installed {
             fn installed_models(&self) -> crate::BoxFuture<'_, Result<Vec<String>, String>> {
                 Box::pin(async {
-                    Ok(["gemma4:e4b", "saambha-gemma4:e4b", "gpt-oss:120b-cloud", "qwen3-coder:cloud", "cloud:7b", "mycloud"]
+                    Ok(["gemma4:e4b", "gpt-oss:120b-cloud", "qwen3:8b"]
                         .map(String::from).to_vec())
                 })
             }
             fn loaded_models(&self) -> crate::BoxFuture<'_, Result<Vec<String>, String>> { unreachable!() }
             fn load<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, Result<(), String>> { unreachable!() }
             fn unload<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, Result<(), String>> { unreachable!() }
+            fn context_length<'a>(&'a self, _: &'a str) -> crate::BoxFuture<'a, Option<usize>> { unreachable!() }
         }
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let mut agent = harnesses(&fakes, dir.path()).agents.remove(1);
         agent.models = Models::Local(Arc::new(Installed));
         let h = Harnesses::new(vec![agent], "builtin", "off", Arc::new(Preferences::new(dir.path().join("preferences.json")))).unwrap();
 
-        assert_eq!(h.models_of(h.get("builtin").unwrap()).await, ["saambha-gemma4:e4b", "gpt-oss:120b-cloud", "qwen3-coder:cloud"]);
+        assert_eq!(h.models_of(h.get("builtin").unwrap()).await, ["gemma4:e4b", "gpt-oss:120b-cloud", "qwen3:8b"]);
     }
 }

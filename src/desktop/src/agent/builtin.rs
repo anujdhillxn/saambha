@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, Options, PLAIN, SILENT_REPLY, SkillsDirs, TIMEOUT_REPLY};
+use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::AutoCompact;
 use chat::{Chat, Completion};
 use conversation::Conversation;
@@ -28,6 +29,8 @@ use tools::Tools;
 /// RETRY_DELAY and each after twice as long as the one before.
 const RETRIES: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
+/// The context window of a model Ollama doesn't tell one for.
+const UNKNOWN_WINDOW: usize = 4096;
 
 pub struct Builtin {
     pub base: Harness,
@@ -36,8 +39,8 @@ pub struct Builtin {
     pub mcp: Mcp,
     pub session_dir: PathBuf,
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
-    /// Tokens the model can take in.
-    pub context_window: usize,
+    /// Tells each model's context window.
+    pub ollama: Arc<dyn Ollama>,
     /// The share of the window past which the conversation is compacted (the rest is room for the reply),
     /// keeping about a quarter of the window as it was.
     pub auto_compact: Arc<AutoCompact>,
@@ -150,8 +153,10 @@ impl Builtin {
                 return Answer::Saambha(format!("I stopped at the limit of {turns} turns."));
             }
             turns += 1;
-            let past = (self.context_window as f64 * self.auto_compact.get()) as usize;
-            if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, past, self.context_window / 4).await {
+            let window = self.ollama.context_length(&picks.model).await.unwrap_or(UNKNOWN_WINDOW);
+            conversation.set_window(window);
+            let past = (window as f64 * self.auto_compact.get()) as usize;
+            if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, past, window / 4).await {
                 log::warn!("Can't compact the conversation: {why}");
             }
             let message = match self.complete(&picks.model, &messages, &tools, &picks.effort).await {
@@ -262,11 +267,12 @@ impl Assistant for Builtin {
 
     fn context(&self, conversation: &str) -> Option<Context> {
         let saved = self.base.sessions.get(conversation).map(|session| self.conversation(&session));
+        let window = saved.as_ref().and_then(Conversation::window).unwrap_or(UNKNOWN_WINDOW);
         let used = saved.as_ref().and_then(Conversation::used).unwrap_or_else(|| {
             let messages = self.with_prompt(saved.map(|saved| saved.load()).unwrap_or_default(), &PLAIN);
             compaction::used(&messages, &tools::definitions())
         });
-        Some(Context { used, window: self.context_window })
+        Some(Context { used, window })
     }
 
     fn busy(&self) -> bool {
@@ -348,6 +354,19 @@ mod tests {
         }
     }
 
+    /// Ollama telling every model's context window as [0].
+    struct Windows(Option<usize>);
+
+    impl Ollama for Windows {
+        fn installed_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> { unreachable!() }
+        fn loaded_models(&self) -> BoxFuture<'_, Result<Vec<String>, String>> { unreachable!() }
+        fn load<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> { unreachable!() }
+        fn unload<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> { unreachable!() }
+        fn context_length<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<usize>> {
+            Box::pin(std::future::ready(self.0))
+        }
+    }
+
     fn builtin(fakes: &Fakes, chat: Arc<FakeChat>) -> Builtin {
         let n = Arc::new(AtomicUsize::new(0));
         Builtin {
@@ -357,7 +376,7 @@ mod tests {
             mcp: Mcp { http: crate::http::client().build().expect("an HTTP client"), workspace: fakes.workspace.clone() },
             session_dir: fakes.dir.path().join("sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),
-            context_window: 16384,
+            ollama: Arc::new(Windows(Some(16384))),
             auto_compact: Arc::new(AutoCompact::new(Arc::new(Preferences::new(fakes.dir.path().join("preferences.json"))), 0.75)),
         }
     }
@@ -621,7 +640,7 @@ mod tests {
         let fakes = Fakes::default();
         let chat = Arc::new(FakeChat::default());
         let mut builtin = builtin(&fakes, chat.clone());
-        builtin.context_window = 4000;
+        builtin.ollama = Arc::new(Windows(Some(4000)));
         let conversation = long_session(&fakes, 8);
         chat.says("## Facts and preferences\n- locker 4821");
 
@@ -658,7 +677,7 @@ mod tests {
         let fakes = Fakes::default();
         let chat = Arc::new(FakeChat::default());
         let mut builtin = builtin(&fakes, chat.clone());
-        builtin.context_window = 4000;
+        builtin.ollama = Arc::new(Windows(Some(4000)));
         let conversation = long_session(&fakes, 8);
         chat.fails("model \"m\" not found", false);
 
@@ -739,7 +758,7 @@ mod tests {
         ask(&builtin, &"word ".repeat(400)).await;
 
         let after = builtin.context("c1").unwrap();
-        assert_eq!((fresh.window, after.window), (16384, 16384));
+        assert_eq!((fresh.window, after.window), (4096, 16384), "Ollama's window, once the conversation has run");
         assert!(fresh.used > 500 && after.used > fresh.used + 2 * 400 * 5 / 4, "{fresh:?} {after:?}");
     }
 
@@ -751,7 +770,9 @@ mod tests {
 
         ask(&builtin(&fakes, chat.clone()), "hi").await;
 
-        assert_eq!(builtin(&fakes, chat).context("c1"), Some(Context { used: 9830, window: 16384 }));
+        let mut restarted = builtin(&fakes, chat);
+        restarted.ollama = Arc::new(Windows(None)); // Ollama isn't up yet
+        assert_eq!(restarted.context("c1"), Some(Context { used: 9830, window: 16384 }));
     }
 
     #[tokio::test]

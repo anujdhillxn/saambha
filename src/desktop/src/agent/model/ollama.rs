@@ -1,4 +1,4 @@
-//! Loads and unloads a model in Ollama, through its HTTP API.
+//! Lists, loads and unloads Ollama's models, and tells their context length, through its HTTP API.
 
 use std::time::Duration;
 
@@ -12,6 +12,8 @@ pub trait Ollama: Send + Sync {
     /// Loads [model] (if it isn't already) and keeps it loaded until unloaded.
     fn load<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>>;
     fn unload<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>>;
+    /// The tokens [model] takes in, as Ollama runs it; none if Ollama doesn't say.
+    fn context_length<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Option<usize>>;
 }
 
 pub struct OllamaClient {
@@ -25,15 +27,42 @@ impl OllamaClient {
         OllamaClient { base_url: base_url.trim_end_matches('/').to_string(), http }
     }
 
-    /// The names of the models in [list] (/api/tags: installed, /api/ps: loaded).
-    async fn models(&self, list: &str) -> Result<Vec<String>, String> {
-        let models: Value = self.http.get(format!("{}{list}", self.base_url))
-            .send().await
+    async fn json(request: reqwest::RequestBuilder) -> Result<Value, String> {
+        request.send().await
             .and_then(reqwest::Response::error_for_status)
             .map_err(|e| e.to_string())?
             .json().await
-            .map_err(|e| e.to_string())?;
-        Ok(models["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(String::from)).collect())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The models in [list] (/api/tags: installed, /api/ps: loaded).
+    async fn listed(&self, list: &str) -> Result<Vec<Value>, String> {
+        let models = Self::json(self.http.get(format!("{}{list}", self.base_url))).await?;
+        Ok(models["models"].as_array().cloned().unwrap_or_default())
+    }
+
+    async fn models(&self, list: &str) -> Result<Vec<String>, String> {
+        Ok(self.listed(list).await?.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect())
+    }
+
+    /// The context set on [model] (num_ctx), else the one it was trained with.
+    async fn context(&self, model: &str) -> Option<usize> {
+        let shown = Self::json(self.http.post(format!("{}/api/show", self.base_url)).json(&json!({"model": model}))).await.ok();
+        let set = shown.as_ref().and_then(|shown| shown["parameters"].as_str()).and_then(|parameters| {
+            parameters.lines().find_map(|line| line.trim().strip_prefix("num_ctx")?.trim().parse().ok())
+        });
+        if set.is_some() {
+            return set;
+        }
+        let listed = self.listed("/api/tags").await.ok().and_then(|models| {
+            models.iter().find(|m| m["name"] == model)?["details"]["context_length"].as_u64()
+        });
+        let trained = || {
+            let shown = shown.as_ref()?;
+            let family = shown["details"]["family"].as_str().or_else(|| shown["model_info"]["general.architecture"].as_str())?;
+            shown["model_info"][format!("{family}.context_length")].as_u64()
+        };
+        listed.or_else(trained).map(|n| n as usize).filter(|&n| n > 0)
     }
 
     async fn generate(&self, model: &str, keep_alive: i64) -> Result<(), String> {
@@ -62,6 +91,10 @@ impl Ollama for OllamaClient {
     fn unload<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(self.generate(model, 0))
     }
+
+    fn context_length<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Option<usize>> {
+        Box::pin(self.context(model))
+    }
 }
 
 #[cfg(test)]
@@ -82,7 +115,7 @@ mod tests {
         let record = |requests: Requests, method: Method, path: &str, body: Value| requests.lock().unwrap().push((method, path.into(), body));
         let app = axum::Router::new()
             .route("/api/tags", axum::routing::get(|| async {
-                Json(json!({"models": [{"name": "gemma4:e4b", "size": 1}, {"name": "saambha-gemma4:e4b", "size": 1}]}))
+                Json(json!({"models": [{"name": "gemma4:e4b", "size": 1}, {"name": "qwen3:8b", "size": 1}]}))
             }))
             .route("/api/ps", axum::routing::get(move |State(r): State<Requests>| async move {
                 record(r, Method::GET, "/api/ps", Value::Null);
@@ -107,7 +140,7 @@ mod tests {
     async fn installed_models() {
         let (url, _) = fake_ollama().await;
 
-        assert_eq!(client(&url).installed_models().await, Ok(vec!["gemma4:e4b".into(), "saambha-gemma4:e4b".into()]));
+        assert_eq!(client(&url).installed_models().await, Ok(vec!["gemma4:e4b".into(), "qwen3:8b".into()]));
     }
 
     #[tokio::test]
