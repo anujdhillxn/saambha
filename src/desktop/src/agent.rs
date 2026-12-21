@@ -158,8 +158,10 @@ pub trait Assistant: Send + Sync {
 pub enum Answer {
     /// The agent's reply, as it wrote it.
     Agent(String),
-    /// Saambha's word when the agent has none: why it failed, or that it was stopped.
+    /// Saambha's word when the agent has none (stopped, silent, or turn cap).
     Saambha(String),
+    /// The harness failed (non-zero exit, timeout, or unreachable model/MCP server): why.
+    Error(String),
 }
 
 pub const TIMEOUT_REPLY: &str = "Sorry, that took too long. Please try again.";
@@ -270,7 +272,7 @@ impl Harness {
             log::warn!("{}: resume failed, retrying in a new session", self.name);
             outcome = run(None).await;
         }
-        outcome.unwrap_or_else(|why| Answer::Saambha(format!("Sorry, something went wrong: {why}")))
+        outcome.unwrap_or_else(Answer::Error)
     }
 
     /// The prompt file (read each time, so edits apply at once) with $names filled in.

@@ -20,6 +20,8 @@ pub struct Reply {
     pub next: String,
     /// What to carry on with in a branch of the conversation, if anything.
     pub branch: String,
+    /// Harness failure reason when the command failed, so the API can return 500 / Run::Failed.
+    pub error: Option<String>,
 }
 
 /// The reply as the agent writes it.
@@ -175,12 +177,23 @@ pub fn check(text: &str, skills: &[PathBuf], refs: &Path) -> Result<Reply, Strin
         reply.check(skills)?;
     }
     let details = document.reply.as_ref().map(|reply| serde_json::to_string(reply).expect("a component as JSON")).unwrap_or_default();
-    Ok(Reply { summary: document.say, details, next: document.next.trim().to_string(), branch: document.branch.trim().to_string() })
+    Ok(Reply { summary: document.say, details, next: document.next.trim().to_string(), branch: document.branch.trim().to_string(), error: None })
 }
 
 /// Saambha's own messages, shown and spoken as text.
 pub fn plain(text: &str) -> Reply {
-    Reply { summary: text.trim().to_string(), details: String::new(), next: String::new(), branch: String::new() }
+    Reply { summary: text.trim().to_string(), details: String::new(), next: String::new(), branch: String::new(), error: None }
+}
+
+/// A harness failure: formatted for the desktop chat/voice UI, with [why] preserved for the API.
+pub fn error(why: &str) -> Reply {
+    let why = why.trim();
+    let summary = if why == crate::agent::TIMEOUT_REPLY {
+        why.to_string()
+    } else {
+        format!("Sorry, something went wrong: {why}")
+    };
+    Reply { summary, details: String::new(), next: String::new(), branch: String::new(), error: Some(why.to_string()) }
 }
 
 /// The component [details] holds, if the reply has one.
@@ -494,7 +507,7 @@ mod tests {
 
     #[test]
     fn say_alone() {
-        assert_eq!(check_(r#"{"say": "Done, Starboy's playing."}"#), Ok(Reply { summary: "Done, Starboy's playing.".into(), details: String::new(), next: String::new(), branch: String::new() }));
+        assert_eq!(check_(r#"{"say": "Done, Starboy's playing."}"#), Ok(Reply { summary: "Done, Starboy's playing.".into(), details: String::new(), next: String::new(), branch: String::new(), error: None }));
     }
 
     #[test]

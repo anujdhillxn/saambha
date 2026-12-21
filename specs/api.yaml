@@ -128,6 +128,15 @@ paths:
                   id: { type: string }
         "400": { description: Empty command, invalid option, incompatible combination, or unsupported option for the chosen harness }
         "403": { description: Local-only option sent from a remote device }
+        "500":
+          description: The agent harness failed (non-zero exit, timeout, or unreachable model/MCP server)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [detail]
+                properties:
+                  detail: { type: string }
   /command/{id}:
     get:
       summary: Status and result of an async command run (specs/command.md). Only from this machine.

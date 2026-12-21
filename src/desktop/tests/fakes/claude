@@ -31,6 +31,10 @@ if [ "$mode" = fail ]; then
     echo "Not logged in. Please run /login" >&2
     exit 1
 fi
+if [ "$mode" = rate-limit ]; then
+    echo '{"type": "result", "subtype": "success", "is_error": true, "result": "You'\''ve hit your weekly limit · resets Dec 24, 9:30am (Asia/Kolkata)"}'
+    exit 1
+fi
 if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
     jq -nc --arg s "$resume" '{type: "result", subtype: "error_during_execution", is_error: true, result: "", session_id: $s}'
     echo "No conversation found with session ID: $resume" >&2
