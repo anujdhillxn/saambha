@@ -6,6 +6,8 @@
 
 #![allow(dead_code)] // each test program uses part of it
 
+pub mod context;
+pub mod git;
 pub mod display;
 pub mod mcp;
 pub mod model;
@@ -248,7 +250,7 @@ impl App {
         }
         let ca = reqwest::Certificate::from_pem(&std::fs::read(dir.join("ca.pem")).unwrap()).unwrap();
         let mut app = App { process, url: format!("https://127.0.0.1:{port}"), work, harness, ca, lease };
-        let probe = app.device(HERE, None);
+        let probe = app.device(HERE);
         let pid = app.pid();
         let answers = async || if on_desktop {
             let out = desktop(pid, &["names"]).await;
@@ -338,15 +340,11 @@ impl App {
         cmd.output().unwrap()
     }
 
-    /// A client connecting from [ip], trusting only the app's CA, like the phone and watch apps.
-    pub fn device(&self, ip: [u8; 4], token: Option<&str>) -> Client {
+    /// A client connecting from [ip], trusting only the app's CA.
+    pub fn device(&self, ip: [u8; 4]) -> Client {
         let http = reqwest::Client::builder().tls_certs_only([self.ca.clone()]).local_address(IpAddr::from(ip))
             .timeout(Duration::from_secs(30)).build().unwrap();
-        Client { http, url: self.url.clone(), token: token.map(String::from) }
-    }
-
-    pub fn ca_pem(&self) -> Vec<u8> {
-        std::fs::read(self.work.path().join("ca.pem")).unwrap()
+        Client { http, url: self.url.clone() }
     }
 
     pub fn file(&self, path: &str) -> String {
@@ -570,15 +568,10 @@ pub async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {
 pub struct Client {
     pub http: reqwest::Client,
     pub url: String,
-    token: Option<String>,
 }
 
 impl Client {
     pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
-        let request = match &self.token {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        };
         let response = request.send().await.unwrap();
         let status = response.status();
         (status, response.json().await.unwrap_or(Value::Null))
@@ -677,4 +670,11 @@ pub async fn check_usage(app: &App, message: &str, sent: &str, expected: Value) 
 
 fn same_number(expected: &Value, got: &Value) -> bool {
     expected.as_f64().zip(got.as_f64()).is_some_and(|(a,b)| (a-b).abs() < 1e-8)
+}
+
+/// A fresh lower-case word for names and messages.
+pub fn word() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let mut n = RandomState::new().hash_one(0u8);
+    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
 }

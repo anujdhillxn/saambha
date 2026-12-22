@@ -3,6 +3,8 @@
 
 mod support;
 
+use support::word;
+
 use std::hash::{BuildHasher, RandomState};
 
 use serde_json::{Value, json};
@@ -11,11 +13,6 @@ use support::{App, Node, desktop, eventually, named, nodes};
 const BUTTON: &[&str] = &["button", "push button", "toggle button"];
 /// Extents are whole pixels of a scaled layout, so an edge may land 1 px off where it's meant to be.
 const ROUNDING: i64 = 1;
-
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// Three conversations of one exchange each, oldest first: their titles (what was said) and history.
 fn three() -> (Vec<String>, Vec<Value>) {

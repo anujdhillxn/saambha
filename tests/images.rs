@@ -5,19 +5,14 @@
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::{App, HERE, desktop, eventually};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..8).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// A fake Claude CLI that answers every run with the reply in its workspace's `image_reply` (kept, so
 /// retries get it too), logging each run's arguments and prompt to `image_calls.jsonl`.
@@ -48,7 +43,7 @@ async fn with_reply(dir: &Path, reply: &Value) -> App {
 /// Sends a command and returns the reply's status and body.
 async fn command(app: &App) -> (reqwest::StatusCode, Value) {
     let body = json!({"text": format!("show me {}", word()), "speak": "none"});
-    app.device(HERE, None).post("/command", Some(body)).await
+    app.device(HERE).post("/command", Some(body)).await
 }
 
 /// COMP-2
@@ -183,7 +178,7 @@ fn home_of(app: &App) -> PathBuf {
 /// The size the image named [alt] is drawn at, the colour of [png]'s pixels found by screenshot
 /// (support/picture.py), and where the screenshot is kept.
 async fn drawn(app: &App, alt: &str, what: &str) -> Option<(String, (i64, i64))> {
-    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/comp-3-{what}.png"));
+    let at = app.work.path().join(format!("comp-3-{what}.png"));
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     let mut cmd = std::process::Command::new("python3");
     cmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("support/picture.py"))

@@ -3,6 +3,8 @@
 
 mod support;
 
+use support::word;
+
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -31,7 +33,7 @@ fn last_session(app: &App) -> String {
 #[tokio::test]
 async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
     let app = App::start("claude", &[], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
 
     // Outside a conversation, `saambha watch` fails without starting anything.
     let outside = app.cli(&["watch", "echo nope"], &[], None);
@@ -79,8 +81,8 @@ async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
 #[tokio::test]
 async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local_only() {
     let app = App::start("claude", &[], &[]).await;
-    let lan = app.device(LAN, None);
-    let here = app.device(HERE, None);
+    let lan = app.device(LAN);
+    let here = app.device(HERE);
 
     // WATCH-5: /watch is local-only and rejects empty command/conversation.
     let (status, _) = lan.post("/watch", Some(json!({"command": "true", "conversation": "c1"}))).await;
@@ -123,13 +125,6 @@ async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local
         "WATCH-4: clicking per-watch Stop didn't kill child process {child_pid}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(app.agent_calls().len(), before_calls, "WATCH-4: cancelled watch woke Saambha");
-}
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    use std::hash::{BuildHasher, RandomState};
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
 }
 
 /// Every node shown inside a list item (the sidebar's entries), as "role\tname\tdescription\tactions".
@@ -184,7 +179,7 @@ async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
     // A run going on, in a conversation the chat isn't showing: what its sidebar entry shows.
     app.write("agent/claude_mode", "hang");
     let asked = body.clone();
-    let asker = app.device(HERE, None);
+    let asker = app.device(HERE);
     let asking = tokio::spawn(async move { asker.post("/command", Some(asked)).await });
     assert!(eventually(async || !app.agent_calls().is_empty()).await, "test setup: sent {sent}; the agent was never run");
     let conversation = last_run_conversation(&app);

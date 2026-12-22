@@ -6,18 +6,13 @@
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{App, HERE, STRANGER, eventually};
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..9).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// The fake claude's calls, as logged: args, input (the prompt), cwd.
 fn calls(app: &App) -> Vec<Value> {
@@ -73,7 +68,7 @@ async fn start_async(here: &support::Client, mut body: Value) -> String {
 #[tokio::test]
 async fn local_only_options_are_refused_from_other_devices() {
     let app = App::start("claude", &[], &[]).await;
-    let stranger = app.device(STRANGER, None);
+    let stranger = app.device(STRANGER);
     let text = word();
     let options = [
         json!({"interrupt_speech": false}), json!({"ui": false}), json!({"history": false}), json!({"raw": true}),
@@ -100,7 +95,7 @@ async fn local_only_options_are_refused_from_other_devices() {
 #[tokio::test]
 async fn a_task_cannot_be_combined_with_run_options() {
     let app = App::start("claude", &[], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     let options = [
         json!({"history": false}), json!({"raw": true}), json!({"async": true}), json!({"system_prompt": word()}),
         json!({"harness": "claude"}), json!({"model": word()}), json!({"effort": "low"}), json!({"max_turns": 2}),
@@ -120,7 +115,7 @@ async fn a_task_cannot_be_combined_with_run_options() {
 #[tokio::test]
 async fn invalid_overrides_are_refused() {
     let app = App::start("claude", &[], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     let invalid = [
         json!({"max_turns": 0}), json!({"harness": word()}), json!({"effort": word()}),
         json!({"mcp_servers": {"s": {}}}), json!({"mcp_servers": {"s": {"url": format!("ftp://{}/", word())}}}),
@@ -138,7 +133,7 @@ async fn invalid_overrides_are_refused() {
 #[tokio::test]
 async fn valid_overrides_are_accepted_and_kept_to_the_run() {
     let app = App::start("claude", &[], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     let preferences = app.file("preferences.json");
     let marker = word();
     let text = word();
@@ -156,7 +151,7 @@ async fn valid_overrides_are_accepted_and_kept_to_the_run() {
 #[tokio::test]
 async fn an_async_run_reports_its_result() {
     let app = App::start("claude", &[], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     let text = word();
     let id = start_async(&here, json!({"text": text, "speak": "none"})).await;
     let (done, last) = reaches(&here, &id, "done").await;
@@ -181,7 +176,7 @@ async fn an_async_run_reports_its_result() {
 #[tokio::test]
 async fn cancelling_an_async_run_ends_its_harness_process() {
     let app = App::start("claude", &[], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     app.write("agent/claude_mode", "hang");
     let id = start_async(&here, json!({"text": word(), "speak": "none"})).await;
     assert!(app.until("started an async run", async || !agent_processes(&app).is_empty()).await, "CMD-3: started an async run; the agent was never run");
@@ -203,7 +198,7 @@ async fn cancelling_an_async_run_ends_its_harness_process() {
 async fn a_sync_run_ends_when_its_client_goes_away() {
     let app = App::start("claude", &[], &[]).await;
     app.write("agent/claude_mode", "hang");
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     let body = json!({"text": word(), "speak": "none", "ui": false});
     let sent = here.http.post(format!("{}/command", app.url)).json(&body).timeout(Duration::from_secs(3)).send().await;
     assert!(sent.is_err(), "CMD-3: sync POST /command {body} on a hanging agent; expected no reply within 3 s; got {sent:?}");
@@ -220,7 +215,7 @@ async fn run_flags_change_only_their_side_effects() {
     let desktop_prompt = word();
     std::fs::write(work.path().join("agent/system-prompt.md"), format!("Reply to the user, {desktop_prompt}.")).unwrap();
     let app = App::start_with_files(work, "claude", &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
 
     // interrupt_speech
     app.write("voice/speech_seconds", "30");
@@ -293,7 +288,7 @@ async fn run_flags_change_only_their_side_effects() {
 #[tokio::test]
 async fn stop_cancels_desktop_runs_or_the_one_named() {
     let app = App::start("claude", &[], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     app.write("voice/speech_seconds", "30");
     let story = word();
     here.post("/command", Some(json!({"text": story}))).await;
@@ -338,7 +333,7 @@ async fn stop_cancels_desktop_runs_or_the_one_named() {
 #[tokio::test]
 async fn an_unsupported_option_is_refused_by_name() {
     let app = App::start("claude", &[("CODEX_BIN", &support::fake_codex())], &[]).await;
-    let here = app.device(HERE, None);
+    let here = app.device(HERE);
     let options = [
         ("mcp_servers", json!({"s": {"command": "true"}})),
         ("max_turns", json!(2)),
@@ -382,7 +377,7 @@ async fn run_on_agy(app: &App, mut body: Value) -> (Value, Value) {
     body["text"] = json!(text);
     body["speak"] = json!("none");
     body["harness"] = json!("agy");
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
     assert_eq!(status, StatusCode::OK, "CMD-6: sent POST /command {body} from this machine; agy supports every run option, so expected 200; got {status} {reply}, {}", app.report());
     let call = agy_calls(app).into_iter().find(|c| c["input"].as_str().unwrap_or_default().contains(&text));
     let call = call.unwrap_or_else(|| panic!("CMD-6: sent POST /command {body}; got 200 {reply} but agy was never run with {text:?}; agy calls: {:?}", agy_calls(app)));
@@ -445,7 +440,7 @@ async fn agy_stops_at_max_turns() {
     assert_eq!(reply["text"].as_str(), Some(said.as_str()), "CMD-6: sent POST /command with max_turns: 2 (and raw) on agy, to an agent taking two turns; expected it to finish with {said:?}; got {reply}; agy was given {call}");
     let text = word();
     let body = json!({"text": text, "speak": "none", "harness": "agy", "max_turns": 1, "raw": true});
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
     assert!(!reply.to_string().contains(&format!("You said: {text}")), "CMD-6: sent POST /command {body} on agy, to an agent taking two turns; expected the run stopped after one turn, before its reply; got {status} {reply}; agy calls: {:?}", agy_calls(&app));
 }
 

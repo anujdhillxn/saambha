@@ -7,7 +7,8 @@
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -16,12 +17,6 @@ use support::{App, HERE, eventually};
 
 /// How long a run is watched to stay shown as work, for the whole of it.
 const WATCH: Duration = Duration::from_secs(3);
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// The dot's status line: the description on screen that is "Ready" or ends " · <n> running".
 fn status_line(descriptions: &[String]) -> Option<String> {
@@ -40,7 +35,7 @@ async fn dot(app: &App) -> Option<String> {
 async fn a_run_shows_on_the_dot(kind: &str, body: Value) {
     let task = body.get("task").is_some();
     let app = App::start("claude", &[], &[]).await;
-    let device = app.device(HERE, None);
+    let device = app.device(HERE);
     let sent = format!("POST /command {body}");
 
     assert!(eventually(async || dot(&app).await.as_deref() == Some("Ready")).await,
@@ -48,7 +43,7 @@ async fn a_run_shows_on_the_dot(kind: &str, body: Value) {
         dot(&app).await, app.descriptions().await);
 
     app.write("agent/claude_mode", "hang");
-    let asker = app.device(HERE, None);
+    let asker = app.device(HERE);
     let asked = body.clone();
     let asking = tokio::spawn(async move { asker.post("/command", Some(asked)).await });
     assert!(eventually(async || !app.agent_calls().is_empty()).await, "DOT-1: sent {sent}; the agent was never run");

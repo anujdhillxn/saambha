@@ -1,11 +1,12 @@
 //! How the chat draws a reply's components (specs/components.md), checked by screenshot: the app shows a
 //! conversation (SAAMBHA_OPEN_CONVERSATION) whose reply holds the component, support/screen.py grabs the
 //! X display and reports the lines, backgrounds and text it finds, and the checks here judge them.
-//! Needs an X display (xvfb-run) with its accessibility bus; the screenshot is kept under target/.
+//! Needs an X display (xvfb-run) with its accessibility bus.
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -15,12 +16,6 @@ use support::{App, eventually};
 const DISTINCT: i64 = 8;
 /// The least space between a cell's text and its lines that counts as padding.
 const PADDING: i64 = 3;
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// COMP-1
 #[tokio::test]
@@ -34,7 +29,7 @@ async fn a_table_reads_as_a_grid() {
     let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
     let sent = format!("a reply with the table {table}");
 
-    let png = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/comp-1.png");
+    let png = app.work.path().join("comp-1.png");
     std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     let shot = || {
         let mut cmd = std::process::Command::new("python3");

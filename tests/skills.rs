@@ -7,7 +7,8 @@
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -15,12 +16,6 @@ use support::{App, fake_codex, prepare_work};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 const CODEX_HOME: &str = ".local/share/saambha/codex";
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..8).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// Writes skill [name] with [text] as its SKILL.md into [dir].
 fn put_skill(dir: &Path, name: &str, text: &str) {
