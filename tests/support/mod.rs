@@ -221,6 +221,7 @@ impl App {
             ("WHISPER_BIN", fake("whisper-cli")),
             ("WHISPER_MODEL", path("whisper/model.bin")),
             ("OLLAMA_URL", "http://127.0.0.1:9".into()), // no builtin model (titles.rs gives its own), so no real one answers
+            ("HEAVY_CPU_LOAD", "100".into()), // parallel test runs on 4-core CI runners shouldn't trip the CPU-busy pause
         ];
         let mut command = Command::new(binary());
         // Only these settings: none inherited from a Saambha this runs under.
