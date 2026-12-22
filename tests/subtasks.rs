@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{App, HERE, LAN, Node, STRANGER, desktop, eventually, named, nodes};
+use support::{App, HERE, Node, STRANGER, desktop, eventually, named, nodes};
 
 const BUTTON: &[&str] = &["button", "push button", "toggle button"];
 
@@ -373,13 +373,9 @@ async fn subtask_requests_are_validated_and_only_accepted_from_this_machine() {
     let text = || format!("check {} {}", word(), word());
     let (model, _) = agy_models();
 
-    let token = app.pair(&format!("phone-{}", word())).await;
-    // A paired remote device gets 403; an unpaired one 401, as on any authenticated route.
-    for (who, ip, token, expected) in [("a paired device on the LAN", LAN, Some(token.as_str()), StatusCode::FORBIDDEN), ("an unpaired stranger", STRANGER, None, StatusCode::UNAUTHORIZED)] {
-        for (path, body) in [("/subtasks", json!({"text": text(), "parent": parent})), ("/subtasks/continue", json!({"conversation": parent, "text": text()}))] {
-            let (status, reply) = app.device(ip, token).post(path, Some(body.clone())).await;
-            assert_eq!(status, expected, "SUBTASK-6: sent POST {path} {body} from {who}; expected {expected}, got {status} {reply}");
-        }
+    for (path, body) in [("/subtasks", json!({"text": text(), "parent": parent})), ("/subtasks/continue", json!({"conversation": parent, "text": text()}))] {
+        let (status, reply) = app.device(STRANGER, None).post(path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "SUBTASK-6: sent POST {path} {body} from a remote device; expected 403, got {status} {reply}");
     }
 
     let bad = |status: StatusCode| status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY;

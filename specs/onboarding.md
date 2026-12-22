@@ -22,7 +22,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   sandboxed and cannot run without isolation unless the user explicitly disables it for that agent
   in *Agents* (AGENT-11 through AGENT-14).
 - **DIST-4** Reinstalling or upgrading preserves conversations, preferences, skills, sign-ins, voice
-  assets, models, certificates and pairings. An interrupted upgrade leaves the previous app runnable.
+  assets, models and certificates. An interrupted upgrade leaves the previous app runnable.
   A working installation opens normally after an upgrade. If a source installation owns the launcher
   or login service, setup identifies it and asks before replacing it. Declining leaves it untouched.
 - **DIST-5** Contributors run `./dev-setup.sh` from the repository root (the renamed `start.sh`).
@@ -106,10 +106,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   changed afterwards in Settings (CHAT-21, CHAT-22). A missing harness or expired login in chat links to
   Settings → *Harnesses*. Changing settings leaves existing conversations' selections intact, and creates
   no duplicate launchers, services or downloads.
-- **SETUP-10** Phone and watch pairing remains available after setup under PAIR-1 through PAIR-7.
-  The app creates its HTTPS identity per installation without administrator access. Only enabling
-  touchpad control checks for input access. If unavailable, explain the limitation and leave touchpad
-  off. Pairing and other device commands continue to work without changing system permissions.
+- **SETUP-10** The app creates its local HTTPS identity per installation without administrator access.
 
 ## Release acceptance scenarios
 
@@ -121,9 +118,9 @@ one download to a typed reply without opening a terminal. Only one working AI co
 | Existing Codex login and custom profile | Complete setup without another login. Verify personal configuration is unchanged and personal integrations are absent in chat. |
 | Offline desktop with a compatible Ollama model | Reach a typed reply without network access, then relaunch and repeat. |
 | Interrupted model download, bad checksum or full disk | Retry or change harness. No partial model is offered as ready. |
-| Microphone denied, no virtual input access | Skip voice, pair a device and send a typed command. Touchpad explains its limitation. |
+| Microphone denied | Skip voice and send a typed command. |
 | Bubblewrap unavailable | Finish setup and chat. Verify a named task stops before running. Cancel the warning, then confirm for one agent only. Relaunch and verify only that agent can run. |
 | Two agents with sandboxing available | Run one in each mode. Verify path and network restrictions for the sandboxed agent and separate worktrees and histories for both. Re-enable protection and verify it on follow-up. |
 | Login startup enabled, then disabled | Log in after each change. See one running instance, then none until manual launch. |
 | Card and pop-out window with the sidebar closed | Open the Settings gear by keyboard. Copy the running version offline. Change the default model and verify the open conversation and draft stay intact. Restart and verify the new default in a fresh chat. |
-| Existing user with paired phone and saved chats | Upgrade, change a setting in Settings and verify the phone and previous conversations still work. |
+| Existing user with saved chats | Upgrade, change a setting in Settings and verify previous conversations work. |

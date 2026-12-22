@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn step_tracker_accumulates_usage_across_attempts() {
-        let status = Arc::new(Status::new(std::time::Duration::from_secs(60)));
+        let status = Arc::new(Status::new());
         let tracker = StepTracker::new(status, "c1");
         tracker.on_event(Event::ToolUse("bash: cargo test".into()));
         tracker.on_event(Event::Usage(Usage {

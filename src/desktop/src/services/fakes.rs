@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -14,8 +13,6 @@ use crate::agent::preferences::Preferences;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Options};
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
-use crate::server::auth::{Ask, DeviceRegistry, Pairing};
-use crate::server::mouse::{Mouse, Pacer};
 use crate::services::Services;
 use crate::status::{Status, Step};
 use crate::voice_input::whisper::Transcriber;
@@ -184,49 +181,6 @@ impl Transcriber for FakeTranscriber {
     }
 }
 
-/// What the touchpad's mouse was told to do, whether it's on the desktop, and the error it fails with.
-#[derive(Default)]
-pub struct Desk {
-    pub done: Mutex<Vec<(String, Instant)>>,
-    pub there: AtomicBool,
-    pub error: Mutex<Option<i32>>,
-}
-
-struct FakeMouse(Arc<Desk>);
-
-impl FakeMouse {
-    fn did(&self, what: String) -> std::io::Result<()> {
-        self.0.done.lock().unwrap().push((what, Instant::now()));
-        Ok(())
-    }
-}
-
-impl Mouse for FakeMouse {
-    fn move_by(&mut self, dx: i32, dy: i32) -> std::io::Result<()> {
-        self.did(format!("move {dx} {dy}"))
-    }
-
-    fn click(&mut self, right: bool) -> std::io::Result<()> {
-        self.did(format!("click {}", if right { "right" } else { "left" }))
-    }
-
-    fn scroll(&mut self, notches: i32) -> std::io::Result<()> {
-        self.did(format!("scroll {notches}"))
-    }
-}
-
-impl Drop for FakeMouse {
-    fn drop(&mut self) {
-        self.0.there.store(false, Ordering::SeqCst);
-    }
-}
-
-impl Desk {
-    pub fn done(&self) -> Vec<String> {
-        self.done.lock().unwrap().iter().map(|(what, _)| what.clone()).collect()
-    }
-}
-
 pub struct NoTimers;
 
 impl crate::tasks::Timers for NoTimers {
@@ -250,10 +204,6 @@ pub struct World {
     pub speaker: Arc<FakeSpeaker>,
     pub transcript: Arc<Mutex<Result<String, String>>>,
     pub uploads: Arc<Mutex<Vec<Vec<u8>>>>,
-    pub desk: Arc<Desk>,
-    /// Whether the desktop allows a device, and the devices it was asked about.
-    pub allow: Arc<AtomicBool>,
-    pub asked: Arc<Mutex<Vec<(String, String)>>>,
     pub now: Arc<AtomicU64>,
     pub ollama: Arc<FakeOllama>,
     /// The flags Saambha was restarted with.
@@ -270,14 +220,7 @@ pub fn world() -> World {
 pub fn world_in(dir: tempfile::TempDir) -> World {
     let now = Arc::new(AtomicU64::new(1_000_000));
     let clock = { let now = now.clone(); move || now.load(Ordering::SeqCst) as f64 };
-    let devices = Arc::new(DeviceRegistry::new(dir.path().join("devices.json")));
-    let (allow, asked) = (Arc::new(AtomicBool::new(true)), Arc::new(Mutex::new(Vec::new())));
-    let ask: Ask = { let (allow, asked) = (allow.clone(), asked.clone()); Box::new(move |ip, name| {
-        asked.lock().unwrap().push((ip, name));
-        let allowed = allow.load(Ordering::SeqCst);
-        Box::pin(async move { allowed })
-    }) };
-    let (assistant, speaker, desk) = (Arc::new(FakeAssistant::default()), Arc::new(FakeSpeaker::default()), Arc::new(Desk::default()));
+    let (assistant, speaker) = (Arc::new(FakeAssistant::default()), Arc::new(FakeSpeaker::default()));
     let claude = Arc::new(FakeAssistant { strict: true, ..FakeAssistant::default() });
     let agent = Arc::new(FakeAssistant::default());
     let team = crate::agents::team::Team::new(vec![dir.path().join("saambha")], dir.path().join("agents"), {
@@ -285,12 +228,11 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         Box::new(move |_, _, _, _| Ok(agent.clone() as Arc<dyn crate::agent::Assistant>))
     }, std::collections::HashMap::from([("claude".into(), "sonnet".into())]));
     let (transcript, uploads) = (Arc::new(Mutex::new(Ok("what time is it".to_string()))), Arc::default());
-    let status = Arc::new(Status::new(Duration::from_secs(5)));
+    let status = Arc::new(Status::new());
     *assistant.status.lock().unwrap() = Some(status.clone());
     *agent.status.lock().unwrap() = Some(status.clone());
     let runs = crate::runs::Runs::new(status.clone());
     let watches = crate::watches::Watches::new(status.clone());
-    let mouse_desk = desk.clone();
     let conversations = AtomicUsize::new(0);
     let ollama = Arc::new(FakeOllama::default());
     let restarts: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
@@ -315,8 +257,6 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         auto_compact,
         preferences,
         harnesses,
-        devices: devices.clone(),
-        pairing: Pairing::new(devices, ask, 300.0, clock.clone()),
         speaker: speaker.clone(),
         status,
         open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
@@ -325,15 +265,6 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         titler,
         log: LogFile::new(dir.path().join("saambha.log"), 1000),
         transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),
-        mouse: Box::new(move || {
-            if let Some(code) = *mouse_desk.error.lock().unwrap() {
-                return Err(std::io::Error::from_raw_os_error(code));
-            }
-            mouse_desk.there.store(true, Ordering::SeqCst);
-            Ok(Box::new(FakeMouse(mouse_desk.clone())))
-        }),
-        pacer: Box::new(|| Pacer::new(1.0, 0.15)),
-        hostname: "desktop".into(),
         tasks: crate::tasks::Tasks::new(dir.path().join("tasks"), {
             let (assistant, claude) = (assistant.clone(), claude.clone());
             Box::new(move |picks| Ok(if picks.harness == "claude" { claude.clone() } else { assistant.clone() } as Arc<dyn crate::agent::Assistant>))
@@ -343,7 +274,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         watches,
         restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
     });
-    World { services, assistant, claude, agent, speaker, transcript, uploads, desk, allow, asked, now, ollama, restarts, titles, dir }
+    World { services, assistant, claude, agent, speaker, transcript, uploads, now, ollama, restarts, titles, dir }
 }
 
 /// Waits for [done], a while.

@@ -89,7 +89,7 @@ mod tests {
     use super::*;
 
     fn runs() -> (Arc<Status>, Arc<Runs>) {
-        let status = Arc::new(Status::new(std::time::Duration::from_secs(5)));
+        let status = Arc::new(Status::new());
         (status.clone(), Runs::new(status))
     }
 

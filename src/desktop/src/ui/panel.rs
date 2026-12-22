@@ -102,8 +102,6 @@ pub struct Panel {
     /// In the window's header, where the dot isn't shown: a coloured dot or running-count badge for what Saambha is doing.
     doing: gtk::DrawingArea,
     doing_state: Rc<std::cell::Cell<(State, usize)>>,
-    pairing: gtk::Box,
-    asking: gtk::Label,
     stop: gtk::Button,
     /// Pauses the reply being spoken, and carries it on.
     pause: gtk::ToggleButton,
@@ -303,14 +301,6 @@ impl Panel {
             button.set_visible(false);
         }
 
-        let asking = fitted(gtk::Label::builder().hexpand(true).xalign(0.0).wrap(true).build());
-        let deny = gtk::Button::with_label("Deny");
-        let allow = gtk::Button::builder().label("Allow").css_classes(["primary"]).build();
-        let pairing = gtk::Box::builder().css_classes(["pairing"]).spacing(theme::GAP).visible(false).build();
-        pairing.append(&asking);
-        pairing.append(&deny);
-        pairing.append(&allow);
-
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
@@ -393,7 +383,6 @@ impl Panel {
         let pane = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
         pane.add_overlay(toast.widget());
         // The conversation's parts kept a readable width, centred, in a wide window.
-        main.append(&Column::new(&pairing));
         main.append(&Column::new(&pinned));
         main.append(&pane);
         main.append(&Column::new(&footer));
@@ -412,7 +401,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, settings, views, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, pairing, asking, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            server, card, sidebar, sections, rail, agents, settings, views, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
@@ -479,10 +468,6 @@ impl Panel {
                 panel.focus();
             }
         }));
-        for (button, allowed) in [(allow, true), (deny, false)] {
-            let server = panel.server.clone();
-            button.connect_clicked(move |_| server.answer_pairing(allowed));
-        }
         // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat;
         // and those after, once scrolled down to, if they were let go.
         panel.scroller.connect_edge_reached(glib::clone!(#[weak] panel, move |_, edge| match edge {
@@ -740,10 +725,8 @@ impl Panel {
         self.refresh_choices();
     }
 
-    /// Applies [status] to the header indicator and pairing bar without refreshing the full view.
+    /// Applies [status] to the header indicator without refreshing the full view.
     fn apply_status(&self, status: &Activity) {
-        self.pairing.set_visible(status.pairing.is_some());
-        self.asking.set_label(&status.pairing.as_ref().map(|p| format!("{p} wants to connect")).unwrap_or_default());
         if status.branch_failures > self.activity.borrow().branch_failures {
             self.show_toast("Couldn’t copy the session. No branch was created.", None, None);
         }

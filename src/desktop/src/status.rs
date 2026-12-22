@@ -1,10 +1,6 @@
-//! What Saambha is doing, for the dot and its chat panel to show, and the question of whether to allow a
-//! new device, which the desktop answers. The dot is told of each change rather than asking.
+//! What Saambha is doing, for the dot and its chat panel to show. The dot is told of each change rather than asking.
 
-use std::sync::Mutex;
-use std::time::Duration;
-
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -52,8 +48,6 @@ pub struct Activity {
     pub running: Vec<String>,
     /// The background commands being watched, oldest first.
     pub watching: Vec<Watching>,
-    /// The device waiting to be allowed, e.g. "Pixel Watch 4 (192.168.0.12)".
-    pub pairing: Option<String>,
     /// How many titles conversations have been given, so the chat shows each as it comes.
     pub titled: u64,
     /// A new failure should show one toast even if activity changes again before the panel draws.
@@ -63,9 +57,7 @@ pub struct Activity {
 impl Activity {
     /// The state the dot shows (its colour) and the status line: the most pressing thing going on.
     pub fn look(&self) -> (State, String) {
-        if let Some(device) = &self.pairing {
-            (State::Asking, format!("{device} wants to connect"))
-        } else if self.listening {
+        if self.listening {
             (State::Listening, "Listening".into())
         } else if let Some(work) = self.working.last() {
             (State::Working, work.task.clone())
@@ -104,13 +96,17 @@ impl Activity {
 /// Set from the agent's, the narrator's and the model warden's tasks.
 pub struct Status {
     activity: watch::Sender<Activity>,
-    answer: Mutex<Option<oneshot::Sender<bool>>>,
-    approval_timeout: Duration,
+}
+
+impl Default for Status {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Status {
-    pub fn new(approval_timeout: Duration) -> Status {
-        Status { activity: watch::Sender::new(Activity::default()), answer: Mutex::new(None), approval_timeout }
+    pub fn new() -> Status {
+        Status { activity: watch::Sender::new(Activity::default()) }
     }
 
     pub fn activity(&self) -> Activity {
@@ -191,42 +187,10 @@ impl Status {
     pub fn set_speaking(&self, speaking: bool) {
         self.activity.send_modify(|a| a.speaking = speaking);
     }
-
-    /// Asks the desktop whether to allow a new device: whether it was allowed in time.
-    pub async fn ask(&self, ip: &str, device_name: &str) -> bool {
-        let (answer, answered) = oneshot::channel();
-        *self.answer.lock().unwrap() = Some(answer);
-        self.activity.send_modify(|a| a.pairing = Some(format!("{device_name} ({ip})")));
-        let _prompt = Prompt(self);
-        matches!(tokio::time::timeout(self.approval_timeout, answered).await, Ok(Ok(true)))
-    }
-
-    /// Answers the device waiting to be allowed; false if none is.
-    pub fn answer(&self, allowed: bool) -> bool {
-        match self.answer.lock().unwrap().take() {
-            Some(answer) => {
-                let _ = answer.send(allowed); // it may have timed out just now
-                true
-            }
-            None => false,
-        }
-    }
-}
-
-/// The question on the desktop, closed however the asking ends, even when the device goes away.
-struct Prompt<'a>(&'a Status);
-
-impl Drop for Prompt<'_> {
-    fn drop(&mut self) {
-        self.0.answer.lock().unwrap().take();
-        self.0.activity.send_modify(|a| a.pairing = None);
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]
@@ -243,15 +207,12 @@ mod tests {
             speaking: true,
             running: Vec::new(),
             watching: Vec::new(),
-            pairing: None,
             titled: 0,
             branch_failures: 0,
         };
 
         assert_eq!(busy.look(), (State::Working, "Running skill spotify".into()));
         assert_eq!(Activity { listening: true, ..busy.clone() }.look(), (State::Listening, "Listening".into()));
-        assert_eq!(Activity { pairing: Some("Pixel (1.2.3.4)".into()), ..busy.clone() }.look(),
-                   (State::Asking, "Pixel (1.2.3.4) wants to connect".into()));
         assert_eq!(Activity { working: Vec::new(), speaking: false, ..busy }.look(), (State::Cold, "Loading the model".into()));
     }
 
@@ -270,7 +231,7 @@ mod tests {
 
     #[test]
     fn each_conversation_shows_its_own_command_and_the_latest_shows_on_the_dot() {
-        let status = Status::new(Duration::from_secs(60));
+        let status = Status::new();
         status.set_task("c1", "Thinking");
         status.set_task("c2", "Thinking");
         let step = Step { what: "skill spotify".into(), done: false };
@@ -290,7 +251,7 @@ mod tests {
 
     #[test]
     fn done_keeps_working_while_another_run_is_queued_in_the_conversation() {
-        let status = Status::new(Duration::from_secs(60));
+        let status = Status::new();
         status.set_running(vec!["c1".into()]);
         status.set_task("c1", "Running bash");
         status.set_steps("c1", vec![Step { what: "bash: ls".into(), done: false }]);
@@ -307,7 +268,7 @@ mod tests {
 
     #[test]
     fn set_steps_creates_work_if_none_is_present() {
-        let status = Status::new(Duration::from_secs(60));
+        let status = Status::new();
         let step = Step { what: "bash: pwd".into(), done: false };
         status.set_steps("c1", vec![step.clone()]);
         assert_eq!(status.activity().work_in("c1").map(|w| w.steps.clone()), Some(vec![step]));
@@ -315,57 +276,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_dot_is_told_of_each_change() {
-        let status = Status::new(Duration::from_secs(60));
+        let status = Status::new();
         let mut changes = status.subscribe();
 
         status.set_listening(true);
 
         changes.changed().await.unwrap();
         assert!(changes.borrow_and_update().listening);
-    }
-
-    #[tokio::test]
-    async fn a_device_waits_for_the_answer_on_the_desktop() {
-        let status = Arc::new(Status::new(Duration::from_secs(60)));
-        let mut changes = status.subscribe();
-        let asking = tokio::spawn({
-            let status = status.clone();
-            async move { status.ask("192.168.0.12", "Pixel Watch").await }
-        });
-        changes.wait_for(|a| a.pairing.is_some()).await.unwrap();
-
-        assert_eq!(status.activity().look().1, "Pixel Watch (192.168.0.12) wants to connect");
-        assert!(status.answer(true));
-        assert!(asking.await.unwrap());
-        assert_eq!(status.activity().pairing, None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn unanswered_its_denied() {
-        let status = Status::new(Duration::from_secs(60));
-
-        assert!(!status.ask("192.168.0.12", "Pixel Watch").await);
-        assert!(!status.answer(true)); // too late: nobody is waiting
-    }
-
-    #[tokio::test]
-    async fn the_question_closes_when_the_device_goes_away() {
-        let status = Status::new(Duration::from_secs(60));
-        let mut asking = Box::pin(status.ask("192.168.0.12", "Pixel Watch"));
-        assert!(futures_poll(asking.as_mut()).is_none());
-        assert!(status.activity().pairing.is_some());
-
-        drop(asking);
-
-        assert_eq!(status.activity().pairing, None);
-        assert!(!status.answer(true));
-    }
-
-    fn futures_poll<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> Option<F::Output> {
-        let waker = std::task::Waker::noop();
-        match future.poll(&mut std::task::Context::from_waker(waker)) {
-            std::task::Poll::Ready(output) => Some(output),
-            std::task::Poll::Pending => None,
-        }
     }
 }

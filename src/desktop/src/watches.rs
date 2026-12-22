@@ -77,7 +77,7 @@ mod tests {
     use super::*;
 
     fn watches() -> (Arc<Status>, Arc<Watches>) {
-        let status = Arc::new(Status::new(std::time::Duration::from_secs(5)));
+        let status = Arc::new(Status::new());
         (status.clone(), Watches::new(status))
     }
 

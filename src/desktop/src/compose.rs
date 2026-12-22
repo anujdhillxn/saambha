@@ -22,14 +22,12 @@ use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::preferences::{AutoCompact, Picks, Preferences};
 use crate::agent::{Assistant, Harness, Picked, fixed};
 use crate::server::{api, https};
-use crate::server::auth::{Ask, DeviceRegistry, Pairing};
 use crate::titles::Titler;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::model::activity::{self, HeavyTaskDetector};
 use crate::agent::model::ollama::OllamaClient;
 use crate::agent::model::warden::ModelWarden;
-use crate::server::mouse::{Mouse, Pacer, VirtualMouse};
 use crate::services::Services;
 use crate::settings::Settings;
 use crate::status::Status;
@@ -228,17 +226,8 @@ fn model_warden(settings: &Settings, services: &Arc<Services>) -> Option<Arc<Mod
 }
 
 pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
-    let status = Arc::new(Status::new(Duration::from_secs(settings.approval_timeout)));
-    let devices = Arc::new(DeviceRegistry::new(settings.devices_file.clone()));
-    let ask: Ask = {
-        let status = status.clone();
-        Box::new(move |ip, name| {
-            let status = status.clone();
-            Box::pin(async move { status.ask(&ip, &name).await })
-        })
-    };
+    let status = Arc::new(Status::new());
     let speaking = status.clone();
-    let (uinput, jitter, max_delay) = (settings.uinput_path.clone(), settings.mouse_jitter_window, settings.mouse_max_delay);
     let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
     let auto_compact = Arc::new(AutoCompact::new(preferences.clone(), settings.auto_compact));
     let skills_dir = skills_dirs(settings);
@@ -272,8 +261,6 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
             }
             log::error!("Can't restart: {}", command.args(&args).exec());
         }),
-        pairing: Pairing::new(devices.clone(), ask, settings.deny_cooldown as f64, now),
-        devices,
         preferences: preferences.clone(),
         speaker: Arc::new(Narrator::new(preferences, &settings.piper_bin, &settings.piper_voice, &settings.aplay_bin, move |on| speaking.set_speaking(on))),
         status,
@@ -283,18 +270,15 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         titler,
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),
-        mouse: Box::new(move || VirtualMouse::open(&uinput, "Saambha mouse").map(|mouse| Box::new(mouse) as Box<dyn Mouse>)),
-        pacer: Box::new(move || Pacer::new(jitter, max_delay)),
-        hostname: glib::host_name().into(),
     }))
 }
 
 /// Starts serving on the current runtime: the services, which the dot shows and asks things of too.
 pub async fn start(settings: &Settings, services: Arc<Services>) -> Result<(), String> {
     let tls = https::tls(&settings.cert_file, &settings.key_file)?;
-    let address = SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, settings.port));
+    let address = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, settings.port));
     let listener = TcpListener::bind(address).await.map_err(|e| format!("Can't serve on port {}: {e}", settings.port))?;
-    log::info!("Starting on https://[::]:{} with the {} harness", settings.port, settings.harness);
+    log::info!("Starting on https://127.0.0.1:{} with the {} harness", settings.port, settings.harness);
     tokio::spawn(https::serve(listener, tls, api::router(services.clone())));
     if let Some(warden) = model_warden(settings, &services) {
         warden.start(Duration::from_secs(settings.heavy_check_interval));

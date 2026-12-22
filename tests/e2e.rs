@@ -1,57 +1,36 @@
-//! End to end, from the outside (specs/api.yaml, specs/pairing.md): the release binary driven over
-//! HTTPS the way the phone and watch apps, the hotkey and the agent use it, and answered on the desktop
-//! as a person would. Requests from 127.0.0.2 and 127.0.0.3 stand in for LAN devices; only 127.0.0.1
-//! counts as this machine. Needs a desktop session (or xvfb-run) with its accessibility bus.
+//! End to end, from the outside (specs/api.yaml): the release binary driven over HTTPS the way
+//! the hotkey and CLI use it, and answered on the desktop as a person would. Needs a desktop
+//! session (or xvfb-run) with its accessibility bus.
 
 mod support;
 
-use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde_json::json;
-use support::{App, HERE, LAN, STRANGER, eventually, running};
-use tokio_tungstenite::tungstenite::Message;
+use support::{App, HERE, LAN, eventually, running};
 
 const HARNESSES: [&str; 2] = ["agy", "claude"];
 
-/// API-1
+/// API-1, API-2
 #[tokio::test]
-async fn only_clients_trusting_our_ca_can_connect() {
+async fn only_clients_trusting_our_ca_on_localhost_can_connect() {
     let app = App::start("claude", &[], &[]).await;
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim().to_string();
 
-    assert!(reqwest::get(format!("{}/discover", app.url)).await.is_err()); // the system's trust store only
-    assert_eq!(app.device(LAN, None).get("/discover").await, (StatusCode::OK, json!({"service": "saambha", "name": hostname})));
+    assert!(reqwest::get(format!("{}/status", app.url)).await.is_err()); // the system's trust store only
+    assert_eq!(app.device(HERE, None).get("/status").await.0, StatusCode::OK);
+    // API-2: non-localhost peers are refused.
+    assert_eq!(app.device(LAN, None).get("/status").await.0, StatusCode::FORBIDDEN);
 }
 
-/// PAIR-1
+/// API-3
 #[tokio::test]
-async fn an_unpaired_device_is_turned_away() {
+async fn a_command_with_speak_none_replies_without_speaking() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let device = app.device(LAN, None);
+        let local = app.device(HERE, None);
 
-        assert_eq!(device.get("/status").await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(device.post("/command", Some(json!({"text": "hi"}))).await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(device.get("/mouse").await.0, StatusCode::UNAUTHORIZED);
-        assert!(app.agent_calls().is_empty(), "{harness}");
-    }
-}
-
-/// PAIR-2, API-3
-#[tokio::test]
-async fn pair_then_ask() {
-    for harness in HARNESSES {
-        let app = App::start(harness, &[], &[]).await;
-
-        let (status, reply, asked) = app.ask_to_pair(LAN, "Pixel Watch 4", true).await;
-        let device = app.device(LAN, reply["token"].as_str());
-
-        assert_eq!(asked.as_deref(), Some("Pixel Watch 4 (127.0.0.2) wants to connect"), "{harness}");
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(device.get("/status").await.1["ok"], true);
-        let (status, reply) = device.post("/command", Some(json!({"text": "what time is it", "speak": "none"}))).await;
+        let (status, reply) = local.post("/command", Some(json!({"text": "what time is it", "speak": "none"}))).await;
         assert_eq!((status, &reply["text"]), (StatusCode::OK, &json!("You said: what time is it")), "{harness}");
-        assert_eq!(app.spoken(), ""); // the phone speaks this reply itself
+        assert_eq!(app.spoken(), "");
     }
 }
 
@@ -60,13 +39,13 @@ async fn pair_then_ask() {
 async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let device = app.device(LAN, Some(&app.pair("Phone").await));
+        let local = app.device(HERE, None);
         app.write("voice/speech_seconds", "30");
 
-        device.post("/command", Some(json!({"text": "tell me a long story"}))).await;
+        local.post("/command", Some(json!({"text": "tell me a long story"}))).await;
         assert!(eventually(async || app.spoken() == "You said: tell me a long story").await, "{harness}");
         let speaking = app.piper();
-        device.post("/command", Some(json!({"text": "stop", "speak": "none"}))).await;
+        local.post("/command", Some(json!({"text": "stop", "speak": "none"}))).await;
 
         assert!(eventually(async || !running(speaking)).await, "{harness}");
     }
@@ -77,12 +56,12 @@ async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
 async fn a_follow_up_continues_the_conversation_and_reset_starts_a_new_one() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let device = app.device(LAN, Some(&app.pair("Phone").await));
+        let local = app.device(HERE, None);
 
-        device.post("/command", Some(json!({"text": "first", "speak": "none"}))).await;
-        device.post("/command", Some(json!({"text": "second", "speak": "none"}))).await;
-        device.post("/reset", None).await;
-        device.post("/command", Some(json!({"text": "third", "speak": "none"}))).await;
+        local.post("/command", Some(json!({"text": "first", "speak": "none"}))).await;
+        local.post("/command", Some(json!({"text": "second", "speak": "none"}))).await;
+        local.post("/reset", None).await;
+        local.post("/command", Some(json!({"text": "third", "speak": "none"}))).await;
 
         let [first, second, third] = app.agent_calls().try_into().unwrap();
         assert_eq!(resumed(&first), None, "{harness}");
@@ -102,32 +81,6 @@ fn started(harness: &str, first: &[String]) -> String {
         "claude" => first[first.iter().position(|a| a == "--session-id").unwrap() + 1].clone(),
         _ => "conv-1".into(),
     }
-}
-
-/// PAIR-3
-#[tokio::test]
-async fn a_denied_device_gets_403_and_isnt_asked_about_again() {
-    let app = App::start("claude", &[], &[]).await;
-
-    let (status, _, _) = app.ask_to_pair(STRANGER, "Stranger", false).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    assert_eq!(app.device(STRANGER, None).post("/pair", Some(json!({"name": "Stranger"}))).await.0, StatusCode::FORBIDDEN); // straight away
-    assert_eq!(app.prompt().await, None);
-}
-
-/// PAIR-4
-#[tokio::test]
-async fn a_device_removed_from_the_devices_file_is_turned_away() {
-    let app = App::start("claude", &[], &[]).await;
-    let token = app.pair("Phone").await;
-    let kept = app.file("devices.json");
-
-    let removed = app.pair("Remove me").await;
-    app.write("devices.json", &kept);
-
-    assert_eq!(app.device(LAN, Some(&removed)).get("/status").await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(app.device(LAN, Some(&token)).get("/status").await.0, StatusCode::OK);
 }
 
 /// API-2, API-6
@@ -152,38 +105,16 @@ async fn the_hotkey_on_this_machine_needs_no_token() {
     }
 }
 
-/// API-7
-#[tokio::test]
-async fn without_a_mouse_device_the_touchpad_says_why() {
-    let app = App::start("claude", &[], &[]).await;
-    let token = app.pair("Phone").await;
-
-    let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls::pki_types::pem::PemObject::pem_slice_iter(&app.ca_pem()) {
-        roots.add(cert.unwrap()).unwrap();
-    }
-    let tls = rustls::ClientConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
-        .with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
-    let mut request = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(app.url.replace("https", "wss") + "/mouse").unwrap();
-    request.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
-    let (mut socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, false,
-        Some(tokio_tungstenite::Connector::Rustls(tls.into()))).await.unwrap();
-
-    let Some(Ok(Message::Close(Some(frame)))) = socket.next().await else { panic!("not closed with a reason") };
-    assert_eq!(u16::from(frame.code), 1011);
-    assert!(frame.reason.starts_with("Can't control the mouse: "), "{}", frame.reason);
-}
-
 /// API-10
 #[tokio::test]
 async fn a_command_of_hundreds_of_kilobytes_reaches_the_agent_whole() {
     let mut failures = vec![];
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let device = app.device(LAN, Some(&app.pair("Pixel 10").await));
+        let local = app.device(HERE, None);
         let text = random_words(300_000);
 
-        let (status, reply) = device
+        let (status, reply) = local
             .post("/command", Some(json!({"text": text, "speak": "none"})))
             .await;
         let answer = reply["text"].as_str().unwrap_or_default();
@@ -215,87 +146,4 @@ fn random_words(bytes: usize) -> String {
         text.push_str(&format!("{:x} ", word & 0xffff_ffff));
     }
     text.trim_end().to_string()
-}
-
-/// A fresh device name, so no prompt can be expected.
-fn random_name() -> String {
-    use std::hash::{BuildHasher, RandomState};
-    format!("Device {:x}", RandomState::new().hash_one(0u8) & 0xff_ffff)
-}
-
-/// A LAN address of its own, other than LAN, STRANGER and this machine.
-fn random_lan_address() -> [u8; 4] {
-    use std::hash::{BuildHasher, RandomState};
-    [127, 0, 0, 4 + (RandomState::new().hash_one(1u8) % 200) as u8]
-}
-
-/// POST /pair from [ip] as [name], left waiting until its prompt shows, then dropped unanswered
-/// (the device disconnects). Asserts the prompt showed and then closed.
-async fn ask_then_hang_up(app: &App, ip: [u8; 4], name: &str) {
-    let device = app.device(ip, None);
-    let body = json!({ "name": name });
-    let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
-    let expected = format!("{name} ({}) wants to connect", std::net::Ipv4Addr::from(ip));
-    let asked = app.prompt().await;
-    assert_eq!(asked.as_deref(), Some(expected.as_str()),
-        "PAIR-2: sent POST /pair as {name:?} from {ip:?}, expected the desktop to ask {expected:?}; it showed {asked:?}");
-    asking.abort(); // drops the request and its connection
-    let _ = asking.await;
-    let closed = eventually(async || !app.on_screen().await.iter().any(|shown| shown.ends_with("wants to connect"))).await;
-    assert!(closed,
-        "PAIR-7: the device that asked {expected:?} disconnected before anyone answered, expected its prompt to close; on screen still: {:?}",
-        app.on_screen().await);
-}
-
-/// PAIR-7, PAIR-2, PAIR-3
-#[tokio::test]
-async fn a_device_hanging_up_while_waiting_is_not_denied_and_may_ask_again() {
-    let app = App::start("claude", &[], &[]).await;
-    let ip = random_lan_address();
-    let name = random_name();
-    ask_then_hang_up(&app, ip, &name).await;
-
-    let (status, reply, asked) = app.ask_to_pair(ip, &name, true).await;
-    let expected = format!("{name} ({}) wants to connect", std::net::Ipv4Addr::from(ip));
-    assert_eq!(asked.as_deref(), Some(expected.as_str()),
-        "PAIR-7: after hanging up unanswered, the same device sent POST /pair again; expected it asked as usual ({expected:?}), the desktop showed {asked:?} (status {status}, reply {reply})");
-    assert_eq!(status, StatusCode::OK,
-        "PAIR-7: the same device asked again after hanging up and was allowed; expected 200 (a hang-up isn't Deny), got {status} {reply}");
-    let token = reply["token"].as_str();
-    let (status, status_reply) = app.device(ip, token).get("/status").await;
-    assert_eq!(status, StatusCode::OK,
-        "PAIR-2: GET /status with the token Allow gave ({token:?}), expected 200, got {status} {status_reply}");
-}
-
-/// PAIR-7, PAIR-5, PAIR-2
-#[tokio::test]
-async fn after_a_device_hangs_up_another_is_asked_not_turned_away() {
-    let app = App::start("claude", &[], &[]).await;
-    let first = random_lan_address();
-    let second = if first == LAN { STRANGER } else { LAN };
-    let (first_name, second_name) = (random_name(), random_name());
-
-    // PAIR-5 still holds while the first is really waiting.
-    let device = app.device(first, None);
-    let body = json!({ "name": first_name });
-    let asking = tokio::spawn(async move { device.post("/pair", Some(body)).await });
-    assert!(app.prompt().await.is_some(), "PAIR-2: sent POST /pair as {first_name:?}, expected a prompt on the desktop; on screen: {:?}", app.on_screen().await);
-    let (status, reply) = app.device(STRANGER, None).post("/pair", Some(json!({"name": "Third"}))).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS,
-        "PAIR-5: while {first_name:?} waited, another device sent POST /pair; expected 429, got {status} {reply}");
-    asking.abort();
-    let _ = asking.await;
-    let closed = eventually(async || !app.on_screen().await.iter().any(|shown| shown.ends_with("wants to connect"))).await;
-    assert!(closed, "PAIR-7: {first_name:?} disconnected unanswered, expected its prompt to close; on screen still: {:?}", app.on_screen().await);
-
-    let (status, reply, asked) = app.ask_to_pair(second, &second_name, true).await;
-    let expected = format!("{second_name} ({}) wants to connect", std::net::Ipv4Addr::from(second));
-    assert_ne!(status, StatusCode::TOO_MANY_REQUESTS,
-        "PAIR-7: after the waiting device hung up, another sent POST /pair; expected it asked as usual, got 429 {reply}");
-    assert_eq!(asked.as_deref(), Some(expected.as_str()),
-        "PAIR-7: after the waiting device hung up, {second_name:?} sent POST /pair; expected the desktop to ask {expected:?}, it showed {asked:?}");
-    assert_eq!(status, StatusCode::OK, "PAIR-2: {second_name:?} was allowed; expected 200 with a token, got {status} {reply}");
-    let token = reply["token"].as_str();
-    let (status, status_reply) = app.device(second, token).get("/status").await;
-    assert_eq!(status, StatusCode::OK, "PAIR-2: GET /status with the token Allow gave ({token:?}), expected 200, got {status} {status_reply}");
 }

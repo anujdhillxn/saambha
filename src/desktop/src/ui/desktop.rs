@@ -40,7 +40,7 @@ pub struct Desktop {
     server: Server,
     saved: Saved<Point>,
     /// Whether to open the panel once the stage knows its screen and the dot is placed: it was asked
-    /// for before then (Saambha was started on a conversation, or a device asked to pair at once).
+    /// for before then (Saambha was started on a conversation).
     open_once_placed: std::cell::Cell<bool>,
     dot_window: gtk::Window,
     dot: DotView,
@@ -62,7 +62,6 @@ struct Stage {
     /// Whether the chat is in its window, not the card.
     windowed: bool,
     status: Activity,
-    asked: Option<String>, // the device last asking to connect
     card: layout::Panel,
     grow: Tween,
     fade: Tween,
@@ -129,7 +128,6 @@ impl Desktop {
                     open: false,
                     windowed: false,
                     status: Activity::default(),
-                    asked: None,
                     card: layout::Panel { rect: Rect { x: 0, y: 0, width: 0, height: 0 }, up: false, from_right: false },
                     grow: Tween::still(0.0),
                     fade: Tween::still(0.0),
@@ -269,18 +267,13 @@ impl Desktop {
         self.dot.set_look(Look { state, speaking: status.just_speaking(), running });
         let line = dot::status_line(&line, running);
         self.dot.set_status_line(&line);
-        let (shown, asking) = {
+        let shown = {
             let mut state = self.state.borrow_mut();
-            let asking = status.pairing.is_some() && status.pairing != state.asked;
-            state.asked = status.pairing.clone();
             state.status = status.clone();
-            (state.open || state.windowed, asking)
+            state.open || state.windowed
         };
         if shown {
             self.panel.update_status(&status);
-        }
-        if asking {
-            self.open_panel(); // to allow or deny it there
         }
     }
 
