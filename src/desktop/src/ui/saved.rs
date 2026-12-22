@@ -47,20 +47,21 @@ mod tests {
     use super::*;
     use crate::ui::layout::Point;
 
-    fn place(test: &str) -> Saved<Point> {
-        let dir = std::env::temp_dir().join(format!("saambha-desktop-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Saved::new(dir.join("state").join("dot.json"))
+    fn place() -> (tempfile::TempDir, Saved<Point>) {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = Saved::new(dir.path().join("state/dot.json"));
+        (dir, saved)
     }
 
     #[test]
     fn nothing_until_its_kept() {
-        assert_eq!(place("unmoved").load(), None);
+        let (_dir, saved) = place();
+        assert_eq!(saved.load(), None);
     }
 
     #[test]
     fn what_was_kept() {
-        let saved = place("moved");
+        let (_dir, saved) = place();
 
         saved.save(&Point { x: 500, y: 300 });
 
@@ -69,7 +70,7 @@ mod tests {
 
     #[test]
     fn nothing_if_what_was_kept_cant_be_read() {
-        let saved = place("garbled");
+        let (_dir, saved) = place();
         saved.save(&Point { x: 1, y: 2 });
         std::fs::write(&saved.path, "{").unwrap();
 

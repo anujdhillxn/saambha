@@ -1,0 +1,252 @@
+use super::*;
+
+/// Each conversation running has a mark on the right end of its sidebar entry, that stops it.
+pub(super) fn running_conversations_are_marked_on_the_right(world: &World) -> Result<(), String> {
+    let marks: Vec<gtk::Widget> = all(&world.card, "running").into_iter().filter(|m| shown_in(m, &world.card)).collect();
+    if !matches!(marks.len(), 0 | 2) { // none while the conversations are put away
+        return Err(format!("  {} running marks shown, not one for each of the 2 conversations running", marks.len()));
+    }
+    let mut problems = Vec::new();
+    for mark in &marks {
+        let entry = mark.parent().unwrap();
+        let (at, within) = (bounds(mark, &world.card), bounds(&entry, &world.card));
+        if (at.x() + at.width() - within.x() - within.width()).abs() > EPSILON {
+            problems.push(format!("  a running mark ends at {}, its entry at {}", at.x() + at.width(), within.x() + within.width()));
+        }
+        if mark.tooltip_text().as_deref() != Some("Stop") {
+            problems.push("  a running mark doesn't say it stops".into());
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
+}
+
+/// Stop shows in the conversation the command runs in, not in another one.
+pub(super) fn stop_shows_only_in_the_commands_conversation(world: &World) -> Result<(), String> {
+    let stop = || button(&world.card, "Stop").is_some_and(|b| b.get_visible());
+    let running_in = |session: &str| Activity {
+        working: vec![Work { conversation: session.into(), task: "Thinking".into(), steps: Vec::new() }],
+        ..Activity::default()
+    };
+    let show = |activity: &Activity| {
+        world.panel.show(Some(activity));
+        wait_for(|| world.panel.settled(), "what's going on to show");
+    };
+    show(&running_in("other"));
+    let elsewhere = stop();
+    show(&running_in("current"));
+    let here = stop();
+    show(&world.busy);
+    match (elsewhere, here) {
+        (false, true) => Ok(()),
+        _ => Err(format!("  Stop shown in another conversation: {elsewhere}, in the command's: {here}")),
+    }
+}
+
+/// Active watches show a row with a per-watch hover-to-stop working indicator and leave the main Stop hidden.
+pub(super) fn watched_commands_show_with_per_watch_stop_without_main_stop(world: &World) -> Result<(), String> {
+    let watching = Activity {
+        watching: vec![Watching { id: 1, conversation: "current".into(), command: "gh pr checks 91 --watch".into() }],
+        ..Activity::default()
+    };
+    world.panel.show(Some(&watching));
+    wait_for(|| world.panel.settled(), "watched command to show");
+
+    let mut problems = Vec::new();
+    let main_stop = button(&world.card, "Stop").is_some_and(|b| b.get_visible());
+    if main_stop {
+        problems.push("  main Stop button should stay hidden when only a watch is running".into());
+    }
+    let watch_stop = button(&world.card, "Stop watching");
+    if watch_stop.as_ref().is_none_or(|b| !b.get_visible()) {
+        problems.push("  watch row has no visible per-watch Stop button".into());
+    }
+    walk(&world.card, &world.card, &mut problems);
+
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    report(problems)
+}
+
+/// CHAT-5: When switching from an idle conversation to one with active tool steps and watches,
+/// the target conversation's activity stays hidden until its messages are shown.
+pub(super) fn activity_waits_for_conversation_switch(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let conversations = all(&world.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+    let any_steps_visible = || all(&world.card, "steps").iter().any(|w| w.get_visible());
+    let stop_visible = || button(&world.card, "Stop").is_some_and(|b| b.get_visible());
+    let active_in_current = Activity {
+        working: vec![Work {
+            conversation: "current".into(),
+            task: "Working".into(),
+            steps: vec![Step { what: "bash: cargo test".into(), done: false }],
+        }],
+        watching: vec![Watching { id: 1, conversation: "current".into(), command: "gh pr checks --watch".into() }],
+        ..Activity::default()
+    };
+
+    conversations.row_at_index(1).unwrap().emit_activate();
+    world.panel.show(Some(&active_in_current));
+    wait_for(|| world.panel.settled(), "idle conversation to show");
+    if any_steps_visible() || stop_visible() {
+        problems.push("  idle conversation showed activity belonging to another conversation".into());
+    }
+
+    conversations.row_at_index(0).unwrap().emit_activate();
+    if any_steps_visible() || stop_visible() {
+        problems.push("  target conversation's activity appeared before its messages loaded".into());
+    }
+
+    world.panel.show(Some(&active_in_current));
+    if any_steps_visible() || stop_visible() {
+        problems.push("  status update painted target conversation's activity before its messages loaded".into());
+    }
+
+    wait_for(|| world.panel.settled(), "target conversation to show");
+    let visible_step_boxes = all(&world.card, "steps").iter().filter(|w| w.get_visible()).count();
+    if visible_step_boxes != 2 || !stop_visible() {
+        problems.push(format!("  after switch settled: expected 2 visible activity boxes and Stop, got {visible_step_boxes} boxes and stop={}", stop_visible()));
+    }
+
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    report(problems)
+}
+
+/// Send, Stop and Pause (all shown: a reply is being spoken) are the same size.
+pub(super) fn send_stop_and_pause_are_one_size(world: &World) -> Result<(), String> {
+    let sizes: Vec<(String, f32, f32)> = all(&world.card, "action").iter().filter(|b| shown_in(b, &world.card))
+        .map(|b| { let r = bounds(b, &world.card); (b.tooltip_text().unwrap_or_default().to_string(), r.width(), r.height()) }).collect();
+    let one_size = sizes.windows(2).all(|w| (w[0].1 - w[1].1).abs() < EPSILON && (w[0].2 - w[1].2).abs() < EPSILON);
+    match (sizes.len(), one_size) {
+        (3, true) => Ok(()),
+        _ => Err(format!("  the buttons (name, width, height): {sizes:?}")),
+    }
+}
+
+/// The running command's steps are listed, the last with the working indicator, the others checked, each's text
+/// a gap after its mark; a reply's steps are folded into one line, how long the run took on its right end, that opens without anything
+/// overlapping or poking out.
+pub(super) fn the_steps_show_as_they_run_then_fold_away(world: &World) -> Result<(), String> {
+    scroll_to_the_top(world); // to the exchange with steps, built as it's scrolled up to
+    let mut problems = Vec::new();
+    let steps = all(&world.card, "steps");
+    let folded: Vec<gtk::Expander> = steps.iter().filter_map(|s| s.clone().downcast::<gtk::Expander>().ok()).collect();
+    let labels = |expander: &gtk::Expander| expander.label_widget().map(|w| shown_children(&w)).unwrap_or_default()
+        .into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).collect::<Vec<_>>();
+    match folded.as_slice() {
+        [reply] => match labels(reply).as_slice() {
+            [count, time] if count.label() == "2 steps" && time.label() == "3.2s" && !reply.is_expanded() => {
+                let (whole, price) = (bounds(&reply.label_widget().unwrap(), &world.card), bounds(time, &world.card));
+                if (whole.x() + whole.width() - price.x() - price.width()).abs() > 0.5 {
+                    problems.push(format!("the run's time isn't on the right end: it ends at {}, the line at {}",
+                                          price.x() + price.width(), whole.x() + whole.width()));
+                }
+                if time.tooltip_text().is_none_or(|tip| !tip.contains("Cache read")) {
+                    problems.push("the run's time doesn't say what it took on hover".into());
+                }
+            }
+            shown => problems.push(format!("the reply's steps aren't one closed \"2 steps\" and \"3.2s\": {:?}, open: {}",
+                                           shown.iter().map(|l| l.label()).collect::<Vec<_>>(), reply.is_expanded())),
+        },
+        _ => problems.push(format!("the reply's steps aren't folded into one line: {} folded", folded.len())),
+    }
+    let running = steps.iter().find(|s| !s.is::<gtk::Expander>()).map(shown_children).unwrap_or_default();
+    let marks: Vec<(bool, bool)> = running.iter().map(|row| (find(row, "done").is_some(), find(row, "working").is_some())).collect();
+    if marks != [(true, false), (false, true)] {
+        problems.push(format!("the running command's steps aren't one checked, then one working (checked, working): {marks:?}"));
+    }
+    let lines_up = |rows: &[gtk::Widget], problems: &mut Vec<String>| {
+        for row in rows {
+            let parts = shown_children(row);
+            let (mark, text) = (bounds(&parts[0], &world.card), bounds(&parts[1], &world.card));
+            if (mark.width() - theme::ICON as f32).abs() > EPSILON || (text.x() - (mark.x() + mark.width() + theme::GAP as f32)).abs() > EPSILON {
+                problems.push(format!("{}: its mark is {} wide and its text {} after it, not {} and {}",
+                                      name(&parts[1]), mark.width(), text.x() - mark.x() - mark.width(), theme::ICON, theme::GAP));
+            }
+        }
+    };
+    lines_up(&running, &mut problems);
+    if let [reply] = folded.as_slice() {
+        reply.set_expanded(true);
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+        walk(&world.card, &world.card, &mut problems);
+        lines_up(&reply.child().map(|list| shown_children(&list)).unwrap_or_default(), &mut problems);
+        reply.set_expanded(false);
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    }
+    report(problems)
+}
+
+/// CHAT-5: When a command is working in the shown conversation with no active tool step (before the
+/// first tool call, during compaction, or after every step finishes), a working-indicator row shows the task
+/// label; when idle or running in another conversation, no live activity shows.
+pub(super) fn thinking_indicator_shows_while_working_without_active_step(world: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let live_rows = || -> Vec<(bool, bool, String)> {
+        all(&world.card, "steps").into_iter()
+            .filter(|s| !s.is::<gtk::Expander>() && s.get_visible())
+            .flat_map(|s| shown_children(&s))
+            .map(|row| {
+                let checked = find(&row, "done").is_some();
+                let working = find(&row, "working").is_some();
+                let label = first_of::<gtk::Label>(&row).map(|l| l.label().to_string()).unwrap_or_default();
+                (checked, working, label)
+            })
+            .collect()
+    };
+    let show = |activity: &Activity| {
+        world.panel.show(Some(activity));
+        wait_for(|| world.panel.settled(), "activity to show");
+        show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    };
+
+    show(&Activity {
+        working: vec![Work { conversation: "current".into(), task: "Thinking".into(), steps: Vec::new() }],
+        ..Activity::default()
+    });
+    let thinking = live_rows();
+    if thinking != [(false, true, "Thinking".into())] {
+        problems.push(format!("  before any step: expected [(false, true, \"Thinking\")], got {thinking:?}"));
+    }
+    walk(&world.card, &world.card, &mut problems);
+
+    show(&Activity {
+        working: vec![Work { conversation: "current".into(), task: "Compacting".into(), steps: Vec::new() }],
+        ..Activity::default()
+    });
+    let compacting = live_rows();
+    if compacting != [(false, true, "Compacting".into())] {
+        problems.push(format!("  during compaction: expected [(false, true, \"Compacting\")], got {compacting:?}"));
+    }
+
+    show(&Activity {
+        working: vec![Work {
+            conversation: "current".into(),
+            task: "Thinking".into(),
+            steps: vec![Step { what: "skill spotify".into(), done: true }],
+        }],
+        ..Activity::default()
+    });
+    let after_steps = live_rows();
+    if after_steps != [(true, false, "skill spotify".into()), (false, true, "Thinking".into())] {
+        problems.push(format!("  after all steps done: expected checked step + Thinking working indicator, got {after_steps:?}"));
+    }
+
+    show(&Activity {
+        working: vec![Work { conversation: "other".into(), task: "Thinking".into(), steps: Vec::new() }],
+        ..Activity::default()
+    });
+    let elsewhere = live_rows();
+    if !elsewhere.is_empty() {
+        problems.push(format!("  running in another conversation: expected no live rows, got {elsewhere:?}"));
+    }
+
+    show(&Activity::default());
+    let idle = live_rows();
+    if !idle.is_empty() {
+        problems.push(format!("  when idle: expected no live rows, got {idle:?}"));
+    }
+
+    show(&world.busy);
+    report(problems)
+}
