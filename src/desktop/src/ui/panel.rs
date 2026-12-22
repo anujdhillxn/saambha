@@ -1063,7 +1063,7 @@ mod tests {
         cur_step.working[0].steps.push(step("read: b.rs", false));
         assert!(!needs_view_refresh(&base, &cur_step, Some("c1"), Some("c1")));
 
-        // Speaking / listening / pairing changes don't alter history or sidebar listings.
+        // Speaking does not change history or sidebar listings.
         let mut speaking = base.clone();
         speaking.speaking = true;
         assert!(!needs_view_refresh(&base, &speaking, Some("c1"), Some("c1")));

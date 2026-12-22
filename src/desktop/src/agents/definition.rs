@@ -9,7 +9,7 @@
 //! tools: Read, Edit, Write, Bash, Grep, Glob
 //! credentials: claude                  (the logins it may use)
 //! network: on                          (on or off)
-//! writes: desktop, android, agent      (the repo's paths it may change: folders or files)
+//! writes: src, scripts, agent          (the repo's paths it may change: folders or files)
 //! reads: specs                         (and those it may only read; the rest aren't in its copy)
 //! watches: saambha-test                (other agents whose work it may read: their state and workspaces)
 //! cpus: 4                              (optional limits)

@@ -2,7 +2,7 @@
 name = "saambha"
 version = "0.1.0"
 edition = "2024"
-description = "Saambha: the server the phone, watch and hotkey talk to, and the dot and chat panel on the desktop"
+description = "Saambha: a Linux desktop voice assistant with a local HTTPS API, floating dot and chat panel"
 
 [dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
