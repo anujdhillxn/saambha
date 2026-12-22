@@ -27,8 +27,7 @@ itself or by a named agent, reporting their replies back to the parent conversat
   subtask conversation is open in the chat, the footer shows its harness, model, and effort with the regular
   switcher (CHAT-11), and the user can send follow-up messages directly in it. When an agent subtask
   conversation is open in the chat, the footer shows the agent's harness and model with no switcher (AGENT-8).
-- **SUBTASK-6** `POST /subtasks` and `POST /subtasks/continue` are accepted only from this machine (403 for a
-  paired remote device; unpaired remote devices get 401 as on any authenticated route). `POST /subtasks`
+- **SUBTASK-6** `POST /subtasks` and `POST /subtasks/continue` start and carry on subtasks. `POST /subtasks`
   requires non-empty `text` and `parent` (400/422 otherwise), accepts optional `agent`, `harness`, `model`,
   and `effort`, rejects combining `agent` with `harness`, `model`, or `effort` (400), rejects an unknown
   `agent` or invalid `harness`, `model`, or `effort` (400), and returns `{"conversation": "<id>"}`.
