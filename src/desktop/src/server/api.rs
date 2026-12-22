@@ -428,7 +428,7 @@ pub mod tests {
         let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "merge or rebase"})), local(), None).await;
 
         assert_eq!(reply["text"], "Merge keeps both.");
-        assert_eq!(reply["details"], "The long version."); // as text, for the phone
+        assert_eq!(reply["details"], "The long version.");
         assert_eq!(reply["ui"], json!({"type": "text", "text": "The long version."}));
         assert_eq!(reply["next"], "Show me an example");
         assert_eq!(w.services.history.entries()[0].next, "Show me an example");
@@ -468,7 +468,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_for_the_phone_isnt_spoken_on_the_desktop() {
+    async fn speak_none_returns_the_reply_without_speaking_it() {
         let w = world();
 
         let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "play music", "speak": "none"})), local(), None).await;

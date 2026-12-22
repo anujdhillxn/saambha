@@ -1,6 +1,5 @@
-//! Saambha: the server the phone, watch and hotkey talk to, running the agent that does what they
-//! ask, and the dot floating above the other windows that shows what it's doing, with the chat panel
-//! that grows out of it.
+//! Saambha runs the agent and the local HTTPS API for the hotkey, CLI and agent.
+//! A floating dot shows what Saambha is doing and opens the chat panel.
 //!     saambha            runs it
 //!     saambha settings   prints the settings as shell variables, for scripts/install.sh
 

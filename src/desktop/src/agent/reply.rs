@@ -201,7 +201,7 @@ pub fn component(details: &str) -> Option<Component> {
     serde_json::from_str(details).ok()
 }
 
-/// What [details] says, as text, for where components can't be drawn (the phone, the watch).
+/// Plain text for clients that cannot draw the components in [details].
 pub fn as_text(details: &str) -> String {
     component(details).map(|c| c.text()).unwrap_or_default()
 }
@@ -605,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn as_text_for_the_phone() {
+    fn as_text_joins_stacked_text_and_table_rows() {
         let details = r#"{"type": "stack", "children": [{"type": "text", "text": "Picks:"}, {"type": "table", "columns": ["Role", "Where"], "rows": [["SWE", "London"]]}]}"#;
 
         assert_eq!(as_text(details), "Picks:\nRole | Where\nSWE | London");
