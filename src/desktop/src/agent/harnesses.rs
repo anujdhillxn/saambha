@@ -9,22 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::agent::Assistant;
 use crate::agent::model::Choice;
-use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::{Picks, Preferences};
 
-/// The models a harness can be switched to.
-pub enum Models {
-    Listed(Vec<String>),
-    /// Every model Ollama has installed; the one switched from is unloaded.
-    Local(Arc<dyn Ollama>),
-    /// What `agy models` (this command) lists, without the effort each name ends in, as agy takes that
-    /// apart.
-    Agy(Vec<String>),
-    /// What `codex app-server` returns from `model/list`.
-    Codex(String),
-    /// What `claude -p --input-format stream-json --output-format stream-json --verbose` returns from `initialize`.
-    Claude(String),
-}
+mod discovery;
+pub use discovery::Models;
 
 /// A harness the chat can switch to.
 pub struct Agent {
@@ -80,8 +68,7 @@ pub struct Harnesses {
     local: Arc<Choice>,
     /// Local models the shown conversation switched from, to unload before the next command.
     stale: Mutex<Vec<String>>,
-    /// What the CLIs listed, as listing takes them seconds.
-    listed: Mutex<HashMap<&'static str, Vec<String>>>,
+    discovery: discovery::Discovery,
 }
 
 impl Harnesses {
@@ -99,7 +86,7 @@ impl Harnesses {
             models,
         };
         let mut harnesses = Harnesses {
-            agents, configured: harness.into(), defaults: Mutex::new(defaults), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), listed: Mutex::default(),
+            agents, configured: harness.into(), defaults: Mutex::new(defaults), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), discovery: discovery::Discovery::default(),
         };
         harnesses.local = Arc::new(Choice::new(&harnesses.default_model("builtin")));
         harnesses.new = Mutex::new(harnesses.default_picks());
@@ -336,46 +323,7 @@ impl Harnesses {
 
     /// The models [agent] can be switched to.
     pub async fn models_of(&self, agent: &Agent) -> Vec<String> {
-        match &agent.models {
-            Models::Listed(models) => models.clone(),
-            Models::Local(ollama) => match ollama.installed_models().await {
-                Ok(models) => models,
-                Err(e) => {
-                    log::warn!("Can't list Ollama's models: {e}");
-                    Vec::new()
-                }
-            },
-            Models::Agy(command) => {
-                if let Some(models) = self.listed.lock().unwrap().get(agent.name) {
-                    return models.clone();
-                }
-                let models = agy_models(command).await;
-                if !models.is_empty() {
-                    self.listed.lock().unwrap().insert(agent.name, models.clone());
-                }
-                models
-            }
-            Models::Codex(binary) => {
-                if let Some(models) = self.listed.lock().unwrap().get(agent.name) {
-                    return models.clone();
-                }
-                let models = codex_models(binary).await;
-                if !models.is_empty() {
-                    self.listed.lock().unwrap().insert(agent.name, models.clone());
-                }
-                models
-            }
-            Models::Claude(binary) => {
-                if let Some(models) = self.listed.lock().unwrap().get(agent.name) {
-                    return models.clone();
-                }
-                let models = claude_models(binary).await;
-                if !models.is_empty() {
-                    self.listed.lock().unwrap().insert(agent.name, models.clone());
-                }
-                models
-            }
-        }
+        self.discovery.models_of(agent).await
     }
 
     /// Switches the [shown] conversation's harness to [model], one of its models.
@@ -402,104 +350,10 @@ impl Harnesses {
     }
 }
 
-/// The models `agy models` ([command]) lists, as "<model>\t<description>" lines, each name without its
-/// effort.
-async fn agy_models(command: &[String]) -> Vec<String> {
-    let run = tokio::time::timeout(std::time::Duration::from_secs(30), tokio::process::Command::new(&command[0]).args(&command[1..]).output()).await;
-    let output = match run {
-        Ok(Ok(output)) if output.status.success() => output.stdout,
-        failed => {
-            log::warn!("Can't list agy's models: {failed:?}");
-            return Vec::new();
-        }
-    };
-    let mut models: Vec<String> = Vec::new();
-    for line in String::from_utf8_lossy(&output).lines() {
-        let Some((id, _)) = line.split_once('\t') else { continue };
-        let model = ["-low", "-medium", "-high", "-xhigh", "-max"].iter().find_map(|effort| id.strip_suffix(effort)).unwrap_or(id);
-        if !models.iter().any(|m| m == model) {
-            models.push(model.to_string());
-        }
-    }
-    models
-}
-
-/// The models `codex app-server` reports from `model/list`.
-async fn codex_models(binary: &str) -> Vec<String> {
-    let run = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let child = tokio::process::Command::new(binary)
-            .arg("app-server")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("can't run {binary} app-server: {e}"))?;
-        let mut server = crate::agent::codex::app_server::AppServer::start(child).await?;
-        let result = server.request("model/list", serde_json::json!({})).await?;
-        Ok::<Vec<String>, String>(result["data"].as_array().into_iter().flatten()
-            .filter_map(|m| m["id"].as_str().map(String::from))
-            .collect())
-    }).await;
-    match run {
-        Ok(Ok(models)) => models,
-        Ok(Err(e)) => {
-            log::warn!("Can't list Codex's models: {e}");
-            Vec::new()
-        }
-        Err(_) => {
-            log::warn!("Can't list Codex's models: timed out");
-            Vec::new()
-        }
-    }
-}
-
-/// The models `claude` reports from its stream-json `initialize` control request.
-async fn claude_models(binary: &str) -> Vec<String> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let run = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        let mut child = tokio::process::Command::new(binary)
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("can't run {binary}: {e}"))?;
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let mut stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
-        let req = "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n";
-        stdin.write_all(req.as_bytes()).await.map_err(|e| format!("can't write to {binary}: {e}"))?;
-        stdin.flush().await.map_err(|e| format!("can't flush {binary}: {e}"))?;
-        while let Some(line) = stdout.next_line().await.map_err(|e| format!("can't read {binary}: {e}"))? {
-            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-            if msg["type"] != "control_response" || msg["response"]["request_id"] != "1" {
-                continue;
-            }
-            if msg["response"]["subtype"] == "error" {
-                return Err(msg["response"]["error"].as_str().unwrap_or("initialize failed").to_string());
-            }
-            return Ok(msg["response"]["response"]["models"].as_array().into_iter().flatten()
-                .filter_map(|m| m["value"].as_str().map(String::from))
-                .collect());
-        }
-        Err(format!("{binary} exited before answering initialize"))
-    }).await;
-    match run {
-        Ok(Ok(models)) => models,
-        Ok(Err(e)) => {
-            log::warn!("Can't list Claude's models: {e}");
-            Vec::new()
-        }
-        Err(_) => {
-            log::warn!("Can't list Claude's models: timed out");
-            Vec::new()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use crate::agent::tests::Fakes;
 
@@ -742,7 +596,7 @@ mod tests {
     #[tokio::test]
     async fn the_local_harness_offers_every_model_ollama_has_installed() {
         struct Installed;
-        impl Ollama for Installed {
+        impl crate::agent::model::ollama::Ollama for Installed {
             fn installed_models(&self) -> crate::BoxFuture<'_, Result<Vec<String>, String>> {
                 Box::pin(async {
                     Ok(["gemma4:e4b", "gpt-oss:120b-cloud", "qwen3:8b"]
@@ -768,13 +622,24 @@ mod tests {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let mut codex = harnesses(&fakes, dir.path()).agents.remove(0);
         codex.name = "codex";
-        codex.models = Models::Codex(crate::agent::tests::fake("codex"));
+        let wrapper = dir.path().join("list");
+        std::os::unix::fs::symlink(crate::agent::tests::fake("codex"), dir.path().join("codex")).unwrap();
+        std::fs::write(&wrapper, r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+exec ./codex "$@"
+"#).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        codex.models = Models::Codex(wrapper.to_string_lossy().into_owned());
         let mut claude = harnesses(&fakes, dir.path()).agents.remove(0);
         claude.name = "claude";
         claude.models = Models::Claude(crate::agent::tests::fake("claude"));
         let h = Harnesses::new(vec![codex, claude], "codex", "low", Arc::new(Preferences::new(dir.path().join("preferences.json")))).unwrap();
 
-        assert_eq!(h.models_of(h.get("codex").unwrap()).await, ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"]);
+        let codex = h.get("codex").unwrap();
+        let listed = h.models_of(codex).await;
+        assert_eq!(listed, ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"]);
+        std::fs::remove_file(wrapper).unwrap();
+        assert_eq!(h.models_of(codex).await, listed);
         assert_eq!(h.models_of(h.get("claude").unwrap()).await, ["default", "opus", "sonnet", "claude-haiku-5-5"]);
 
         let missing = Harnesses::new(vec![
