@@ -44,18 +44,6 @@ step "HTTPS certificates"
 ../../scripts/gen_certs.sh .
 echo "ok"
 
-step "Mouse (the apps' touchpad moves a virtual one)"
-if [ -w /dev/uinput ]; then
-    echo "ok"
-else
-    echo "Making virtual input devices (/dev/uinput) takes a udev rule that allows it for whoever is logged in,"
-    echo "which needs your password (sudo)"
-    echo 'KERNEL=="uinput", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-saambha-uinput.rules >/dev/null
-    sudo udevadm control --reload
-    sudo udevadm trigger --name-match=uinput
-    echo "allowed"
-fi
-
 step "The app (the server, the dot and its chat panel)"
 if ! command -v cargo &>/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
     echo "Installing Rust (rustup, into ~/.cargo) to build it"
