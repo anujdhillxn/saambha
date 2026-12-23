@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gtk::pango;
+use gtk::{glib, pango};
 use gtk::prelude::*;
 
 use crate::agent::reply::{Check, Component, Direction, Item, Tone};
@@ -271,8 +271,10 @@ fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], pa
     }
     let submit = gtk::Button::builder().label("Submit").css_classes(["primary"]).halign(gtk::Align::Start).sensitive(false).visible(!answered).build();
     for button in &buttons {
-        let (buttons, submit) = (buttons.clone(), submit.clone());
-        button.connect_toggled(move |_| submit.set_sensitive(buttons.iter().any(|b| b.is_active())));
+        let choices: Vec<_> = buttons.iter().map(|b| b.downgrade()).collect();
+        button.connect_toggled(glib::clone!(#[weak] submit, move |_| {
+            submit.set_sensitive(choices.iter().filter_map(|b| b.upgrade()).any(|b| b.is_active()));
+        }));
     }
     let (options, path, actions) = (options.to_vec(), path.to_vec(), actions.clone());
     submit.connect_clicked(move |submit| {
@@ -297,11 +299,11 @@ fn done_box(check: &Check, what: &gtk::Box, path: &[usize], actions: &Rc<Actions
     if check.done {
         what.add_css_class("done");
     }
-    let (what, path, actions) = (what.clone(), path.to_vec(), actions.clone());
-    button.connect_toggled(move |button| {
+    let (path, actions) = (path.to_vec(), actions.clone());
+    button.connect_toggled(glib::clone!(#[weak] what, move |button| {
         if button.is_active() { what.add_css_class("done") } else { what.remove_css_class("done") }
         (actions.done)(&path, button.is_active());
-    });
+    }));
     button
 }
 

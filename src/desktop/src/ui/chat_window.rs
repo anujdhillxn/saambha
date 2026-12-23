@@ -154,8 +154,12 @@ impl ChatWindow {
     pub fn hide(&self) {
         self.keep(false, true);
         self.window.set_fullscreened(false);
+        // Hiding a focused window keeps the focus path, including the entire card.
+        GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
         self.window.set_visible(false);
         self.window.set_child(None::<&gtk::Widget>);
+        // A hidden but realized window still owns its rendering surface and backing buffers.
+        WidgetExt::unrealize(&self.window);
     }
 
     /// Brings the window to the front, with the keyboard.

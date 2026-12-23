@@ -82,8 +82,9 @@ pub(super) fn world() -> World {
         setup_settings.skills_dir = vec![dir.path().join("new-skills")];
         let setup = Server::new(compose::services(&setup_settings).unwrap(), runtime.handle().clone(), &setup_settings);
         check_first_run(&setup, dir.path());
+        check_release(&server, dir.path());
     });
-    let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
+    let panel = Panel::new(server, Rc::default(), Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
     let card: gtk::Widget = panel.widget().clone().upcast();
     let window = gtk::Window::builder().child(&card).build();
     let busy = Activity {
@@ -204,4 +205,48 @@ fn seed_history(path: &Path, exchanges: &[String]) {
     }
     db.execute_batch("UPDATE conversations SET first_answered = (SELECT reply <> '' OR details <> '' FROM exchanges \
                       WHERE conversation_id = conversations.id ORDER BY id LIMIT 1)").unwrap();
+}
+
+fn check_release(server: &Server, dir: &Path) {
+    let state = Rc::<saambha::ui::panel::PanelState>::default();
+    let app = gtk::Application::default();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let closed = Rc::new(Cell::new(false));
+    let window = saambha::ui::chat_window::ChatWindow::new(&app, Saved::new(dir.join("window.json")),
+        glib::clone!(#[strong] closed, move || closed.set(true)));
+    // COST-5: a component's callbacks must not keep its conversation or controls alive.
+    for cycle in 0..3 {
+        let panel = Panel::new(server.clone(), state.clone(), Saved::new(dir.join("conversations.json")), || {}, || {}, || {}, || {});
+        panel.show(None);
+        wait_for(|| panel.settled(), "the conversation to show");
+        let input = first_of::<gtk::TextView>(panel.widget().upcast_ref()).unwrap().buffer();
+        let changed = glib::subclass::SignalId::lookup("changed", gtk::TextBuffer::static_type()).unwrap();
+        if cycle == 0 {
+            input.set_text("still typing");
+        }
+        assert_eq!(input.text(&input.start_iter(), &input.end_iter(), false), "still typing");
+        assert!(!all(panel.widget().upcast_ref(), "placeholder")[0].get_visible());
+        let card = panel.widget().downgrade();
+        let checks: Vec<_> = all(panel.widget().upcast_ref(), "ui-done").iter().map(|w| w.downgrade()).collect();
+        assert!(!checks.is_empty());
+        if cycle > 0 {
+            panel.set_windowed(true);
+            window.show(panel.widget());
+            panel.take_keyboard();
+            wait_for(|| panel.widget().width() > 0, "the chat window to open");
+            let native = panel.widget().root().unwrap().downcast::<gtk::Window>().unwrap();
+            let surface = native.surface().unwrap().downgrade();
+            button(panel.widget().upcast_ref(), "Close the window").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+            assert!(closed.take());
+            window.hide();
+            wait_for(|| surface.upgrade().is_none(), "the closed window’s surface to be released");
+            panel.set_windowed(false);
+            panel.widget().set_visible(false);
+        }
+        let popup = find(panel.widget().upcast_ref(), "models").unwrap().downgrade();
+        drop(panel);
+        wait_for(|| card.upgrade().is_none() && checks.iter().all(|w| w.upgrade().is_none()), "the chat to be released");
+        assert!(popup.upgrade().is_none());
+        assert!(!glib::signal::signal_has_handler_pending(&input, changed, None, true));
+    }
 }

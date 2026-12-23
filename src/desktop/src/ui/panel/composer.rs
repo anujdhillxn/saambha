@@ -24,9 +24,12 @@ impl Panel {
             if !ctrl_v || !clipboard.formats().contains_type(gtk::gdk::Texture::static_type()) {
                 return glib::Propagation::Proceed;
             }
+            let panel = Rc::downgrade(&panel);
             glib::spawn_future_local(async move {
                 match clipboard.read_texture_future().await {
-                    Ok(Some(texture)) => panel.attach(&texture),
+                    Ok(Some(texture)) => {
+                        if let Some(panel) = panel.upgrade() { panel.attach(&texture); }
+                    }
                     Ok(None) => {}
                     Err(e) => log::warn!("Can't read the pasted picture: {e}"),
                 }
@@ -65,18 +68,31 @@ impl Panel {
     /// keeping those of the one shown until now.
     pub(super) fn shows(self: &Rc<Self>, current: Option<String>) {
         self.current.replace(current.clone());
+        let Some(draft) = self.state.drafts.borrow_mut().switch(current.as_deref(), self.input()) else { return };
+        self.set_input(draft);
+    }
+
+    fn input(&self) -> drafts::Draft {
         let buffer = self.text.buffer();
-        let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
-        let left = drafts::Draft { text: typed, pictures: self.attached.borrow().clone() };
-        let Some(draft) = self.drafts.borrow_mut().switch(current.as_deref(), left) else { return };
-        buffer.set_text(&draft.text);
-        self.attached.borrow_mut().clear();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        drafts::Draft { text, pictures: self.state.attached.borrow().clone() }
+    }
+
+    fn set_input(self: &Rc<Self>, draft: drafts::Draft) {
+        self.text.buffer().set_text(&draft.text);
+        self.state.attached.replace(draft.pictures);
+        self.show_pictures();
+    }
+
+    pub(super) fn show_pictures(self: &Rc<Self>) {
         clear(&self.attachments);
-        self.attachments.set_visible(false);
-        for path in draft.pictures {
-            self.add_picture(path);
+        let pictures = self.state.attached.borrow();
+        self.attachments.set_visible(!pictures.is_empty());
+        for path in pictures.iter() {
+            self.add_picture(path.clone());
         }
     }
+
     /// Keeps a pasted picture in a file, to send with the command, and shows it above the entry.
     fn attach(self: &Rc<Self>, texture: &gtk::gdk::Texture) {
         let dir = glib::user_data_dir().join("saambha/attachments");
@@ -85,7 +101,8 @@ impl Panel {
             log::error!("Can't keep the pasted picture: {e}");
             return;
         }
-        self.add_picture(path);
+        self.state.attached.borrow_mut().push(path);
+        self.show_pictures();
         self.text.grab_focus();
     }
 
@@ -99,13 +116,11 @@ impl Panel {
         chip.append(&thumbnail);
         chip.append(&remove);
         remove.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, #[weak] chip, #[strong] path, move |_| {
-            panel.attached.borrow_mut().retain(|p| *p != path);
+            panel.state.attached.borrow_mut().retain(|p| *p != path);
             panel.attachments.remove(&chip);
-            panel.attachments.set_visible(!panel.attached.borrow().is_empty());
+            panel.attachments.set_visible(!panel.state.attached.borrow().is_empty());
         }));
         self.attachments.append(&chip);
-        self.attachments.set_visible(true);
-        self.attached.borrow_mut().push(path);
     }
 
     /// Runs what's typed, with any pictures pasted, as a command: it shows with the history, kept as it's
@@ -113,7 +128,7 @@ impl Panel {
     fn send(self: &Rc<Self>) {
         let buffer = self.text.buffer();
         let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().to_string();
-        let pictures = std::mem::take(&mut *self.attached.borrow_mut());
+        let pictures = std::mem::take(&mut *self.state.attached.borrow_mut());
         if typed.is_empty() && pictures.is_empty() {
             return;
         }
@@ -121,20 +136,22 @@ impl Panel {
         clear(&self.attachments);
         self.attachments.set_visible(false);
         let text = with_pictures(&typed, &pictures);
-        let (panel, conversation) = (self.clone(), self.current.borrow().clone());
+        let conversation = self.current.borrow().clone();
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
         self.scroll_to_end();
         glib::spawn_future_local(async move {
-            panel.server.send_command(conversation.as_deref(), &text, crate::services::Source::Typed).await;
-            panel.show(None);
+            server.send_command(conversation.as_deref(), &text, crate::services::Source::Typed).await;
+            if let Some(panel) = panel.upgrade() { panel.show(None); }
         });
     }
 
     /// Lists the current harness's models again and offers them, keeping the keyboard where it is.
     pub(super) fn refresh_choices(self: &Rc<Self>) {
-        let panel = self.clone();
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
         glib::spawn_future_local(async move {
-            let harness = panel.server.harness().0;
-            let models = panel.server.models().await;
+            let harness = server.harness().0;
+            let models = server.models().await;
+            let Some(panel) = panel.upgrade() else { return };
             if panel.server.harness().0 == harness {
                 panel.show_choices(models);
             }
@@ -174,8 +191,10 @@ impl Panel {
         self.models.append(&heading("Model"));
         let list = model_list(models, &model, glib::clone!(#[weak(rename_to = panel)] self, move |name| {
             let model = name.to_string();
+            let (panel, server) = (Rc::downgrade(&panel), panel.server.clone());
             glib::spawn_future_local(async move {
-                panel.server.switch_model(&model).await;
+                server.switch_model(&model).await;
+                let Some(panel) = panel.upgrade() else { return };
                 if panel.server.model() == model {
                     panel.show_running();
                 } else {

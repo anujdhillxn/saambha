@@ -22,14 +22,14 @@ impl Panel {
             self.seen_file.save(&self.seen.borrow());
             self.tasks_listed.borrow_mut().clear(); // to draw it again, without its dot
         }
-        self.viewing.replace(Some(name.to_string()));
+        self.state.viewing.replace(Some(name.to_string()));
         self.server.new_conversation();
         self.show(None);
     }
 
     /// Opens a task run's full conversation so the user can read it and send follow-up messages.
     fn open_run(self: &Rc<Self>, session: &str) {
-        self.viewing.replace(None);
+        self.state.viewing.replace(None);
         self.server.resume(session);
         self.show(None);
         self.focus();

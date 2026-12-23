@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+#[derive(Clone)]
 pub struct Saved<T> {
     path: PathBuf,
     kind: PhantomData<T>,

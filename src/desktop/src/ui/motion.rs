@@ -10,12 +10,10 @@ pub struct Ease(f64, f64, f64, f64);
 impl Ease {
     pub const LINEAR: Ease = Ease(0.0, 0.0, 1.0, 1.0);
     pub const EASE: Ease = Ease(0.25, 0.1, 0.25, 1.0);
-    pub const IN: Ease = Ease(0.42, 0.0, 1.0, 1.0);
     pub const OUT: Ease = Ease(0.0, 0.0, 0.58, 1.0);
     pub const IN_OUT: Ease = Ease(0.42, 0.0, 0.58, 1.0);
     /// Overshoots, then settles.
     pub const SPRING: Ease = Ease(0.3, 1.6, 0.5, 1.0);
-    pub const POP: Ease = Ease(0.2, 1.2, 0.4, 1.0);
 
     /// How far along the eased value is, [x] of the way through the time.
     pub fn at(self, x: f64) -> f64 {
@@ -83,7 +81,7 @@ mod tests {
 
     #[test]
     fn eases_start_at_nothing_and_end_at_everything() {
-        for ease in [Ease::LINEAR, Ease::EASE, Ease::IN, Ease::OUT, Ease::IN_OUT, Ease::SPRING, Ease::POP] {
+        for ease in [Ease::LINEAR, Ease::EASE, Ease::OUT, Ease::IN_OUT, Ease::SPRING] {
             assert!(close(ease.at(0.0), 0.0) && close(ease.at(1.0), 1.0), "{ease:?}");
         }
     }

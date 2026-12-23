@@ -153,3 +153,5 @@ mod header;
 #[path = "window/rail.rs"]
 mod rail;
 const ANY_BUTTON: &[&str] = &["button", "push button", "toggle button", "radio button"];
+#[path = "window/card.rs"]
+mod card;

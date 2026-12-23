@@ -16,8 +16,9 @@ use super::reveal::{Reveal, menu_shown, toggle_shown};
 use super::widgets::{clear, menu_item, step, watch_row, working_or_stop};
 
 /// What the sidebar shows, picked on the rail left of it.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum Section {
+    #[default]
     Conversations,
     Tasks,
     Agents,
@@ -241,10 +242,10 @@ impl Panel {
         let session = session.to_string();
         self.on_pick(&pin, &menu, glib::clone!(#[strong] session, move |panel| panel.toggle_pin(&session)));
         self.on_pick(&branch, &menu, glib::clone!(#[strong] session, move |panel| {
-            let (panel, session) = (panel.clone(), session.clone());
+            let (panel, server, session) = (Rc::downgrade(panel), panel.server.clone(), session.clone());
             glib::spawn_future_local(async move {
-                if panel.server.branch(&session).await {
-                    panel.viewing.replace(None);
+                if server.branch(&session).await && let Some(panel) = panel.upgrade() {
+                    panel.state.viewing.replace(None);
                     panel.show(None);
                     panel.focus();
                 }

@@ -41,7 +41,7 @@ pub(super) struct SettingsSection {
 }
 
 impl SettingsSection {
-    pub(super) fn new(server: Server) -> Rc<Self> {
+    pub(super) fn new(server: Server, state: Rc<super::PanelState>) -> Rc<Self> {
         let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["conversations", "settings-list"]).build();
         for page in Page::ALL {
             let title = gtk::Label::builder().label(page.name()).xalign(0.).build();
@@ -50,9 +50,14 @@ impl SettingsSection {
         let list = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&rows).build();
         let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true)
             .css_classes(["settings-view"]).build();
-        rows.select_row(rows.row_at_index(0).as_ref());
+        rows.select_row(rows.row_at_index(state.settings_page.get()).as_ref());
         let section = Rc::new(Self { server, list, rows, view });
-        section.rows.connect_row_selected(glib::clone!(#[weak] section, move |_, _| section.reopen()));
+        section.rows.connect_row_selected(glib::clone!(#[weak] section, move |_, row| {
+            if let Some(row) = row {
+                state.settings_page.set(row.index());
+                section.reopen();
+            }
+        }));
         section
     }
 

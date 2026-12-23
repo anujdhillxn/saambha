@@ -54,7 +54,7 @@ impl Panel {
         self.scroll_to_end();
     }
 
-    /// Shows [window] afresh: its rows from those of the exchange [from] on, else its latest batch, and
+    /// Shows [window] afresh: its rows from exchange [from] on, else its latest batch, and
     /// the rows before as the chat needs them.
     fn reset_chat(self: &Rc<Self>, window: Window, run_task: Option<String>, from: Option<i64>) {
         let start = from.and_then(|from| window.rows.iter().position(|(id, _)| *id == from))
@@ -129,15 +129,14 @@ impl Panel {
         if nothing || self.loading.replace(true) {
             return;
         }
-        let panel = self.clone();
-        glib::idle_add_local_once(move || {
+        glib::idle_add_local_once(glib::clone!(#[weak(rename_to = panel)] self, move || {
             panel.loading.set(false);
             let adjustment = panel.scroller.vadjustment();
             let from_end = adjustment.upper() - adjustment.value();
             if panel.build_older() && !panel.stick.get() {
                 panel.anchor.set(Some(from_end));
             }
-        });
+        }));
     }
 
     /// Builds the rows before those the chat shows, a batch of them: whether there were any held. With
@@ -177,9 +176,10 @@ impl Panel {
         if self.reading.replace(true) {
             return;
         }
-        let panel = self.clone();
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
         glib::spawn_future_local(async move {
-            let page = panel.server.older(&session, before).await;
+            let page = server.older(&session, before).await;
+            let Some(panel) = panel.upgrade() else { return };
             panel.reading.set(false);
             let gone = {
                 let mut window = panel.window.borrow_mut();
@@ -212,9 +212,10 @@ impl Panel {
         if self.reading.replace(true) {
             return;
         }
-        let panel = self.clone();
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
         glib::spawn_future_local(async move {
-            let page = panel.server.newer(&session, after).await;
+            let page = server.newer(&session, after).await;
+            let Some(panel) = panel.upgrade() else { return };
             panel.reading.set(false);
             let from = {
                 let mut window = panel.window.borrow_mut();
@@ -262,8 +263,10 @@ impl Panel {
     /// submitting choices does too, then sends the answer as the user's command. What's shown changes
     /// with them, so the reply isn't drawn again for it.
     fn actions(&self, session: &str, exchange: i64) -> Rc<crate::ui::blocks::Actions> {
-        let (server, window, stick, session) = (self.server.clone(), self.window.clone(), self.stick.clone(), session.to_string());
-        let changed = Rc::new(move |details: String| window.borrow_mut().change_details(exchange, &details));
+        let (server, window, stick, session) = (self.server.clone(), Rc::downgrade(&self.window), self.stick.clone(), session.to_string());
+        let changed = Rc::new(move |details: String| {
+            if let Some(window) = window.upgrade() { window.borrow_mut().change_details(exchange, &details); }
+        });
         let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, stick));
         Rc::new(crate::ui::blocks::Actions {
             done: Box::new(move |path, ticked| {

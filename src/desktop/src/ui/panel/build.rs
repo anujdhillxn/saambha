@@ -6,7 +6,7 @@ use super::*;
 impl Panel {
     /// The card, its sidebar open or not as kept in [listing]; [close] puts it away, [pop] moves it
     /// into its window or back, [logs] opens the detailed logs, and [resized] is told when its size changes.
-    pub fn new(server: Server, listing: Saved<bool>, close: impl Fn() + 'static, pop: impl Fn() + 'static,
+    pub fn new(server: Server, state: Rc<PanelState>, listing: Saved<bool>, close: impl Fn() + 'static, pop: impl Fn() + 'static,
                logs: impl Fn() + 'static, resized: impl Fn() + 'static) -> Rc<Self> {
         let seen_file = Saved::new(glib::user_data_dir().join("saambha/tasks_seen.json"));
         let pinned_file: Saved<HashSet<String>> = listing.sibling("pinned.json");
@@ -20,7 +20,7 @@ impl Panel {
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
         let agents = AgentsSection::new(server.clone());
-        let settings = SettingsSection::new(server.clone());
+        let settings = SettingsSection::new(server.clone(), state.clone());
         let scrolled = |list: &gtk::ListBox| gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build();
         for (section, content, extra) in [(Section::Conversations, scrolled(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
                                           (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None),
@@ -120,12 +120,13 @@ impl Panel {
             .child(&Column::new(&chat))
             .build();
 
-        let text = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
+        let text = gtk::TextView::builder().buffer(&state.buffer).wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
         // As wide as the field, whatever it says (an offered command can be long): cut short past that.
         let placeholder = gtk::Label::builder().label(PLACEHOLDER).css_classes(["placeholder"]).xalign(0.0)
             .halign(gtk::Align::Fill).valign(gtk::Align::Start).can_target(false)
             .ellipsize(pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).build();
-        text.buffer().connect_changed(glib::clone!(#[weak] placeholder, move |buffer| placeholder.set_visible(buffer.char_count() == 0)));
+        placeholder.set_visible(state.buffer.char_count() == 0);
+        let changed = state.buffer.connect_changed(glib::clone!(#[weak] placeholder, move |buffer| placeholder.set_visible(buffer.char_count() == 0)));
         let field = gtk::Overlay::builder().child(&gtk::ScrolledWindow::builder()
             .child(&text).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
         // One line high, whatever is typed: more lines scroll.
@@ -209,15 +210,16 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, settings, views, section: std::cell::Cell::new(Section::Conversations), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attached: RefCell::new(Vec::new()), attachments, drafts: RefCell::default(), context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), viewing: RefCell::new(None), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, agents, settings, views, state, changed: Some(changed), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
+        panel.show_pictures();
         panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.set_listed(!panel.sidebar.get_visible())));
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-                panel.section.set(section);
+                panel.state.section.set(section);
                 panel.set_listed(true);
             }));
         }
@@ -245,7 +247,7 @@ impl Panel {
             panel.fold(&name);
         }));
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            panel.viewing.replace(None);
+            panel.state.viewing.replace(None);
             panel.server.new_conversation();
             panel.show(None);
             panel.focus();
@@ -270,7 +272,7 @@ impl Panel {
                 SidebarRow::Heading(_) => None,
             });
             if let Some(session) = session {
-                panel.viewing.replace(None);
+                panel.state.viewing.replace(None);
                 panel.server.resume(&session);
                 panel.show(None);
                 panel.focus();

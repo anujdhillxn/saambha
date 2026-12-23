@@ -108,6 +108,14 @@ pub(super) fn run() -> std::process::ExitCode {
             println!("FAILED a_rows_menu_pins_and_deletes_its_conversation:\n{why}");
         }
     }
+    // COST-5: close before the queued command even starts, so it cannot have finished.
+    let input = first_of::<gtk::TextView>(&main_widget(&world)).unwrap();
+    input.buffer().set_text("hello");
+    button(&world.card, "Send").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+    assert_eq!(input.buffer().char_count(), 0);
+    let panel = Rc::downgrade(&world.panel);
+    drop(world.panel);
+    assert!(panel.upgrade().is_none(), "the queued command retained the panel");
     println!("\nui: {failed} failed");
     std::process::ExitCode::from(u8::from(failed > 0))
 }
