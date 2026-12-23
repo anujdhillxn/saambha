@@ -82,7 +82,9 @@ fn app_icon() -> Vec<std::ffi::c_long> {
 }
 
 pub struct ChatWindow {
-    window: gtk::ApplicationWindow,
+    app: gtk::Application,
+    closed: Box<dyn Fn()>,
+    window: RefCell<Option<gtk::ApplicationWindow>>,
     saved: Saved<Placement>,
     placement: Cell<Placement>,
     keeping: RefCell<Option<glib::SourceId>>,
@@ -92,47 +94,10 @@ impl ChatWindow {
     /// The window, not shown yet; [closed] is told when it's closed from its title bar.
     pub fn new(app: &gtk::Application, saved: Saved<Placement>, closed: impl Fn() + 'static) -> Rc<Self> {
         let placement = saved.load().unwrap_or_default();
-        let window = gtk::ApplicationWindow::builder()
-            .application(app)
-            .title("Saambha")
-            .icon_name(ICON)
-            .default_width(placement.width)
-            .default_height(placement.height)
-            // Drawn by the app rather than the window manager, and empty: the chat's header is the title bar.
-            .titlebar(&gtk::Box::builder().visible(false).build())
-            .build();
-        let me = Rc::new(ChatWindow { window, saved, placement: Cell::new(placement), keeping: RefCell::default() });
-        me.window.connect_close_request(move |_| {
-            closed();
-            glib::Propagation::Stop
-        });
-        let keys = gtk::EventControllerKey::new();
-        keys.connect_key_pressed(|controller, key, _, _| {
-            let window = controller.widget().and_downcast::<gtk::Window>().expect("the window");
-            match fullscreen_after(key, window.is_fullscreen()) {
-                Some(fullscreen) => {
-                    window.set_fullscreened(fullscreen);
-                    glib::Propagation::Stop
-                }
-                None => glib::Propagation::Proceed,
-            }
-        });
-        me.window.add_controller(keys);
-        me.window.connect_realize(move |window| {
-            if x11::is_x11(window.upcast_ref()) {
-                x11::set_icon(window.upcast_ref(), &app_icon());
-            }
-        });
-        // Asked as it's mapped: a window manager can ignore where an unmapped window asks to go.
-        me.window.connect_map(glib::clone!(#[weak] me, move |window| {
-            if let Some(at) = me.placement.get().at.filter(|_| x11::is_x11(window.upcast_ref())) {
-                x11::place(window.upcast_ref(), at.x, at.y);
-            }
-        }));
-        for property in ["default-width", "default-height", "maximized"] {
-            me.window.connect_notify_local(Some(property), glib::clone!(#[weak] me, move |_, _| me.keep_soon()));
-        }
-        me
+        Rc::new(Self {
+            app: app.clone(), closed: Box::new(closed), window: RefCell::default(),
+            saved, placement: Cell::new(placement), keeping: RefCell::default(),
+        })
     }
 
     /// Whether the chat was in the window when last kept.
@@ -140,40 +105,83 @@ impl ChatWindow {
         self.placement.get().windowed
     }
 
-    /// Shows [chat] in the window, at the size, place and state it was left in.
-    pub fn show(&self, chat: &impl IsA<gtk::Widget>) {
+    /// Each opening gets a fresh window: GTK can still consider the previous one fullscreen
+    /// when its surface goes away before the window manager has answered.
+    pub fn show(self: &Rc<Self>, chat: &impl IsA<gtk::Widget>) {
+        let me = self;
         let placement = self.placement.get();
-        self.window.set_child(Some(chat));
-        self.window.set_default_size(placement.width, placement.height);
-        self.window.set_maximized(placement.maximized);
-        self.window.present();
-        self.keep(true, false); // where it is, once the window manager has put it
+        let window = gtk::ApplicationWindow::builder()
+            .application(&self.app)
+            .title("Saambha")
+            .icon_name(ICON)
+            .default_width(placement.width)
+            .default_height(placement.height)
+            // Drawn by the app rather than the window manager, and empty: the chat's header is the title bar.
+            .titlebar(&gtk::Box::builder().visible(false).build())
+            .build();
+        window.connect_close_request(glib::clone!(#[weak] me, #[upgrade_or] glib::Propagation::Proceed, move |_| {
+            (me.closed)();
+            glib::Propagation::Stop
+        }));
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(#[weak] me, #[upgrade_or] glib::Propagation::Proceed, move |controller, key, _, _| {
+            let window = controller.widget().and_downcast::<gtk::Window>().expect("the window");
+            match fullscreen_after(key, window.is_fullscreen()) {
+                Some(fullscreen) => {
+                    if fullscreen { me.keep_now(); }
+                    window.set_fullscreened(fullscreen);
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        }));
+        window.add_controller(keys);
+        window.connect_realize(move |window| {
+            if x11::is_x11(window.upcast_ref()) {
+                x11::set_icon(window.upcast_ref(), &app_icon());
+            }
+        });
+        // Asked as it's mapped: a window manager can ignore where an unmapped window asks to go.
+        window.connect_map(glib::clone!(#[weak] me, move |window| {
+            if let Some(at) = me.placement.get().at.filter(|_| x11::is_x11(window.upcast_ref())) {
+                x11::place(window.upcast_ref(), at.x, at.y);
+            }
+        }));
+        for property in ["default-width", "default-height", "maximized"] {
+            window.connect_notify_local(Some(property), glib::clone!(#[weak] me, move |_, _| me.keep_soon()));
+        }
+        window.set_child(Some(chat));
+        window.set_maximized(placement.maximized);
+        self.window.replace(Some(window.clone()));
+        window.present();
+        self.keep(true, None);
     }
 
-    /// Takes the chat out of the window, and puts the window away.
+    /// Takes the chat out of the window and releases its rendering surface.
     pub fn hide(&self) {
-        self.keep(false, true);
-        self.window.set_fullscreened(false);
-        // Hiding a focused window keeps the focus path, including the entire card.
-        GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
-        self.window.set_visible(false);
-        self.window.set_child(None::<&gtk::Widget>);
-        // A hidden but realized window still owns its rendering surface and backing buffers.
-        WidgetExt::unrealize(&self.window);
+        let window = self.window.take().expect("chat in window");
+        self.keep(false, Some(&window));
+        GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+        window.set_child(None::<&gtk::Widget>);
+        window.destroy();
+        if let Some(pending) = self.keeping.take() {
+            pending.remove();
+        }
     }
 
     /// Brings the window to the front, with the keyboard.
     pub fn raise(&self) {
-        self.window.present();
-        if x11::is_x11(self.window.upcast_ref()) {
-            x11::activate(self.window.upcast_ref()); // as present() alone, the window manager can refuse it
+        let window = self.window.borrow().as_ref().expect("chat in window").clone();
+        window.present();
+        if x11::is_x11(window.upcast_ref()) {
+            x11::activate(window.upcast_ref()); // as present() alone, the window manager can refuse it
         }
     }
 
-    /// Keeps where the window is now, as Saambha quits: a window that's only moved isn't kept otherwise.
+    /// Keeps moves too, before going fullscreen or quitting.
     pub fn keep_now(&self) {
-        if self.window.is_visible() {
-            self.keep(true, true);
+        if let Some(window) = self.window.borrow().as_ref() {
+            self.keep(true, Some(window));
         }
     }
 
@@ -185,23 +193,20 @@ impl ChatWindow {
         let pending = glib::timeout_add_local_once(KEEP_AFTER, move || {
             if let Some(me) = me.upgrade() {
                 me.keeping.take();
-                me.keep(me.window.is_visible(), true);
+                me.keep_now();
             }
         });
         self.keeping.replace(Some(pending));
     }
 
-    /// Keeps whether the chat's in the window and, if [measured], where the window is.
-    fn keep(&self, windowed: bool, measured: bool) {
+    fn keep(&self, windowed: bool, window: Option<&gtk::ApplicationWindow>) {
         let mut placement = self.placement.get();
         placement.windowed = windowed;
-        if measured && self.window.is_visible() {
-            let (width, height) = self.window.default_size(); // its size when not maximized or fullscreen
-            placement.width = width;
-            placement.height = height;
-            placement.maximized = self.window.is_maximized();
-            if self.window.is_realized() && x11::is_x11(self.window.upcast_ref()) && !placement.maximized && !self.window.is_fullscreen() {
-                let (x, y) = x11::origin(self.window.upcast_ref());
+        if let Some(window) = window.filter(|w| !w.is_fullscreen()) {
+            placement.maximized = window.is_maximized();
+            (placement.width, placement.height) = window.default_size(); // normal size even when maximized
+            if !placement.maximized && window.is_realized() && x11::is_x11(window.upcast_ref()) {
+                let (x, y) = x11::origin(window.upcast_ref());
                 placement.at = Some(Point { x, y });
             }
         }

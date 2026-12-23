@@ -25,7 +25,17 @@ async fn position(app: &App) -> Value {
 
 /// DOT-5
 #[tokio::test]
-async fn reopen_after_idle_restores_section_draft_and_scroll() {
+async fn reopen_immediately_at_latest_with_section_and_draft() {
+    reopen_after_scrolling_up(Duration::ZERO).await;
+}
+
+/// DOT-5
+#[tokio::test]
+async fn reopen_after_idle_at_latest_with_section_and_draft() {
+    reopen_after_scrolling_up(Duration::from_secs(12)).await;
+}
+
+async fn reopen_after_scrolling_up(delay: Duration) {
     let (app, last) = open(30).await;
     app.click("Tasks").await;
     assert!(eventually(async || rail::marked_active(&app, "Tasks").await).await, "DOT-5: opened Tasks; not marked active");
@@ -37,18 +47,23 @@ async fn reopen_after_idle_restores_section_draft_and_scroll() {
     let before = position(&app).await;
     let at = before["at"].as_f64().unwrap();
     let bottom = before["max"].as_f64().unwrap() - before["page"].as_f64().unwrap();
-    assert!((initial["at"].as_f64().unwrap() - at).abs() > 10.0 && at > 10.0 && bottom - at > 10.0,
+    assert!(initial["at"].as_f64().unwrap() - at > 10.0 && at > 10.0 && bottom - at > 10.0,
         "DOT-5: tried to scroll into the middle before closing; expected movement away from the bottom, got {initial} then {before}");
     close(&app).await;
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    let closed = tokio::time::Instant::now();
+    if !delay.is_zero() { tokio::time::sleep(delay).await; }
     app.click_dot().await;
+    let elapsed = closed.elapsed();
+    assert!(!delay.is_zero() || elapsed < Duration::from_secs(1),
+        "DOT-5 setup: expected to click the dot within one second of closing, took {elapsed:?}");
     assert!(eventually(async || rail::marked_active(&app, "Tasks").await && app.on_screen().await.iter().any(|s| s.contains(&last))).await,
-        "DOT-5: reopened after 12s; expected Tasks and conversation ending {last}; saw {:?}", app.on_screen().await);
-    assert_eq!(ask(&app, &["field"]).await, draft, "DOT-5: reopened after 12s; expected unsent draft {draft}");
+        "DOT-5: reopened after {elapsed:?}; expected Tasks and conversation ending {last}; saw {:?}", app.on_screen().await);
+    assert_eq!(ask(&app, &["field"]).await, draft, "DOT-5: reopened after {elapsed:?}; expected unsent draft {draft}");
     tokio::time::sleep(Duration::from_millis(500)).await;
     let after = position(&app).await;
-    assert!((before["at"].as_f64().unwrap() - after["at"].as_f64().unwrap()).abs() <= 2.0,
-        "DOT-5: reopened after 12s; expected same scroll {before}, got {after}");
+    let bottom = after["max"].as_f64().unwrap() - after["page"].as_f64().unwrap();
+    assert!(after["at"].as_f64().unwrap() >= bottom - 3.0,
+        "DOT-5: scrolled up to {before}, reopened after {elapsed:?}; expected latest message at bottom {bottom}, got {after}");
 }
 
 /// DOT-5

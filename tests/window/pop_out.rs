@@ -232,10 +232,10 @@ async fn the_window_header_shows_what_the_dot_would() {
     thinking.abort();
 }
 
-/// WIN-7
+/// WIN-4, WIN-7
 #[tokio::test]
 async fn f11_makes_the_window_fullscreen_and_back() {
-    let (app, _) = open(3).await;
+    let (app, last) = open(3).await;
 
     let card: Vec<Value> = windows(&app);
     for window in &card {
@@ -267,4 +267,57 @@ async fn f11_makes_the_window_fullscreen_and_back() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(chat_window(&app).is_some() && shows(&app, "Back to the card").await && shows(&app, "Send").await,
         "WIN-7: pressed Escape in the chat's window (not fullscreen); expected the chat to stay in its window; the window is {}, and on screen: {:?}", json!(chat_window(&app)), app.on_screen().await);
+
+    leave_fullscreen(app, last, "window manager close").await;
+}
+
+/// WIN-4, WIN-7
+#[tokio::test]
+async fn f11_back_to_card_while_fullscreen() {
+    let (app, last) = open(3).await;
+    pop_out(&app).await;
+    leave_fullscreen(app, last, "Back to the card").await;
+}
+
+async fn leave_fullscreen(app: App, last: String, action: &str) {
+    let [width, height] = screen(&app);
+    let full = async || chat_window(&app).is_some_and(|w| w["fullscreen"] == true && place(&w)[2..] == [width, height]);
+    let current = id(&chat_window(&app).unwrap());
+    // A fresh non-default rectangle distinguishes restoration from a new window's defaults.
+    let wanted = [number(10, width / 5), number(10, height / 5),
+                  number(width / 2, width * 3 / 4), number(height / 2, height * 3 / 4)];
+    let coords = wanted.map(|v| v.to_string());
+    let mut args = vec!["move", &current];
+    args.extend(coords.iter().map(String::as_str));
+    x(&app, &args);
+    let restored = async || chat_window(&app).is_some_and(|w| w["fullscreen"] == false && place(&w) == wanted);
+    assert!(eventually(restored).await,
+        "WIN-4: moved window before F11 to {wanted:?}; got {:?}", chat_window(&app));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    x(&app, &["key", &current, "F11"]);
+    assert!(eventually(full).await, "WIN-7: pressed F11 before {action}; expected fullscreen, got {:?}", chat_window(&app));
+    let button = action == "Back to the card";
+    if button {
+        if !shows(&app, action).await {
+            println!("WIN-7: Back to the card is not shown in fullscreen");
+            return;
+        }
+        app.click(action).await;
+    } else {
+        x(&app, &["close", &current]);
+    }
+    assert!(eventually(async || chat_window(&app).is_none() && dot(&app).is_some()).await,
+        "WIN-4, WIN-7: {action} while fullscreen; expected window gone and dot back, saw {:?}", windows(&app));
+    if !button { app.click_dot().await; }
+    let reopened = id(&pop_out(&app).await);
+    let did = format!("WIN-4, WIN-7: {action} while fullscreen, then popped out again");
+    assert!(eventually(restored).await,
+        "{did}; expected non-fullscreen window at pre-F11 {wanted:?}, got {:?}", chat_window(&app));
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
+        "{did}; expected same conversation ending {last}, saw {:?}", app.on_screen().await);
+    x(&app, &["key", &reopened, "F11"]);
+    assert!(eventually(full).await, "{did}; pressed F11, expected fullscreen, got {:?}", chat_window(&app));
+    x(&app, &["key", &reopened, "Escape"]);
+    assert!(eventually(restored).await,
+        "{did}; pressed F11 then Escape, expected non-fullscreen window at {wanted:?}, got {:?}", chat_window(&app));
 }

@@ -215,7 +215,7 @@ fn check_release(server: &Server, dir: &Path) {
     let window = saambha::ui::chat_window::ChatWindow::new(&app, Saved::new(dir.join("window.json")),
         glib::clone!(#[strong] closed, move || closed.set(true)));
     // COST-5: a component's callbacks must not keep its conversation or controls alive.
-    for cycle in 0..3 {
+    for cycle in 0..4 {
         let panel = Panel::new(server.clone(), state.clone(), Saved::new(dir.join("conversations.json")), || {}, || {}, || {}, || {});
         panel.show(None);
         wait_for(|| panel.settled(), "the conversation to show");
@@ -235,10 +235,22 @@ fn check_release(server: &Server, dir: &Path) {
             panel.take_keyboard();
             wait_for(|| panel.widget().width() > 0, "the chat window to open");
             let native = panel.widget().root().unwrap().downcast::<gtk::Window>().unwrap();
+            assert!(!native.is_fullscreen());
+            if cycle == 1 {
+                native.set_default_size(910, 710);
+                window.keep_now();
+                native.fullscreen();
+            } else {
+                assert_eq!(native.default_size(), (910, 710));
+                if cycle == 2 { native.maximize(); }
+            }
             let surface = native.surface().unwrap().downgrade();
             button(panel.widget().upcast_ref(), "Close the window").and_downcast::<gtk::Button>().unwrap().emit_clicked();
             assert!(closed.take());
             window.hide();
+            let released = native.downgrade();
+            drop(native);
+            wait_for(|| released.upgrade().is_none(), "the chat window to be released");
             wait_for(|| surface.upgrade().is_none(), "the closed window’s surface to be released");
             panel.set_windowed(false);
             panel.widget().set_visible(false);
