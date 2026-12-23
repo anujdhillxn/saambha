@@ -235,6 +235,7 @@ fn check_release(server: &Server, dir: &Path) {
             panel.take_keyboard();
             wait_for(|| panel.widget().width() > 0, "the chat window to open");
             let native = panel.widget().root().unwrap().downcast::<gtk::Window>().unwrap();
+            assert!(native.renderer().unwrap().is::<gtk::gsk::CairoRenderer>());
             assert!(!native.is_fullscreen());
             if cycle == 1 {
                 native.set_default_size(910, 710);
