@@ -40,6 +40,8 @@ warnings.simplefilter("ignore", DeprecationWarning)
 
 SAME = 14  # summed RGB difference under which two pixels count as one colour
 MAX_DOT_GAP = 3  # blank rows between a dot and its stem
+MAX_DOT_HEIGHT = 3  # taller ink bands are letter bodies, not detached dots (px)
+MIN_STEM_RATIO = 3  # the stem below must be at least this many times the dot height
 FIRST_OTHER_PAST = 8  # px right of the title's left edge past which another thing in the row bounds its room
 HOVER_SETTLE = 0.8  # seconds for a hover to be drawn
 
@@ -52,7 +54,7 @@ def count_lines(rows):
     for upper, lower in zip(bands, bands[1:]):
         gap = lower.start() - upper.end()
         # A detached dot sits just above its own much taller stem, not across a line break.
-        if gap <= MAX_DOT_GAP and len(upper.group()) <= 3 and len(lower.group()) >= 3 * len(upper.group()):
+        if gap <= MAX_DOT_GAP and len(upper.group()) <= MAX_DOT_HEIGHT and len(lower.group()) >= MIN_STEM_RATIO * len(upper.group()):
             lines -= 1
     return lines
 
