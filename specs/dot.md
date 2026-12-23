@@ -23,4 +23,4 @@ What the dot shows of what Saambha is doing.
   changes size, the dot goes to that same place on the new one, moved just enough to be wholly on it,
   whether the chat is open or closed. An open card stays open, wholly on the screen, and the next click on
   the dot opens a closed one there. Neither that nor switching workspaces takes the keyboard from the
-  window in use.
+  window in use: the card takes it when it's opened, and when it's clicked after another window took it.
