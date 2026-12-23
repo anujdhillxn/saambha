@@ -239,3 +239,13 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
     pick(&app, &n_open_key).await;
     check(&app, &n_open_key, "nested agent", "selected", false, &format!("{}, then the agent's conversation was clicked", n_what(&n_open))).await;
 }
+
+/// CHAT-20: check the screenshot measurement against fixed single and wrapped titles.
+#[test]
+fn dotted_letters_do_not_count_as_extra_lines() {
+    let out = Command::new("python3")
+        .args(["-B", "support/test_fade.py"])
+        .output()
+        .expect("CHAT-20: run the fixed title measurements");
+    assert!(out.status.success(), "CHAT-20: fixed title measurements failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr));
+}

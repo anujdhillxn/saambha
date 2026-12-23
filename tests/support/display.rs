@@ -264,6 +264,11 @@ fn create_slot(id: usize) -> (Slot, Vec<Child>) {
     let (disp_r, disp_w) = std::io::pipe().expect("pipe for Xvfb");
     let fd = disp_w.as_raw_fd();
     let mut xvfb_cmd = Command::new("Xvfb");
+    // NVIDIA EGL can crash Xvfb in a sandbox without GPU access.
+    let mesa = Path::new("/usr/share/glvnd/egl_vendor.d/50_mesa.json");
+    if mesa.is_file() {
+        xvfb_cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);
+    }
     xvfb_cmd
         .args(["-displayfd", &fd.to_string(), "-screen", "0", SCREEN, "-nolisten", "tcp"])
         .stdin(Stdio::null())

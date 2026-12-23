@@ -681,3 +681,19 @@ async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
     assert!(calls[4]["session"] != calls[3]["session"] && copy.contains(&branch_request) && tool.is_some_and(|t| copy.contains(&t)),
         "CHAT-14: {sent}; expected a separate session holding the original tool result and latest exchange; got {calls:?}");
 }
+
+/// CHAT-1
+#[tokio::test]
+async fn the_first_command_as_soon_as_the_api_answers_continues_the_conversation_opened_at_startup() {
+    let (session, earlier, history) = conversation(TWO_HOURS);
+    let body = json!({"text": format!("{} {}", word(), word()), "speak": "none"});
+    // Opening counts as use even before the chat is drawn. Wait only for the API.
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
+    let sent = format!("CHAT-1: started on {session} (reply {earlier:?} two hours ago), sent POST /command {body} as soon as the API answered");
+    assert_eq!(status, StatusCode::OK, "{sent}; expected 200, got {status} {reply}");
+    let calls = runs(&app);
+    assert_eq!(calls.len(), 1, "{sent}; expected one agent run, got {calls:?}");
+    assert!(carries_on(&calls[0], &session, &earlier),
+        "{sent}; opening counts as use, so expected the agent to resume {session} or receive its earlier chat; got {}", calls[0]);
+}

@@ -43,6 +43,14 @@ FIRST_OTHER_PAST = 8  # px right of the title's left edge past which another thi
 HOVER_SETTLE = 0.8  # seconds for a hover to be drawn
 
 
+def count_lines(rows):
+    """Count text bodies, not detached dots above i and j, relative to the font on screen."""
+    profile = "".join("#" if ink else "." for ink in rows)
+    heights = [band.count("#") for band in profile.split("." * MIN_GAP)]
+    tallest = max(heights)
+    return sum(0 < tallest <= 2 * height for height in heights)
+
+
 def box(node):
     e = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
     return e.x, e.y, e.width, e.height
@@ -132,14 +140,8 @@ def main(pid, png, key, *mode):
     x0, x1 = max(lx, ix), min(cut, shot.w)
     y0, y1 = max(ly, iy), min(ly + lh, iy + ih, shot.h)
     bg = Counter(shot.px(x, y) for y in range(y0, y1) for x in range(x0, x1)).most_common(1)[0][0]
-    bands, gap = 0, MIN_GAP
-    for y in range(y0, y1):
-        if any(diff(shot.px(x, y), bg) > TEXT for x in range(x0, x1)):
-            if gap >= MIN_GAP:
-                bands += 1
-            gap = 0
-        else:
-            gap += 1
+    bands = count_lines(any(diff(shot.px(x, y), bg) > TEXT for x in range(x0, x1))
+                        for y in range(y0, y1))
     peak, median = [], []
     for x in range(x0, x1):
         d = [diff(shot.px(x, y), bg) for y in range(y0, y1)]
