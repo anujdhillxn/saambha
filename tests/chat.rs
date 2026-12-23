@@ -114,10 +114,10 @@ async fn a_typed_message_in_a_new_conversation_starts_one() {
 #[tokio::test]
 async fn a_spoken_command_after_an_hour_unused_starts_a_new_conversation_and_the_chat_shows_it() {
     let (app, session, earlier) = showing_an_old_conversation().await;
-    let phone = app.device(HERE);
+    let local_client = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
-    let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
+    let (status, reply) = local_client.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
     assert_eq!(status, StatusCode::OK, "CHAT-1: sent {sent}; expected 200, got {status} {reply}");
 
     let calls = runs(&app);
@@ -140,18 +140,22 @@ async fn a_spoken_command_within_the_hour_goes_to_the_conversation_last_used() {
     let ttl = 120 + RandomState::new().hash_one(1u8) % 600;
     let (session, earlier, history) = conversation(TWO_HOURS);
     let app = App::start("claude", &[("OPEN_CONVERSATION", &session), ("CONVERSATION_TTL", &ttl.to_string())], &history).await;
-    assert!(eventually(async || app.on_screen().await.contains(&earlier)).await,
-        "test setup: started showing conversation {session} (replied {earlier:?}); it isn't on screen: {:?}", app.on_screen().await);
-    let phone = app.device(HERE);
+    // Opening counts as use even before the chat is drawn. Wait only for the API.
+    let local_client = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
-    let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
+    let (status, reply) = local_client.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
     assert_eq!(status, StatusCode::OK, "CHAT-1: sent {sent}; expected 200, got {status} {reply}");
 
     let calls = runs(&app);
     assert_eq!(calls.len(), 1, "CHAT-1: sent {sent}; expected one agent run; there were {calls:?}");
     assert!(carries_on(&calls[0], &session, &earlier),
         "CHAT-1: sent {sent} with conversation {session} (its reply {earlier:?}) opened seconds ago, SAAMBHA_CONVERSATION_TTL {ttl} s; expected a spoken command within the TTL to go to it (the agent resuming {session}, or given its chat so far); the agent was run with {}", calls[0]);
+    assert!(eventually(async || {
+        let shown = app.on_screen().await;
+        shown.contains(&earlier) && shown.iter().any(|s| s.starts_with("You said: ") && s.contains(&spoken))
+    }).await,
+        "CHAT-1: sent {sent} as soon as the API answered; expected the chat to show {session} with both {earlier:?} and the new reply to {spoken:?}; on screen: {:?}", app.on_screen().await);
 }
 
 /// Hides the chat and shows it again, [times] times.
@@ -256,10 +260,10 @@ async fn the_chat_keeps_a_new_conversation_when_hidden_and_shown_again() {
 #[tokio::test]
 async fn the_chat_keeps_the_conversation_a_spoken_command_starts() {
     let (app, session, earlier) = showing_an_old_conversation().await;
-    let phone = app.device(HERE);
+    let local_client = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
-    let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
+    let (status, reply) = local_client.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
     assert_eq!(status, StatusCode::OK, "CHAT-2: sent {sent}; expected 200, got {status} {reply}");
     let new_one = async || {
         let shown = app.on_screen().await;
@@ -680,20 +684,4 @@ async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
     let copy = calls[4]["history"].as_str().unwrap_or_default();
     assert!(calls[4]["session"] != calls[3]["session"] && copy.contains(&branch_request) && tool.is_some_and(|t| copy.contains(&t)),
         "CHAT-14: {sent}; expected a separate session holding the original tool result and latest exchange; got {calls:?}");
-}
-
-/// CHAT-1
-#[tokio::test]
-async fn the_first_command_as_soon_as_the_api_answers_continues_the_conversation_opened_at_startup() {
-    let (session, earlier, history) = conversation(TWO_HOURS);
-    let body = json!({"text": format!("{} {}", word(), word()), "speak": "none"});
-    // Opening counts as use even before the chat is drawn. Wait only for the API.
-    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
-    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
-    let sent = format!("CHAT-1: started on {session} (reply {earlier:?} two hours ago), sent POST /command {body} as soon as the API answered");
-    assert_eq!(status, StatusCode::OK, "{sent}; expected 200, got {status} {reply}");
-    let calls = runs(&app);
-    assert_eq!(calls.len(), 1, "{sent}; expected one agent run, got {calls:?}");
-    assert!(carries_on(&calls[0], &session, &earlier),
-        "{sent}; opening counts as use, so expected the agent to resume {session} or receive its earlier chat; got {}", calls[0]);
 }

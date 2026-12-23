@@ -21,6 +21,7 @@ Exits 2 if no such row is on screen; 3 if only the row itself holds <key>, so th
 told from the rest of the row.
 """
 import json
+import re
 import statistics
 import sys
 import time
@@ -38,7 +39,7 @@ from screen import TEXT, Shot, diff  # noqa: E402
 warnings.simplefilter("ignore", DeprecationWarning)
 
 SAME = 14  # summed RGB difference under which two pixels count as one colour
-MIN_GAP = 2  # rows without text that part two lines of text
+MAX_DOT_GAP = 3  # blank rows between a dot and its stem
 FIRST_OTHER_PAST = 8  # px right of the title's left edge past which another thing in the row bounds its room
 HOVER_SETTLE = 0.8  # seconds for a hover to be drawn
 
@@ -46,9 +47,14 @@ HOVER_SETTLE = 0.8  # seconds for a hover to be drawn
 def count_lines(rows):
     """Count text bodies, not detached dots above i and j, relative to the font on screen."""
     profile = "".join("#" if ink else "." for ink in rows)
-    heights = [band.count("#") for band in profile.split("." * MIN_GAP)]
-    tallest = max(heights)
-    return sum(0 < tallest <= 2 * height for height in heights)
+    bands = list(re.finditer(r"#+(?:\.#+)*", profile))
+    lines = len(bands)
+    for upper, lower in zip(bands, bands[1:]):
+        gap = lower.start() - upper.end()
+        # A detached dot sits just above its own much taller stem, not across a line break.
+        if gap <= MAX_DOT_GAP and len(upper.group()) <= 3 and len(lower.group()) >= 3 * len(upper.group()):
+            lines -= 1
+    return lines
 
 
 def box(node):
