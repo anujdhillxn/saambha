@@ -345,6 +345,10 @@ pub mod tests {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
+    fn remote() -> IpAddr {
+        IpAddr::from([192, 168, 0, 12])
+    }
+
     pub fn local() -> IpAddr {
         IpAddr::from([127, 0, 0, 1])
     }
@@ -353,7 +357,6 @@ pub mod tests {
     #[tokio::test]
     async fn non_local_requests_are_forbidden() {
         let w = world();
-        let remote = IpAddr::from([192, 168, 0, 12]);
         for (method, path) in [
             (Method::POST, "/listen"), (Method::DELETE, "/listen"), (Method::POST, "/voice"),
             (Method::POST, "/command"), (Method::GET, "/command/run-1"), (Method::DELETE, "/command/run-1"),
@@ -361,7 +364,7 @@ pub mod tests {
             (Method::POST, "/stop"), (Method::POST, "/watch"), (Method::GET, "/agents"),
             (Method::POST, "/subtasks"), (Method::POST, "/subtasks/continue"), (Method::GET, "/docs"),
         ] {
-            assert_eq!(call(&w, method.clone(), path, None, remote).await.0, StatusCode::FORBIDDEN, "{method} {path}");
+            assert_eq!(call(&w, method.clone(), path, None, remote()).await.0, StatusCode::FORBIDDEN, "{method} {path}");
         }
 
         for (path, body) in [
@@ -371,7 +374,7 @@ pub mod tests {
             ("/subtasks", json!({"text": "Code", "parent": "p"})),
             ("/subtasks/continue", json!({"conversation": "c1", "text": "More"})),
         ] {
-            assert_eq!(call(&w, Method::POST, path, Some(body), remote).await.0, StatusCode::FORBIDDEN, "POST {path}");
+            assert_eq!(call(&w, Method::POST, path, Some(body), remote()).await.0, StatusCode::FORBIDDEN, "POST {path}");
         }
 
         for (option, value) in [
@@ -381,7 +384,7 @@ pub mod tests {
             ("tools", json!([])), ("mcp_servers", json!({})), ("async", json!(false)),
         ] {
             let body = json!({"text": "hi", (option): value});
-            assert_eq!(call(&w, Method::POST, "/command", Some(body), remote).await.0, StatusCode::FORBIDDEN, "{option}");
+            assert_eq!(call(&w, Method::POST, "/command", Some(body), remote()).await.0, StatusCode::FORBIDDEN, "{option}");
         }
         assert!(w.assistant.asked.lock().unwrap().is_empty() && w.claude.asked.lock().unwrap().is_empty());
     }
@@ -599,8 +602,9 @@ pub mod tests {
         assert_eq!(status, StatusCode::OK);
         let task = started["conversation"].as_str().unwrap();
         assert!(w.services.team.task(task).is_some());
-        let (status, _) = call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": task, "text": "More"})), local()).await;
-        assert_eq!(status, StatusCode::OK);
+        let body = json!({"conversation": task, "text": "More"});
+        assert_eq!(call(&w, Method::POST, "/subtasks/continue", Some(body.clone()), remote()).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(call(&w, Method::POST, "/subtasks/continue", Some(body), local()).await.0, StatusCode::OK);
     }
 
     // SUBTASK-2, SUBTASK-4, SUBTASK-6
