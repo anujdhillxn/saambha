@@ -2,7 +2,7 @@
 //! each (a model that gets it right once in three isn't reliable), each reply checked against the
 //! machine's own answer, timed, and compared in a table at the end.
 //!
-//! Each trial, including warm-up, runs in a disposable home.
+//! Each trial, including warm-up, has a separate disposable home, but agents' tools aren't sandboxed.
 //! Besides single questions, they cover what goes wrong in use: a misheard request, a request after a
 //! long conversation, using a skill twice, saying which speaker sound is on (which small models wrongly
 //! claim they can't), and replies that run long.
@@ -261,12 +261,10 @@ fn bench_workspace(dir: &Path) -> PathBuf {
 }
 
 // A separate process gives GLib and all the harnesses the same home from startup.
-fn trial(harness: &str, model: &str, task: &str, effort: &str) {
+fn trial(harness: &str, task: &str) {
     let home = glib::home_dir();
-    let key = format!("SAAMBHA_{harness}_MODEL").to_uppercase();
-    let mut settings = Settings::new(&app(), &home, |name| (name == key).then(|| model.into())).unwrap();
+    let mut settings = Settings::new(&app(), &home, |name| std::env::var(name).ok()).unwrap();
     settings.harness = harness.into();
-    settings.effort = effort.into();
     settings.workspace = bench_workspace(&home);
     settings.skills_dir = vec![settings.workspace.join("skills")];
     let state = home.join(".local/state");
@@ -318,21 +316,25 @@ fn main() {
     }
     if let Some(home) = std::env::var_os("SAAMBHA_TRIAL_HOME") {
         assert_eq!(Path::new(&home), glib::home_dir());
-        let [_, _, harness, model, task, effort] = args.as_slice() else { panic!("invalid trial arguments") };
-        trial(harness, model, task, effort);
+        let [_, _, harness, task] = args.as_slice() else { panic!("invalid trial arguments") };
+        trial(harness, task);
         return;
     }
     let runs: usize = option("--runs").map_or(3, |n| n.parse().unwrap());
-    let user = Settings::load(&app(), &glib::home_dir(), |name| std::env::var(name).ok()).unwrap();
+    let mut user = Settings::load(&app(), &glib::home_dir(), |name| std::env::var(name).ok()).unwrap();
+    use saambha::agent::preferences::{AutoCompact, Preferences};
+    let preferences = Arc::new(Preferences::new(user.preferences_file.clone()));
+    user.auto_compact = AutoCompact::new(preferences, user.auto_compact).get();
     let models: Vec<(String, String)> = match option("--models") {
         Some(chosen) => chosen.split(',').map(|pair| pair.split_once(':').map(|(h, m)| (h.into(), m.into())).unwrap()).collect(),
         None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("agy".into(), user.agy_model.clone())],
     };
     let only = option("--only");
     let launch = |harness: &str, model: &str, task: &str| {
-        let home = tempfile::tempdir().unwrap();
-        let status = isolation::worker(home.path(), &glib::home_dir(), harness)
-            .env("SAAMBHA_TRIAL_HOME", home.path()).args(["--run", harness, model, task, &user.effort]).status().unwrap();
+        let home = isolation::trial_home(&glib::home_dir());
+        let status = isolation::worker(home.path(), &glib::home_dir(), harness, &user)
+            .env(format!("SAAMBHA_{harness}_MODEL").to_uppercase(), model)
+            .env("SAAMBHA_TRIAL_HOME", home.path()).args(["--run", harness, task]).status().unwrap();
         assert!(status.success());
         home
     };
