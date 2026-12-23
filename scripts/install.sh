@@ -68,7 +68,7 @@ entry="$HOME/.local/share/applications/dev.saambha.desktop.desktop"
 wanted="[Desktop Entry]
 Type=Application
 Name=Saambha
-Comment=Voice assistant
+Comment=Agentic harness for the desktop
 Exec=$PWD/target/release/saambha
 Icon=dev.saambha.desktop
 StartupWMClass=saambha
@@ -175,7 +175,7 @@ UNIT
 
 step "Background service"
 mkdir -p "$HOME/.config/systemd/user"
-service saambha "Saambha voice assistant" "$PWD/target/release/saambha"
+service saambha "Saambha agentic harness" "$PWD/target/release/saambha"
 systemctl --user daemon-reload
 systemctl --user enable --quiet saambha
 echo "ok"
