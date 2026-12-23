@@ -2,7 +2,7 @@
 //! each (a model that gets it right once in three isn't reliable), each reply checked against the
 //! machine's own answer, timed, and compared in a table at the end.
 //!
-//! The commands only look things up, and whatever an agent saves in Saambha's data folder is put back.
+//! Each trial, including warm-up, has a separate disposable home, but agents' tools aren't sandboxed.
 //! Besides single questions, they cover what goes wrong in use: a misheard request, a request after a
 //! long conversation, using a skill twice, saying which speaker sound is on (which small models wrongly
 //! claim they can't), and replies that run long.
@@ -14,7 +14,8 @@
 //! picks others (an Ollama
 //! model has to be pulled already), `--runs 1` for a quick look, `--only <task>` for one task.
 
-use std::collections::{BTreeMap, HashMap};
+#[path = "models/isolation.rs"]
+mod isolation;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ fn app() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Reply {
     said: String,
     /// The summary: what's spoken.
@@ -258,52 +260,34 @@ fn bench_workspace(dir: &Path) -> PathBuf {
     workspace
 }
 
-/// The user's settings, for [harness] with [model], in [workspace], with a fresh session in [dir].
-fn settings_for(harness: &str, model: &str, workspace: &Path, dir: &Path) -> Settings {
-    let mut vars: HashMap<String, String> = std::env::vars().collect();
-    for (name, value) in [("HARNESS", harness.to_string()), (&format!("{harness}_MODEL").to_uppercase(), model.to_string()),
-                          ("WORKSPACE", workspace.to_string_lossy().into()), ("SKILLS_DIR", workspace.join("skills").to_string_lossy().into()),
-                          ("HARNESS_SESSIONS_DIR", dir.join("harness-sessions").to_string_lossy().into()),
-                          ("BUILTIN_SESSION_DIR", dir.join("sessions").to_string_lossy().into())] {
-        vars.insert(format!("SAAMBHA_{name}"), value);
+// A separate process gives GLib and all the harnesses the same home from startup.
+fn trial(harness: &str, task: &str) {
+    let home = glib::home_dir();
+    let mut settings = Settings::new(&app(), &home, |name| std::env::var(name).ok()).unwrap();
+    settings.harness = harness.into();
+    settings.workspace = bench_workspace(&home);
+    settings.skills_dir = vec![settings.workspace.join("skills")];
+    let state = home.join(".local/state");
+    settings.builtin_skills_dir = state.join("skills");
+    settings.builtin_session_dir = state.join("sessions");
+    settings.harness_sessions_dir = state.join("harness-sessions");
+    settings.agy_workspace = state.join("agy");
+    settings.codex_home = state.join("codex");
+    let harness = compose::configured_harness(&settings).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    if task.is_empty() {
+        runtime.block_on(harness.ask("warm-up", "Say OK.", &|_| {}));
+        return;
     }
-    Settings::load(&app(), &glib::home_dir(), |name| vars.get(name).cloned()).unwrap()
-}
-
-/// Every file under [folder], but the chat history (its database, with its journal and lock), the picks, the harnesses' sessions (the live server's) and agy's
-/// folder, which each command writes anew.
-fn snapshot(folder: &Path, settings: &Settings) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut files = BTreeMap::new();
-    let mut folders = vec![folder.to_path_buf()];
-    let history = settings.history_database.clone().into_os_string();
-    while let Some(dir) = folders.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.as_os_str().as_encoded_bytes().starts_with(history.as_encoded_bytes()) || path == settings.preferences_file || path.starts_with(&settings.builtin_session_dir) || path.starts_with(&settings.harness_sessions_dir) || path.starts_with(&settings.agy_workspace) {
-                continue;
-            }
-            if path.is_dir() {
-                folders.push(path);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                files.insert(path, bytes);
-            }
-        }
-    }
-    files
-}
-
-/// Puts back what an agent added or changed in Saambha's data folder (notes, learnings): what it changed.
-fn put_back(folder: &Path, before: &BTreeMap<PathBuf, Vec<u8>>, settings: &Settings) -> Vec<PathBuf> {
-    let after = snapshot(folder, settings);
-    let changed: Vec<PathBuf> = after.keys().chain(before.keys()).filter(|p| after.get(*p) != before.get(*p)).cloned()
-        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-    for path in &changed {
-        match before.get(path) {
-            Some(bytes) => std::fs::write(path, bytes).unwrap(),
-            None => std::fs::remove_file(path).unwrap(),
-        }
-    }
-    changed
+    let mut agent = Agent { harness, conversation: sessions::uuid(), replies: Vec::new() };
+    let (_, run) = tasks().into_iter().find(|(name, _)| *name == task).unwrap();
+    let outcome = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(600), run(&mut agent)).await });
+    let error = match outcome {
+        Ok(Err(reply)) => Some(format!("{reply:?}")),
+        Err(_) => Some("took over 10 minutes".into()),
+        Ok(Ok(())) => None,
+    };
+    std::fs::write(home.join("result"), serde_json::to_vec(&(error, agent.replies)).unwrap()).unwrap();
 }
 
 fn median(seconds: impl Iterator<Item = f64>) -> String {
@@ -330,40 +314,46 @@ fn main() {
         println!("models: skipped (it runs the real models; see tests/models.rs to run it)");
         return;
     }
+    if let Some(home) = std::env::var_os("SAAMBHA_TRIAL_HOME") {
+        assert_eq!(Path::new(&home), glib::home_dir());
+        let [_, _, harness, task] = args.as_slice() else { panic!("invalid trial arguments") };
+        trial(harness, task);
+        return;
+    }
     let runs: usize = option("--runs").map_or(3, |n| n.parse().unwrap());
-    let user = Settings::load(&app(), &glib::home_dir(), |name| std::env::var(name).ok()).unwrap();
+    let mut user = Settings::load(&app(), &glib::home_dir(), |name| std::env::var(name).ok()).unwrap();
+    use saambha::agent::preferences::{AutoCompact, Preferences};
+    let preferences = Arc::new(Preferences::new(user.preferences_file.clone()));
+    user.auto_compact = AutoCompact::new(preferences, user.auto_compact).get();
     let models: Vec<(String, String)> = match option("--models") {
         Some(chosen) => chosen.split(',').map(|pair| pair.split_once(':').map(|(h, m)| (h.into(), m.into())).unwrap()).collect(),
         None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("agy".into(), user.agy_model.clone())],
     };
     let only = option("--only");
-    let data = user.history_database.parent().unwrap().to_path_buf();
-    let dir = tempfile::tempdir().unwrap();
-    let workspace = bench_workspace(dir.path());
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-
+    let launch = |harness: &str, model: &str, task: &str| {
+        let home = isolation::trial_home(&glib::home_dir());
+        let status = isolation::worker(home.path(), &glib::home_dir(), harness, &user)
+            .env(format!("SAAMBHA_{harness}_MODEL").to_uppercase(), model)
+            .env("SAAMBHA_TRIAL_HOME", home.path()).args(["--run", harness, task]).status().unwrap();
+        assert!(status.success());
+        home
+    };
     let mut results: Vec<Run> = Vec::new();
     for (harness, model) in &models {
         let label = format!("{harness}:{model}");
         // Loaded once first, so the first command isn't timed loading it.
-        let warm = tempfile::tempdir().unwrap();
-        let warmed = { let settings = settings_for(harness, model, &workspace, warm.path()); compose::configured_harness(&settings).unwrap() };
-        runtime.block_on(warmed.ask("warm-up", "Say OK.", &|_| {}));
-        for (task, run) in tasks().into_iter().filter(|(task, _)| only.as_deref().is_none_or(|o| o == *task)) {
+        launch(harness, model, "");
+        for (task, _) in tasks().into_iter().filter(|(task, _)| only.as_deref().is_none_or(|o| o == *task)) {
             for n in 1..=runs {
-                let session = tempfile::tempdir().unwrap();
-                let settings = settings_for(harness, model, &workspace, session.path());
-                let mut agent = Agent { harness: compose::configured_harness(&settings).unwrap(), conversation: sessions::uuid(), replies: Vec::new() };
-                let before = snapshot(&data, &user);
-                let outcome = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(600), run(&mut agent)).await });
-                let changed = put_back(&data, &before, &user);
-                let passed = matches!(outcome, Ok(Ok(())));
-                match &outcome {
-                    Ok(Err(reply)) => println!("FAILED {label} {task} run{n}: {reply:?}"),
-                    Err(_) => println!("FAILED {label} {task} run{n}: took over 10 minutes"),
-                    Ok(Ok(())) => println!("ok     {label} {task} run{n}"),
+                let home = launch(harness, model, task);
+                let (error, replies): (Option<String>, Vec<Reply>) = serde_json::from_slice(&std::fs::read(home.path().join("result")).unwrap()).unwrap();
+                let changed = isolation::changes(&home.path().join(".local/share/saambha"));
+                let passed = error.is_none();
+                match error {
+                    Some(reason) => println!("FAILED {label} {task} run{n}: {reason}"),
+                    None => println!("ok     {label} {task} run{n}"),
                 }
-                results.push(Run { task, model: label.clone(), passed, replies: agent.replies, changed });
+                results.push(Run { task, model: label.clone(), passed, replies, changed });
             }
         }
     }
@@ -412,7 +402,7 @@ fn summary(results: &[Run], models: &[String], verbose: bool) {
                 println!("{}{} {} | {} -> {:?}", if run.passed { "" } else { "FAILED " }, run.model, run.task, reply.said, reply.text);
             }
             if !run.changed.is_empty() {
-                println!("{} {} | changed (put back): {:?}", run.model, run.task, run.changed);
+                println!("{} {} | changed (discarded): {:?}", run.model, run.task, run.changed);
             }
         }
     }
