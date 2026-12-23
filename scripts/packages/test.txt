@@ -11,4 +11,3 @@ gir1.2-gtk-3.0  # ... and the windows on screen
 python3-xlib  # ... and X itself
 x11-utils  # xprop and xwininfo, for the windows
 libglib2.0-bin  # gdbus, which starts the accessibility bus
-jq  # reads cargo's JSON (CI picks the suites with it)

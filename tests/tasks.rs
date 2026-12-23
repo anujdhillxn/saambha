@@ -6,6 +6,8 @@
 
 mod support;
 
+use support::word;
+
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,12 +17,6 @@ use serde_json::{Value, json};
 use support::{App, HERE, eventually};
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// An agy model (one `agy models` lists) and an effort, picked at random.
 fn agy_model() -> &'static str {
@@ -59,7 +55,7 @@ fn arg(call: &Value, flag: &str) -> Option<String> {
 async fn run_task(app: &App, task: &str, text: &str) -> String {
     let body = json!({"text": text, "speak": "none", "task": task});
     let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "TASK-1: sent {sent}; expected 200, got {status} {reply}");
     sent
 }

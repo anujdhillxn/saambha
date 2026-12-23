@@ -7,8 +7,9 @@
 
 mod support;
 
+use support::word;
+
 use std::collections::BTreeMap;
-use std::hash::{BuildHasher, RandomState};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -17,12 +18,6 @@ use support::{App, desktop, fake, nodes, prepare_work};
 const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
 /// What installing for this account only rules out (HARN-1).
 const FORBIDDEN: [&str; 4] = ["sudo", "pkexec", "npm", "node"];
-
-/// A fresh word, so nothing can be special-cased to pass.
-fn word(seed: u8) -> String {
-    let mut n = RandomState::new().hash_one(seed);
-    (0..8).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 async fn active(app: &App, segment: &str) -> bool {
     let out = desktop(app.pid(), &["states", segment]).await;
@@ -119,17 +114,17 @@ async fn install_shows_its_command_cancel_leaves_it_and_run_installs_or_reports_
 
     // claude's stand-in installer: each step waits for the test to have seen the line before (a file it writes),
     // so no line can pass unseen; then installs a ready claude at SAAMBHA_CLAUDE_BIN.
-    let (first, second) = (format!("fetching {}", word(1)), format!("unpacking {}", word(2)));
+    let (first, second) = (format!("fetching {}", word()), format!("unpacking {}", word()));
     let claude_bin = path("no-claude");
-    let claude_installer = path(&format!("install-claude-{}", word(3)));
+    let claude_installer = path(&format!("install-claude-{}", word()));
     installer(Path::new(&claude_installer), &format!(
         "echo '{first}'\nwhile [ ! -e '{claude_bin}.seen1' ]; do sleep 0.2; done\necho '{second}'\nwhile [ ! -e '{claude_bin}.seen2' ]; do sleep 0.2; done\ncp '{}' '{claude_bin}'\nchmod +x '{claude_bin}'\nexit 0",
         fake("claude")));
     // agy's: writes two error lines and fails.
-    let (early, last) = (format!("warning {}", word(4)), format!("error {}", word(5)));
+    let (early, last) = (format!("warning {}", word()), format!("error {}", word()));
     let agy_bin = path("no-agy");
-    let agy_installer = path(&format!("install-agy-{}", word(6)));
-    installer(Path::new(&agy_installer), &format!("echo 'downloading {}'\necho '{early}' >&2\nsleep 1\necho '{last}' >&2\nexit 3", word(7)));
+    let agy_installer = path(&format!("install-agy-{}", word()));
+    installer(Path::new(&agy_installer), &format!("echo 'downloading {}'\necho '{early}' >&2\nsleep 1\necho '{last}' >&2\nexit 3", word()));
 
     let app = App::start_with_files(work, "claude", &[("CLAUDE_BIN", &claude_bin), ("AGY_BIN", &agy_bin),
         ("CLAUDE_INSTALL", &claude_installer), ("AGY_INSTALL", &agy_installer)]).await;

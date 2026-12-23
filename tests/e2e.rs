@@ -16,9 +16,10 @@ async fn only_clients_trusting_our_ca_on_localhost_can_connect() {
     let app = App::start("claude", &[], &[]).await;
 
     assert!(reqwest::get(format!("{}/status", app.url)).await.is_err()); // the system's trust store only
-    assert_eq!(app.device(HERE, None).get("/status").await.0, StatusCode::OK);
+    assert_eq!(app.device(HERE).get("/status").await.0, StatusCode::OK);
+    assert_loopback_listener(&app);
     // API-2: non-localhost peers are refused.
-    assert_eq!(app.device(LAN, None).get("/status").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(app.device(LAN).get("/status").await.0, StatusCode::FORBIDDEN);
 }
 
 /// API-3
@@ -26,7 +27,7 @@ async fn only_clients_trusting_our_ca_on_localhost_can_connect() {
 async fn a_command_with_speak_none_replies_without_speaking() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let local = app.device(HERE, None);
+        let local = app.device(HERE);
 
         let (status, reply) = local.post("/command", Some(json!({"text": "what time is it", "speak": "none"}))).await;
         assert_eq!((status, &reply["text"]), (StatusCode::OK, &json!("You said: what time is it")), "{harness}");
@@ -39,7 +40,7 @@ async fn a_command_with_speak_none_replies_without_speaking() {
 async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let local = app.device(HERE, None);
+        let local = app.device(HERE);
         app.write("voice/speech_seconds", "30");
 
         local.post("/command", Some(json!({"text": "tell me a long story"}))).await;
@@ -56,7 +57,7 @@ async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
 async fn a_follow_up_continues_the_conversation_and_reset_starts_a_new_one() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let local = app.device(HERE, None);
+        let local = app.device(HERE);
 
         local.post("/command", Some(json!({"text": "first", "speak": "none"}))).await;
         local.post("/command", Some(json!({"text": "second", "speak": "none"}))).await;
@@ -88,7 +89,7 @@ fn started(harness: &str, first: &[String]) -> String {
 async fn the_hotkey_on_this_machine_needs_no_token() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let hotkey = app.device(HERE, None);
+        let hotkey = app.device(HERE);
         app.write("voice/speech_seconds", "30");
         app.write("whisper/transcript.txt", " Hello there.\n");
 
@@ -111,7 +112,7 @@ async fn a_command_of_hundreds_of_kilobytes_reaches_the_agent_whole() {
     let mut failures = vec![];
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
-        let local = app.device(HERE, None);
+        let local = app.device(HERE);
         let text = random_words(300_000);
 
         let (status, reply) = local
@@ -146,4 +147,59 @@ fn random_words(bytes: usize) -> String {
         text.push_str(&format!("{:x} ", word & 0xffff_ffff));
     }
     text.trim_end().to_string()
+}
+
+/// API-2: inspect the app's listening sockets independently of its HTTP peer checks.
+fn assert_loopback_listener(app: &App) {
+    use std::fs;
+    let port = reqwest::Url::parse(&app.url).unwrap().port_or_known_default().unwrap();
+    let sockets: Vec<_> = fs::read_dir(format!("/proc/{}/fd", app.pid())).expect("API-2: cannot inspect app descriptors")
+        .flatten().filter_map(|fd| fs::read_link(fd.path()).ok()).collect();
+    let mut listeners = Vec::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let rows = match fs::read_to_string(table) {
+            Err(e) if table.ends_with('6') && e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result.unwrap_or_else(|e| panic!("API-2: cannot inspect {table}: {e}")),
+        };
+        for row in rows.lines().skip(1) {
+            let fields: Vec<_> = row.split_whitespace().collect();
+            if fields[3] == "0A" && fields[1].ends_with(&format!(":{port:04X}"))
+                && sockets.contains(&format!("socket:[{}]", fields[9]).into()) {
+                listeners.push(fields[1].to_owned());
+            }
+        }
+    }
+    let localhost = u32::from_ne_bytes(HERE);
+    assert_eq!(listeners, [format!("{localhost:08X}:{port:04X}")],
+        "API-2: started on port {port}; expected only 127.0.0.1; /proc listeners: {listeners:?}");
+}
+
+/// API-8
+#[tokio::test]
+async fn unknown_path_and_invalid_command_explain_the_error() {
+    let app = App::start("claude", &[], &[]).await;
+    let local = app.device(HERE);
+    let path = format!("/{}", support::word());
+    let (status, reply) = local.get(&path).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "API-8: GET {path}; expected 404, got {status} {reply}");
+    let body = json!({"speak": "none"});
+    let (status, reply) = local.post("/command", Some(body.clone())).await;
+    let detail = reply["detail"].as_str().unwrap_or_default().to_lowercase();
+    // Ignore punctuation and filler words in e.g. “missing field `text`” or “text is required”.
+    let words: Vec<_> = detail.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !matches!(*w, "" | "the" | "field" | "is" | "a")).collect();
+    let missing_text = words.windows(2).any(|pair| matches!(pair,
+        ["missing" | "required", "text"] | ["text", "missing" | "required"]));
+    assert!(status == StatusCode::UNPROCESSABLE_ENTITY && missing_text,
+        "API-8: POST /command {body}; expected 422 with detail explaining missing text, got {status} {reply}");
+}
+
+/// API-9
+#[tokio::test]
+async fn local_restart_is_accepted() {
+    let app = App::start("claude", &[], &[]).await;
+    let body = json!({"args": []});
+    let (status, reply) = app.device(HERE).post("/restart", Some(body.clone())).await;
+    assert!(status == StatusCode::OK && reply["ok"] == true,
+        "API-9: local POST /restart {body}; expected 200 and ok=true, got {status} {reply}");
 }

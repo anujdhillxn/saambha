@@ -5,3 +5,4 @@ alsa-utils  # plays the spoken replies
 libsqlite3-0  # the chat history's database
 openssl  # makes the HTTPS certificates
 bubblewrap  # the sandbox the agents Saambha hands tasks to work in
+jq  # the harness hooks read JSON

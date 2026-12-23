@@ -6,9 +6,10 @@
 
 mod support;
 
+use support::word;
+
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::Value;
 use support::{App, desktop, eventually};
@@ -25,12 +26,6 @@ const AGY_IDS: [&str; 3] = ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low", "
 
 fn random(seed: u8) -> u64 {
     RandomState::new().hash_one(seed)
-}
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = random(0);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
 }
 
 fn preferences(app: &App) -> Value {
@@ -261,10 +256,9 @@ impl Agent {
 
 /// A fresh git repo holding [agents].
 fn repo(agents: &[&Agent]) -> tempfile::TempDir {
-    let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
+    let repo = support::git::temp_repo();
     for agent in agents { agent.write(repo.path()); }
-    let out = Command::new("git").current_dir(repo.path()).args(["init", "-q"]).output().unwrap();
-    assert!(out.status.success(), "test setup: git init failed: {out:?}");
+    support::git::git_ok(repo.path(), &["init", "-q"]);
     repo
 }
 

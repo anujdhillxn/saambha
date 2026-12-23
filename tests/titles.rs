@@ -8,9 +8,8 @@
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
-use std::path::Path;
-use std::process::Command;
+use support::word;
+
 use std::time::Duration;
 
 use reqwest::StatusCode;
@@ -18,12 +17,6 @@ use serde_json::{Value, json};
 use support::model::{Answer, Model};
 use support::{App, HERE, desktop, eventually};
 
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 fn words(n: usize) -> Vec<String> {
     (0..n).map(|_| word()).collect()
@@ -42,7 +35,7 @@ async fn start(model: &Model, extra: &[(&str, &str)]) -> (App, String) {
 async fn command(app: &App, text: &str, spec: &str) -> String {
     let body = json!({"text": text, "speak": "none"});
     let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{spec}: sent {sent}; expected 200, got {status} {reply}");
     sent
 }
@@ -291,22 +284,15 @@ reads: specs
 Work on the task.
 ";
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "test setup: git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 /// CHAT-12
 #[tokio::test]
 async fn an_agents_conversation_is_titled_from_its_task() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = support::git::temp_repo();
     for (file, text) in [("src/main.rs", "fn main() {}\n"), ("specs/api.md", "API-1\n"), (".saambha/agents/worker/AGENT.md", WORKER)] {
         std::fs::create_dir_all(repo.path().join(file).parent().unwrap()).unwrap();
         std::fs::write(repo.path().join(file), text).unwrap();
     }
-    git(repo.path(), &["init", "-q", "-b", "master"]);
-    git(repo.path(), &["add", "-A"]);
-    git(repo.path(), &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    support::git::first_commit(repo.path());
 
     let title = words(3).join(" ");
     let model = Model::start(Answer::Text(title.clone())).await;
@@ -315,7 +301,7 @@ async fn an_agents_conversation_is_titled_from_its_task() {
     let task = words(4).join(" ");
     let body = json!({"agent": "worker", "text": task, "parent": format!("p-{}", word())});
     let sent = format!("POST /subtasks {body} (as `saambha subtask --agent worker {task:?}`)");
-    let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/subtasks", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
 
     assert!(eventually(async || !model.requests().is_empty()).await,
@@ -338,7 +324,7 @@ async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
     let named = format!("{}{}", task[..1].to_uppercase(), task[1..].replace('-', " ")); // its name as words
     let body = json!({"text": words(3).join(" "), "speak": "none", "task": task});
     let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
     app.click_dot().await;
     app.click("Tasks").await;

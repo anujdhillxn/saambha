@@ -47,7 +47,6 @@ window.overlay {
   color: @text_muted;
 }
 .agents-section { padding: 0 var(--edge) var(--edge); }
-.agents-section .agent-key { font-size: var(--text-small); color: @text_muted; }
 .agents-section .agent {
   padding: var(--space-m) var(--row-inset);
   border-radius: var(--radius-control);
@@ -188,13 +187,6 @@ window.overlay {
 .card button.icon.running:active { background: alpha(@stop, 0.3); }
 .card button.icon.running.stopping { color: @stop; animation: stopping 600ms ease-in-out infinite alternate; }
 .card button.icon.primary:hover { background: @accent_hover; }
-
-.pairing {
-  margin: 0 var(--edge) var(--space-m);
-  padding: var(--space-m) var(--space-m) var(--space-m) var(--field-x);
-  border-radius: var(--radius-field);
-  background-color: alpha(@asking, 0.14);
-}
 
 .card scrolledwindow undershoot.top,
 .card scrolledwindow undershoot.bottom {

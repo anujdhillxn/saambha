@@ -276,7 +276,10 @@ mod tests {
     #[test]
     fn every_length_is_used() {
         let css = include_str!("style.css");
-        let code = [include_str!("panel.rs"), include_str!("desktop.rs"), include_str!("icon.rs"), include_str!("logs.rs")].concat();
+        let code = [
+            include_str!("panel.rs"), include_str!("panel/build.rs"), include_str!("panel/composer.rs"),
+            include_str!("desktop.rs"), include_str!("icon.rs"), include_str!("logs.rs"),
+        ].concat();
         let theme = include_str!("theme.rs");
         for (name, _) in LENGTHS {
             let constant = name.to_uppercase().replace('-', "_");

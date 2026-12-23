@@ -88,16 +88,16 @@ impl Mark {
     /// The mark for [session], [running] if a run goes on in it.
     pub(super) fn of(activity: &Activity, session: Option<&str>, running: bool) -> Mark {
         let watched = session.is_some_and(|session| !activity.watching_in(session).is_empty());
-        match (running, watched) {
-            (true, _) => Mark::Running,
-            (false, true) => Mark::Watched,
-            (false, false) => Mark::Idle,
-        }
+        Self::choose(running, watched)
     }
 
     /// The mark for a task with [sessions], [running] if any run goes on.
     pub(super) fn of_many(activity: &Activity, sessions: &[String], running: bool) -> Mark {
         let watched = sessions.iter().any(|session| !activity.watching_in(session).is_empty());
+        Self::choose(running, watched)
+    }
+
+    fn choose(running: bool, watched: bool) -> Mark {
         match (running, watched) {
             (true, _) => Mark::Running,
             (false, true) => Mark::Watched,

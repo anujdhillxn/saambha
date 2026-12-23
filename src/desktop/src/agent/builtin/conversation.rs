@@ -29,41 +29,37 @@ impl Conversation {
     /// The tokens of the model's context its last request in the conversation took, as the model reported
     /// them; none once compacted, till it's asked again.
     pub fn used(&self) -> Option<usize> {
-        std::fs::read_to_string(self.used_path()).ok()?.trim().parse().ok()
+        self.tokens("used")
     }
 
     pub fn set_used(&self, tokens: usize) {
-        let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(self.used_path(), tokens.to_string()));
-        if let Err(e) = written {
-            log::error!("Can't save the context used beside {}: {e}", self.path.display());
-        }
+        self.set_tokens("used", tokens);
     }
 
     /// The tokens of context the model the conversation last ran with takes in, as Ollama told it then.
     pub fn window(&self) -> Option<usize> {
-        std::fs::read_to_string(self.window_path()).ok()?.trim().parse().ok()
+        self.tokens("window")
     }
 
     pub fn set_window(&self, tokens: usize) {
+        self.set_tokens("window", tokens);
+    }
+
+    fn tokens(&self, kind: &str) -> Option<usize> {
+        std::fs::read_to_string(self.path.with_extension(kind)).ok()?.trim().parse().ok()
+    }
+
+    fn set_tokens(&self, kind: &str, tokens: usize) {
         let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(self.window_path(), tokens.to_string()));
+            .and_then(|_| std::fs::write(self.path.with_extension(kind), tokens.to_string()));
         if let Err(e) = written {
-            log::error!("Can't save the context window beside {}: {e}", self.path.display());
+            log::error!("Can't save the context {kind} beside {}: {e}", self.path.display());
         }
-    }
-
-    fn window_path(&self) -> PathBuf {
-        self.path.with_extension("window")
-    }
-
-    fn used_path(&self) -> PathBuf {
-        self.path.with_extension("used")
     }
 
     /// Saves [messages] in place of what's saved, all at once: a failure leaves it as it was.
     pub fn replace(&self, messages: &[Value]) {
-        let _ = std::fs::remove_file(self.used_path());
+        let _ = std::fs::remove_file(self.path.with_extension("used"));
         let replacing = self.path.with_extension("jsonl.new");
         if let Err(e) = std::fs::write(&replacing, lines(messages)).and_then(|_| std::fs::rename(&replacing, &self.path)) {
             log::error!("Can't save the compacted conversation to {}: {e}", self.path.display());

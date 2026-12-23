@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 
-use super::Usage;
+use super::{Context, Usage};
 
 /// A random (version 4) UUID, for a new conversation or session.
 pub fn uuid() -> String {
@@ -43,6 +43,24 @@ impl Sessions {
             .map_err(|e| format!("Can't keep the session of {conversation} in {}: {e}", path.display()))
     }
 
+    fn context_path(&self, conversation: &str) -> Option<PathBuf> {
+        Some(self.path(conversation)?.with_extension("context"))
+    }
+
+    pub fn save_context(&self, conversation: &str, context: Context) {
+        let Some(path) = self.context_path(conversation) else { return };
+        let body = serde_json::json!({"used": context.used, "window": context.window}).to_string();
+        if let Err(e) = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, body)) {
+            log::error!("Can't keep context for {conversation} in {}: {e}", path.display());
+        }
+    }
+
+    pub fn context(&self, conversation: &str) -> Option<Context> {
+        let text = std::fs::read_to_string(self.context_path(conversation)?).ok()?;
+        let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
+        Some(Context { used: saved["used"].as_u64()? as usize, window: saved["window"].as_u64()? as usize })
+    }
+
     /// The running totals last reported by this session. A replacement starts from zero.
     pub fn totals(&self, conversation: &str, session: &str) -> Option<Usage> {
         let bytes = std::fs::read(self.path(conversation)?.with_extension("usage")).ok()?;
@@ -68,7 +86,7 @@ impl Sessions {
     }
 
     /// Where [conversation]'s session is kept, if it can name a file.
-    pub(crate) fn path(&self, conversation: &str) -> Option<PathBuf> {
+    fn path(&self, conversation: &str) -> Option<PathBuf> {
         let named = !conversation.is_empty() && conversation.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         named.then(|| self.dir.join(conversation))
     }
