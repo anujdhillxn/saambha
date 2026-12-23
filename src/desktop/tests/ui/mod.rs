@@ -169,14 +169,20 @@ fn show_listing(world: &World, listed: bool) {
 fn stage_releases_its_surface_between_uses() {
     use saambha::ui::overlay;
 
-    let stage = gtk::Window::new();
-    let dot = gtk::Window::new();
+    let app = gtk::Application::builder().application_id("org.saambha.OverlayTest").build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
     let disc = gtk::DrawingArea::new();
     let painted = Rc::new(std::cell::Cell::new(false));
     disc.set_draw_func(glib::clone!(#[strong] painted, move |_, _, _, _| painted.set(true)));
-    dot.set_child(Some(&disc));
-    overlay::make_dot(&dot);
-    overlay::make_stage(&stage, &dot);
+    let fixed = gtk::Fixed::new();
+    let card = gtk::Box::default();
+    card.append(&gtk::Button::with_label("Card"));
+    fixed.put(&card, 0.0, 0.0);
+    let (stage, dot) = overlay::windows(&app, &fixed, &disc);
+    overlay::keyboard_on_click(&stage, move || Some(card.clone()));
+    let mut output = overlay::Output::default();
+    assert!(output.changed(&stage).is_some());
+    assert!(output.changed(&stage).is_none(), "unchanged work area triggered reflow");
     dot.set_visible(true);
     wait_for(|| painted.get(), "dot paint");
     for _ in 0..2 {
@@ -185,12 +191,16 @@ fn stage_releases_its_surface_between_uses() {
         wait_for(|| stage.is_mapped(), "stage mapping");
         let surface = stage.surface().unwrap();
         assert_transparent_before_paint(&surface);
+        wait_for(|| stage.pick(20.0, 16.0, gtk::PickFlags::DEFAULT).is_some_and(|w| w.is_ancestor(&fixed)), "card layout");
+        keyboard_on_click_not_reflow(&stage);
         overlay::put_away(&stage, &disc);
         assert!(surface.is_destroyed());
+        let windows = gtk::Window::toplevels();
+        assert_eq!(windows.item(windows.n_items() - 1).and_downcast::<gtk::Window>(), Some(dot.clone()));
         assert!(!stage.is_mapped());
         assert!(dot.is_mapped());
         overlay::place_dot(&dot, &stage, [0; 4]);
-        overlay::set_input(&stage, &[], false);
+        overlay::release_input(&stage);
         if saambha::ui::x11::is_x11(&stage) {
             wait_for(|| painted.get(), "dot paint to release the shared buffer");
         }
@@ -238,4 +248,29 @@ fn monitor_changes_are_seen_without_a_mapped_stage() {
     assert_eq!(changes.get(), 3);
     monitor.notify("geometry");
     assert_eq!(changes.get(), 4);
+}
+
+fn keyboard_on_click_not_reflow(stage: &gtk::Window) {
+    use gdk4_x11::{X11Display, X11Surface, x11::xlib};
+    use saambha::ui::{layout::Rect, overlay, x11};
+
+    let Some(window) = stage.surface().and_downcast::<X11Surface>() else { return };
+    let display = window.display().downcast::<X11Display>().unwrap();
+    let x = xlib::Xlib::open().unwrap();
+    x11::set_accept_focus(stage, false);
+    overlay::set_card(stage, Some(Rect { x: 10, y: 10, width: 200, height: 100 }));
+    // SAFETY: the stage is mapped; Xlib allocates the hints and we free them after reading.
+    let accepts_focus = || unsafe {
+        let hints = (x.XGetWMHints)(display.xdisplay(), window.xid());
+        assert!(!hints.is_null());
+        let accepts = (*hints).input;
+        (x.XFree)(hints.cast());
+        accepts
+    };
+    assert_eq!(accepts_focus(), xlib::False);
+    let click = stage.observe_controllers().iter::<glib::Object>().flatten()
+        .filter_map(|c| c.downcast::<gtk::GestureClick>().ok())
+        .find(|c| c.button() == 0 && c.propagation_phase() == gtk::PropagationPhase::Capture).unwrap();
+    click.emit_by_name::<()>("pressed", &[&1i32, &20.0f64, &16.0f64]);
+    assert_eq!(accepts_focus(), xlib::True);
 }

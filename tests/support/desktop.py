@@ -273,6 +273,23 @@ def main(pid, command, *args):
             if node.get_role_name() in BUTTONS and node.get_name() == args[0]:
                 return 0 if node.get_action_iface().do_action(0) else 1
         return click_box(pid, root, args[0])
+    if command == "card-bounds":
+        # The smallest accessible container shared by the header and composer,
+        # not the transparent window that covers the screen.
+        def ancestors(name):
+            for node in everything(root):
+                if node.get_role_name() in BUTTONS and node.get_name() == name:
+                    while node is not None and node != root:
+                        yield node
+                        node = node.get_parent()
+                    break
+        composer = list(ancestors("Send"))
+        for node in ancestors("Pop out"):
+            if node in composer:
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                print(json.dumps([box.x, box.y, box.width, box.height]))
+                return 0
+        return 1
     if command == "tree":
         for node in everything(root):
             actions = action_names(node)
@@ -381,9 +398,13 @@ def main(pid, command, *args):
                         print(child.get_name())
                 return 0
         return 1
-    if command in ("type", "field"):
+    if command in ("type", "field", "field-bounds"):
         for node in everything(root):
             if node.get_role_name() == "text" and node.get_editable_text_iface() is not None:
+                if command == "field-bounds":
+                    box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                    print(json.dumps([box.x, box.y, box.width, box.height]))
+                    return 0
                 if command == "type":
                     return 0 if node.get_editable_text_iface().set_text_contents(args[0]) else 1
                 print(Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)))

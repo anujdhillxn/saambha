@@ -7,13 +7,13 @@ use std::ffi::{CStr, c_long};
 
 use gdk4_x11::x11::xlib::{self, Xlib};
 use gdk4_x11::{X11Display, X11Monitor, X11Surface};
-use gtk::{gdk, glib};
+use gtk::glib;
 use gtk::prelude::*;
 
-/// The primary monitor's area that panels and docks leave free.
-pub fn free_area(window: &gtk::Window) -> gdk::Rectangle {
+/// The primary monitor, whose work area excludes panels and docks.
+pub fn primary(window: &gtk::Window) -> X11Monitor {
     let display = WidgetExt::display(window).downcast::<X11Display>().expect("an X11 display");
-    display.primary_monitor().downcast::<X11Monitor>().expect("an X11 monitor").workarea()
+    display.primary_monitor().downcast::<X11Monitor>().expect("an X11 monitor")
 }
 
 /// GDK exposes the work area as a getter, not a property. Watch the root properties
