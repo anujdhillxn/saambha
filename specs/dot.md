@@ -21,6 +21,7 @@ What the dot shows of what Saambha is doing.
 - **DOT-6** The dot stays where it's dropped, and until it's first dragged it's in the bottom right corner of
   the primary screen's free area (what panels and docks leave), 8 pixels from both edges. When that area
   changes size, the dot goes to that same place on the new one, moved just enough to be wholly on it,
-  whether the chat is open or closed. An open card stays open, wholly on the screen, and the next click on
-  the dot opens a closed one there. Neither that nor switching workspaces takes the keyboard from the
+  whether the chat is open or closed. An open card stays open, wholly on the screen and
+  beside the dot (clear of it, and no further away than the dot is wide), and the next click on the dot opens
+  a closed one there. Neither that nor switching workspaces takes the keyboard from the
   window in use: the card takes it when it's opened, and when it's clicked after another window took it.
