@@ -7,13 +7,42 @@ use std::ffi::{CStr, c_long};
 
 use gdk4_x11::x11::xlib::{self, Xlib};
 use gdk4_x11::{X11Display, X11Monitor, X11Surface};
-use gtk::gdk;
+use gtk::{gdk, glib};
 use gtk::prelude::*;
 
 /// The primary monitor's area that panels and docks leave free.
 pub fn free_area(window: &gtk::Window) -> gdk::Rectangle {
     let display = WidgetExt::display(window).downcast::<X11Display>().expect("an X11 display");
     display.primary_monitor().downcast::<X11Monitor>().expect("an X11 monitor").workarea()
+}
+
+/// GDK exposes the work area as a getter, not a property. Watch the root properties
+/// behind it, preserving the events GDK already selected.
+pub fn watch_work_area(window: &gtk::Window, changed: impl Fn() + 'static) {
+    let (x, display, _) = handles(window);
+    let gdk = WidgetExt::display(window).downcast::<X11Display>().unwrap();
+    // SAFETY: GDK owns the live display and lends the event for this callback only.
+    unsafe {
+        let root = (x.XDefaultRootWindow)(display);
+        let mut attrs = std::mem::MaybeUninit::uninit();
+        if (x.XGetWindowAttributes)(display, root, attrs.as_mut_ptr()) != 0 {
+            (x.XSelectInput)(display, root, attrs.assume_init().your_event_mask | xlib::PropertyChangeMask);
+        }
+        gdk.connect_xevent(move |display, event| {
+            if (*event).type_ == xlib::PropertyNotify && (*event).property.window == root {
+                let atom = (*event).property.atom;
+                if gdk4_x11::x11_get_xatom_name_for_display(display, atom).is_some_and(|name| affects_work_area(&name)) {
+                    changed();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+}
+
+fn affects_work_area(name: &str) -> bool {
+    matches!(name, "_NET_WORKAREA" | "_NET_CURRENT_DESKTOP" | "_NET_SUPPORTED")
+        || name.starts_with("_GTK_WORKAREAS_D")
 }
 
 /// Whether [window] is on X11, where an app can say where its windows go.
@@ -208,4 +237,17 @@ fn handles(window: &gtk::Window) -> (Xlib, *mut xlib::Display, xlib::Window) {
     let x = Xlib::open().expect("libX11, which GTK uses");
     // SAFETY: the display outlives the app's windows.
     (x, unsafe { display.xdisplay() }, surface.xid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_area_changes_with_panels_and_workspaces_not_focus() {
+        for property in ["_NET_WORKAREA", "_GTK_WORKAREAS_D0", "_GTK_WORKAREAS_D12", "_NET_CURRENT_DESKTOP"] {
+            assert!(affects_work_area(property));
+        }
+        assert!(!affects_work_area("_NET_ACTIVE_WINDOW"));
+    }
 }

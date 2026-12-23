@@ -6,6 +6,7 @@
 
 use gtk::cairo::{RectangleInt, Region};
 use gtk::prelude::*;
+use gtk::{gdk, gio};
 
 use crate::ui::layer_shell::{self, Edge, Keyboard};
 use crate::ui::layout::Rect;
@@ -22,6 +23,31 @@ const EDGES: [Edge; 4] = [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom];
 /// The dot's distances from the stage's edges, in the order of [EDGES].
 pub type Margins = [i32; 4];
 
+/// The stage can be unmapped for hours. Follow the outputs themselves, including
+/// replacements when a monitor is disconnected.
+pub fn watch_monitors(monitors: &gio::ListModel, changed: impl Fn() + Clone + 'static) {
+    let connections = std::cell::RefCell::new(Vec::new());
+    let listen = {
+        let changed = changed.clone();
+        move |outputs: &gio::ListModel| {
+            let mut connections = connections.borrow_mut();
+            for (monitor, id) in connections.drain(..) {
+                gdk::Monitor::disconnect(&monitor, id);
+            }
+            for monitor in outputs.iter::<gdk::Monitor>().flatten() {
+                let changed = changed.clone();
+                let id = monitor.connect_geometry_notify(move |_| changed());
+                connections.push((monitor, id));
+            }
+        }
+    };
+    listen(monitors);
+    monitors.connect_items_changed(move |outputs, _, _, _| {
+        listen(outputs);
+        changed();
+    });
+}
+
 /// Makes [window] the stage, taking no clicks yet. Before it's shown.
 pub fn make_stage(window: &gtk::Window, dot: &gtk::Window) {
     if layer_shell::is_supported() {
@@ -31,6 +57,7 @@ pub fn make_stage(window: &gtk::Window, dot: &gtk::Window) {
         window.set_default_size(area.width(), area.height());
         window.connect_realize(move |window| {
             x11::make_dock(window);
+            let area = x11::free_area(window);
             x11::move_to(window, area.x(), area.y());
         });
         let dot = dot.clone();

@@ -55,6 +55,7 @@ const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
 pub(super) fn run() -> std::process::ExitCode {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
+    monitor_changes_are_seen_without_a_mapped_stage();
     stage_releases_its_surface_between_uses();
     dropdown_selection_is_gray();
     let world = world();
@@ -218,4 +219,23 @@ fn assert_transparent_before_paint(surface: &gdk::Surface) {
         (x.XDestroyImage)(row);
         assert_eq!(opaque, 0, "stage flashed before its first frame");
     }
+}
+
+fn monitor_changes_are_seen_without_a_mapped_stage() {
+    let monitor = gdk::Display::default().unwrap().monitors().item(0).and_downcast::<gdk::Monitor>().unwrap();
+    let outputs = gtk::gio::ListStore::new::<gdk::Monitor>();
+    outputs.append(&monitor);
+    let changes = Rc::new(Cell::new(0));
+    saambha::ui::overlay::watch_monitors(outputs.upcast_ref(), glib::clone!(#[strong] changes, move || {
+        changes.set(changes.get() + 1);
+    }));
+    monitor.notify("geometry");
+    assert_eq!(changes.get(), 1);
+    outputs.remove(0);
+    monitor.notify("geometry");
+    assert_eq!(changes.get(), 2);
+    outputs.append(&monitor);
+    assert_eq!(changes.get(), 3);
+    monitor.notify("geometry");
+    assert_eq!(changes.get(), 4);
 }

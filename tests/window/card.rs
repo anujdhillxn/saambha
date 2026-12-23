@@ -115,3 +115,86 @@ async fn reopening_keeps_an_unsent_picture() {
         "DOT-5: left picture #{colour} attached without sending, reopened after 12s; expected same thumbnail, got {:?}; saw {:?}",
         picture("visible"), app.on_screen().await);
 }
+
+/// DOT-6
+#[tokio::test]
+async fn resize_screen_card_closed() {
+    resize("closed").await;
+}
+
+/// DOT-6
+#[tokio::test]
+async fn resize_screen_card_open() {
+    resize("open").await;
+}
+
+/// DOT-6, WIN-2, WIN-3
+#[tokio::test]
+async fn resize_screen_chat_window() {
+    resize("window").await;
+}
+
+fn randr(app: &App, args: &[&str]) {
+    let mut cmd = std::process::Command::new("xrandr");
+    app.apply_display_env(&mut cmd);
+    let out = cmd.args(args).output().unwrap();
+    assert!(out.status.success(), "DOT-6: xrandr {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+// The display can be leased again even after an assertion fails.
+struct Restore<'a>(&'a App, String);
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let mut cmd = std::process::Command::new("xrandr");
+        self.0.apply_display_env(&mut cmd);
+        let _ = cmd.args(["--output", "screen", "--mode", &self.1]).status();
+    }
+}
+
+async fn resize(state: &str) {
+    let (app, _) = open(1).await;
+    let original = screen(&app);
+    let restore = Restore(&app, format!("{}x{}", original[0], original[1]));
+    let small = format!("small-{}", word());
+    randr(&app, &["--newmode", &small, "65", "1024", "1048", "1184", "1344", "768", "771", "777", "806"]);
+    randr(&app, &["--addmode", "screen", &small]);
+    let card = || windows(&app).into_iter().find(|w| dock(w) && place(w)[2] > DOT);
+    let [left, top, width, height] = dot(&app).map(|w| place(&w))
+        .unwrap_or_else(|| panic!("DOT-6: expected initial dot, got {:?}", windows(&app)));
+    let initial_card = card().map(|w| place(&w));
+    for (mode, size) in [(&small, [1024, 768]), (&restore.1, original)] {
+        let case = format!("DOT-6: resized to {size:?} with chat {state}");
+        let window = match state {
+            "closed" => { close(&app).await; None }
+            "window" => Some(pop_out(&app).await),
+            _ => None,
+        };
+        randr(&app, &["--output", "screen", "--mode", mode]);
+        assert_eq!(screen(&app), size, "{case}: Xvfb did not resize");
+        let inside = |w: &Value| {
+            let [x, y, width, height] = place(w);
+            x >= 0 && y >= 0 && x + width <= size[0] && y + height <= size[1]
+        };
+        // Preserve the default dot's offsets from the right and bottom edges.
+        let wanted = [left + size[0] - original[0], top + size[1] - original[1], width, height];
+        let placed = || dot(&app).is_some_and(|w| inside(&w) && place(&w) == wanted);
+        let visible = || card().is_some_and(|w| inside(&w) && (size != original || Some(place(&w)) == initial_card));
+        if let Some(w) = window {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(dot(&app).is_none(), "{case}: WIN-3 expected hidden dot, saw {:?}", dot(&app));
+            x(&app, &["close", &id(&w)]);
+        }
+        assert!(eventually(async || placed()).await, "{case}: expected dot wholly on screen at {wanted:?}, got {:?}", windows(&app));
+        if state == "open" {
+            assert!(eventually(async || visible()).await, "{case}: expected open card wholly on screen, got {:?}", windows(&app));
+            close(&app).await;
+        }
+        let click = desktop(app.pid(), &["dot"]).await;
+        assert!(click.status.success(), "{case}: could not click dot: {click:?}");
+        assert!(eventually(async || visible() && shows(&app, "Pop out").await).await,
+            "{case}: clicked dot; expected card wholly on screen (original place {initial_card:?} on return), got {:?}", windows(&app));
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(visible() && shows(&app, "Pop out").await, "{case}: four seconds after click expected card still open wholly on screen, got {:?}", windows(&app));
+    }
+}

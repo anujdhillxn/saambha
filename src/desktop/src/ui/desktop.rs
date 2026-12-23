@@ -18,7 +18,7 @@ use crate::ui::chat_window::{ChatWindow, Placement};
 use crate::ui::dot::{self, DotView, Look};
 use crate::ui::layout::{self, Point, Rect, Size};
 use crate::ui::logs;
-use crate::ui::overlay;
+use crate::ui::{layer_shell, overlay, x11};
 use crate::ui::panel::Panel;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
@@ -128,7 +128,7 @@ impl Desktop {
         if desktop.window.windowed() {
             desktop.pop_out();
         }
-        desktop.stage.set_visible(true); // it then puts the dot where it goes, and shows it
+        desktop.watch_screen();
         desktop
     }
 
@@ -191,13 +191,45 @@ impl Desktop {
         self.dot.widget().set_cursor_from_name(cursor);
     }
 
+    fn watch_screen(self: &Rc<Self>) {
+        let monitors = WidgetExt::display(&self.stage).monitors();
+        overlay::watch_monitors(&monitors, glib::clone!(#[weak(rename_to = d)] self, move || d.screen_changed()));
+        if x11::is_x11(&self.stage) {
+            WidgetExt::realize(&self.stage);
+            x11::watch_work_area(&self.stage, glib::clone!(#[weak(rename_to = d)] self, move || d.screen_changed()));
+        }
+        self.screen_changed();
+    }
+
+    fn screen_changed(self: &Rc<Self>) {
+        let monitors = WidgetExt::display(&self.stage).monitors();
+        let Some(monitor) = monitors.item(0).and_downcast::<gdk::Monitor>() else { return };
+        if layer_shell::is_supported() {
+            layer_shell::set_monitor(&self.stage, &monitor);
+            layer_shell::set_monitor(&self.dot_window, &monitor);
+            // Only a configured layer knows the space left by panels.
+            self.stage.set_visible(true);
+        } else {
+            let area = x11::free_area(&self.stage);
+            self.stage.set_default_size(area.width(), area.height());
+            x11::move_to(&self.stage, area.x(), area.y());
+            self.resized(Size { width: area.width(), height: area.height() });
+        }
+    }
+
     fn wire_stage(self: &Rc<Self>) {
         self.stage.connect_realize(glib::clone!(#[weak(rename_to = d)] self, move |_| {
+            if !layer_shell::is_supported() { return; }
             let surface = d.stage.surface().expect("a realized window");
             let me = Rc::downgrade(&d);
             surface.connect_layout(move |_, width, height| {
                 if let Some(d) = me.upgrade() {
-                    d.resized(Size { width, height });
+                    let size = Size { width, height };
+                    if d.state.borrow().screen != size {
+                        d.resized(size);
+                    }
+                    // Never tear down the surface inside its layout signal.
+                    glib::idle_add_local_once(glib::clone!(#[weak] d, move || d.put_away_stage()));
                 }
             });
         }));
@@ -263,16 +295,18 @@ impl Desktop {
         }
     }
 
-    /// The stage takes its screen's size once shown, and again when that changes.
     fn resized(self: &Rc<Self>, screen: Size) {
-        if self.state.borrow().screen == screen {
-            return;
+        let movement = {
+            let mut state = self.state.borrow_mut();
+            state.screen = screen;
+            state.press.as_ref().and_then(|press| press.moved)
+        };
+        if let Some((dx, dy)) = movement {
+            self.dragged_by(dx, dy, false);
+        } else {
+            self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
+            self.panel_resized();
         }
-        // Don't tear down a surface inside its layout signal.
-        glib::idle_add_local_once(glib::clone!(#[weak(rename_to = d)] self, move || d.put_away_stage()));
-        self.state.borrow_mut().screen = screen;
-        self.hide_card();
-        self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
         if self.open_once_placed.take() {
             self.open_panel();
         }
@@ -384,7 +418,7 @@ impl Desktop {
             return;
         }
         if self.state.borrow().screen.width == 0 {
-            self.open_once_placed.set(true); // placing it would close it
+            self.open_once_placed.set(true);
             return;
         }
         self.stage.set_visible(true);
@@ -405,11 +439,6 @@ impl Desktop {
     }
 
     fn close_panel(self: &Rc<Self>) {
-        self.hide_card();
-        self.put_away_stage();
-    }
-
-    fn hide_card(self: &Rc<Self>) {
         {
             let mut state = self.state.borrow_mut();
             if !state.open {
@@ -421,6 +450,7 @@ impl Desktop {
         GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
         self.panel().widget().set_visible(false);
         self.take_input();
+        self.put_away_stage();
         self.release_soon();
     }
 
@@ -504,6 +534,7 @@ impl Desktop {
                 }
             }
             self.close_panel();
+            self.dragged.widget().set_visible(true);
             self.stage.set_visible(true);
             // Leave the original dot up until the stage starts drawing the drag.
             self.dragged.widget().add_tick_callback(glib::clone!(#[weak(rename_to = d)] self,
@@ -529,6 +560,8 @@ impl Desktop {
         let settling = glib::timeout_add_local_once(SETTLE, glib::clone!(#[weak(rename_to = d)] self, move || {
             d.state.borrow_mut().settling = None;
             d.dragged.set_away(true);
+            // Its old position must not set a minimum size for the next mapping.
+            d.dragged.widget().set_visible(false);
             d.put_away_stage();
         }));
         let mut state = self.state.borrow_mut();
