@@ -22,7 +22,6 @@ pub(super) struct CommandRequest {
     /// Run as this task, in its own conversation (`saambha task <name> ...`).
     #[serde(default)]
     pub(super) task: Option<String>,
-    // The rest only from this machine (specs/command.md).
     pub(super) interrupt_speech: Option<bool>,
     pub(super) ui: Option<bool>,
     pub(super) history: Option<bool>,
@@ -44,11 +43,6 @@ impl CommandRequest {
     pub(super) fn overrides(&self) -> bool {
         self.system_prompt.is_some() || self.harness.is_some() || self.model.is_some() || self.effort.is_some()
             || self.max_turns.is_some() || self.tools.is_some() || self.mcp_servers.is_some()
-    }
-
-    /// Whether it sets anything only this machine may.
-    pub(super) fn local_only(&self) -> bool {
-        self.overrides() || [self.interrupt_speech, self.ui, self.history, self.raw, self.background].iter().any(Option::is_some)
     }
 }
 
@@ -127,7 +121,7 @@ mod tests {
     use axum::http::{Method, StatusCode};
 
     use super::*;
-    use crate::server::api::tests::{call, lan, local, serve_as, soon};
+    use crate::server::api::tests::{call, local, serve_as, soon};
     use crate::services::fakes::world;
 
     // CMD-1
@@ -136,7 +130,7 @@ mod tests {
         let w = world();
 
         let request = json!({"text": " hi ", "raw": true, "history": false, "ui": false, "interrupt_speech": false, "speak": "none"});
-        let reply = call(&w, Method::POST, "/command", Some(request), local(), None).await;
+        let reply = call(&w, Method::POST, "/command", Some(request), local()).await;
 
         assert_eq!(reply, (StatusCode::OK, json!({"input": "hi", "text": r#"{"say":"You said: hi"}"#})));
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["hi"]); // not marked for Saambha's prompt
@@ -156,7 +150,7 @@ mod tests {
         let request = json!({"text": "hi", "history": false, "harness": "claude", "system_prompt": "Be terse.", "max_turns": 3,
                              "tools": [], "mcp_servers": {"files": {"command": "mcp-files", "args": ["--ro"]}, "web": {"url": "https://mcp.example/x", "headers": {"A": "b"}}}});
 
-        assert_eq!(call(&w, Method::POST, "/command", Some(request), local(), None).await.0, StatusCode::OK);
+        assert_eq!(call(&w, Method::POST, "/command", Some(request), local()).await.0, StatusCode::OK);
 
         let options = w.claude.options.lock().unwrap()[0].clone();
         assert_eq!(options.picks.map(|p| (p.harness, p.model)), Some(("claude".to_string(), "haiku".to_string())));
@@ -182,29 +176,12 @@ mod tests {
                       json!({"task": "job-search", "async": true}), json!({"task": "job-search", "model": "haiku"})] {
             let mut request = wrong.clone();
             request["text"] = json!("hi");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request), local(), None).await.0, StatusCode::BAD_REQUEST, "{wrong}");
+            assert_eq!(call(&w, Method::POST, "/command", Some(request), local()).await.0, StatusCode::BAD_REQUEST, "{wrong}");
         }
-        let (status, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "harness": "claude", "max_turns": 2})), local(), None).await;
+        let (status, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "harness": "claude", "max_turns": 2})), local()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(reply["detail"].as_str().unwrap().contains("max_turns"), "{reply}");
         assert!(w.assistant.asked.lock().unwrap().is_empty() && w.claude.asked.lock().unwrap().is_empty());
-    }
-
-    // CMD-5
-    #[tokio::test]
-    async fn the_options_are_for_this_machine_only() {
-        let w = world();
-        for option in [json!({"ui": true}), json!({"interrupt_speech": false}), json!({"history": true}), json!({"raw": false}), json!({"async": false}),
-                       json!({"system_prompt": "x"}), json!({"harness": "claude"}), json!({"model": "haiku"}), json!({"effort": "off"}),
-                       json!({"max_turns": 1}), json!({"tools": []}), json!({"mcp_servers": {}})] {
-            let mut request = option.clone();
-            request["text"] = json!("hi");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request), lan(), None).await.0, StatusCode::FORBIDDEN, "{option}");
-        }
-        assert_eq!(call(&w, Method::GET, "/command/run-1", None, lan(), None).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::DELETE, "/command/run-1", None, lan(), None).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/stop", Some(json!({"id": "run-1"})), lan(), None).await.0, StatusCode::FORBIDDEN);
-        assert!(w.assistant.asked.lock().unwrap().is_empty());
     }
 
     // CMD-3
