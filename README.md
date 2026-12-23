@@ -2,18 +2,19 @@
 
 Because having bloated software is no longer an excuse in the era of AI.
 
-Saambha is a tiny AI agent that lives on your Linux desktop. Talk to it or type to it—it opens apps, plays music, tweaks settings, sets reminders, answers questions, and learns new skills as you go.
+Saambha is a highly optimized agentic harness for the Linux desktop: a single native Rust process that drives agents, their tools and skills, background subtasks and voice, and idles at 21 MB of memory and 0% CPU. Talk to it or type to it—it opens apps, plays music, tweaks settings, sets reminders, answers questions, and learns new skills as you go.
 
 ## What it does
 
 - **Always a click or key away.** A small dot floats above your windows. Click it for chat, pop it out into a window (`F11` for fullscreen), or press `Super+C` to speak.
 - **Local voice, only when you use it.** Speech-to-text (`whisper.cpp`) and speech output (`piper`) start for each turn and exit when done—nothing sits around burning CPU.
 - **Bring any AI.** Run Saambha's built-in agent with local models via Ollama, or plug in [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google/docs/cli), or [Codex CLI](https://developers.openai.com/codex/cli). Switch harnesses, models, or effort mid-conversation and carry your history across.
+- **Hands work to other agents.** Subtasks run in the background in conversations of their own and report back when done. A repo can define its own agents, each limited to the paths it may read and change, working in a sandboxed copy.
 - **Learns new skills.** Skills are plain folders with a `SKILL.md` in your own git repo—or just ask Saambha to learn something and it writes the skill itself.
 
-## Built to stay light
+## Optimized end to end
 
-Saambha sits on your desktop all day, so it's built to stay tiny. Measured on the same Linux machine (installed binary/package size, launch-to-ready time, and idle PSS memory, CPU, wakeups/s, threads, and open files after settling for 10 seconds—Saambha left alone on the desktop, each CLI sitting at its prompt without user MCP servers):
+Saambha runs all day, so its launch time, memory, idle CPU and wakeups are all kept to a minimum. Measured on the same Linux machine (installed binary/package size, launch-to-ready time, and idle PSS memory, CPU, wakeups/s, threads, and open files after settling for 10 seconds—Saambha left alone on the desktop, each CLI sitting at its prompt without user MCP servers):
 
 | | Saambha (builtin) | Claude Code | Codex CLI | Antigravity CLI | pi |
 |---|---|---|---|---|---|

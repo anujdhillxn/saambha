@@ -32,11 +32,11 @@ Version: $version
 Architecture: amd64
 Maintainer: Anuj Dhillon <anujdhillxn@users.noreply.github.com>
 Depends: libc6 (>= 2.39), libgtk-4-1 (>= 4.14), libsqlite3-0 (>= 3.37), libgcc-s1, openssl, curl, ca-certificates, jq, util-linux, bubblewrap, git, sox, alsa-utils
-Description: Voice and chat assistant for the Linux desktop
+Description: Highly optimized agentic harness for the Linux desktop
 CONTROL
 cat > "$root/usr/lib/systemd/user/saambha.service" <<'UNIT'
 [Unit]
-Description=Saambha voice assistant
+Description=Saambha agentic harness
 PartOf=graphical-session.target
 After=graphical-session.target
 
@@ -51,7 +51,7 @@ cat > "$root/usr/share/applications/dev.saambha.desktop.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
 Name=Saambha
-Comment=Voice assistant
+Comment=Agentic harness for the desktop
 Exec=/usr/bin/saambha
 Icon=dev.saambha.desktop
 StartupWMClass=saambha
