@@ -213,23 +213,11 @@ impl Agy {
         }
         if succeeded && run.code == Some(0) {
             if let Some(used) = context_used {
-                self.save_context(conversation, Context { used, window: context_window(&model, used) });
+                self.base.sessions.save_context(conversation, Context { used, window: context_window(&model, used) });
             }
             return Ok(Answer::Agent(reply));
         }
         Err(error.unwrap_or_else(|| why_it_failed("agy", &run))) // e.g. not logged in: agy says why on stderr
-    }
-
-    fn context_path(&self, conversation: &str) -> Option<PathBuf> {
-        Some(self.base.sessions.path(conversation)?.with_extension("context"))
-    }
-
-    fn save_context(&self, conversation: &str, context: Context) {
-        let Some(path) = self.context_path(conversation) else { return };
-        let body = json!({"used": context.used, "window": context.window}).to_string();
-        if let Err(e) = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, body)) {
-            log::error!("Can't keep context for {conversation} in {}: {e}", path.display());
-        }
     }
 }
 
@@ -260,9 +248,7 @@ impl Assistant for Agy {
     }
 
     fn context(&self, conversation: &str) -> Option<Context> {
-        let text = std::fs::read_to_string(self.context_path(conversation)?).ok()?;
-        let saved: Value = serde_json::from_str(&text).ok()?;
-        Some(Context { used: saved["used"].as_u64()? as usize, window: saved["window"].as_u64()? as usize })
+        self.base.sessions.context(conversation)
     }
 
     fn busy(&self) -> bool {
