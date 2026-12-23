@@ -2,7 +2,7 @@
 
 Because having bloated software is no longer an excuse in the era of AI.
 
-Saambha is a highly optimized agentic harness for the Linux desktop: a single native Rust process that drives agents, their tools and skills, background subtasks and voice, and idles at 21 MB of memory and 0% CPU. Talk to it or type to it—it opens apps, plays music, tweaks settings, sets reminders, answers questions, and learns new skills as you go.
+Saambha is a highly optimized agentic harness for the Linux desktop: a single native Rust process that drives agents, their tools and skills, background subtasks and voice, ready in 0.07 s and using 21 MB of memory at launch. Talk to it or type to it—it opens apps, plays music, tweaks settings, sets reminders, answers questions, and learns new skills as you go.
 
 ## What it does
 
@@ -14,7 +14,7 @@ Saambha is a highly optimized agentic harness for the Linux desktop: a single na
 
 ## Optimized end to end
 
-Saambha runs all day, so its launch time, memory, idle CPU and wakeups are all kept to a minimum. Measured on the same Linux machine (installed binary/package size, launch-to-ready time, and idle PSS memory, CPU, wakeups/s, threads, and open files after settling for 10 seconds—Saambha left alone on the desktop, each CLI sitting at its prompt without user MCP servers):
+Saambha runs all day, so its launch time, memory, idle CPU and wakeups are all kept to a minimum. Measured on the same Linux machine (installed binary/package size, launch-to-ready time, and idle PSS memory, CPU, wakeups/s, threads, and open files 10 seconds after launch—Saambha left alone on the desktop, its chat not opened yet, each CLI sitting at its prompt without user MCP servers):
 
 | | Saambha (builtin) | Claude Code | Codex CLI | Antigravity CLI | pi |
 |---|---|---|---|---|---|
