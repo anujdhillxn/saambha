@@ -5,7 +5,7 @@ edition = "2024"
 description = "Saambha: a Linux desktop voice assistant with a local HTTPS API, floating dot and chat panel"
 
 [dependencies]
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "tokio"] }
 gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_12"] }
 gdk4-x11 = { version = "=0.11.5", features = ["xlib"] }  # the windows' hints to X11 window managers
 hyper = { version = "=1.12.0", features = ["http1", "server"] }
@@ -19,7 +19,7 @@ rustls-platform-verifier = "=0.7.1"  # MCP servers' HTTPS, checked against the s
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] } # the history finds an exchange by its time
 tempfile = "=3.27.0"  # the hotkey's recordings, for whisper to read
-tokio = { version = "=1.53.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.53.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "=0.5.3", features = ["util"] }
 rusqlite = "=0.37.0"  # the chat history, in the system's SQLite (linked, not bundled)
