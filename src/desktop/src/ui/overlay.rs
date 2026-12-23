@@ -23,7 +23,7 @@ const EDGES: [Edge; 4] = [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom];
 pub type Margins = [i32; 4];
 
 /// Makes [window] the stage, taking no clicks yet. Before it's shown.
-pub fn make_stage(window: &gtk::Window) {
+pub fn make_stage(window: &gtk::Window, dot: &gtk::Window) {
     if layer_shell::is_supported() {
         layer_shell::init(window, "saambha", &EDGES);
     } else {
@@ -33,9 +33,28 @@ pub fn make_stage(window: &gtk::Window) {
             x11::make_dock(window);
             x11::move_to(window, area.x(), area.y());
         });
-        window.connect_map(x11::keep_above);
+        let dot = dot.clone();
+        window.connect_map(move |stage| {
+            x11::keep_above(stage);
+            if dot.is_mapped() {
+                x11::raise(&dot);
+            }
+        });
     }
     window.connect_realize(|window| set_input(window, &[], false));
+}
+
+/// Releases the stage's drawing buffer without losing its positioning surface.
+pub fn put_away(stage: &gtk::Window, dot: &gtk::DrawingArea) {
+    stage.set_visible(false);
+    // Drop the renderer and its last frame. Keep a fresh surface for positioning the dot.
+    WidgetExt::unrealize(stage);
+    WidgetExt::realize(stage);
+    // Cairo Xlib reclaims the display's pending shared memory on the next paint.
+    // The dot may otherwise sit still indefinitely after the last card frame.
+    if x11::is_x11(stage) {
+        dot.queue_draw();
+    }
 }
 
 /// Makes [window] the dot. Before it's shown.

@@ -48,6 +48,9 @@ pub fn set_icon(window: &gtk::Window, icon: &[c_long]) {
 pub fn make_dock(window: &gtk::Window) {
     surface(window).set_user_time(0); // not to be focused when shown
     let (x, display, xid) = handles(window);
+    // X11 exposes the dock before GTK paints it. Pixel zero is transparent on its ARGB visual.
+    // SAFETY: a live display and window, before mapping.
+    unsafe { (x.XSetWindowBackground)(display, xid, 0); }
     let atom = |name: &CStr| {
         // SAFETY: a live display, and a NUL-terminated name.
         unsafe { (x.XInternAtom)(display, name.as_ptr(), xlib::False) }
@@ -63,6 +66,13 @@ pub fn make_dock(window: &gtk::Window) {
     };
     set(c"_NET_WM_WINDOW_TYPE", xlib::XA_ATOM, &[atom(c"_NET_WM_WINDOW_TYPE_DOCK") as c_long]);
     set(c"_NET_WM_DESKTOP", xlib::XA_CARDINAL, &[0xFFFF_FFFF]); // all of them
+}
+
+/// Keeps the dot above the newly mapped stage.
+pub fn raise(window: &gtk::Window) {
+    let (x, display, xid) = handles(window);
+    // SAFETY: a live display and window.
+    unsafe { (x.XRaiseWindow)(display, xid); }
 }
 
 /// Asks the window manager to keep [window] above the others. Once it's shown: GTK sets the

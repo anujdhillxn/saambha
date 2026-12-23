@@ -55,6 +55,7 @@ const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
 pub(super) fn run() -> std::process::ExitCode {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
+    stage_releases_its_surface_between_uses();
     dropdown_selection_is_gray();
     let world = world();
     let checks: [(&str, Check); 28] = [
@@ -162,4 +163,59 @@ fn show_listing(world: &World, listed: bool) {
     let (_, height, _, _) = world.card.measure(gtk::Orientation::Vertical, width);
     world.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
     world.laid_out.set((width, height));
+}
+
+fn stage_releases_its_surface_between_uses() {
+    use saambha::ui::overlay;
+
+    let stage = gtk::Window::new();
+    let dot = gtk::Window::new();
+    let disc = gtk::DrawingArea::new();
+    let painted = Rc::new(std::cell::Cell::new(false));
+    disc.set_draw_func(glib::clone!(#[strong] painted, move |_, _, _, _| painted.set(true)));
+    dot.set_child(Some(&disc));
+    overlay::make_dot(&dot);
+    overlay::make_stage(&stage, &dot);
+    dot.set_visible(true);
+    wait_for(|| painted.get(), "dot paint");
+    for _ in 0..2 {
+        painted.set(false);
+        stage.set_visible(true);
+        wait_for(|| stage.is_mapped(), "stage mapping");
+        let surface = stage.surface().unwrap();
+        assert_transparent_before_paint(&surface);
+        overlay::put_away(&stage, &disc);
+        assert!(surface.is_destroyed());
+        assert!(!stage.is_mapped());
+        assert!(dot.is_mapped());
+        overlay::place_dot(&dot, &stage, [0; 4]);
+        overlay::set_input(&stage, &[], false);
+        if saambha::ui::x11::is_x11(&stage) {
+            wait_for(|| painted.get(), "dot paint to release the shared buffer");
+        }
+    }
+    stage.destroy();
+    dot.destroy();
+}
+
+/// Read synchronously after mapping, before the main loop can draw GTK's first frame.
+fn assert_transparent_before_paint(surface: &gdk::Surface) {
+    use gdk4_x11::{X11Display, X11Surface, x11::xlib};
+
+    let Some(window) = surface.downcast_ref::<X11Surface>() else { return };
+    let display = surface.display().downcast::<X11Display>().unwrap();
+    let x = xlib::Xlib::open().unwrap();
+    // SAFETY: the mapped window and display are live. Read one row inside the window,
+    // then release the image returned by Xlib.
+    unsafe {
+        let mut attrs = std::mem::MaybeUninit::uninit();
+        assert_ne!((x.XGetWindowAttributes)(display.xdisplay(), window.xid(), attrs.as_mut_ptr()), 0);
+        let attrs = attrs.assume_init();
+        let row = (x.XGetImage)(display.xdisplay(), window.xid(), 0, attrs.height / 2,
+                                attrs.width as u32, 1, !0, xlib::ZPixmap);
+        assert!(!row.is_null());
+        let opaque = (0..attrs.width).filter(|&i| (x.XGetPixel)(row, i, 0) >> 24 != 0).count();
+        (x.XDestroyImage)(row);
+        assert_eq!(opaque, 0, "stage flashed before its first frame");
+    }
 }

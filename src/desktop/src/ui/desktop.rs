@@ -80,8 +80,6 @@ impl Desktop {
         let look = Look { state: Activity::default().look().0, speaking: false, running: 0 };
         let dot = DotView::new(look, false, dot_frame);
         let dot_window = overlay_window(app, dot.widget(), Some((dot::BOX, dot::BOX)));
-        // Faded away, not hidden, while it isn't dragged: GTK doesn't draw a window with nothing in
-        // it, which would leave the panel's last frame on the screen as it's put away.
         let dragged = DotView::new(look, true, dot_frame);
         dragged.widget().set_can_target(false);
         let fixed = gtk::Fixed::new();
@@ -123,7 +121,7 @@ impl Desktop {
             }
         });
         overlay::make_dot(&desktop.dot_window);
-        overlay::make_stage(&desktop.stage);
+        overlay::make_stage(&desktop.stage, &desktop.dot_window);
         desktop.wire_dot();
         desktop.wire_stage();
         desktop.watch_status();
@@ -270,12 +268,23 @@ impl Desktop {
         if self.state.borrow().screen == screen {
             return;
         }
+        // Don't tear down a surface inside its layout signal.
+        glib::idle_add_local_once(glib::clone!(#[weak(rename_to = d)] self, move || d.put_away_stage()));
         self.state.borrow_mut().screen = screen;
-        self.close_panel();
+        self.hide_card();
         self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
         if self.open_once_placed.take() {
             self.open_panel();
         }
+    }
+
+    fn put_away_stage(&self) {
+        let state = self.state.borrow();
+        if state.open || state.drag_from.is_some() || state.settling.is_some() || !self.stage.is_visible() {
+            return;
+        }
+        drop(state);
+        overlay::put_away(&self.stage, self.dot.widget());
     }
 
     fn place_dot_window(&self, rect: Rect) {
@@ -378,6 +387,7 @@ impl Desktop {
             self.open_once_placed.set(true); // placing it would close it
             return;
         }
+        self.stage.set_visible(true);
         // Again, in case the window manager has moved the stage since the dot was placed.
         let at = self.state.borrow().at;
         self.place_dot_window(at);
@@ -395,6 +405,11 @@ impl Desktop {
     }
 
     fn close_panel(self: &Rc<Self>) {
+        self.hide_card();
+        self.put_away_stage();
+    }
+
+    fn hide_card(self: &Rc<Self>) {
         {
             let mut state = self.state.borrow_mut();
             if !state.open {
@@ -402,6 +417,8 @@ impl Desktop {
             }
             state.open = false;
         }
+        // Otherwise the unmapped stage can retain the focused editor and its panel.
+        GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
         self.panel().widget().set_visible(false);
         self.take_input();
         self.release_soon();
@@ -428,8 +445,10 @@ impl Desktop {
             state.status.clone()
         };
         if self.stage.is_realized() {
+            GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
             self.take_input();
         }
+        self.put_away_stage();
         self.dot_window.set_visible(false);
         let panel = self.panel();
         let card = panel.widget();
@@ -485,7 +504,16 @@ impl Desktop {
                 }
             }
             self.close_panel();
-            self.dot.set_away(true);
+            self.stage.set_visible(true);
+            // Leave the original dot up until the stage starts drawing the drag.
+            self.dragged.widget().add_tick_callback(glib::clone!(#[weak(rename_to = d)] self,
+                #[upgrade_or] glib::ControlFlow::Break, move |_, _| {
+                    if d.state.borrow().drag_from.is_some() {
+                        d.dot.set_away(true);
+                    }
+                    glib::ControlFlow::Break
+                }
+            ));
         }
         let rect = self.dragged_to(dx, dy);
         self.dragged.set_look(self.dot.look());
@@ -501,6 +529,7 @@ impl Desktop {
         let settling = glib::timeout_add_local_once(SETTLE, glib::clone!(#[weak(rename_to = d)] self, move || {
             d.state.borrow_mut().settling = None;
             d.dragged.set_away(true);
+            d.put_away_stage();
         }));
         let mut state = self.state.borrow_mut();
         state.drag_from = None;
