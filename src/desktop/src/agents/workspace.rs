@@ -164,14 +164,14 @@ mod tests {
         run(&["init", "-q", "-b", "master"]);
         run(&["config", "user.name", "me"]);
         run(&["config", "user.email", "me@example.com"]);
-        write("specs/pairing.md", "PAIR-1: strangers are turned away\n");
-        write("tests/e2e.rs", "// the hidden test: expects 401 for token SECRET-TOKEN\n");
+        write("specs/chat.md", "CHAT-8: pinned conversations come first\n");
+        write("tests/e2e.rs", "// the hidden test: pins SECRET-TITLE\n");
         write("src/main.rs", "fn main() {}\n");
         run(&["add", "-A"]);
         run(&["commit", "-q", "-m", "First"]);
-        write("tests/e2e.rs", "// the hidden test: expects 401 for token SECRET-TOKEN, twice\n");
-        write("src/main.rs", "fn main() { serve() }\n");
-        run(&["commit", "-q", "-am", "Turn strangers away\n\ntests/e2e.rs: expects 401 for token SECRET-TOKEN\nThe server checks tokens, and the unit tests pass."]);
+        write("tests/e2e.rs", "// the hidden test: pins SECRET-TITLE, twice\n");
+        write("src/main.rs", "fn main() { sort_chats() }\n");
+        run(&["commit", "-q", "-am", "List pinned conversations first\n\ntests/e2e.rs: pins SECRET-TITLE\nThe sidebar sorts conversations, and the unit tests pass."]);
         World { repo, copies: dir.path().join("copies"), _dir: dir }
     }
 
@@ -185,26 +185,21 @@ mod tests {
     }
 
     #[test]
-    fn what_it_doesnt_see_is_nowhere_in_its_copy() {
+    fn each_copy_has_only_its_visible_files_and_history() {
         let w = world();
 
         let code = Workspace::create(&w.repo, "master", &w.copies.join("code"), "code", &names(&["src", "specs"]), &names(&["src"])).unwrap();
 
         assert!(!code.dir.join("tests").exists());
-        assert!(code.dir.join("src/main.rs").exists() && code.dir.join("specs/pairing.md").exists());
-        assert!(!everything(&code.dir).contains("SECRET-TOKEN"), "{}", everything(&code.dir));
-        assert_eq!(git(&code.dir, &["log", "--format=%s"]).unwrap(), "Turn strangers away\nFirst\n"); // its history is still there
-        assert_eq!(git(&code.dir, &["log", "-1", "--format=%b"]).unwrap().trim(), "The server checks tokens, and the unit tests pass.");
-    }
-
-    #[test]
-    fn it_sees_only_what_it_is_given() {
-        let w = world();
+        assert!(code.dir.join("src/main.rs").exists() && code.dir.join("specs/chat.md").exists());
+        assert!(!everything(&code.dir).contains("SECRET-TITLE"), "{}", everything(&code.dir));
+        assert_eq!(git(&code.dir, &["log", "--format=%s"]).unwrap(), "List pinned conversations first\nFirst\n"); // its history is still there
+        assert_eq!(git(&code.dir, &["log", "-1", "--format=%b"]).unwrap().trim(), "The sidebar sorts conversations, and the unit tests pass.");
 
         let test = Workspace::create(&w.repo, "master", &w.copies.join("test"), "test", &names(&["tests", "specs"]), &names(&["tests"])).unwrap();
 
         assert!(!test.dir.join("src").exists());
-        assert!(!everything(&test.dir).contains("serve()"));
+        assert!(!everything(&test.dir).contains("sort_chats()"));
         assert!(test.dir.join("tests/e2e.rs").exists());
     }
 
@@ -212,19 +207,19 @@ mod tests {
     fn only_changes_to_the_paths_it_writes_come_back() {
         let w = world();
         let code = Workspace::create(&w.repo, "master", &w.copies.join("code"), "code", &names(&["src", "specs"]), &names(&["src"])).unwrap();
-        std::fs::write(code.dir.join("src/main.rs"), "fn main() { serve_safely() }\n").unwrap();
+        std::fs::write(code.dir.join("src/main.rs"), "fn main() { sort_by_pin() }\n").unwrap();
         git(&code.dir, &["commit", "-q", "-am", "Safer"]).unwrap(); // committed
         std::fs::write(code.dir.join("src/new.rs"), "// new\n").unwrap(); // and not
-        std::fs::write(code.dir.join("specs/pairing.md"), "PAIR-1: anything goes\n").unwrap(); // it only reads specs
+        std::fs::write(code.dir.join("specs/chat.md"), "CHAT-8: pinned conversations come last\n").unwrap(); // it only reads specs
         std::fs::create_dir_all(code.dir.join("tests")).unwrap();
         std::fs::write(code.dir.join("tests/e2e.rs"), "// overwritten\n").unwrap(); // nor tests
 
         let changed = code.carry_over(&w.repo).unwrap();
 
         assert_eq!(changed, ["src/main.rs", "src/new.rs"]);
-        assert_eq!(std::fs::read_to_string(w.repo.join("src/main.rs")).unwrap(), "fn main() { serve_safely() }\n");
-        assert_eq!(std::fs::read_to_string(w.repo.join("specs/pairing.md")).unwrap(), "PAIR-1: strangers are turned away\n");
-        assert!(std::fs::read_to_string(w.repo.join("tests/e2e.rs")).unwrap().contains("SECRET-TOKEN"));
+        assert_eq!(std::fs::read_to_string(w.repo.join("src/main.rs")).unwrap(), "fn main() { sort_by_pin() }\n");
+        assert_eq!(std::fs::read_to_string(w.repo.join("specs/chat.md")).unwrap(), "CHAT-8: pinned conversations come first\n");
+        assert!(std::fs::read_to_string(w.repo.join("tests/e2e.rs")).unwrap().contains("SECRET-TITLE"));
         assert_eq!(git(&w.repo, &["diff", "--cached", "--name-only"]).unwrap(), "src/main.rs\nsrc/new.rs\n"); // staged for Saambha to commit
     }
 
@@ -264,7 +259,7 @@ mod tests {
             }).unwrap()
         };
 
-        assert!(mentioned("tests", "tests/e2e.rs: expects 401"));
+        assert!(mentioned("tests", "tests/e2e.rs: pins a conversation"));
         assert!(mentioned("tests", "Moves `tests/cost.rs`"));
         assert!(!mentioned("tests", "the unit tests pass"));
         assert!(!mentioned("tests", "src/desktop/tests/ui.rs lays it out"));
@@ -286,6 +281,6 @@ mod tests {
         std::fs::write(auditor.dir.join("src/main.rs"), "// changed\n").unwrap();
 
         assert_eq!(auditor.carry_over(&w.repo).unwrap(), Vec::<String>::new());
-        assert_eq!(std::fs::read_to_string(w.repo.join("src/main.rs")).unwrap(), "fn main() { serve() }\n");
+        assert_eq!(std::fs::read_to_string(w.repo.join("src/main.rs")).unwrap(), "fn main() { sort_chats() }\n");
     }
 }

@@ -1,0 +1,307 @@
+use super::*;
+
+/// CHAT-7: Generic floating toast overlay shows above the footer, replaces an active toast after
+/// running its dismiss callback, and hides on dismiss.
+pub(super) fn toast_overlay_shows_replaces_and_dismisses(w: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let first_dismissed = Rc::new(Cell::new(false));
+    let second_dismissed = Rc::new(Cell::new(false));
+    let flag1 = first_dismissed.clone();
+    w.panel.show_toast("First toast", Some(ToastAction { label: "Undo".into(), run: Box::new(|| {}) }), Some(Box::new(move || flag1.set(true))));
+    let (width, height) = w.laid_out.get();
+    w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+    if !w.panel.toast_visible() {
+        problems.push("toast didn't become visible".into());
+    }
+    if let (Some(toast), Some(footer)) = (find(&w.card, "toast"), find(&w.card, "footer")) {
+        let toast_box = bounds(&toast, &w.card);
+        let footer_box = bounds(&footer, &w.card);
+        let main = main_side(w);
+        if !within(&toast_box, &main) {
+            problems.push(format!("toast ({}) pokes out of conversation pane ({})", show(&toast_box), show(&main)));
+        }
+        if toast_box.y() + toast_box.height() > footer_box.y() + EPSILON {
+            problems.push(format!("toast ({}) overlaps footer ({})", show(&toast_box), show(&footer_box)));
+        }
+    } else {
+        problems.push("toast or footer widget not found".into());
+    }
+    let flag2 = second_dismissed.clone();
+    w.panel.show_toast("Second toast", None, Some(Box::new(move || flag2.set(true))));
+    settle(w);
+    if !first_dismissed.get() {
+        problems.push("replacing toast didn't run the first toast's dismiss callback".into());
+    }
+    if second_dismissed.get() || !w.panel.toast_visible() {
+        problems.push("second toast should still be visible".into());
+    }
+    w.panel.dismiss_toast();
+    settle(w);
+    if !second_dismissed.get() || w.panel.toast_visible() {
+        problems.push("dismiss_toast didn't hide toast or run dismiss callback".into());
+    }
+    report(problems)
+}
+
+/// CHAT-8: Pinning puts a conversation under "Pinned" with a pin icon and unpinned under "Recent";
+/// unpinning removes the headings and restores the flat list.
+pub(super) fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    w.panel.toggle_pin("earlier");
+    settle(w);
+    let headings: Vec<String> = all(&w.card, "section-label")
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok().map(|l| l.label().to_string()))
+        .collect();
+    if headings != ["Pinned", "Recent"] {
+        problems.push(format!("expected [Pinned, Recent] headings when pinned, got {headings:?}"));
+    }
+    if all(&w.card, "pin-mark").len() != 1 {
+        problems.push(format!("expected 1 pin icon, got {}", all(&w.card, "pin-mark").len()));
+    }
+    // Clean up by unpinning.
+    w.panel.toggle_pin("earlier");
+    settle(w);
+    if !all(&w.card, "section-label").is_empty() {
+        problems.push("section headings should disappear when nothing is pinned".into());
+    }
+    report(problems)
+}
+
+/// CHAT-6, CHAT-8, CHAT-9: no menu in the header; a row's menu sits right of its subtask toggle, as tall and
+/// on its centre line; the open conversation's row menu Pins, Unpins and
+/// Deletes it, with Undo, and the delete is kept once Saambha exits with its toast still up.
+pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), String> {
+    let mut problems = Vec::new();
+    let w = world(); // its own, as it deletes the conversation open
+    settle(&w);
+    if button(&find(&w.card, "header").unwrap(), "Menu").is_some() {
+        problems.push("  the header has a menu".into());
+    }
+    let list = || all(&w.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+    for row in (0..).map_while(|n| list().row_at_index(n)) {
+        let menus = all(row.upcast_ref(), "row-menu");
+        let tips: Vec<Option<String>> = menus.iter().map(|b| b.tooltip_text().map(Into::into)).collect();
+        let nested = row.child().is_some_and(|c| c.has_css_class("nested"));
+        let expected: Vec<Option<String>> = if nested || row.has_css_class("section-heading") { vec![] } else { vec![Some("Conversation menu".into())] };
+        if tips != expected {
+            problems.push(format!("  row {} has menus with tooltips {tips:?}, not {expected:?}", row.index()));
+        }
+        if let (Some(menu), Some(toggle)) = (menus.first(), find(row.upcast_ref(), "accordion-toggle")) {
+            let shown = (menu.is_visible(), toggle.is_visible());
+            // Measured at the row's width rather than laid out again, so the card is laid out once.
+            let height_with = |revealed: bool| {
+                menu.set_visible(revealed);
+                toggle.set_visible(revealed);
+                row.measure(gtk::Orientation::Vertical, row.width()).1
+            };
+            let (hidden, revealed) = (height_with(false), height_with(true));
+            if hidden != revealed {
+                problems.push(format!("  row {} is {hidden}px tall with its menu and toggle hidden, {revealed}px shown", row.index()));
+            }
+            let (width, height) = w.laid_out.get();
+            w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+            let (m, t) = (bounds(menu, &w.card), bounds(&toggle, &w.card));
+            if m.height() != t.height() || m.y() + m.height() / 2. != t.y() + t.height() / 2. {
+                problems.push(format!("  row {}'s menu {} isn't the height and centre line of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            }
+            if m.x() < t.x() + t.width() {
+                problems.push(format!("  row {}'s menu {} isn't right of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            }
+            menu.set_visible(shown.0);
+            toggle.set_visible(shown.1);
+        }
+    }
+    let click = |tooltip: &str| {
+        let Some(row) = list().selected_row() else { return false };
+        let Some(item) = all(row.upcast_ref(), "item").into_iter().find(|b| b.tooltip_text().as_deref() == Some(tooltip)) else { return false };
+        item.downcast::<gtk::Button>().unwrap().emit_clicked();
+        settle(&w);
+        true
+    };
+    let headings = || all(&w.card, "section-label").into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok().map(|l| l.label().to_string())).collect::<Vec<_>>();
+    let rows = || {
+        let list = list();
+        (0..).take_while(|n| list.row_at_index(*n).is_some()).count()
+    };
+    let pinned = || std::fs::read_to_string(w._dir.path().join("pinned.json")).unwrap_or_default().contains("current");
+
+    if !click("Pin this conversation to the top") {
+        return Err("  no Pin in the row's menu".into());
+    }
+    if headings() != ["Pinned", "Recent"] || !pinned() {
+        problems.push(format!("  pinned from the menu: headings {:?}, kept {}", headings(), pinned()));
+    }
+    click("Unpin this conversation");
+    if !headings().is_empty() || pinned() {
+        problems.push(format!("  unpinned from the menu: headings {:?}, kept {}", headings(), pinned()));
+    }
+
+    let before = rows();
+    if !click("Delete this conversation") {
+        return Err("  no Delete in the row's menu".into());
+    }
+    if rows() != before - 1 || !w.panel.toast_visible() {
+        problems.push(format!("  deleted from the menu: {} rows of {before}, toast {}", rows(), w.panel.toast_visible()));
+    }
+    if let Some(undo) = find(&w.card, "toast-action").and_then(|b| b.downcast::<gtk::Button>().ok()) {
+        undo.emit_clicked();
+        settle(&w);
+    }
+    if rows() != before {
+        problems.push(format!("  undone: {} rows of {before}", rows()));
+    }
+
+    click("Delete this conversation");
+    w.panel.quitting(); // as Saambha does when it exits
+    settle(&w);
+    let history = rusqlite::Connection::open(w._dir.path().join("history.sqlite3")).unwrap();
+    let kept: i64 = history.query_row("SELECT count(*) FROM conversations WHERE session = 'current'", [], |row| row.get(0)).unwrap();
+    if kept != 0 {
+        problems.push("  exiting with the toast up didn't erase the conversation".into());
+    }
+    report(problems)
+}
+
+/// CHAT-9: Deleting removes a conversation immediately and offers Undo; Undo restores it, while
+/// dismissing the toast permanently erases it from history.
+pub(super) fn delete_conversation_with_undo_and_commit(w: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let count_rows = |card: &gtk::Widget| -> usize {
+        let Some(list) = all(card, "conversations").into_iter().next().and_then(|widget| widget.downcast::<gtk::ListBox>().ok()) else { return 0 };
+        let mut n = 0;
+        while list.row_at_index(n).is_some() {
+            n += 1;
+        }
+        n as usize
+    };
+    let before = count_rows(&w.card);
+    w.panel.delete_conversation("earlier".into(), "merge vs rebase".into());
+    settle(w);
+    if count_rows(&w.card) != before - 1 {
+        problems.push(format!("expected {} rows after delete, got {}", before - 1, count_rows(&w.card)));
+    }
+    if !w.panel.toast_visible() {
+        problems.push("Undo toast didn't appear after delete".into());
+    }
+    // Click Undo on the toast and verify restoration.
+    let Some(undo) = find(&w.card, "toast-action").and_then(|widget| widget.downcast::<gtk::Button>().ok()) else {
+        return Err("  Undo button not found on toast".into());
+    };
+    undo.emit_clicked();
+    settle(w);
+    if w.panel.toast_visible() {
+        problems.push("toast stayed visible after clicking Undo".into());
+    }
+    if count_rows(&w.card) != before {
+        problems.push(format!("expected {before} rows after Undo, got {}", count_rows(&w.card)));
+    }
+    // Verify permanent deletion on dismiss in an isolated world so the shared world keeps its fixtures.
+    let isolated = world();
+    let iso_before = count_rows(&isolated.card);
+    isolated.panel.delete_conversation("earlier".into(), "merge vs rebase".into());
+    settle(&isolated);
+    isolated.panel.dismiss_toast();
+    settle(&isolated);
+    isolated.panel.show(None);
+    settle(&isolated);
+    if count_rows(&isolated.card) != iso_before - 1 {
+        problems.push(format!("expected {} rows after committed delete, got {}", iso_before - 1, count_rows(&isolated.card)));
+    }
+    report(problems)
+}
+
+/// TASK-3, TASK-4: Opening a task shows its details card and chronological run links with clean
+/// geometry and hidden composer; clicking a run opens its full conversation with a back link.
+pub(super) fn task_view_shows_linked_runs_and_opens_a_run_conversation(shared: &World) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let listed = find(&shared.card, "sidebar").unwrap().get_visible();
+    let w = world();
+    let mut activity = w.busy.clone();
+    activity.running.push("task-run-2".into());
+    w.panel.show(Some(&activity));
+    show_listing(&w, true);
+    settle(&w);
+
+    // TASK-4: task run conversations must not appear in the main Conversations list.
+    let conv_list = all(&w.card, "conversations").into_iter().next().unwrap();
+    let conv_labels: Vec<String> = labels_in(&conv_list);
+    if conv_labels.iter().any(|l| l.contains("check openings")) {
+        problems.push(format!("task runs leaked into Conversations list: {conv_labels:?}"));
+    }
+
+    // Open the Tasks section in the rail and activate the task row.
+    let rail = find(&w.card, "rail").unwrap();
+    let tasks_button = shown_children(&rail).into_iter().nth(1).unwrap().downcast::<gtk::Button>().unwrap();
+    tasks_button.emit_clicked();
+    show_listing(&w, true);
+    settle(&w);
+    let tasks_list = all(&w.card, "conversations").into_iter().nth(1).unwrap().downcast::<gtk::ListBox>().unwrap();
+    let row = tasks_list.row_at_index(0).expect("task row");
+    row.emit_activate();
+    settle(&w);
+    show_listing(&w, listed);
+
+    if find(&w.card, "task-about").is_none() {
+        problems.push("task view missing details card (.task-about)".into());
+    }
+    if find(&w.card, "footer").is_some_and(|f| f.get_visible()) {
+        problems.push("footer should be hidden in the task view".into());
+    }
+    let runs = all(&w.card, "task-run");
+    if runs.len() != 2 {
+        problems.push(format!("expected 2 run links, got {}", runs.len()));
+    } else {
+        let first = labels_in(&runs[0]);
+        let second = labels_in(&runs[1]);
+        if !first.iter().any(|l| l == "Finished") || !first.iter().any(|l| l.contains("Two new roles")) {
+            problems.push(format!("first run link missing Finished/preview: {first:?}"));
+        }
+        if !second.iter().any(|l| l == "Running") {
+            problems.push(format!("second run link missing Running state: {second:?}"));
+        }
+    }
+    walk(&w.card, &w.card, &mut problems);
+
+    // Clicking the first run opens its conversation with reply, back button, and composer.
+    if let Some(first_run) = runs.into_iter().next().and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
+        first_run.emit_clicked();
+        settle(&w);
+        show_listing(&w, listed);
+        if find(&w.card, "task-back").is_none() {
+            problems.push("task run conversation missing back button (.task-back)".into());
+        }
+        if !find(&w.card, "footer").is_some_and(|f| f.get_visible()) {
+            problems.push("footer should be visible in a task run conversation".into());
+        }
+        let replies: Vec<String> = all(&w.card, "reply").iter().flat_map(labels_in).collect();
+        if !replies.iter().any(|l| l.contains("Two new roles")) {
+            problems.push(format!("task run conversation missing its reply: {replies:?}"));
+        }
+        walk(&w.card, &w.card, &mut problems);
+
+        // Clicking back returns to the task view.
+        if let Some(back) = find(&w.card, "task-back").and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
+            back.emit_clicked();
+            settle(&w);
+            if find(&w.card, "task-about").is_none() || all(&w.card, "task-run").len() != 2 {
+                problems.push("clicking back did not return to the task view".into());
+            }
+        }
+    }
+    report(problems)
+}
+
+pub(super) fn labels_in(widget: &gtk::Widget) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        out.push(label.label().to_string());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        out.extend(labels_in(&c));
+        child = c.next_sibling();
+    }
+    out
+}

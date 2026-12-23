@@ -254,7 +254,8 @@ mod tests {
 
     #[test]
     fn whats_kept_comes_back() {
-        let path = std::env::temp_dir().join(format!("saambha-chat-window-{}/window.json", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.json");
         let saved = Saved::new(path);
         let placement = Placement { windowed: true, width: 1200, height: 800, at: Some(Point { x: 40, y: 30 }), maximized: true };
 
