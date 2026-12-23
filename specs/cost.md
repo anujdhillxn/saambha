@@ -11,4 +11,5 @@ release build at its quietest over a few 5-second windows, with its processes' m
 - **COST-5** Left alone with the chat closed after use, within 10 seconds of closing it: under 1% of a core,
   20 wakeups a second and 40 MB, swapped-out memory included. This holds however the chat was closed (the
   card, or the window from its title bar), and however many times it was opened and closed and how many
-  conversations of 30 exchanges, each with every kind of component, it showed.
+  conversations of 30 exchanges, each with every kind of component, it showed, scrolled
+  all the way through. The memory holds too while a command typed in that chat is still being worked on.

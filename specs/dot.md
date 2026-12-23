@@ -18,5 +18,4 @@ What the dot shows of what Saambha is doing.
   opaque, and closing it takes it off the screen whole, with no growing, shrinking or fading either way.
 - **DOT-5** However long the card was closed, it reopens as it was left: the same section and conversation, at
   the same scroll position (at the latest message if it was there), with any text typed and files
-  attached but not sent. Messages that came meanwhile are there. A conversation asked for by name opens
-  instead of the one left.
+  attached but not sent. Messages that came meanwhile are there.
