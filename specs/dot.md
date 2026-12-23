@@ -18,3 +18,6 @@ What the dot shows of what Saambha is doing.
   opaque, and closing it takes it off the screen whole, with no growing, shrinking or fading either way.
 - **DOT-5** However long the card was closed, it reopens on the same section and conversation, at its latest
   message, with any text typed and files attached but not sent. Messages that came meanwhile are there.
+- **DOT-6** When the screen changes size, the dot goes where it belongs on the new one, wholly on the screen,
+  whether the chat is open or closed. The next click on the dot opens the card, in its place for the
+  screen's size then, and it stays open.
