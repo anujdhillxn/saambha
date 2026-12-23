@@ -3,9 +3,10 @@
 
 mod support;
 
+use support::git::{git, git_ok};
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 
 use reqwest::StatusCode;
 use serde_json::json;
@@ -22,18 +23,8 @@ reads: specs
 Work on the task.
 ";
 
-fn git(dir: &Path, args: &[&str]) -> std::process::Output {
-    Command::new("git").current_dir(dir).args(args).output().unwrap()
-}
-
-fn git_ok(dir: &Path, args: &[&str]) -> String {
-    let out = git(dir, args);
-    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
 fn make_repo() -> tempfile::TempDir {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = support::git::temp_repo();
     let dir = repo.path();
     for (file, text) in [
         ("src/main.rs", "fn main() {}\n"),
@@ -43,9 +34,7 @@ fn make_repo() -> tempfile::TempDir {
         std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
         std::fs::write(dir.join(file), text).unwrap();
     }
-    git_ok(dir, &["init", "-q", "-b", "master"]);
-    git_ok(dir, &["add", "-A"]);
-    git_ok(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    support::git::first_commit(dir);
     repo
 }
 
@@ -60,7 +49,7 @@ async fn concurrent_tasks_of_one_agent_each_hand_back_their_branch() {
     let repo = make_repo();
     let repo_str = repo.path().to_string_lossy().into_owned();
     let app = App::start("claude", &[("AGENT_REPOS", &repo_str)], &[]).await;
-    let local = app.device(HERE, None);
+    let local = app.device(HERE);
 
     let (r1, r2, r3) = tokio::join!(
         local.post("/subtasks", Some(json!({"agent": "worker", "text": "task-one", "parent": "p1"}))),
@@ -106,7 +95,7 @@ async fn hand_back_ignores_failing_commit_hooks() {
 
     let repo_str = repo.path().to_string_lossy().into_owned();
     let app = App::start("claude", &[("AGENT_REPOS", &repo_str)], &[]).await;
-    let local = app.device(HERE, None);
+    let local = app.device(HERE);
 
     let (status, body) = local
         .post("/subtasks", Some(json!({"agent": "worker", "text": "with-hooks", "parent": "p1"})))
@@ -202,7 +191,7 @@ async fn each_task_gets_its_own_inbox_named_in_its_prompt() {
     let spy_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let spy = inbox_spy(spy_dir.path());
     let app = App::start("claude", &[("AGENT_REPOS", &repo_str), ("CLAUDE_BIN", &spy)], &[]).await;
-    let local = app.device(HERE, None);
+    let local = app.device(HERE);
 
     let nonce = format!("{:x}", std::process::id() ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
     let (t1, t2) = (format!("inbox-one-{nonce}"), format!("inbox-two-{nonce}"));

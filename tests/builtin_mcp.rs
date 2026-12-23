@@ -7,19 +7,14 @@
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::mcp::{HttpMcp, png, stdio_program};
 use support::model::{Answer, Model, Step};
 use support::{App, HERE};
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..9).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 async fn start(model: &Model) -> App {
     App::start("builtin", &[("OLLAMA_URL", model.url.as_str()), ("BUILTIN_MODEL", &format!("saambha-{}:latest", word()))], &[]).await
@@ -30,7 +25,7 @@ async fn run(app: &App, model: &Model, mut body: Value) -> Value {
     body["text"] = json!(format!("please {}", word()));
     body["raw"] = json!(true);
     body["history"] = json!(false);
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
     assert_eq!(status, StatusCode::OK, "CMD-6: sent POST /command {body} from this machine on builtin, which supports mcp_servers; expected 200; got {status} {reply}; the model was asked {:?}; {}", model.requests(), app.report());
     reply
 }

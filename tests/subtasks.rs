@@ -8,9 +8,11 @@
 
 mod support;
 
+use support::word;
+
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
@@ -24,12 +26,6 @@ const PREFERENCES: &str = ".local/share/saambha/preferences.json";
 /// Held for the whole of each test, so one's clicks can't land on another's app.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
-
 /// An agy model as the chat's picker offers it (from the fake `agy models`), picked at random, and the other.
 fn agy_models() -> (&'static str, &'static str) {
     let all = ["gemini-4-hydrogen", "gemini-4-neon"];
@@ -41,14 +37,9 @@ fn effort() -> &'static str {
     ["medium", "high"][RandomState::new().hash_one(2u8) as usize % 2]
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "test setup: git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 /// A fresh git repo with one claude agent [name].
 fn repo(name: &str) -> tempfile::TempDir {
-    let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
+    let repo = support::git::temp_repo();
     let dir = repo.path();
     for (file, text) in [
         ("src/main.rs".to_string(), "fn main() {}\n".to_string()),
@@ -59,9 +50,7 @@ fn repo(name: &str) -> tempfile::TempDir {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    git(dir, &["init", "-q", "-b", "master"]);
-    git(dir, &["add", "-A"]);
-    git(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    support::git::first_commit(dir);
     repo
 }
 
@@ -109,7 +98,7 @@ async fn parent(app: &App) -> (String, String) {
     let text = format!("parent {} {}", word(), word());
     let body = json!({"text": text, "speak": "none"});
     let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
     let call = runs(app, app.harness).into_iter().rev().find(|c| input(c).contains(&text))
         .unwrap_or_else(|| panic!("test setup: sent {sent}; expected the fake {} run with it", app.harness));
@@ -352,7 +341,7 @@ async fn an_agent_combined_with_harness_model_or_effort_is_rejected() {
         let (out, ran) = subtask(&app, Some(&parent), &["--agent", &name, &format!("--{flag}"), value], &task);
         assert!(!out.status.success(), "SUBTASK-3: ran {ran}; expected it rejected (non-zero exit); it succeeded printing {:?}", String::from_utf8_lossy(&out.stdout));
         let body = json!({"agent": name, "text": task, "parent": parent, flag: value});
-        let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body.clone())).await;
+        let (status, reply) = app.device(HERE).post("/subtasks", Some(body.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-3, SUBTASK-6: sent POST /subtasks {body}; expected 400, got {status} {reply}");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!exported(&app).contains(&task),
@@ -363,18 +352,18 @@ async fn an_agent_combined_with_harness_model_or_effort_is_rejected() {
 /// SUBTASK-6
 #[tokio::test]
 async fn subtask_requests_are_validated_and_only_accepted_from_this_machine() {
-    let _turn = ONE_AT_A_TIME.lock().await; // pairing clicks Allow on screen
+    let _turn = ONE_AT_A_TIME.lock().await;
     let name = format!("ag{}", word());
     let repo = repo(&name);
     let repos = repo.path().to_string_lossy().into_owned();
     let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
     let (parent, _) = parent(&app).await;
-    let local = app.device(HERE, None);
+    let local = app.device(HERE);
     let text = || format!("check {} {}", word(), word());
     let (model, _) = agy_models();
 
     for (path, body) in [("/subtasks", json!({"text": text(), "parent": parent})), ("/subtasks/continue", json!({"conversation": parent, "text": text()}))] {
-        let (status, reply) = app.device(STRANGER, None).post(path, Some(body.clone())).await;
+        let (status, reply) = app.device(STRANGER).post(path, Some(body.clone())).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "SUBTASK-6: sent POST {path} {body} from a remote device; expected 403, got {status} {reply}");
     }
 
@@ -436,7 +425,7 @@ async fn continuing_a_plain_or_agent_subtask_delivers_its_reply_to_the_parent() 
     let agent = String::from_utf8_lossy(&out.stdout).split_whitespace()
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).find(|w| w.len() >= 32 && w.contains('-')).unwrap_or("").to_string();
     let branch = format!("agents/{name}/{}", &agent[..8.min(agent.len())]);
-    let handed = async || Command::new("git").current_dir(repo.path()).args(["rev-parse", "--verify", "-q", &branch]).output().is_ok_and(|o| o.status.success());
+    let handed = async || support::git::has_branch(repo.path(), &branch);
     assert!(eventually(handed).await, "SUBTASK-3: ran {ran_agent} (it printed {agent:?}); expected the agent to reply and hand back on {branch}; it has not; runs in main Saambha's workspace given the task instead: {:?}", ran_instead(&app, &agent_task, &parent));
 
     for (kind, child, started) in [("plain", &plain, &ran), ("agent", &agent, &ran_agent)] {

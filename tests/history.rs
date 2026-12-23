@@ -5,6 +5,8 @@
 
 mod support;
 
+use support::word;
+
 /// How long (SAAMBHA_TOAST_SECONDS) toasts last where a test looks at one: longer than any test takes.
 const TOAST_LONG: &str = "600";
 
@@ -15,12 +17,6 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
 use support::{App, HERE, HISTORY_DATABASE, desktop, eventually, prepare_work, read_history, seed_history};
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 fn number(below: u64) -> u64 {
     RandomState::new().hash_one(1u8) % below
@@ -118,7 +114,7 @@ async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_change
     }
     assert_eq!(read_history(&db), Vec::<Value>::new(), "HIST-1: {what}; expected an empty history");
     let typed = format!("{} {}", word(), word());
-    let (status, reply) = app.device(HERE, None).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
     assert_eq!(status, StatusCode::OK, "sent POST /command {typed:?}; expected 200; got {status} {reply}");
     let kept = async || { let h = read_history(&db); h.len() == 1 && h[0]["said"] == json!(typed) };
     assert!(eventually(kept).await, "HIST-1: {what}, then sent POST /command {typed:?}; expected it as the database's one exchange (said {typed:?}); it holds {:#?}", read_history(&db));
@@ -167,7 +163,7 @@ async fn a_seeded_database_is_shown_and_kept_across_restarts() {
     check_kept("HIST-1", &what, &seeded, &app.history());
 
     let typed = format!("{} {}", word(), word());
-    let (status, reply) = app.device(HERE, None).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
     assert_eq!(status, StatusCode::OK, "sent POST /command {typed:?}; expected 200; got {status} {reply}");
     assert!(eventually(async || app.history().len() == seeded.len() + 1).await,
         "HIST-1: {what}, then sent {typed:?}; expected {} exchanges in the database; got {:#?}", seeded.len() + 1, app.history());
@@ -184,7 +180,7 @@ async fn a_seeded_database_is_shown_and_kept_across_restarts() {
 async fn steps_and_usage() -> (Value, Value) {
     let app = start(prepare_work(&[]), &[], "a fresh profile").await;
     let command = json!({"text": format!("{} {}", word(), word()), "speak": "none", "typed": true});
-    let (status, reply) = app.device(HERE, None).post("/command", Some(command.clone())).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(command.clone())).await;
     assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {command}; got {status} {reply}");
     let made = async || app.history().first().is_some_and(|e| e["reply"].is_string());
     assert!(eventually(made).await, "HIST-1: sent POST /command {command}; expected it kept, answered, in the database; it holds {:#?}", app.history());

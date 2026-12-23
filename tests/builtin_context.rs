@@ -7,41 +7,19 @@
 
 mod support;
 
+use support::word;
+use support::context::context_bar;
+use support::context::window_of;
+
 use std::hash::{BuildHasher, RandomState};
 
 use serde_json::json;
 use support::model::{Answer, Context, Model};
 use support::{App, eventually};
 
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
-
 /// A fresh context length in [low, low + span).
 fn length(low: u64, span: u64) -> u64 {
     low + RandomState::new().hash_one(2u8) % span
-}
-
-/// The context bar's description, if it shows.
-async fn context_bar(app: &App) -> Option<String> {
-    app.descriptions().await.into_iter().find(|d| d.starts_with("Context: "))
-}
-
-/// "2.9K" as tokens (K and M in 1024s).
-fn tokens(text: &str) -> Option<f64> {
-    let (number, scale) = match text.chars().last()? {
-        'K' => (&text[..text.len() - 1], 1024.0),
-        'M' => (&text[..text.len() - 1], 1024.0 * 1024.0),
-        _ => (text, 1.0),
-    };
-    number.replace(',', "").parse::<f64>().ok().map(|n| n * scale)
-}
-
-/// The window the context bar's "Context: <used> of <window> tokens" gives.
-fn window_of(bar: &str) -> Option<f64> {
-    tokens(bar.strip_prefix("Context: ")?.split(" of ").nth(1)?.split_whitespace().next()?)
 }
 
 /// Whether the bar's window is [expected] tokens. The bar shows the window in K to one decimal (0.1K =

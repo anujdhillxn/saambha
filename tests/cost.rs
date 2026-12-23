@@ -90,7 +90,6 @@ async fn measure(extra: &[(&str, &str)], history: &[Value], working: usize) -> U
     let mut runs = Vec::new();
     if working > 0 {
         app.write("agent/claude_mode", "hang"); // the run goes on until it's measured
-        // From this machine, which needs no pairing: pairing shows its prompt in the chat, opening it.
         let mut sent = Vec::new();
         for n in 0..working {
             let mut command = json!({"text": format!("Bench {:x}", rand_word()), "speak": "none"});
@@ -98,7 +97,7 @@ async fn measure(extra: &[(&str, &str)], history: &[Value], working: usize) -> U
                 command["task"] = json!(format!("bench-task-{:x}", rand_word()));
             }
             sent.push(command.to_string());
-            let phone = app.device(HERE, None);
+            let phone = app.device(HERE);
             runs.push(tokio::spawn(async move { phone.post("/command", Some(command)).await }));
         }
         assert!(eventually(async || app.agent_calls().len() >= working).await,

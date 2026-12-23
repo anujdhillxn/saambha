@@ -5,16 +5,12 @@
 
 mod support;
 
+use support::word;
+
 use std::hash::{BuildHasher, RandomState};
 
 use support::model::{Answer, Model};
 use support::{App, desktop, eventually};
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// Every whitespace-separated word on screen.
 async fn words(app: &App) -> Vec<String> {

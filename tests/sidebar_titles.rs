@@ -5,13 +5,14 @@
 //! screenshots the row and measures, column by column, how far the title's pixels differ from the row's
 //! background: a fade shows as text at full strength that weakens to nothing just before the row's edge,
 //! where an ellipsis or a hard clip stays at full strength to the end, and a fade into another colour
-//! leaves a tint at the edge. Screenshots are kept under target/. The mouse hovers and clicks on whatever is
+//! leaves a tint at the edge. The mouse hovers and clicks on whatever is
 //! on top, so these tests take turns (ONE_AT_A_TIME). Needs an X display (xvfb-run) with its accessibility
 //! bus.
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -40,12 +41,6 @@ const EDGE: usize = 3;
 /// How long (s) a row is given to be drawn, once laid out, before it's screenshotted.
 const DRAWN: u64 = 1;
 
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
-
 /// [n] fresh words: a title far wider than any sidebar row.
 fn words(n: usize) -> Vec<String> {
     (0..n).map(|_| word()).collect()
@@ -57,10 +52,10 @@ async fn show_chat(app: &App) {
     if !eventually(shown).await { app.click_dot().await; }
 }
 
-/// The row whose title holds [key], screenshotted to target/chat-20-<shot>.png (hovered with [hover]),
+/// The row whose title holds [key], screenshotted to chat-20-<shot>.png (hovered with [hover]),
 /// once it's on screen; and the screenshot's path, for messages.
 async fn row(app: &App, key: &str, shot: &str, hover: bool, what: &str) -> (Value, PathBuf) {
-    let png = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/chat-20-{shot}.png"));
+    let png = app.work.path().join(format!("chat-20-{shot}.png"));
     std::fs::create_dir_all(png.parent().unwrap()).unwrap();
     let run = || {
         let mut command = Command::new("python3");
@@ -137,11 +132,6 @@ async fn check(app: &App, key: &str, kind: &str, state: &str, hover: bool, what:
         "{about}: expected the fade to end in the row's own background {}; the last {EDGE} px before its edge differ from it by {edge} (median over the title's rows) {at}", seen["bg"]);
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "test setup: git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 /// Expands the accordion of the conversation whose title holds [parent] in Conversations, shown with [what].
 async fn expand(app: &App, parent: &str, what: &str) {
     if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
@@ -168,7 +158,7 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
     let _turn = ONE_AT_A_TIME.lock().await;
     // An agent repo, for nested agents.
     let name = format!("ag{}", word());
-    let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
+    let repo = support::git::temp_repo();
     let dir = repo.path();
     for (file, text) in [
         ("src/main.rs".to_string(), "fn main() {}\n".to_string()),
@@ -179,9 +169,7 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    git(dir, &["init", "-q", "-b", "master"]);
-    git(dir, &["add", "-A"]);
-    git(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    support::git::first_commit(dir);
 
     // A history of two long conversations, the second open.
     let (c_rest, c_open) = (words(16), words(16));
@@ -194,7 +182,7 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
     // The open conversation, which a command carries on, hands the agent two long subtasks.
     let parent_prompt = words(3).join(" ");
     let body = json!({"text": parent_prompt, "speak": "none"});
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
     assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {body}; expected 200, got {status} {reply}");
     let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let parent = calls.iter().rev().find(|c| c["input"].as_str().is_some_and(|i| i.contains(&parent_prompt)))
@@ -204,7 +192,7 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
     let (n_rest, n_open) = (words(16), words(16));
     for task in [&n_rest, &n_open] {
         let body = json!({"agent": name, "text": task.join(" "), "parent": parent});
-        let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body.clone())).await;
+        let (status, reply) = app.device(HERE).post("/subtasks", Some(body.clone())).await;
         assert_eq!(status, StatusCode::OK, "test setup: sent POST /subtasks {body}; expected 200, got {status} {reply}");
     }
 
@@ -212,7 +200,7 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
     let (t_rest, t_open) = (words(16).join("-"), words(16).join("-"));
     for task in [&t_rest, &t_open] {
         let body = json!({"text": words(3).join(" "), "speak": "none", "task": task});
-        let (status, reply) = app.device(HERE, None).post("/command", Some(body.clone())).await;
+        let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
         assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {body}; expected 200, got {status} {reply}");
     }
 
