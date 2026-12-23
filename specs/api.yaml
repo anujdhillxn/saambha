@@ -6,12 +6,14 @@ info:
   version: "1"
   description: |
     Served over HTTPS on SAAMBHA_PORT (8765 by default) on localhost (127.0.0.1), with a certificate
-    signed by the machine's own CA (ca.pem, made by scripts/gen_certs.sh). Only requests from this
-    machine (127.0.0.1, ::1) are accepted; no token is needed.
+    signed by the machine's own CA (ca.pem, made by scripts/gen_certs.sh). Requests from anywhere but
+    this machine (127.0.0.1, ::1) get 403 on every path; no token is needed.
     Errors are JSON: {"detail": "<why>"}.
 x-invariants:
   API-1: Only clients that trust the machine's CA can connect; the system's trust store isn't enough.
-  API-2: The server listens on localhost (127.0.0.1) only; requests from this machine need no token.
+  API-2: >-
+    The server listens on localhost (127.0.0.1) only. Requests from this machine need no token; any other
+    is refused with 403, whatever it asks for.
   API-3: A command's reply comes back as "text". With "speak":"none" it isn't spoken on the desktop.
   API-4: Otherwise the reply is spoken on the desktop, and any new command cuts that speech off.
   API-5: A command continues the conversation the last one was in; /reset makes the next one start a new conversation.
@@ -38,20 +40,20 @@ paths:
                 speak: { enum: [desktop, none], default: desktop }
                 typed: { type: boolean, default: false, description: "Typed, not spoken: answered in full, not made for speech" }
                 task: { type: string, description: "Run as this scheduled task, each run in a new conversation" }
-                interrupt_speech: { type: boolean, default: true, description: "Stop desktop speech before running (local only)" }
-                ui: { type: boolean, default: true, description: "Update the desktop dot and chat panel (local only)" }
-                history: { type: boolean, default: true, description: "Use and save conversation history/session (local only)" }
-                raw: { type: boolean, default: false, description: "Skip desktop prompt, skills, and JSON reply validation (local only)" }
-                async: { type: boolean, default: false, description: "Run in the background and return 202 with an id (local only)" }
-                system_prompt: { type: string, description: "Replace the system prompt for this run (local only)" }
-                harness: { type: string, description: "Override the harness for this run (local only)" }
-                model: { type: string, description: "Override the model for this run (local only)" }
-                effort: { type: string, description: "Override the effort level for this run (local only)" }
-                max_turns: { type: integer, minimum: 1, description: "Cap agent turns for this run (local only)" }
-                tools: { type: array, items: { type: string }, description: "Explicit built-in tool allow-list; [] disables built-in tools (local only)" }
+                interrupt_speech: { type: boolean, default: true, description: "Stop desktop speech before running" }
+                ui: { type: boolean, default: true, description: "Update the desktop dot and chat panel" }
+                history: { type: boolean, default: true, description: "Use and save conversation history/session" }
+                raw: { type: boolean, default: false, description: "Skip desktop prompt, skills, and JSON reply validation" }
+                async: { type: boolean, default: false, description: "Run in the background and return 202 with an id" }
+                system_prompt: { type: string, description: "Replace the system prompt for this run" }
+                harness: { type: string, description: "Override the harness for this run" }
+                model: { type: string, description: "Override the model for this run" }
+                effort: { type: string, description: "Override the effort level for this run" }
+                max_turns: { type: integer, minimum: 1, description: "Cap agent turns for this run" }
+                tools: { type: array, items: { type: string }, description: "Explicit built-in tool allow-list; [] disables built-in tools" }
                 mcp_servers:
                   type: object
-                  description: "Per-run MCP servers keyed by name (local only)"
+                  description: "Per-run MCP servers keyed by name"
                   additionalProperties:
                     oneOf:
                       - type: object
@@ -88,7 +90,6 @@ paths:
                 properties:
                   id: { type: string }
         "400": { description: Empty command, invalid option, incompatible combination, or unsupported option for the chosen harness }
-        "403": { description: Local-only option sent from a remote device }
         "500":
           description: The agent harness failed (non-zero exit, timeout, or unreachable model/MCP server)
           content:
@@ -118,7 +119,6 @@ paths:
                   status: { enum: [running, done, failed, cancelled] }
                   result: { type: object, description: "Present when status is done; same shape as sync POST /command 200" }
                   error: { type: string, description: "Present when status is failed" }
-        "403": { description: Not from this machine }
         "404": { description: Unknown run id }
     delete:
       summary: Cancel an async command run (specs/command.md). Only from this machine.
@@ -129,7 +129,6 @@ paths:
           schema: { type: string }
       responses:
         "200": { description: '{"ok": true}' }
-        "403": { description: Not from this machine }
         "404": { description: Unknown run id }
   /voice:
     post:
@@ -186,14 +185,13 @@ paths:
             schema:
               type: object
               properties:
-                id: { type: string, description: "Cancel only this run id (local only)" }
+                id: { type: string, description: "Cancel only this run id" }
       responses:
         "200": { description: '{"ok": true}' }
-        "403": { description: id given from a remote device }
         "404": { description: Unknown run id }
   /restart:
     post:
-      summary: Starts Saambha over with these command-line flags once it's idle. Only from this machine.
+      summary: Starts Saambha over with these command-line flags once it's idle.
       requestBody:
         content:
           application/json:
@@ -203,12 +201,11 @@ paths:
                 args: { type: array, items: { type: string } }
       responses:
         "200": { description: '{"ok": true, "message": "Restarting once idle"}' }
-        "403": { description: Not from this machine }
   /watch:
     post:
       summary: >-
         Starts a shell command in the background and wakes the conversation with its exit status and
-        output when it finishes (specs/watch.md). Only from this machine.
+        output when it finishes (specs/watch.md).
       requestBody:
         content:
           application/json:
@@ -230,4 +227,68 @@ paths:
                   ok: { const: true }
                   id: { type: integer }
         "400": { description: Empty command or conversation }
-        "403": { description: Not from this machine }
+  /agents:
+    get:
+      summary: The agents tasks can be handed to (`saambha agents`, specs/agents.md).
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [name, description, repo]
+                  properties:
+                    name: { type: string }
+                    description: { type: string }
+                    repo: { type: string, description: "The repo the agent works on" }
+  /subtasks:
+    post:
+      summary: Starts a subtask in the background, in a conversation of its own (specs/subtasks.md).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text, parent]
+              properties:
+                text: { type: string, minLength: 1 }
+                parent: { type: string, minLength: 1, description: "The conversation its reply goes to" }
+                agent: { type: string, description: "The agent to hand it to; not with harness, model or effort" }
+                harness: { type: string }
+                model: { type: string }
+                effort: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subtask" }
+        "400": { description: "Empty text or parent, an unknown agent, or picks that are invalid or combined with an agent" }
+        "422": { description: A body that isn't valid }
+  /subtasks/continue:
+    post:
+      summary: Carries a subtask on (specs/subtasks.md).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [conversation, text]
+              properties:
+                conversation: { type: string, description: "The subtask's" }
+                text: { type: string, minLength: 1 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subtask" }
+        "400": { description: Empty text or not a subtask's conversation }
+        "422": { description: A body that isn't valid }
+components:
+  schemas:
+    Subtask:
+      type: object
+      required: [conversation]
+      properties:
+        conversation: { type: string, description: "The subtask's conversation" }

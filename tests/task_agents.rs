@@ -8,28 +8,17 @@
 
 mod support;
 
-use std::hash::{BuildHasher, RandomState};
+use support::word;
+
 use std::path::Path;
-use std::process::Command;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{App, HERE, desktop, eventually};
 
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "test setup: git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 /// A fresh git repo with one claude agent [name]; with [hang], its fake Claude Code never answers.
 fn repo(name: &str, hang: bool) -> tempfile::TempDir {
-    let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
+    let repo = support::git::temp_repo();
     let dir = repo.path();
     let mut files = vec![
         ("src/main.rs".to_string(), "fn main() {}\n".to_string()),
@@ -42,9 +31,7 @@ fn repo(name: &str, hang: bool) -> tempfile::TempDir {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    git(dir, &["init", "-q", "-b", "master"]);
-    git(dir, &["add", "-A"]);
-    git(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    support::git::first_commit(dir);
     repo
 }
 
@@ -53,7 +40,7 @@ fn repo(name: &str, hang: bool) -> tempfile::TempDir {
 async fn run_task(app: &App, task: &str, text: &str) -> (String, String) {
     let body = json!({"text": text, "speak": "none", "task": task});
     let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "TASK-1: sent {sent}; expected 200, got {status} {reply}");
     let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let call = calls.iter().rev().find(|c| c["input"].as_str().is_some_and(|i| i.contains(text)))
@@ -68,12 +55,12 @@ async fn run_task(app: &App, task: &str, text: &str) -> (String, String) {
 async fn hand_task(app: &App, repo: &Path, name: &str, text: &str, parent: &str, hands_back: bool) -> (String, String) {
     let body = json!({"agent": name, "text": text, "parent": parent});
     let sent = format!("POST /subtasks {body}");
-    let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/subtasks", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
     let conversation = reply["conversation"].as_str().unwrap_or_else(|| panic!("test setup: sent {sent}; expected a conversation id, got {reply}")).to_string();
     if hands_back {
         let branch = format!("agents/{name}/{}", &conversation[..8.min(conversation.len())]);
-        let handed = async || Command::new("git").current_dir(repo).args(["rev-parse", "--verify", "-q", &branch]).output().is_ok_and(|o| o.status.success());
+        let handed = async || support::git::has_branch(repo, &branch);
         assert!(eventually(handed).await, "AGENT-3: sent {sent}; expected the agent's reply handed back on {branch}; {}", evidence(app, name, &conversation));
     }
     (conversation, sent)
@@ -284,7 +271,7 @@ async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
 
     let parent_prompt = format!("parent {}", word());
     let body = json!({"text": parent_prompt, "speak": "none"});
-    let (status, reply) = app.device(HERE, None).post("/command", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "CHAT-19 setup: expected 200, got {status} {reply}");
     let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let parent = calls.iter().rev()

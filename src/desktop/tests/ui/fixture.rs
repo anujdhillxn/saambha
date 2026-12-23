@@ -1,0 +1,207 @@
+use super::*;
+
+/// The panel of a server with a local model (for the context count and model list), a history of two
+/// conversations, and a fake Ollama with two models made for Saambha.
+pub(super) fn world() -> World {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let ollama = runtime.block_on(async {
+        let app = axum::Router::new().route("/api/tags", axum::routing::get(|| async {
+            Json(json!({"models": [{"name": "gemma4:e4b"}, {"name": "gemma4:12b-it-qat"}]}))
+        })).route("/v1/chat/completions", axum::routing::post(|Json(request): Json<serde_json::Value>| async move {
+            assert_eq!(request["messages"], json!([{"role":"user","content":"Reply with just the word Ready."}]));
+            assert!(request.get("tools").is_none());
+            Json(json!({"choices":[{"message":{"content":"Ready"}}]}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        url
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+    std::fs::write(dir.path().join("system-prompt.md"), "Be Saambha.").unwrap();
+    let said = |time: f64, said: &str, reply: &str, details: &str, session: &str| {
+        json!({"time": time, "said": said, "reply": reply, "details": details, "session": session}).to_string()
+    };
+    let history = [
+        said(1_796_000_000.0, "what's the difference between git merge and git rebase", "Merge keeps both histories, rebase rewrites yours.",
+             &json!({"type": "text", "text": "Merge joins the branches with a merge commit.\n\nRebase replays your commits on top of the other branch."}).to_string(), "earlier"),
+        json!({"time": 1_796_100_000.0, "said": "play some music", "reply": "Playing Starboy.", "session": "current",
+               "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"],
+               "usage": {"cost_usd": 0.042, "seconds": 3.2, "turns": 2, "input_tokens": 10, "output_tokens": 300,
+                         "cache_read_tokens": 20000, "cache_write_tokens": 900}}).to_string(),
+        said(1_796_100_060.0, "and a much longer request that has to wrap over a few lines of the bubble it's in", "Done.", "", "current"),
+        // a reply that only shows, in components: a grid of cards, with a long unbroken link, and a table
+        said(1_796_100_120.0, "any new jobs", "", &json!({"type": "stack", "children": [
+            {"type": "grid", "columns": 2, "children": [
+                {"type": "card", "check": {"done": false}, "title": "Software Developer - Global Delta1 with a long title", "subtitle": "DRW · London",
+                 "link": "https://job-boards.greenhouse.io/drweng/jobs/8336514", "tags": ["quant", "trading", "senior"],
+                 "fields": {"Level": "Mid–Senior", "Posted": "3 Dec"}, "body": "Trading desk developer at a **quant** firm."},
+                {"type": "card", "title": "Full Stack Engineer", "subtitle": "Palantir · London",
+                 "body": "https://jobs.lever.co/palantir/c44510a1-9537-4c52-ae81-51546979fe47"}]},
+            {"type": "table", "columns": ["Role", "Company", "Where"], "rows": [["SWE 4", "Netflix", "Warsaw"], ["UI Engineer", "Netflix", "Warsaw"]]},
+            {"type": "list", "items": ["one", {"type": "badge", "text": "new", "tone": "good"}]},
+            {"type": "choices", "text": "Which boards should I add, with a question long enough to wrap?", "multiple": true,
+             "options": ["Google", "Meta, with an option long enough that it has to wrap onto another line", "Citadel"]},
+            {"type": "choices", "options": ["IMAP", "OAuth"], "chosen": ["IMAP"]},
+            {"type": "check", "done": true, "text": "Applied to **DRW**, with a long line that has to wrap"}]}).to_string(), "current"),
+        // an agent's task, started from the current conversation, with a long title, listed under it
+        said(1_796_100_180.0, "Turn strangers away with a 401, and log every attempt they make", "done: it's in.", "", "agent-task"),
+        // a plain subtask, started from the current conversation, listed under it too
+        said(1_796_100_190.0, "Look up the opening hours", "Nine to five.", "", "plain-subtask"),
+        // two runs of a scheduled task: kept out of the Conversations list and linked from the task's view
+        json!({"time": 1_796_050_000.0, "said": "check openings", "reply": "Two new roles found in London and Zurich with long details to ellipsize cleanly.", "session": "task-run-1", "automatic": true}).to_string(),
+        json!({"time": 1_796_090_000.0, "said": "check openings", "reply": "", "session": "task-run-2", "automatic": true}).to_string(),
+    ].into_iter()
+        // a long conversation, the last in the sidebar, an hour between exchanges, so each has its time
+        .chain((0..LONG).map(|i| said(1_700_000_000.0 + 3600.0 * f64::from(i), &format!("long {i}"), "ok", "", "long")))
+        .collect::<Vec<_>>();
+    seed_history(&dir.path().join("history.sqlite3"), &history);
+    std::fs::write(dir.path().join("conversation"), "current").unwrap();
+    // a task that has run twice, with a long name, to list in the sidebar too
+    std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
+    std::fs::write(dir.path().join("tasks/a-task-with-a-rather-long-name.session"), "task-run-1\ntask-run-2\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+    std::fs::write(dir.path().join("agents/tasks.json"), json!({"agent-task": {"agent": "saambha-code", "parent": "current", "repo": "/repo",
+        "rev": "abc", "workspace": {"dir": "/agents/saambha-code/tasks/agent-task", "base": "abc", "writes": [":(top)desktop"]}}}).to_string()).unwrap();
+    std::fs::write(dir.path().join("subtasks.json"), json!({"plain-subtask": "current"}).to_string()).unwrap();
+    let vars: HashMap<String, String> = [
+        ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
+        ("HISTORY_DATABASE", path("history.sqlite3")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
+        ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")), ("SUBTASKS_FILE", path("subtasks.json")),
+        ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
+        ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
+    ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
+    let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
+    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone(), &settings);
+
+    static FIRST_RUN: std::sync::Once = std::sync::Once::new();
+    FIRST_RUN.call_once(|| {
+        let mut setup_settings = settings.clone();
+        setup_settings.claude_bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/setup-cli").to_string_lossy().into_owned();
+        setup_settings.skills_dir = vec![dir.path().join("new-skills")];
+        let setup = Server::new(compose::services(&setup_settings).unwrap(), runtime.handle().clone(), &setup_settings);
+        check_first_run(&setup, dir.path());
+    });
+    let panel = Panel::new(server, Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
+    let card: gtk::Widget = panel.widget().clone().upcast();
+    let window = gtk::Window::builder().child(&card).build();
+    let busy = Activity {
+        working: vec![Work {
+            conversation: "current".into(), // the conversation shown
+            task: "Running skill spotify, then a few more things that make this line long".into(),
+            steps: vec![
+                Step { what: "skill volume".into(), done: true },
+                Step { what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
+            ],
+        }],
+        speaking: true,
+        running: vec!["current".into(), "earlier".into()],
+        ..Activity::default()
+    };
+    panel.show(Some(&busy));
+    panel.focus();
+    wait_for(|| all(&card, "choice").len() == 2, "the models to switch to");
+    wait_for(|| panel.settled(), "the conversation to show");
+    World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
+}
+
+fn check_first_run(server: &Server, dir: &Path) {
+    let skills = dir.join("new-skills");
+    fn control<W: IsA<gtk::Widget>>(root: &gtk::Widget, named: &impl Fn(&W) -> bool) -> Option<W> {
+        if let Ok(item) = root.clone().downcast::<W>() && named(&item) { return Some(item); }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = control(&widget, named) { return Some(found); }
+            child = widget.next_sibling();
+        }
+        None
+    }
+    let run = |resume: bool| {
+        glib::idle_add_local_once(move || {
+            let window = gtk::Window::list_toplevels().into_iter().find(|w| w.downcast_ref::<gtk::Window>()
+                .is_some_and(|w| w.title().as_deref() == Some("Set up Saambha"))).unwrap();
+            let button = |name: &str| control(&window, &|b: &gtk::Button| b.label().as_deref() == Some(name)).unwrap();
+            if !resume {
+                assert_eq!(all(&window, "setup-card").len(), 5, "the welcome page names each step");
+                button("Set up Saambha").emit_clicked();
+                assert_eq!(all(&window, "setup-card").len(), 4);
+                assert_eq!(all(&window, "setup-step").len(), 4);
+                assert!(!button("Continue").is_sensitive());
+                // Every card is shown, with no selection to make; each one's actions are its own.
+                let card = |name: &str| all(&window, "setup-card").into_iter()
+                    .find(|c| control(c, &|l: &gtk::Label| l.label() == name).is_some()).unwrap();
+                let in_card = |name: &str, label: &str| control(&card(name), &|b: &gtk::Button| b.label().as_deref() == Some(label)).unwrap();
+                assert!(control::<gtk::CheckButton>(&window.clone().upcast(), &|_| true).is_none(), "no selection checkboxes");
+                for name in ["Codex CLI", "Antigravity CLI"] {
+                    assert!(control(&card(name), &|b: &gtk::Button| b.label().as_deref() == Some("Install")).is_some(), "{name} offers Install");
+                }
+                let local = || in_card("Local model (Ollama)", "Test connection");
+                wait_for(|| local().is_sensitive(), "model listing");
+                local().emit_clicked();
+                wait_for(|| button("Continue").is_sensitive(), "successful connection");
+                let hosted = |label: &str| in_card("Claude Code", label);
+                wait_for(|| hosted("Test connection").is_sensitive(), "hosted model listing");
+                hosted("Sign in").emit_clicked();
+                wait_for(|| hosted("Test connection").is_sensitive(), "provider login");
+                assert!(button("Continue").is_sensitive(), "the local harness stays ready while the other signs in");
+                hosted("Test connection").emit_clicked();
+                wait_for(|| hosted("Make default").is_sensitive(), "both connections ready");
+                hosted("Make default").emit_clicked();
+                assert!(button("Continue").is_sensitive());
+                button("Continue").emit_clicked();
+                window.downcast::<gtk::Window>().unwrap().close();
+            } else {
+                assert_eq!(all(&window, "setup-step").len(), 4);
+                assert!(all(&window, "setup-step")[1].has_css_class("current"));
+                let pressed: Vec<bool> = all(&window, "setup-step").iter()
+                    .map(|tab| tab.downcast_ref::<gtk::ToggleButton>().unwrap().is_active()).collect();
+                assert_eq!(pressed, [false, true, false, false], "only the current step's tab is pressed");
+                button("Skip voice").emit_clicked();
+                button("Continue").emit_clicked();
+                assert!(all(&window, "setup-step")[3].has_css_class("current"));
+                // A tab goes straight to its step; Review isn't one.
+                all(&window, "setup-step")[1].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+                assert!(all(&window, "setup-step")[1].has_css_class("current"));
+                button("Skip voice").emit_clicked();
+                button("Continue").emit_clicked();
+                button("Continue").emit_clicked();
+                assert!(all(&window, "setup-step").iter().all(|tab| !tab.has_css_class("current")));
+                assert!(control(&window, &|b: &gtk::Button| b.label().is_some_and(|l| l.starts_with("Edit"))).is_none());
+                button("Finish").emit_clicked();
+            }
+        });
+        saambha::ui::setup::first_run(server)
+    };
+    assert!(!run(false));
+    assert!(dir.join("setup-draft.json").is_file());
+    assert!(!dir.join("preferences.json").exists());
+    assert!(run(true));
+    assert!(!dir.join("setup-draft.json").exists());
+    let saved = std::fs::read_to_string(dir.join("preferences.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["harness"], "claude");
+    assert_eq!(saved["setup"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["advanced"]["skills_dir"], skills.display().to_string());
+    assert!(skills.is_dir(), "finishing creates the skills folder");
+}
+
+/// Writes [exchanges] (each as JSON: time, said, reply, details, session, automatic, steps, usage) into
+/// a new history database at [path], as any program in its schema could.
+fn seed_history(path: &Path, exchanges: &[String]) {
+    drop(saambha::history::open(path, &saambha::history::Tuning { busy: std::time::Duration::from_secs(5), cache_kib: 64 }, || 0.0).unwrap());
+    let db = rusqlite::Connection::open(path).unwrap();
+    for exchange in exchanges {
+        let e: serde_json::Value = serde_json::from_str(exchange).unwrap();
+        let text = |key: &str| e[key].as_str().unwrap_or_default().to_string();
+        let time = e["time"].as_f64().unwrap();
+        db.execute("INSERT INTO conversations(session, first_at, last_at) VALUES (?1, ?2, ?2) \
+                    ON CONFLICT(session) DO UPDATE SET first_at = min(first_at, ?2), last_at = max(last_at, ?2)", rusqlite::params![text("session"), time]).unwrap();
+        db.execute("INSERT INTO exchanges(conversation_id, asked_at, automatic, said, reply, details, steps_json, usage_json) \
+                    VALUES ((SELECT id FROM conversations WHERE session = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                   rusqlite::params![text("session"), time, e["automatic"].as_bool().unwrap_or(false), text("said"), text("reply"), text("details"),
+                                     e.get("steps").unwrap_or(&json!([])).to_string(), e.get("usage").map(|usage| usage.to_string())]).unwrap();
+    }
+    db.execute_batch("UPDATE conversations SET first_answered = (SELECT reply <> '' OR details <> '' FROM exchanges \
+                      WHERE conversation_id = conversations.id ORDER BY id LIMIT 1)").unwrap();
+}

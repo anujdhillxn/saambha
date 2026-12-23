@@ -8,8 +8,9 @@
 
 mod support;
 
+use support::word;
+
 use std::collections::BTreeMap;
-use std::hash::{BuildHasher, RandomState};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -18,12 +19,6 @@ use support::{App, desktop, eventually, fake, fake_codex, nodes, prepare_work};
 const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
 /// What installing for this account only rules out (HARN-1, DIST-1).
 const FORBIDDEN: [&str; 4] = ["sudo", "pkexec", "npm", "node"];
-
-/// A fresh word, so nothing can be special-cased to pass.
-fn word(seed: u8) -> String {
-    let mut n = RandomState::new().hash_one(seed);
-    (0..8).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 async fn states(app: &App, name: &str) -> Vec<String> {
     let out = desktop(app.pid(), &["states", name]).await;
@@ -108,9 +103,9 @@ async fn open_choose_ai(app: &App, did: &str) {
 async fn choose_ai_installs_a_missing_hosted_cli_in_place() {
     let work = prepare_work(&[]);
     let home = work.path().to_path_buf();
-    let claude_bin = home.join(format!("no-claude-{}", word(1))).to_string_lossy().into_owned();
-    let installer = home.join(format!("install-claude-{}", word(2))).to_string_lossy().into_owned();
-    let line = format!("fetching {}", word(3));
+    let claude_bin = home.join(format!("no-claude-{}", word())).to_string_lossy().into_owned();
+    let installer = home.join(format!("install-claude-{}", word())).to_string_lossy().into_owned();
+    let line = format!("fetching {}", word());
     executable(Path::new(&installer), &format!("#!/bin/sh\necho '{line}'\nsleep 1\ncp '{}' '{claude_bin}'\nchmod +x '{claude_bin}'\nexit 0\n", fake("setup-cli")));
 
     let app = App::start_setup(work, "claude", &first_run(&[("CLAUDE_BIN", &claude_bin), ("CLAUDE_INSTALL", &installer)])).await;
@@ -210,8 +205,8 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
     let work = prepare_work(&[]);
     let home = work.path().to_path_buf();
     let at = |name: String| home.join(name).to_string_lossy().into_owned();
-    let (piper, whisper) = (at(format!("no-piper-{}", word(1))), at(format!("no-whisper-{}", word(2))));
-    let (voice, model) = (at(format!("voice/{}.onnx", word(3))), at(format!("whisper/{}.bin", word(4))));
+    let (piper, whisper) = (at(format!("no-piper-{}", word())), at(format!("no-whisper-{}", word())));
+    let (voice, model) = (at(format!("voice/{}.onnx", word())), at(format!("whisper/{}.bin", word())));
     let speech = [("CLAUDE_BIN", fake("setup-cli")), ("PIPER_BIN", piper.clone()), ("WHISPER_BIN", whisper.clone()),
         ("PIPER_VOICE", voice.clone()), ("WHISPER_MODEL", model.clone())];
     let settings: Vec<(&str, &str)> = speech.iter().map(|(n, v)| (*n, v.as_str())).collect();
@@ -260,8 +255,8 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
     let work = prepare_work(&[]);
     let home = work.path().to_path_buf();
     let at = |name: String| home.join(name).to_string_lossy().into_owned();
-    let missing = [("PIPER_BIN", at(format!("no-piper-{}", word(5)))), ("WHISPER_BIN", at(format!("no-whisper-{}", word(6)))),
-        ("PIPER_VOICE", at(format!("voice/{}.onnx", word(7)))), ("WHISPER_MODEL", at(format!("whisper/{}.bin", word(8))))];
+    let missing = [("PIPER_BIN", at(format!("no-piper-{}", word()))), ("WHISPER_BIN", at(format!("no-whisper-{}", word()))),
+        ("PIPER_VOICE", at(format!("voice/{}.onnx", word()))), ("WHISPER_MODEL", at(format!("whisper/{}.bin", word())))];
     let settings: Vec<(&str, &str)> = missing.iter().map(|(n, v)| (*n, v.as_str())).collect();
     let app = App::start_with_files(work, "claude", &settings).await;
     app.click_dot().await;
@@ -320,9 +315,9 @@ async fn skills_step_tabs_and_review_finish() {
     let skills = home.join("saambha-skills");
     assert!(!skills.exists());
     // Codex: the setup stand-in answers setup's connection test (an --ephemeral exec), the fake Codex CLI the chat.
-    let codex = home.join(format!("codex-{}", word(9))).to_string_lossy().into_owned();
+    let codex = home.join(format!("codex-{}", word())).to_string_lossy().into_owned();
     executable(Path::new(&codex), &format!("#!/bin/sh\ncase \"$*\" in *--ephemeral*) exec '{}' \"$@\" ;; esac\nexec '{}' \"$@\"\n", fake("setup-cli"), fake_codex()));
-    let missing_claude = home.join(format!("no-claude-{}", word(10))).to_string_lossy().into_owned();
+    let missing_claude = home.join(format!("no-claude-{}", word())).to_string_lossy().into_owned();
     let settings = [("CODEX_BIN", codex.as_str()), ("CLAUDE_BIN", missing_claude.as_str()), ("SKILLS_DIR", ""), ("CODEX_HOME", "")];
     let app = App::start_setup(work, "codex", &first_run(&settings)).await;
     let did = "first launch (fresh home, SAAMBHA_HARNESS and SAAMBHA_SKILLS_DIR unset, no ~/saambha-skills)".to_string();
@@ -395,14 +390,14 @@ async fn skills_step_tabs_and_review_finish() {
 
     // Used from then on, with no restart: a skill put in the folder now reaches the next run.
     let pid = app.pid();
-    let skill = word(11);
-    let skill_text = format!("---\nname: {skill}\n---\nSkill {}.\n", word(12));
+    let skill = word();
+    let skill_text = format!("---\nname: {skill}\n---\nSkill {}.\n", word());
     std::fs::create_dir_all(skills.join(&skill)).unwrap();
     std::fs::write(skills.join(&skill).join("SKILL.md"), &skill_text).unwrap();
     let codex_home = home.join(".local/share/saambha/codex");
     let runs = || std::fs::read_to_string(codex_home.join("codex_calls.jsonl")).unwrap_or_default().lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|c| c["files"].is_string()).collect::<Vec<_>>();
-    let message_text = format!("{} {}", word(13), word(14));
+    let message_text = format!("{} {}", word(), word());
     app.type_in_chat(&message_text).await;
     let used = format!("SETUP-12: {finished}; then put skill {skill} in {want} and typed {message_text:?} in the new chat (codex); expected codex's run to carry the skill, with no restart");
     if !app.until(&used, async || runs().iter().any(|c| c["files"].as_str().is_some_and(|f| f.contains(skill_text.trim())))).await {
@@ -423,7 +418,7 @@ async fn skills_step_tabs_and_review_finish() {
 async fn the_chat_picker_offers_installed_harnesses_not_tested_in_setup() {
     let work = prepare_work(&[]);
     let home = work.path().to_path_buf();
-    let codex = home.join(format!("codex-{}", word(20))).to_string_lossy().into_owned();
+    let codex = home.join(format!("codex-{}", word())).to_string_lossy().into_owned();
     executable(Path::new(&codex), &format!("#!/bin/sh\ncase \"$*\" in *--ephemeral*) exec '{}' \"$@\" ;; esac\nexec '{}' \"$@\"\n", fake("setup-cli"), fake_codex()));
     let settings = [("CODEX_BIN", codex.as_str()), ("CODEX_HOME", "")];
     let app = App::start_setup(work, "codex", &first_run(&settings)).await;

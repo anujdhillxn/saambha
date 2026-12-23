@@ -76,7 +76,10 @@ cat > "$input"
 jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --arg home "${CODEX_HOME:-}" --rawfile input "$input" \
     '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, codex_home: $home, input: $input}' --args -- "$@" >> codex_calls.jsonl
 
-[ "$mode" = hang ] && exec sleep 300
+if [ "$mode" = hang ]; then
+    rm -f "$input"
+    exec sleep 300
+fi
 
 args=("$@")
 thread=""

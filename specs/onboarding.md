@@ -25,8 +25,8 @@ one download to a typed reply without opening a terminal. Only one working AI co
   assets, models and certificates. An interrupted upgrade leaves the previous app runnable.
   A working installation opens normally after an upgrade. If a source installation owns the launcher
   or login service, setup identifies it and asks before replacing it. Declining leaves it untouched.
-- **DIST-5** Contributors run `./dev-setup.sh` from the repository root (the renamed `start.sh`).
-  It still installs missing development and test dependencies, builds and restarts the app, explains
+- **DIST-5** Contributors run `./dev-setup.sh` from the repository root.
+  It installs missing development and test dependencies, builds and restarts the app, explains
   privileged steps before requesting them and preserves existing settings and keys on repeat runs.
   The README separates download instructions from contributor setup. The release never runs this script.
 
@@ -36,7 +36,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   *Skills*, and ends on *Review*, which isn't a tab. The tabs show the current step; clicking one goes to
   that step without losing completed work. Each screen is usable by keyboard. Closing stops outstanding
   setup work. Reopening resumes at the first unfinished step. Until the user finishes setup, automatic
-  startup and remote commands stay disabled.
+  startup and commands through the API stay disabled.
 - **SETUP-2** *Choose AI* shows four harness cards on one screen—*Codex CLI*, *Claude Code*,
   *Antigravity CLI* and *Local model (Ollama)*—each with its actions directly available. Each card shows its
   installation and connection status, what runs locally, what leaves the machine and any account

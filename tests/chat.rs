@@ -2,7 +2,7 @@
 //! (SAAMBHA_OPEN_CONVERSATION), which opening uses, then lets the hour (SAAMBHA_CONVERSATION_TTL, set to a few
 //! seconds) go by unused, or, once, sends well within it (a long TTL); a message is then
 //! typed into the chat's text field through the accessibility tree and sent with Send, or sent as a spoken
-//! command (POST /command, not typed) from a paired phone. Which conversation it went to is read from the
+//! command (POST /command, not typed) from this machine. Which conversation it went to is read from the
 //! fake Claude Code's runs (resuming its session, or given its chat so far, carries one on); what the chat shows, from the screen.
 //! CHAT-2: which conversation the chat keeps showing as it is hidden (its Close button) and shown again
 //! (clicking the dot), and with a conversation picked by clicking it in the Conversations list, told by the conversation's earlier reply, which shows only in the conversation itself.
@@ -12,6 +12,11 @@
 
 mod support;
 
+use support::word;
+use support::context::context_bar;
+use support::context::tokens;
+use support::context::window_of;
+
 use std::hash::{BuildHasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,12 +24,6 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::model::{Answer, Context, Model};
 use support::{App, HERE, desktop, eventually};
-
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = RandomState::new().hash_one(0u8);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
 
 /// A conversation, its one exchange [ago] seconds back: its session, what it replied, and its history.
 /// (Its reply shows only in the conversation itself; what was said also names it in the Conversations list.)
@@ -115,7 +114,7 @@ async fn a_typed_message_in_a_new_conversation_starts_one() {
 #[tokio::test]
 async fn a_spoken_command_after_an_hour_unused_starts_a_new_conversation_and_the_chat_shows_it() {
     let (app, session, earlier) = showing_an_old_conversation().await;
-    let phone = app.device(HERE, None);
+    let phone = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
     let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
@@ -143,7 +142,7 @@ async fn a_spoken_command_within_the_hour_goes_to_the_conversation_last_used() {
     let app = App::start("claude", &[("OPEN_CONVERSATION", &session), ("CONVERSATION_TTL", &ttl.to_string())], &history).await;
     assert!(eventually(async || app.on_screen().await.contains(&earlier)).await,
         "test setup: started showing conversation {session} (replied {earlier:?}); it isn't on screen: {:?}", app.on_screen().await);
-    let phone = app.device(HERE, None);
+    let phone = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
     let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
@@ -257,7 +256,7 @@ async fn the_chat_keeps_a_new_conversation_when_hidden_and_shown_again() {
 #[tokio::test]
 async fn the_chat_keeps_the_conversation_a_spoken_command_starts() {
     let (app, session, earlier) = showing_an_old_conversation().await;
-    let phone = app.device(HERE, None);
+    let phone = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
     let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
     let (status, reply) = phone.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
@@ -518,29 +517,9 @@ async fn unsent_text_is_kept_per_conversation_and_sending_clears_only_the_shown_
         "CHAT-17: sent {b:?} in {other}, then switched to {first}; expected {first}'s unsent {a:?} kept; its input holds {:?}", unsent(&app).await);
 }
 
-/// The context bar's description, if it shows.
-async fn context_bar(app: &App) -> Option<String> {
-    app.descriptions().await.into_iter().find(|d| d.starts_with("Context: "))
-}
-
 /// Whether the context bar comes to start [prefix].
 async fn bar_shows(app: &App, prefix: &str) -> bool {
     eventually(async || context_bar(app).await.is_some_and(|d| d.starts_with(prefix))).await
-}
-
-/// "2.9K" as tokens (K and M in 1024s, as 976.6K is a 1M window).
-fn tokens(text: &str) -> Option<f64> {
-    let (number, scale) = match text.chars().last()? {
-        'K' => (&text[..text.len() - 1], 1024.0),
-        'M' => (&text[..text.len() - 1], 1024.0 * 1024.0),
-        _ => (text, 1.0),
-    };
-    number.replace(',', "").parse::<f64>().ok().map(|n| n * scale)
-}
-
-/// The window the context bar's "Context: <used> of <window> tokens" gives.
-fn window_of(bar: &str) -> Option<f64> {
-    tokens(bar.strip_prefix("Context: ")?.split(" of ").nth(1)?.split_whitespace().next()?)
 }
 
 /// Drags the mark from [from] to [to] and checks, for CHAT-15, that it saved [expected] without compacting.

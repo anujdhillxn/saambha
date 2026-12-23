@@ -8,9 +8,10 @@
 
 mod support;
 
+use support::word;
+
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
-use std::process::Command;
 
 use reqwest::StatusCode;
 use serde_json::json;
@@ -24,20 +25,9 @@ fn random(seed: u8) -> u64 {
     RandomState::new().hash_one(seed)
 }
 
-/// A fresh lower-case word, so nothing can be special-cased to pass.
-fn word() -> String {
-    let mut n = random(0);
-    (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
-    assert!(out.status.success(), "test setup: git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-}
-
 /// A fresh git repo with one agent [name] on [harness] ([model] if any), and its AGENT.md's path.
 fn repo(name: &str, harness: &str, model: Option<&str>) -> (tempfile::TempDir, std::path::PathBuf) {
-    let repo = tempfile::Builder::new().prefix(&format!("repo-{}-", word())).tempdir().unwrap();
+    let repo = support::git::temp_repo();
     let dir = repo.path();
     let model = model.map(|m| format!("model: {m}\n")).unwrap_or_default();
     let agent_md = dir.join(".saambha/agents").join(name).join("AGENT.md");
@@ -49,9 +39,7 @@ fn repo(name: &str, harness: &str, model: Option<&str>) -> (tempfile::TempDir, s
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    git(dir, &["init", "-q", "-b", "master"]);
-    git(dir, &["add", "-A"]);
-    git(dir, &["-c", "user.name=me", "-c", "user.email=me@x", "commit", "-q", "-m", "First"]);
+    support::git::first_commit(dir);
     (repo, agent_md)
 }
 
@@ -61,12 +49,12 @@ async fn hand_task(app: &App, repo: &Path, name: &str, hands_back: bool) -> (Str
     let text = format!("task {} {}", word(), word());
     let body = json!({"agent": name, "text": text, "parent": format!("p-{}", word())});
     let sent = format!("POST /subtasks {body}");
-    let (status, reply) = app.device(HERE, None).post("/subtasks", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/subtasks", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
     let conversation = reply["conversation"].as_str().unwrap_or_else(|| panic!("test setup: sent {sent}; expected a conversation id, got {reply}")).to_string();
     if hands_back {
         let branch = format!("agents/{name}/{}", &conversation[..8.min(conversation.len())]);
-        let handed = async || Command::new("git").current_dir(repo).args(["rev-parse", "--verify", "-q", &branch]).output().is_ok_and(|o| o.status.success());
+        let handed = async || support::git::has_branch(repo, &branch);
         assert!(eventually(handed).await, "AGENT-3: sent {sent}; expected the agent's reply handed back on {branch}");
     }
     (conversation, sent, text)

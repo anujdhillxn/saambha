@@ -39,7 +39,10 @@ jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile
     '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input,
       prompt: (if $has_prompt then $prompt else null end), skills: ($skills | split("\n") | map(select(. != ""))),
       mcp_servers: $mcp, run_command_denied: $denied}' --args -- "$@" >> "$home/agy_calls.jsonl"
-[ "$mode" = hang ] && exec sleep 300
+if [ "$mode" = hang ]; then
+    rm -f "$input"
+    exec sleep 300
+fi
 if [ "$mode" = no-auth ]; then
     echo "error: You are not logged into Antigravity. Run agy to sign in." >&2
     exit 1

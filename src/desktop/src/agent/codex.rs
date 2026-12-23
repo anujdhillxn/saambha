@@ -182,7 +182,7 @@ impl Codex {
         }
         if succeeded && run.code == Some(0) {
             if let Some(used) = used && let Some(thread) = self.base.sessions.get(conversation) {
-                self.save_context(conversation, self.turn_context(&thread, before.as_ref(), used, &model));
+                self.base.sessions.save_context(conversation, self.turn_context(&thread, before.as_ref(), used, &model));
             }
             let text = reply.or(said).unwrap_or_default();
             return Ok(Answer::Agent(if self.structured_reply { schema::reply(text) } else { text }));
@@ -221,7 +221,7 @@ impl Codex {
             .ok_or("Codex didn't return a new thread")?;
         sessions.fork(from, &thread, to, fork)?;
         if let Some(context) = self.context(from) {
-            self.save_context(to, context);
+            self.base.sessions.save_context(to, context);
         }
         Ok(())
     }
@@ -261,7 +261,7 @@ impl Codex {
                         self.base.sessions.save_totals(conversation, thread, &total);
                     }
                     if let Some(context) = context {
-                        self.save_context(conversation, context);
+                        self.base.sessions.save_context(conversation, context);
                     }
                     return Ok(());
                 }
@@ -313,18 +313,6 @@ impl Codex {
             cache["models"].as_array()?.iter().find(|m| m["slug"] == model)?["context_window"].as_u64()
         }).map_or(DEFAULT_WINDOW, |window| window as usize)
     }
-
-    fn context_path(&self, conversation: &str) -> Option<PathBuf> {
-        Some(self.base.sessions.path(conversation)?.with_extension("context"))
-    }
-
-    fn save_context(&self, conversation: &str, context: Context) {
-        let Some(path) = self.context_path(conversation) else { return };
-        let body = json!({"used": context.used, "window": context.window}).to_string();
-        if let Err(e) = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, body)) {
-            log::error!("Can't keep context for {conversation} in {}: {e}", path.display());
-        }
-    }
 }
 
 impl Assistant for Codex {
@@ -353,8 +341,7 @@ impl Assistant for Codex {
     }
 
     fn context(&self, conversation: &str) -> Option<Context> {
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(self.context_path(conversation)?).ok()?).ok()?;
-        Some(Context { used: saved["used"].as_u64()? as usize, window: saved["window"].as_u64()? as usize })
+        self.base.sessions.context(conversation)
     }
 
     fn busy(&self) -> bool {
