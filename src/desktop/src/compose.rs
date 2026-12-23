@@ -234,7 +234,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact, &skills_dir)?;
     let history = crate::history::open(&settings.history_database, &settings.history_tuning(), now)?;
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
-    Ok(Arc::new(Services {
+    let services = Arc::new(Services {
         team: team(settings),
         subtasks: crate::subtasks::Subtasks::new(settings.subtasks_file.clone()),
         skills_dir: skills_dir.clone(),
@@ -270,7 +270,11 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         titler,
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),
-    }))
+    });
+    if !settings.open_conversation.is_empty() {
+        services.resume(&settings.open_conversation);
+    }
+    Ok(services)
 }
 
 /// Starts serving on the current runtime: the services, which the dot shows and asks things of too.
@@ -397,6 +401,17 @@ mod tests {
         for path in ["agy", "agy-settings.json", ".claude"] {
             assert!(std::fs::symlink_metadata(dir.path().join(path)).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn startup_conversation_is_ready_for_the_first_command_before_serving() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = settings(&dir, &[]);
+        settings.open_conversation = "c1".into();
+        let services = services(&settings).unwrap();
+
+        assert_eq!(services.open.get().as_deref(), Some("c1"));
+        assert_eq!(services.open.shown().as_deref(), Some("c1"));
     }
 
     #[test]

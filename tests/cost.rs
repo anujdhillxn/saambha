@@ -97,8 +97,8 @@ async fn measure(extra: &[(&str, &str)], history: &[Value], working: usize) -> U
                 command["task"] = json!(format!("bench-task-{:x}", rand_word()));
             }
             sent.push(command.to_string());
-            let phone = app.device(HERE);
-            runs.push(tokio::spawn(async move { phone.post("/command", Some(command)).await }));
+            let local_client = app.device(HERE);
+            runs.push(tokio::spawn(async move { local_client.post("/command", Some(command)).await }));
         }
         assert!(eventually(async || app.agent_calls().len() >= working).await,
             "COST-3/COST-4: sent POST /command from this machine {working} time(s) to start that many conversations working at once ({sent:?}); expected the agent run {working} time(s), it was run {} time(s)", app.agent_calls().len());

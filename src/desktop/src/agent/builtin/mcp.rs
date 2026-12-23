@@ -279,29 +279,12 @@ pub mod tests {
             };
             answer(&json!({"id": 0, "method": method, "params": params})).unwrap()["result"].to_string()
         });
-        std::fs::write(&script, format!(r#"#!/usr/bin/env bash
-[ "$NEED" = yes ] || exit 1
-echo "a log line, not JSON"
-while read -r line; do
-  id=$(sed -n 's/.*"id":\([0-9]*\).*/\1/p' <<<"$line")
-  [ -z "$id" ] && continue
-  case "$line" in
-    *'"initialize"'*) r={} ;;
-    *'"cursor"'*) r={} ;;
-    *'"tools/list"'*) r={} ;;
-    *'"shot"'*) r={} ;;
-    *) r={} ;;
-  esac
-  echo '{{"jsonrpc":"2.0","method":"notifications/message","params":{{}}}}'
-  echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$r}}"
-done
-"#, shell(&answers[0]), shell(&answers[2]), shell(&answers[1]), shell(&answers[3]), shell(&answers[4]))).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        McpServer::Stdio { command: script.to_string_lossy().into_owned(), args: Vec::new(), env: [("NEED".to_string(), "yes".to_string())].into() }
-    }
-
-    fn shell(text: &str) -> String {
-        format!("'{}'", text.replace('\'', r"'\''"))
+        std::os::unix::fs::symlink(crate::agent::tests::fake("mcp-server"), &script).unwrap();
+        McpServer::Stdio {
+            command: script.to_string_lossy().into_owned(),
+            args: answers.into(),
+            env: [("NEED".to_string(), "yes".to_string())].into(),
+        }
     }
 
     fn mcp(dir: &tempfile::TempDir) -> Mcp {

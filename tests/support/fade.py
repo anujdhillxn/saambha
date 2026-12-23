@@ -21,6 +21,7 @@ Exits 2 if no such row is on screen; 3 if only the row itself holds <key>, so th
 told from the rest of the row.
 """
 import json
+import re
 import statistics
 import sys
 import time
@@ -38,9 +39,24 @@ from screen import TEXT, Shot, diff  # noqa: E402
 warnings.simplefilter("ignore", DeprecationWarning)
 
 SAME = 14  # summed RGB difference under which two pixels count as one colour
-MIN_GAP = 2  # rows without text that part two lines of text
+MAX_DOT_GAP = 3  # blank rows between a dot and its stem
+MAX_DOT_HEIGHT = 3  # taller ink bands are letter bodies, not detached dots (px)
+MIN_STEM_RATIO = 3  # the stem below must be at least this many times the dot height
 FIRST_OTHER_PAST = 8  # px right of the title's left edge past which another thing in the row bounds its room
 HOVER_SETTLE = 0.8  # seconds for a hover to be drawn
+
+
+def count_lines(rows):
+    """Count text bodies, not detached dots above i and j, relative to the font on screen."""
+    profile = "".join("#" if ink else "." for ink in rows)
+    bands = list(re.finditer(r"#+(?:\.#+)*", profile))
+    lines = len(bands)
+    for upper, lower in zip(bands, bands[1:]):
+        gap = lower.start() - upper.end()
+        # A detached dot sits just above its own much taller stem, not across a line break.
+        if gap <= MAX_DOT_GAP and len(upper.group()) <= MAX_DOT_HEIGHT and len(lower.group()) >= MIN_STEM_RATIO * len(upper.group()):
+            lines -= 1
+    return lines
 
 
 def box(node):
@@ -132,14 +148,8 @@ def main(pid, png, key, *mode):
     x0, x1 = max(lx, ix), min(cut, shot.w)
     y0, y1 = max(ly, iy), min(ly + lh, iy + ih, shot.h)
     bg = Counter(shot.px(x, y) for y in range(y0, y1) for x in range(x0, x1)).most_common(1)[0][0]
-    bands, gap = 0, MIN_GAP
-    for y in range(y0, y1):
-        if any(diff(shot.px(x, y), bg) > TEXT for x in range(x0, x1)):
-            if gap >= MIN_GAP:
-                bands += 1
-            gap = 0
-        else:
-            gap += 1
+    bands = count_lines(any(diff(shot.px(x, y), bg) > TEXT for x in range(x0, x1))
+                        for y in range(y0, y1))
     peak, median = [], []
     for x in range(x0, x1):
         d = [diff(shot.px(x, y), bg) for y in range(y0, y1)]

@@ -237,6 +237,7 @@ impl App {
             .envs(settings.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value.as_str())))
             .envs(extra.iter().map(|(name, value)| (format!("SAAMBHA_{name}"), *value)))
             .env("HOME", dir)
+            .env_remove("CLAUDE_CONFIG_DIR") // Keep Claude sessions under the test HOME.
             .env("XDG_STATE_HOME", dir.join("state"));
         // A setting given empty is left unset, so the app uses its default.
         for (name, _) in extra.iter().filter(|(_, value)| value.is_empty()) {
@@ -330,6 +331,7 @@ impl App {
         cmd.args(args)
             .env("SAAMBHA_PORT", port)
             .env("SAAMBHA_CERT_FILE", self.work.path().join("cert.pem"))
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("SAAMBHA_CONVERSATION");
         for (k, v) in env {
             cmd.env(k, v);

@@ -630,6 +630,13 @@ pub mod tests {
     }
 
     #[test]
+    fn restart_in_the_system_prompt_uses_the_app_directory() {
+        let prompt = include_str!("../../../agent/system-prompt.md");
+        let rendered = substitute(prompt, &[("app".into(), "/repo/src/desktop".into())]);
+        assert!(rendered.contains("`/repo/src/desktop/target/release/saambha restart --open-conversation $SAAMBHA_CONVERSATION"));
+    }
+
+    #[test]
     fn other_dollars_are_left_alone() {
         assert_eq!(substitute("costs $5, $HOME, $$workspace, ${nope}, end $", &vars()), "costs $5, $HOME, $workspace, ${nope}, end $");
     }

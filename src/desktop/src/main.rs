@@ -194,11 +194,7 @@ fn main() -> glib::ExitCode {
     app.connect_activate(move |app| {
         let (dot, conversations, window) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")),
                                             Saved::new(state_dir.join("window.json")));
-        // Started on a conversation (e.g. a restart in the middle of one): resume it, with the chat open.
         let open = !open_conversation.is_empty();
-        if open {
-            server.resume(&open_conversation);
-        }
         let started = Desktop::start(app, server.clone(), dot, conversations, window, open || first_run, dot_frame);
         if !prompt.is_empty() {
             let (server, prompt, conversation) = (server.clone(), prompt.clone(), open.then(|| open_conversation.clone()));
