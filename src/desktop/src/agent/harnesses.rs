@@ -352,7 +352,6 @@ impl Harnesses {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
     use crate::agent::tests::Fakes;
@@ -624,11 +623,7 @@ mod tests {
         codex.name = "codex";
         let wrapper = dir.path().join("list");
         std::os::unix::fs::symlink(crate::agent::tests::fake("codex"), dir.path().join("codex")).unwrap();
-        std::fs::write(&wrapper, r#"#!/bin/sh
-cd "$(dirname "$0")" || exit 1
-exec ./codex "$@"
-"#).unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(crate::agent::tests::fake("list-models"), &wrapper).unwrap();
         codex.models = Models::Codex(wrapper.to_string_lossy().into_owned());
         let mut claude = harnesses(&fakes, dir.path()).agents.remove(0);
         claude.name = "claude";

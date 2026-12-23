@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+[ "$NEED" = yes ] || exit 1
+echo "a log line, not JSON"
+while read -r line; do
+  id=$(sed -n 's/.*"id":\([0-9]*\).*/\1/p' <<<"$line")
+  [ -z "$id" ] && continue
+  case "$line" in
+    *'"initialize"'*) r=$1 ;;
+    *'"cursor"'*) r=$3 ;;
+    *'"tools/list"'*) r=$2 ;;
+    *'"shot"'*) r=$4 ;;
+    *) r=$5 ;;
+  esac
+  echo '{"jsonrpc":"2.0","method":"notifications/message","params":{}}'
+  echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$r}"
+done
