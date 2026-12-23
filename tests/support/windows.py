@@ -104,6 +104,12 @@ def main(pid, command=None, *args):
     if command == "list":
         print(json.dumps([describe(w) for w in tops(pid)]))
         return 0
+    if command == "close-chat":
+        for candidate in tops(pid):
+            info = describe(candidate)
+            if info["shown"] and info["title"] == "Saambha" and "_NET_WM_WINDOW_TYPE_DOCK" not in info["type"]:
+                return main(pid, "close", candidate.id)
+        return 2
     window = d.create_resource_object("window", int(args[0]))
     if command == "key":
         window.set_input_focus(X.RevertToParent, X.CurrentTime)

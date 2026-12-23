@@ -11,5 +11,10 @@
 mod ui;
 
 fn main() -> std::process::ExitCode {
+    // GTK's GL renderer can retain the last window's surface in its current context.
+    for (name, value) in saambha::ui::RENDERER_ENV {
+        // SAFETY: before GTK starts or any other threads exist.
+        unsafe { std::env::set_var(name, value) };
+    }
     ui::run()
 }

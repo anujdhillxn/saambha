@@ -20,15 +20,6 @@ pub struct Rect {
     pub height: i32,
 }
 
-/// Where the panel goes, and the corner it grows from (the one by the dot): [up] when it's above the
-/// dot, [from_right] when it's left of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Panel {
-    pub rect: Rect,
-    pub up: bool,
-    pub from_right: bool,
-}
-
 /// [rect] moved just enough to fit on [screen], [margin] from its edges.
 pub fn keep_on(screen: Size, rect: Rect, margin: i32) -> Rect {
     Rect {
@@ -47,16 +38,15 @@ pub fn place_dot(screen: Size, saved: Option<Point>, size: i32, edge: i32, margi
 /// The panel at the dot's corner toward the middle of the screen, [gap] away: up from a dot in the
 /// bottom half, left of one in the right half. Wholly to one side of the dot, it stays clear of it when
 /// moved to fit on the screen.
-pub fn place_panel(screen: Size, dot: Rect, size: Size, gap: i32, margin: i32) -> Panel {
+pub fn place_panel(screen: Size, dot: Rect, size: Size, gap: i32, margin: i32) -> Rect {
     let up = 2 * dot.y + dot.height > screen.height;
     let from_right = 2 * dot.x + dot.width > screen.width;
-    let rect = keep_on(screen, Rect {
+    keep_on(screen, Rect {
         x: if from_right { dot.x - gap - size.width } else { dot.x + dot.width + gap },
         y: if up { dot.y - gap - size.height } else { dot.y + dot.height + gap },
         width: size.width,
         height: size.height,
-    }, margin);
-    Panel { rect, up, from_right }
+    }, margin)
 }
 
 #[cfg(test)]
@@ -101,15 +91,14 @@ mod tests {
 
         let panel = place_panel(SCREEN, dot, PANEL, 12, 8);
 
-        assert!(panel.up && panel.from_right);
-        assert_eq!((panel.rect.x + panel.rect.width, panel.rect.y + panel.rect.height), (dot.x - 12, dot.y - 12));
+        assert_eq!((panel.x + panel.width, panel.y + panel.height), (dot.x - 12, dot.y - 12));
     }
 
     #[test]
     fn the_panel_opens_down_and_right_from_the_corner_of_a_dot_in_the_top_left() {
         let panel = place_panel(SCREEN, Rect { x: 20, y: 20, width: 40, height: 40 }, PANEL, 12, 8);
 
-        assert_eq!(panel, Panel { rect: Rect { x: 72, y: 72, width: 400, height: 740 }, up: false, from_right: false });
+        assert_eq!(panel, Rect { x: 72, y: 72, width: 400, height: 740 });
     }
 
     #[test]
@@ -118,7 +107,7 @@ mod tests {
 
         let panel = place_panel(SCREEN, dot, PANEL, 12, 8);
 
-        assert_eq!((panel.rect.x + panel.rect.width, panel.rect.y), (1800 - 12, 8)); // up as far as it goes
+        assert_eq!((panel.x + panel.width, panel.y), (1800 - 12, 8)); // up as far as it goes
     }
 
     #[test]
@@ -131,8 +120,8 @@ mod tests {
 
                     let panel = place_panel(screen, dot, size, 4, 8);
 
-                    assert!(!overlap(panel.rect, dot), "{dot:?} {panel:?}");
-                    assert_eq!(keep_on(screen, panel.rect, 8), panel.rect, "{dot:?}");
+                    assert!(!overlap(panel, dot), "{dot:?} {panel:?}");
+                    assert_eq!(keep_on(screen, panel, 8), panel, "{dot:?}");
                 }
             }
         }

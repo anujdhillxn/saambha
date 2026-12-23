@@ -22,11 +22,7 @@ use saambha::ui::server::Server;
 use saambha::ui::{overlay, theme};
 
 fn main() -> glib::ExitCode {
-    // Drawn on the CPU: its few small changes cost about the same as on the GPU. GDK would still
-    // set up GL, loading drivers that take two thirds of its memory, unless told not to (by
-    // GDK_DEBUG before GTK 4.16, GDK_DISABLE after).
-    let environment: Vec<(String, String)> =
-        [("GSK_RENDERER", "cairo"), ("GDK_DEBUG", "gl-disable"), ("GDK_DISABLE", "gl")].map(|(k, v)| (k.into(), v.into())).into();
+    let environment = saambha::ui::RENDERER_ENV.map(|(k, v)| (k.into(), v.into())).into();
     let root = settings::root();
     // Settings on the command line win over the environment.
     let (overrides, args) = settings::from_args(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|e| {

@@ -14,3 +14,7 @@ What the dot shows of what Saambha is doing.
 - **DOT-3** While working (and not stopping), the dot shows three working-coloured dots along the bottom rim
   of the disc that appear one after another (`•`, `• •`, `• • •`), stepping every ~350 ms, leaving the
   mascot in the centre and the running-count badge at the top right clear.
+- **DOT-4** The card opens and closes at once: it's first drawn at its full size, in its place and fully
+  opaque, and closing it takes it off the screen whole, with no growing, shrinking or fading either way.
+- **DOT-5** However long the card was closed, it reopens on the same section and conversation, at its latest
+  message, with any text typed and files attached but not sent. Messages that came meanwhile are there.

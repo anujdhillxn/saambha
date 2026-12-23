@@ -1,4 +1,4 @@
-//! COST-1, COST-2, COST-3, COST-4 (specs/cost.md): the app, left alone, must cost next to nothing, little more
+//! COST-1, COST-2, COST-3, COST-4, COST-5 (specs/cost.md): the app, left alone, must cost next to nothing, little more
 //! with its chat open, and not much while working (runs kept going by the fake claude on hang), even with
 //! several conversations working at once. It runs the release build on its own port and files (a second dot shows meanwhile) and
 //! measures what it uses while it sits idle. The desktop is in use meanwhile, so it judges the quietest
@@ -104,6 +104,12 @@ async fn measure(extra: &[(&str, &str)], history: &[Value], working: usize) -> U
             "COST-3/COST-4: sent POST /command from this machine {working} time(s) to start that many conversations working at once ({sent:?}); expected the agent run {working} time(s), it was run {} time(s)", app.agent_calls().len());
     }
     sleep(SETTLE).await;
+    let used = samples(pid, false).await;
+    drop(runs);
+    used
+}
+
+async fn samples(pid: u32, swap: bool) -> Use {
     let mut windows = Vec::new();
     for _ in 0..WINDOWS {
         let before = counters(pid);
@@ -112,11 +118,11 @@ async fn measure(extra: &[(&str, &str)], history: &[Value], working: usize) -> U
         let seconds = WINDOW.as_secs_f64();
         windows.push((growth(&before.cpu, &after.cpu) / seconds, growth(&before.switches, &after.switches) / seconds));
     }
-    drop(runs); // the request's timeout may end it, but not the run: the hung fake agent keeps that going
+
     Use {
         cpu: windows.iter().map(|w| w.0).fold(f64::INFINITY, f64::min),
         wakeups: windows.iter().map(|w| w.1).fold(f64::INFINITY, f64::min),
-        memory: memory_mb(pid),
+        memory: memory_mb(pid, swap),
     }
 }
 
@@ -165,10 +171,11 @@ fn growth(before: &HashMap<u32, f64>, after: &HashMap<u32, f64>) -> f64 {
 }
 
 /// Their memory in MB of PSS: shared pages split between the processes sharing them.
-fn memory_mb(pid: u32) -> f64 {
+fn memory_mb(pid: u32, swap: bool) -> f64 {
     let kb = |p: u32| -> f64 {
         let rollup = fs::read_to_string(format!("/proc/{p}/smaps_rollup")).unwrap_or_default();
-        rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.split_whitespace().next()?.parse().ok()).unwrap_or(0.0)
+        let field = |key| rollup.lines().find_map(|line| line.strip_prefix(key)?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or_default();
+        field("Pss:") + if swap { field("SwapPss:") } else { 0.0 }
     };
     processes(pid).into_iter().map(kb).sum::<f64>() / 1024.0
 }
@@ -192,4 +199,85 @@ fn conversation(session: &str, exchanges: usize) -> Vec<Value> {
 fn rand_word() -> u64 {
     use std::hash::{BuildHasher, RandomState};
     RandomState::new().hash_one(0u8)
+}
+
+/// COST-5
+#[tokio::test]
+#[ignore = "on-demand release build cost measurement"]
+async fn closed_after_use_card() {
+    after_use(false, false).await;
+}
+
+/// COST-5
+#[tokio::test]
+#[ignore = "on-demand release build cost measurement"]
+async fn closed_after_use_window() {
+    after_use(true, false).await;
+}
+
+/// COST-5
+#[tokio::test]
+#[ignore = "on-demand release build cost measurement"]
+async fn closed_after_use_while_typing_run_continues() {
+    after_use(false, true).await;
+}
+
+async fn after_use(window: bool, working: bool) {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let sessions: Vec<_> = (0..5).map(|_| format!("bench-{:x}", rand_word())).collect();
+    let history: Vec<_> = sessions.iter().flat_map(|session| {
+        let mut entries = conversation(session, EXCHANGES);
+        entries[0]["said"] = json!(format!("Command First {session}"));
+        entries[0]["title"] = json!(session);
+        entries[EXCHANGES - 1]["said"] = json!(format!("Command Last {session}"));
+        entries
+    }).collect();
+    // Keep mouse clicks off the user's desktop.
+    let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &sessions[0])], &history).await;
+    for (i, session) in sessions.iter().enumerate() {
+        if i > 0 {
+            app.click_dot().await;
+            app.pick(session).await;
+        }
+        let last = format!("Command Last {session}");
+        assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
+            "COST-5: opened {session}; expected {last}, saw {:?}", app.on_screen().await);
+        let first = format!("Command First {session}");
+        let scroll = support::desktop(app.pid(), &["scroll-to-first", "Command ", &first]).await;
+        assert!(scroll.status.success(),
+            "COST-5: scrolled {session} to the top repeatedly, never saw {first} in the viewport: {scroll:?}");
+        if working && i + 1 == sessions.len() {
+            app.write("agent/claude_mode", "hang");
+            let text = format!("Work {:x}", rand_word());
+            app.type_in_chat(&text).await;
+            assert!(eventually(async || !app.agent_calls().is_empty()).await,
+                "COST-5: typed {text} in {session}, expected agent to start; no calls");
+        }
+        if window {
+            app.click("Pop out").await;
+            assert!(eventually(async || {
+                let mut cmd = std::process::Command::new("python3");
+                app.apply_display_env(&mut cmd);
+                cmd.args(["support/windows.py", &app.pid().to_string(), "close-chat"]).status().unwrap().success()
+            }).await, "COST-5: popped out {session}; found no window to close by title bar");
+        } else {
+            app.click("Close").await;
+        }
+        let closed = tokio::time::Instant::now();
+        assert!(eventually(async || !app.on_screen().await.iter().any(|s| s == "Send")).await,
+            "COST-5: closed {session} (title bar: {window}); still shows Send");
+        if i + 1 == sessions.len() {
+            tokio::time::sleep_until(closed + Duration::from_secs(10)).await;
+            let memory = memory_mb(app.pid(), true);
+            let case = format!("COST-5: 10 s after closing five conversations (title bar: {window}, typed run: {working}, PSS + SwapPss)");
+            println!("{case}: {memory:.2} MB");
+            if working {
+                assert!(app.descriptions().await.iter().any(|s| s.ends_with(" · 1 running")),
+                    "{case}: expected typed command still running; saw {:?}", app.descriptions().await);
+            }
+            assert!(memory > 0.0 && memory < 40.0, "{case}: expected under 40 MB, got {memory:.2} MB");
+            if working { return; }
+            within(&case, samples(app.pid(), true).await, Use { memory: 40.0, ..IDLE });
+        }
+    }
 }

@@ -408,7 +408,7 @@ def main(pid, command, *args):
                 print(json.dumps({"left": min(a for a, _ in spans), "right": max(b for _, b in spans), "window": width}))
                 return 0
         return 1
-    if command == "scroll":
+    if command in ("scroll", "scroll-to-first"):
         for node in everything(root):
             if node.get_role_name() == "scroll pane" and any((n.get_name() or "").startswith(args[0]) for n in showing(node)):
                 for i in range(node.get_child_count()):  # its scroll bars
@@ -416,6 +416,23 @@ def main(pid, command, *args):
                     value = bar.get_value_iface() if bar.get_role_name() == "scroll bar" else None
                     if value is None:
                         continue
+                    if command == "scroll-to-first":
+                        # Reaching the top may prepend another exchange and move the scrollbar.
+                        # Keep the same bar while the history grows rather than walking it all per step.
+                        for _ in range(80):
+                            value.set_current_value(0.0)
+                            time.sleep(0.1)
+                            if value.get_current_value() > 0:
+                                continue
+                            area = node.get_extents(Atspi.CoordType.WINDOW)
+                            for label in showing(node):
+                                if label.get_name() == args[1]:
+                                    box = label.get_extents(Atspi.CoordType.WINDOW)
+                                    if box.height > 0 and area.y <= box.y + box.height // 2 < area.y + area.height:
+                                        return 0
+                                    break
+                        print("scroll position", value.get_current_value(), "max", value.get_maximum_value())
+                        return 1
                     page = node.get_extents(Atspi.CoordType.WINDOW).height
                     if len(args) > 1:
                         value.set_current_value((value.get_maximum_value() - page) * float(args[1]))

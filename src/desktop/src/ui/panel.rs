@@ -68,6 +68,16 @@ const POP_IN: &str = "Back to the card";
 /// a long reply takes tens of milliseconds.
 const CHAT_BATCH: usize = 4;
 
+#[derive(Default)]
+pub struct PanelState {
+    section: std::cell::Cell<Section>,
+    settings_page: std::cell::Cell<i32>,
+    viewing: RefCell<Option<String>>,
+    drafts: RefCell<drafts::Drafts>,
+    attached: RefCell<Vec<std::path::PathBuf>>,
+    buffer: gtk::TextBuffer,
+}
+
 pub struct Panel {
     server: Server,
     card: gtk::Box,
@@ -80,7 +90,8 @@ pub struct Panel {
     settings: Rc<SettingsSection>,
     /// The conversation, or the Settings page picked, while the sidebar's on Settings.
     views: gtk::Stack,
-    section: std::cell::Cell<Section>,
+    state: Rc<PanelState>,
+    changed: Option<glib::SignalHandlerId>,
     /// On the Tasks button while a task has something unread.
     tasks_mark: gtk::Box,
     conversations: gtk::ListBox,
@@ -148,10 +159,7 @@ pub struct Panel {
     placeholder: gtk::Label,
     /// The command the last reply offered, if it did.
     next: RefCell<String>,
-    /// Pictures pasted into the command, sent with it: their files, and their thumbnails above the entry.
-    attached: RefCell<Vec<std::path::PathBuf>>,
     attachments: gtk::Box,
-    drafts: RefCell<drafts::Drafts>,
     /// How full the model's context is: clicked, it compacts the conversation; its mark is dragged to
     /// set where conversations are compacted.
     context: gtk::Button,
@@ -183,8 +191,6 @@ pub struct Panel {
     window: Rc<RefCell<window::Window>>,
     /// Whether a page of exchanges before those read is being read.
     reading: std::cell::Cell<bool>,
-    /// A task opened from the sidebar, showing its details card and run list.
-    viewing: RefCell<Option<String>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
     current: RefCell<Option<String>>,
     /// The conversation whose messages are rendered in [chat] (None before the first view).
@@ -195,7 +201,22 @@ pub struct Panel {
     refreshed: std::cell::Cell<u64>,
 }
 
+impl Drop for Panel {
+    fn drop(&mut self) {
+        self.models_popup.unparent();
+        self.state.buffer.disconnect(self.changed.take().unwrap());
+    }
+}
+
 impl Panel {
+    pub(super) fn latest(&self) {
+        if self.window.borrow().later {
+            self.shown.take();
+            self.window.take();
+        }
+        self.scroll_to_end();
+    }
+
     pub fn widget(&self) -> &gtk::Box {
         &self.card
     }
@@ -244,7 +265,7 @@ impl Panel {
         self.server.stop(Some(&session));
         let was_open = self.current.borrow().as_deref() == Some(session.as_str());
         if was_open {
-            self.viewing.replace(None);
+            self.state.viewing.replace(None);
             self.server.new_conversation();
         }
         self.pending_deletes.borrow_mut().insert(session.clone());
@@ -338,14 +359,8 @@ impl Panel {
     /// Opens the sidebar ([listed]) on its section, or puts it away, and keeps that for next time.
     fn set_listed(self: &Rc<Self>, listed: bool) {
         let resized = self.sidebar.get_visible() != listed;
-        if self.views.visible_child_name().as_deref() == Some("settings") && (!listed || self.section.get() != Section::Settings) {
+        if self.views.visible_child_name().as_deref() == Some("settings") && (!listed || self.state.section.get() != Section::Settings) {
             self.refresh_choices();
-        }
-        if listed && self.section.get() == Section::Agents {
-            self.agents.show();
-        } else if listed && self.section.get() == Section::Settings
-            && self.views.visible_child_name().as_deref() != Some("settings") {
-            self.settings.reopen();
         }
         self.sidebar.set_visible(listed);
         self.listing.save(&listed);
@@ -356,8 +371,14 @@ impl Panel {
     }
 
     /// The sidebar's section, and the header's toggle and the rail marked for whether it's open and on what.
-    fn show_sidebar(&self) {
-        let (listed, shown) = (self.sidebar.get_visible(), self.section.get());
+    fn show_sidebar(self: &Rc<Self>) {
+        let (listed, shown) = (self.sidebar.get_visible(), self.state.section.get());
+        if listed && shown == Section::Agents {
+            self.agents.show();
+        } else if listed && shown == Section::Settings
+            && self.views.visible_child_name().as_deref() != Some("settings") {
+            self.settings.reopen();
+        }
         self.sections.set_visible_child_name(shown.name());
         self.views.set_visible_child_name(if listed && shown == Section::Settings { "settings" } else { "chat" });
         self.list_button.set_tooltip_text(Some(if listed { "Hide the sidebar" } else { "Show the sidebar" }));
@@ -456,9 +477,12 @@ impl Panel {
     fn refresh(self: &Rc<Self>, shown: impl FnOnce(&Rc<Self>, View) + 'static) {
         let refresh = self.refreshes.get() + 1;
         self.refreshes.set(refresh);
-        let (panel, viewing, read) = (self.clone(), self.viewing.borrow().clone(), self.window.borrow().span());
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
+        let viewing = self.state.viewing.borrow().clone();
+        let read = self.window.borrow().span();
         glib::spawn_future_local(async move {
-            let view = panel.server.view(viewing, read).await;
+            let view = server.view(viewing, read).await;
+            let Some(panel) = panel.upgrade() else { return };
             if panel.refreshes.get() == refresh {
                 shown(&panel, view);
                 panel.refreshed.set(refresh);
@@ -470,9 +494,9 @@ impl Panel {
         let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker } = view;
         self.shows(current.clone());
         if current.is_some() {
-            self.viewing.replace(None); // a conversation opened: leave the task view
+            self.state.viewing.replace(None); // a conversation opened: leave the task view
         }
-        let viewing_task = self.viewing.borrow().clone();
+        let viewing_task = self.state.viewing.borrow().clone();
         *self.rendered.borrow_mut() = Some(current.clone());
         self.show_activity(current.as_deref());
         self.show_conversations(&listings, current.as_deref());

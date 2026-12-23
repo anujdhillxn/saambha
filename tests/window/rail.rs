@@ -24,7 +24,7 @@ async fn button_states(app: &App, name: &str) -> Option<(Vec<String>, String)> {
 }
 
 /// Whether the rail's button [name] is marked as the active one: checked, pressed or selected.
-async fn marked_active(app: &App, name: &str) -> bool {
+pub(super) async fn marked_active(app: &App, name: &str) -> bool {
     button_states(app, name).await.is_some_and(|(s, _)| s.iter().any(|s| ["checked", "pressed", "selected"].contains(&s.as_str())))
 }
 
