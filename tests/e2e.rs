@@ -17,6 +17,7 @@ async fn only_clients_trusting_our_ca_on_localhost_can_connect() {
 
     assert!(reqwest::get(format!("{}/status", app.url)).await.is_err()); // the system's trust store only
     assert_eq!(app.device(HERE).get("/status").await.0, StatusCode::OK);
+    assert_loopback_listener(&app);
     // API-2: non-localhost peers are refused.
     assert_eq!(app.device(LAN).get("/status").await.0, StatusCode::FORBIDDEN);
 }
@@ -149,10 +150,8 @@ fn random_words(bytes: usize) -> String {
 }
 
 /// API-2: inspect the app's listening sockets independently of its HTTP peer checks.
-#[tokio::test]
-async fn only_loopback_listens_on_the_api_port() {
+fn assert_loopback_listener(app: &App) {
     use std::fs;
-    let app = App::start("claude", &[], &[]).await;
     let port = reqwest::Url::parse(&app.url).unwrap().port_or_known_default().unwrap();
     let sockets: Vec<_> = fs::read_dir(format!("/proc/{}/fd", app.pid())).expect("API-2: cannot inspect app descriptors")
         .flatten().filter_map(|fd| fs::read_link(fd.path()).ok()).collect();
@@ -185,7 +184,13 @@ async fn unknown_path_and_invalid_command_explain_the_error() {
     assert_eq!(status, StatusCode::NOT_FOUND, "API-8: GET {path}; expected 404, got {status} {reply}");
     let body = json!({"speak": "none"});
     let (status, reply) = local.post("/command", Some(body.clone())).await;
-    assert!(status == StatusCode::UNPROCESSABLE_ENTITY && reply["detail"].as_str().is_some_and(|s| s.to_lowercase().contains("text")),
+    let detail = reply["detail"].as_str().unwrap_or_default().to_lowercase();
+    // Ignore punctuation and filler words in e.g. “missing field `text`” or “text is required”.
+    let words: Vec<_> = detail.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !matches!(*w, "" | "the" | "field" | "is" | "a")).collect();
+    let missing_text = words.windows(2).any(|pair| matches!(pair,
+        ["missing" | "required", "text"] | ["text", "missing" | "required"]));
+    assert!(status == StatusCode::UNPROCESSABLE_ENTITY && missing_text,
         "API-8: POST /command {body}; expected 422 with detail explaining missing text, got {status} {reply}");
 }
 
