@@ -158,10 +158,11 @@ async fn check_card(app: &App, size: [i64; 2], dot: [i64; 4], case: &str) {
         let gap_x = (dx - x - w).max(x - dx - dw);
         let gap_y = (dy - y - h).max(y - dy - dh);
         w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= size[0] && y + h <= size[1]
-            && (0..=dw.max(dh)).contains(&gap_x.max(gap_y))
+            && (gap_x >= 0 || gap_y >= 0)
+            && gap_x.max(0).pow(2) + gap_y.max(0).pow(2) <= dw.pow(2)
     };
     assert!(eventually(async || bounds(app, "card-bounds").await.is_some_and(beside)).await,
-        "{case}: expected open card wholly on {size:?} beside dot {dot:?}, got {:?}", bounds(app, "card-bounds").await);
+        "{case}: expected open card wholly on {size:?} clear of dot {dot:?} and within {dw}px of it, got {:?}", bounds(app, "card-bounds").await);
 }
 
 /// DOT-6, WIN-2, WIN-3
@@ -233,12 +234,9 @@ async fn resize_screen() {
     assert!(focus_losses.is_empty(), "{}", focus_losses.join("\n"));
 }
 
-/// DOT-5
-#[tokio::test]
-async fn reopen_while_reading_accessibility_tree() {
+fn accessibility_reader(app: &App) -> std::process::Child {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
-    let (app, _) = open(1).await;
     let mut cmd = std::process::Command::new("python3");
     app.apply_display_env(&mut cmd);
     let mut reader = cmd.arg(support("reader.py")).arg(app.pid().to_string())
@@ -246,6 +244,14 @@ async fn reopen_while_reading_accessibility_tree() {
     let mut ready = String::new();
     BufReader::new(reader.stdout.take().unwrap()).read_line(&mut ready).unwrap();
     assert_eq!(ready.trim(), "ready", "DOT-5: accessibility reader failed to start");
+    reader
+}
+
+/// DOT-5
+#[tokio::test]
+async fn reopen_while_reading_accessibility_tree() {
+    let (app, _) = open(1).await;
+    let reader = accessibility_reader(&app);
     for cycle in 1..=30 {
         close(&app).await;
         app.click_dot().await;
@@ -273,4 +279,51 @@ async fn clicking_card_field_reclaims_keyboard() {
     assert!(typed && out.status.success(),
         "DOT-6: with another window focused, clicked field at ({x},{y}) and typed {text:?} through X; expected it only in the card, got {:?} in card; keyboard probe {}: {}",
         ask(&app, &["field"]).await, out.status, String::from_utf8_lossy(&out.stderr));
+}
+
+/// DOT-5, WIN-2, CHAT-10
+#[tokio::test]
+async fn changing_windows_while_reading_accessibility_tree() {
+    let (app, _) = open(1).await;
+    let reader = accessibility_reader(&app);
+    let logs = || windows(&app).into_iter().find(|w| w["title"] == "Saambha logs");
+    for round in 1..=10 {
+        let step = |action: &str| eprintln!("DOT-5, WIN-2: accessibility reader round {round}: {action}");
+        step("Pop out");
+        pop_out(&app).await;
+        step("Back to the card");
+        app.click("Back to the card").await;
+        assert!(eventually(async || shows(&app, "Pop out").await).await,
+            "WIN-2: round {round}, expected card after Back to the card, saw {:?}", app.on_screen().await);
+        step("Pop out again");
+        let chat = pop_out(&app).await;
+        step("close chat from title bar");
+        x(&app, &["close", &id(&chat)]);
+        assert!(eventually(async || chat_window(&app).is_none() && dot(&app).is_some()).await,
+            "WIN-2: round {round}, expected dot instead of chat window after title-bar close, saw {:?}", windows(&app));
+        step("click dot after title-bar close");
+        app.click_dot().await;
+
+        for hide in [false, true] {
+            step("open Logs from rail");
+            app.click("Logs").await;
+            assert!(eventually(async || logs().is_some()).await,
+                "CHAT-10: round {round}, expected Saambha logs after clicking Logs, saw {:?}", windows(&app));
+            if hide {
+                step("close card with Logs open");
+                close(&app).await;
+            }
+            step(if hide { "close Logs after card" } else { "close Logs before card" });
+            let log = logs().unwrap_or_else(|| panic!("CHAT-10: round {round}, Logs vanished before close, saw {:?}", windows(&app)));
+            x(&app, &["close", &id(&log)]);
+            assert!(eventually(async || logs().is_none()).await,
+                "DOT-5, CHAT-10: round {round}, expected Logs gone after close, saw {:?}", windows(&app));
+        }
+        step("reopen card after closing Logs");
+        app.click_dot().await;
+        assert!(eventually(async || shows(&app, "Pop out").await).await,
+            "DOT-5: round {round}, expected live card after clicking dot, saw {:?}", app.on_screen().await);
+    }
+    assert!(reader.wait_with_output().unwrap().status.success(), "DOT-5, WIN-2: reader failed during window changes");
+    assert!(app.device(HERE).get("/status").await.0.is_success(), "DOT-5, WIN-2: no response after 10 rounds of window changes");
 }
