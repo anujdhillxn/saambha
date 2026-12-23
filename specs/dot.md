@@ -18,6 +18,9 @@ What the dot shows of what Saambha is doing.
   opaque, and closing it takes it off the screen whole, with no growing, shrinking or fading either way.
 - **DOT-5** However long the card was closed, it reopens on the same section and conversation, at its latest
   message, with any text typed and files attached but not sent. Messages that came meanwhile are there.
-- **DOT-6** When the screen changes size, the dot goes where it belongs on the new one, wholly on the screen,
-  whether the chat is open or closed. The next click on the dot opens the card, in its place for the
-  screen's size then, and it stays open.
+- **DOT-6** The dot stays where it's dropped, and until it's first dragged it's in the bottom right corner of
+  the primary screen's free area (what panels and docks leave), 8 pixels from both edges. When that area
+  changes size, the dot goes to that same place on the new one, moved just enough to be wholly on it,
+  whether the chat is open or closed. An open card stays open, wholly on the screen, and the next click on
+  the dot opens a closed one there. Neither that nor switching workspaces takes the keyboard from the
+  window in use.
