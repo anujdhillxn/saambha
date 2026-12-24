@@ -117,16 +117,11 @@ async fn reopening_keeps_an_unsent_picture() {
         "DOT-5: left picture #{colour} attached without sending, reopened after 12s; expected same thumbnail, got {:?}; saw {:?}",
         picture("visible"), app.on_screen().await);
 
-    let cleared = async || picture("visible").status.code() == Some(1);
-    assert!(app.on_screen().await.iter().any(|s| s == "Remove"),
-        "CHAT-32: expected Remove for #{colour}, saw {:?}", app.on_screen().await);
-    app.click("×").await;
-    assert!(eventually(cleared).await, "CHAT-32: clicked Remove for #{colour}; thumbnail still present: {:?}", picture("visible"));
     for (i, text) in [word(), String::new()].iter().enumerate() {
-        let colour = random_colour();
+        let colour = if i == 0 { colour.clone() } else { random_colour() };
         let picture = |action: &str| check(action, &colour);
         let case = format!("CHAT-32: pasted #{colour} and sent {text:?}");
-        assert!(picture("paste").status.success() && eventually(async || {
+        assert!((i == 0 || picture("paste").status.success()) && eventually(async || {
             let Some([_, y, _, _]) = bounds(&app, "field-bounds").await else { return false };
             picture(&format!("above:{y}")).status.success()
         }).await, "{case}: expected a thumbnail above the field before sending, saw {:?}", app.on_screen().await);
@@ -142,6 +137,16 @@ async fn reopening_keeps_an_unsent_picture() {
             "{case}: expected command with a readable file matching #{colour}, got {input:?}");
         assert!(eventually(async || picture("visible").status.code() == Some(1)).await, "CHAT-17, {case}: expected thumbnail cleared, got {:?}", picture("visible"));
     }
+
+    let colour = random_colour();
+    let picture = |action: &str| check(action, &colour);
+    assert!(picture("paste").status.success() && eventually(async || picture("visible").status.success()).await,
+        "CHAT-32: pasted #{colour} to remove it; expected thumbnail, saw {:?}", app.on_screen().await);
+    let cleared = async || picture("visible").status.code() == Some(1);
+    assert!(app.on_screen().await.iter().any(|s| s == "Remove"),
+        "CHAT-32: expected Remove for #{colour}, saw {:?}", app.on_screen().await);
+    app.click("×").await;
+    assert!(eventually(cleared).await, "CHAT-32: clicked Remove for #{colour}; thumbnail still present: {:?}", picture("visible"));
 }
 
 fn randr(app: &App, args: &[&str]) {

@@ -47,25 +47,62 @@ async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
         local.post("/command", Some(json!({"text": "tell me a long story"}))).await;
         assert!(eventually(async || app.spoken() == "You said: tell me a long story").await, "{harness}");
         let speaking = app.piper();
-        let state = || std::fs::read_to_string(format!("/proc/{speaking}/stat")).unwrap_or_default()
-            .split_whitespace().nth(2).unwrap_or_default().to_owned();
-        let has = async |name: &str| app.on_screen().await.iter().any(|s| s == name);
-        let pause = "Pause the reply";
-        let resume = "Carry on with the reply";
-        assert!(eventually(async || has(pause).await && has("Send").await && has("Stop").await).await,
-            "CHAT-31: {harness} speaking the story; expected Pause, Send and Stop, saw {:?}", app.on_screen().await);
-        app.click(pause).await;
-        assert!(eventually(async || state() == "T" && has(resume).await).await,
-            "CHAT-31: clicked Pause; expected speech {speaking} suspended and Carry on offered, got {:?}, {:?}", state(), app.on_screen().await);
-        app.click(resume).await;
-        assert!(eventually(async || running(speaking) && state() != "T" && has(pause).await).await,
-            "CHAT-31: clicked Carry on; expected same speech {speaking} running with Pause, got {:?}, {:?}", state(), app.on_screen().await);
         local.post("/command", Some(json!({"text": "stop", "speak": "none"}))).await;
 
         assert!(eventually(async || !running(speaking)).await, "{harness}");
-        assert!(eventually(async || has("Send").await && !has(pause).await && !has(resume).await).await,
+        assert!(eventually(async || {
+            let screen = app.on_screen().await;
+            screen.iter().any(|s| s == "Send") && !screen.iter().any(|s| s == "Pause the reply" || s == "Carry on with the reply")
+        }).await,
             "CHAT-31: stopped speech {speaking} with another command; expected pause control gone, saw {:?}", app.on_screen().await);
     }
+}
+
+/// CHAT-31
+#[tokio::test]
+async fn pause_and_carry_on_with_the_rest_of_a_reply() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::time::{Duration, Instant, sleep};
+
+    // Pace the fake's four seconds in small chunks: a single sleep expires even while paused.
+    let work = support::prepare_work(&[]);
+    let piper = work.path().join("paced-piper");
+    std::fs::write(&piper, format!(r#"#!/bin/sh
+"{}" "$@" || exit 1
+for chunk in $(seq 1 80); do sleep 0.05; done
+"#, support::fake("piper"))).unwrap();
+    std::fs::set_permissions(&piper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let app = App::start_with_files(work, "claude", &[("PIPER_BIN", piper.to_str().unwrap())]).await;
+    app.click_dot().await;
+    let text = support::word();
+    let reply = format!("You said: {text}");
+    app.device(HERE).post("/command", Some(json!({"text": text}))).await;
+    let pause = "Pause the reply";
+    let resume = "Carry on with the reply";
+    let shows = async |names: &[&str]| {
+        let screen = app.on_screen().await;
+        names.iter().all(|name| screen.iter().any(|s| s == name))
+    };
+    assert!(eventually(async || app.spoken() == reply && shows(&[pause, "Send", "Stop"]).await).await,
+        "CHAT-31: expected Pause, Send and Stop while speaking {reply:?}, got {:?}", app.on_screen().await);
+    sleep(Duration::from_secs(2)).await;
+    app.click(pause).await;
+    assert!(eventually(async || shows(&[resume]).await).await,
+        "CHAT-31: paused {reply:?} halfway; expected Carry on, saw {:?}", app.on_screen().await);
+    sleep(Duration::from_secs(5)).await;
+    assert!(shows(&[&reply, resume, "Stop"]).await,
+        "CHAT-31: paused four-second {reply:?} for five seconds; expected same reply awaiting Carry on, saw {:?}", app.on_screen().await);
+    let start = Instant::now();
+    app.click(resume).await;
+    assert!(eventually(async || shows(&[pause]).await).await,
+        "CHAT-31: carried on with {reply:?}; expected Pause while finishing it, saw {:?}", app.on_screen().await);
+    let ended = eventually(async || {
+        let screen = app.on_screen().await;
+        screen.contains(&reply) && !screen.iter().any(|s| s == pause || s == resume || s == "Stop")
+    }).await;
+    let elapsed = start.elapsed().as_secs_f64();
+    assert!(ended && (1.0..3.3).contains(&elapsed),
+        "CHAT-31: carried on with {reply:?} halfway; expected speech and Pause to end after about two seconds, got {elapsed:.2}s, {:?}", app.on_screen().await);
 }
 
 /// API-5
