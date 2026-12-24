@@ -1,4 +1,4 @@
-//! COST-1, COST-2, COST-3, COST-4, COST-5, COST-6 (specs/cost.md): the app, left alone, must cost next to nothing, little more
+//! COST-1, COST-2, COST-3, COST-4, COST-5, COST-6, COST-7 (specs/cost.md): the app, left alone, must cost next to nothing, little more
 //! with its chat open, and not much while working (runs kept going by the fake claude on hang), even with
 //! several conversations working at once. It runs the release build on its own port and files (a second dot shows meanwhile) and
 //! measures what it uses while it sits idle. The desktop is in use meanwhile, so it judges the quietest
@@ -25,6 +25,9 @@ const OPEN: Use = Use { cpu: 0.02, wakeups: 40.0, memory: 60.0 }; // a caret bli
 const WORKING: Use = Use { cpu: 0.05, wakeups: 80.0, memory: 35.0 };
 const WORKING_OPEN: Use = Use { cpu: 0.05, wakeups: 80.0, memory: 60.0 };
 const EXCHANGES: usize = 30;
+/// What a harness keeps of a conversation after days of work. Not more: malloc hands blocks past 32 MB
+/// straight back, so reading a longer one whole would go unnoticed.
+const TRANSCRIPT_MB: usize = 30;
 const CONCURRENT: usize = 5; // conversations working at once, for COST-4
 
 const TICKS_PER_S: f64 = 100.0; // USER_HZ, the unit of /proc/<pid>/stat's CPU times
@@ -346,4 +349,89 @@ async fn open_after_switching() {
     let memory = memory_mb(app.pid(), true);
     assert!(memory > 0.0 && memory < 50.0, "{case}: expected under 50 MB after 10 s, got {memory:.2} MB");
     within(&case, samples(app.pid(), true).await, Use { memory: 50.0, ..OPEN });
+}
+
+/// COST-7, CHAT-3: require a fresh reading, not the fake's default or a closed chat.
+async fn long_chat(app: &App, case: &str, used: u64) {
+    let reading = async || support::context::context_bar(app).await;
+    let matches = |bar: &str| support::context::bar_tokens(bar)
+        .is_some_and(|(shown, _)| support::context::near(shown, used as f64));
+    // Allow several 10 s refreshes, then leave the app alone.
+    for _ in 0..40 {
+        if reading().await.as_deref().is_some_and(matches) {
+            break;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+    sleep(SETTLE).await;
+    let measured = samples(app.pid(), true).await;
+    let bar = reading().await;
+    assert!(bar.as_deref().is_some_and(matches), "COST-7, CHAT-3: {case}; expected {used} tokens, got {bar:?}");
+    assert!(measured.memory > 0.0, "COST-7: {case}; no measurable process");
+    within(&format!("COST-7: {case} (PSS + SwapPss)"), measured, OPEN);
+}
+
+/// COST-7, CHAT-3, CHAT-8, CHAT-14
+#[tokio::test]
+#[ignore = "on-demand release build cost measurement"]
+async fn open_on_a_conversation_with_a_long_transcript() {
+    use std::io::Write;
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let (app, sessions) = loaded_chat(1).await;
+    let message = format!("Work {:x}", rand_word());
+    app.type_in_chat(&message).await;
+    let case = format!("sent {message:?} on Claude, transcript of {TRANSCRIPT_MB} MB");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said:") && s.contains(&message))).await,
+        "COST-7: {case}; expected a reply, saw {:?}", app.on_screen().await);
+    let transcripts = || fs::read_dir(app.path(".claude/projects")).unwrap().flatten()
+        .flat_map(|project| fs::read_dir(project.path()).into_iter().flatten().flatten())
+        .map(|file| file.path()).filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
+    let source = transcripts().next().unwrap_or_else(|| panic!("COST-7: {case}; no transcript"));
+    let id = source.file_stem().unwrap().to_str().unwrap();
+    let used = 30_000 + rand_word() % 50_000;
+    let mut file = fs::OpenOptions::new().append(true).open(&source).unwrap();
+    let padding = "x".repeat(50_000);
+    let marker = rand_word();
+    for i in 0..TRANSCRIPT_MB * 20 {
+        writeln!(file, "{}", json!({"type":"user","sessionId":id,"message":{"role":"user","content":[
+            {"type":"tool_result","content":format!("{marker}:{i}:{padding}")}]}})).unwrap();
+    }
+    writeln!(file, "{}", json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","usage":{"input_tokens":used}}})).unwrap();
+    writeln!(file, "{}", json!({"type":"cost-state","sessionId":id,"totalCostUSD":0.0123})).unwrap();
+    drop(file);
+    long_chat(&app, &case, used).await;
+
+    app.row_menu(&sessions[0], "0", "Branch").await.unwrap_or_else(|why| panic!("CHAT-8: {case}; expected Branch: {why}"));
+    let copy = || transcripts().find(|p| p != &source);
+    assert!(eventually(async || copy().is_some() && app.history().iter().any(|e| e["session"] != sessions[0] && e["said"] == message)).await,
+        "CHAT-8: {case}; branched, expected separate transcript and copied exchange, got {:?}", transcripts().collect::<Vec<_>>());
+    long_chat(&app, &format!("branched after {case}"), used).await;
+    for path in [source.clone(), copy().unwrap()] {
+        let contents = fs::read_to_string(&path).unwrap();
+        let count = contents.lines().filter(|line| line.contains(&marker.to_string())).enumerate()
+            .take_while(|(i, line)| line.contains(&format!("{marker}:{i}:{padding}"))).count();
+        assert_eq!(count, TRANSCRIPT_MB * 20, "CHAT-8, CHAT-14: {case}; expected all tool results in order after Branch in {path:?}, got {count}");
+    }
+}
+
+/// COST-7, CHAT-3, CHAT-18
+#[tokio::test]
+#[ignore = "on-demand release build cost measurement"]
+async fn open_on_a_conversation_with_a_long_rollout() {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let bin = support::fake_codex();
+    let model = format!("gpt-{:x}", rand_word());
+    let app = App::start("codex", &[("CODEX_BIN", &bin), ("CODEX_HOME", home.path().to_str().unwrap()), ("CODEX_MODEL", &model)], &[]).await;
+    app.click_dot().await;
+    let used = 40_000 + rand_word() % 40_000;
+    let event = json!({"type":"response_item","payload":{"type":"function_call_output","output":"x".repeat(50_000)}});
+    fs::write(home.path().join("codex_events"), format!("{event}\n").repeat(TRANSCRIPT_MB * 20)).unwrap();
+    fs::write(home.path().join("codex_requests"), format!("19000 {used}")).unwrap();
+    let message = format!("Work {:x}", rand_word());
+    app.type_in_chat(&message).await;
+    long_chat(&app, &format!("sent {message:?} on Codex with {TRANSCRIPT_MB} MB rollout"), used).await;
+    let rollout = fs::read_to_string(home.path().join("codex_rollout_path")).unwrap_or_default();
+    let bytes = fs::metadata(&rollout).map(|m| m.len()).unwrap_or_default();
+    assert!(bytes >= TRANSCRIPT_MB as u64 * 1_000_000, "COST-7: sent {message:?}, expected {TRANSCRIPT_MB} MB rollout, got {bytes} bytes at {rollout:?}");
 }

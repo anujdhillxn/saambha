@@ -25,3 +25,8 @@ pub fn bar_tokens(bar: &str) -> Option<(f64, f64)> {
 pub fn window_of(bar: &str) -> Option<f64> {
     tokens(bar.strip_prefix("Context: ")?.split(" of ").nth(1)?.split_whitespace().next()?)
 }
+
+/// Whether [shown] is [want] as the bar rounds it (a tenth of a K or M).
+pub fn near(shown: f64, want: f64) -> bool {
+    (shown - want).abs() <= 0.06 * 1024.0 * if want >= 1024.0 * 1024.0 { 1024.0 } else { 1.0 } + 1.0
+}

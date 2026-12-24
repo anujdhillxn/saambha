@@ -18,3 +18,5 @@ release build at its quietest over a few 5-second windows, with its processes' m
   switching: under 2% of a core, 40 wakeups a second and 50 MB, swapped-out memory included. This holds however
   many conversations of 30 exchanges, each with every kind of component, were shown before it, scrolled all
   the way through.
+- **COST-7** However much its harness has kept of the conversation shown (tens of megabytes, after days of
+  work), the chat open on it stays within COST-2's CPU and wakeups and 60 MB, swapped-out memory included.

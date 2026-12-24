@@ -10,7 +10,7 @@ mod support;
 
 use support::word;
 use support::context::context_bar;
-use support::context::bar_tokens;
+use support::context::{bar_tokens, near};
 use support::git::git_ok as git;
 
 use std::hash::{BuildHasher, RandomState};
@@ -86,11 +86,6 @@ fn wrong_run(call: &Value, model: &str, effort: Option<&str>, text: &str) -> Opt
 /// The fake's reply to [text] shows in the chat.
 async fn replied(app: &App, text: &str) -> bool {
     eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(text))).await
-}
-
-/// Whether [shown] is [want] as the bar rounds it (a tenth of a K or M).
-fn near(shown: f64, want: f64) -> bool {
-    (shown - want).abs() <= 0.06 * 1024.0 * if want >= 1024.0 * 1024.0 { 1024.0 } else { 1.0 } + 1.0
 }
 
 /// Whether the bar comes to show [window], and used tokens from the last turn's usage [usage]

@@ -13,7 +13,7 @@
 mod support;
 
 use support::word;
-use support::context::context_bar;
+use support::context::{bar_tokens, context_bar, near};
 use support::context::tokens;
 use support::context::window_of;
 
@@ -708,4 +708,57 @@ async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
     let copy = calls[4]["history"].as_str().unwrap_or_default();
     assert!(calls[4]["session"] != calls[3]["session"] && copy.contains(&branch_request) && tool.is_some_and(|t| copy.contains(&t)),
         "CHAT-14: {sent}; expected a separate session holding the original tool result and latest exchange; got {calls:?}");
+}
+
+/// CHAT-3, CHAT-4: clicking after a restart compacts the same Claude conversation.
+#[tokio::test]
+async fn claude_context_survives_restart_and_click_compacts() {
+    claude_compaction(false).await;
+}
+
+/// CHAT-3, CHAT-4: above the threshold, compact before resuming.
+#[tokio::test]
+async fn claude_compacts_before_resuming_above_threshold() {
+    claude_compaction(true).await;
+}
+
+async fn claude_compaction(automatic: bool) {
+    let bin = support::fake_claude();
+    let settings = [("CLAUDE_BIN", bin.as_str()), ("AUTO_COMPACT", if automatic { "0.10" } else { "0.95" })];
+    let app = App::start("claude", &settings, &[]).await;
+    app.click_dot().await;
+    let typed = word();
+    let random = |salt: u8, from: u64, to: u64| from + RandomState::new().hash_one(salt) % (to - from);
+    let (used, left) = (random(0, 120_000, 170_000), random(1, 2_000, 9_000));
+    app.write("agent/claude_request", &json!({"input_tokens": used, "output_tokens": 10}).to_string());
+    app.write("agent/claude_compacted", &left.to_string());
+    app.type_in_chat(&typed).await;
+    let sent = format!("sent {typed:?} on Claude with {used} input tokens");
+    let shows = async |app: &App, tokens: u64, when: &str| {
+        assert!(eventually(async || context_bar(app).await.and_then(|bar| bar_tokens(&bar))
+            .is_some_and(|(shown, _)| near(shown, tokens as f64))).await,
+            "CHAT-3, CHAT-4: {sent}; expected {tokens} tokens {when}, saw {:?}", context_bar(app).await);
+    };
+    shows(&app, used, "after the reply").await;
+    let session = runs(&app)[0]["session"].clone();
+    let app = app.restart(&settings).await;
+    app.click_dot().await;
+    shows(&app, used, "after a restart").await;
+    if !automatic {
+        assert!(drag(&app, 0.3, 0.3).await, "CHAT-4: {sent}, restarted; no bar to click: {:?}", app.descriptions().await);
+        shows(&app, left, "once compacted by clicking the bar").await;
+        let app = app.restart(&settings).await;
+        app.click_dot().await;
+        shows(&app, left, "after compacting and another restart").await;
+        return;
+    }
+    let next = word();
+    app.type_in_chat(&next).await;
+    let answered = async || app.on_screen().await.iter().any(|s| s.contains("You said:") && s.contains(&next));
+    assert!(eventually(answered).await, "CHAT-4: {sent}, restarted, sent {next:?}; expected its reply, saw {:?}", app.on_screen().await);
+    let calls = runs(&app);
+    let with_next: Vec<_> = calls.iter().filter(|call| call["input"].as_str().is_some_and(|s| s.contains(&next))).collect();
+    let compacted = |call: &Value| call["history"].as_str().is_some_and(|history| history.contains("compact_boundary"));
+    assert!(with_next.len() == 1 && with_next[0]["session"] == session && compacted(with_next[0]),
+        "CHAT-4: {sent}, restarted, sent {next:?} above the threshold; expected it sent once, to {session}, compacted by then; got {calls:?}");
 }

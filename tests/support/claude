@@ -48,10 +48,16 @@ reply=$(jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson')
 if [ -f claude_reply ]; then
     reply=$(jq -c 'tojson' claude_reply); rm claude_reply
 fi
-jq -nc --arg s "$session" --rawfile p "$input" --argjson r "$reply" --arg tool "$(cat /proc/sys/kernel/random/uuid)" '
+if [ "$(cat "$input")" = /compact ]; then
+    # Claude Code marks where it compacted, with what's left; claude_compacted: that many tokens.
+    jq -nc --arg s "$session" --argjson left "$(cat claude_compacted 2>/dev/null || echo 1000)" \
+        '{type:"system", subtype:"compact_boundary", sessionId:$s, compactMetadata:{postTokens:$left}}' >> "$file"
+else
+jq -nc --arg s "$session" --rawfile p "$input" --argjson r "$reply" --argjson usage "$(cat claude_request 2>/dev/null || echo null)" --arg tool "$(cat /proc/sys/kernel/random/uuid)" '
     {type:"user", sessionId:$s, message:{role:"user",content:$p}},
     {type:"user", sessionId:$s, message:{role:"user",content:[{type:"tool_result",content:$tool}]}},
-    {type:"assistant", sessionId:$s, message:{role:"assistant",content:[{type:"text",text:$r}]}}' >> "$file"
+    {type:"assistant", sessionId:$s, message:{role:"assistant",usage:$usage,content:[{type:"text",text:$r}]}}' >> "$file"
+fi
 echo '{"type": "system", "subtype": "init"}'
 jq -nc --argjson r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r}]}}'
 jq -nc --argjson r "$reply" --arg s "$session" --argjson cost "$total" --argjson ms "$ms" --argjson turns "$turns" \
