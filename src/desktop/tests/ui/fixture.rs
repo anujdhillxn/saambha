@@ -256,9 +256,11 @@ fn check_release(server: &Server, dir: &Path) {
             panel.set_windowed(false);
             panel.widget().set_visible(false);
         }
+        let footer = find(panel.widget().upcast_ref(), "footer").unwrap().downgrade();
         let popup = find(panel.widget().upcast_ref(), "models").unwrap().downgrade();
         drop(panel);
         wait_for(|| card.upgrade().is_none() && checks.iter().all(|w| w.upgrade().is_none()), "the chat to be released");
+        assert!(footer.upgrade().is_none());
         assert!(popup.upgrade().is_none());
         assert!(!glib::signal::signal_has_handler_pending(&input, changed, None, true));
     }

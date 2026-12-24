@@ -9,7 +9,6 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::glib;
 
-use crate::agents::team::Worker;
 use crate::status::{Activity, State, Step, Watching};
 use crate::ui::chat;
 use crate::ui::dot;
@@ -22,7 +21,6 @@ use chat_view::{ChatView, rows};
 use super::component::{Component, Mounted, Place, Scope};
 use listing::task_title;
 use sidebar::{Section, mark_on};
-use tasks::running;
 pub use toast::{Toast, ToastAction};
 
 mod agents;
@@ -58,7 +56,6 @@ enum Shown {
     },
 }
 
-const PLACEHOLDER: &str = "Type a command";
 /// The most frames [Panel::keep_scroll] waits for the chat to settle at its new width.
 const KEEP_SCROLL_FRAMES: u32 = 30;
 const POP_OUT: &str = "Pop out";
@@ -90,7 +87,7 @@ pub struct Panel {
     /// The conversation, or the Settings page picked, while the sidebar's on Settings.
     views: gtk::Stack,
     state: Rc<PanelState>,
-    changed: Option<glib::SignalHandlerId>,
+    composer: Mounted<Rc<composer::Composer>>,
     conversations: Mounted<Rc<conversations::Conversations>>,
     tasks: Mounted<Rc<task_list::Tasks>>,
     list_button: gtk::Button,
@@ -111,9 +108,6 @@ pub struct Panel {
     /// In the window's header, where the dot isn't shown: a coloured dot or running-count badge for what Saambha is doing.
     doing: gtk::DrawingArea,
     doing_state: Rc<std::cell::Cell<(State, usize)>>,
-    stop: gtk::Button,
-    /// Pauses the reply being spoken, and carries it on.
-    pause: gtk::ToggleButton,
     content: Place<Rc<ChatView>>,
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
@@ -124,53 +118,17 @@ pub struct Panel {
     expanded_task_runs: RefCell<HashSet<String>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
-    /// The command composer at the bottom, hidden while viewing a task's run list.
-    footer: gtk::Box,
     /// Beside a task's name in the header: shows or hides its card.
     toggle: gtk::Button,
     /// The tasks whose card is folded away, kept across restarts.
     collapsed: Saved<std::collections::HashSet<String>>,
-    /// What's typed: Enter sends it, Shift+Enter starts a new line.
-    text: gtk::TextView,
-    /// Shown in [text] while it's empty: the command the last reply offered (Tab takes it), else a hint.
-    placeholder: gtk::Label,
-    /// The command the last reply offered, if it did.
-    next: RefCell<String>,
-    attachments: gtk::Box,
-    /// How full the model's context is: clicked, it compacts the conversation; its mark is dragged to
-    /// set where conversations are compacted.
-    context: gtk::Button,
-    /// What the bar draws: the share used, and its colour.
-    fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>,
-    /// Where on the bar its mark is: the share of the context past which conversations are compacted.
-    mark: Rc<std::cell::Cell<f64>>,
-    /// The context the bar shows, if any.
-    shown_context: std::cell::Cell<Option<crate::agent::Context>>,
-    model: gtk::Button,
-    model_name: gtk::Label,
-    model_arrow: gtk::Label,
-    models: gtk::Box,
-    models_popup: gtk::Popover,
-    /// Whether main Saambha has harnesses, models or efforts to switch between.
-    switchable: std::cell::Cell<bool>,
-    /// Who works on the conversation shown, if it's an agent's task.
-    worker: RefCell<Option<Worker>>,
     shown: RefCell<Option<Shown>>,
-    /// The conversation the chat shows (None: New conversation), which what's typed goes to.
-    current: RefCell<Option<String>>,
     /// The conversation whose messages are rendered in [chat] (None before the first view).
     rendered: RefCell<Option<Option<String>>>,
     /// The latest of the views asked for: only it is shown, however they come back.
     refreshes: std::cell::Cell<u64>,
     /// The latest refresh shown.
     refreshed: std::cell::Cell<u64>,
-}
-
-impl Drop for Panel {
-    fn drop(&mut self) {
-        self.models_popup.unparent();
-        self.state.buffer.disconnect(self.changed.take().unwrap());
-    }
 }
 
 impl Panel {
@@ -231,7 +189,7 @@ impl Panel {
             return;
         }
         self.server.stop(Some(&session));
-        let was_open = self.current.borrow().as_deref() == Some(session.as_str());
+        let was_open = self.composer.current().as_deref() == Some(session.as_str());
         if was_open {
             self.state.viewing.replace(None);
             self.server.new_conversation();
@@ -248,7 +206,7 @@ impl Panel {
                 label: "Undo".into(),
                 run: Box::new(move || {
                     undo_panel.conversations.restore(&undo_session);
-                    if was_open && undo_panel.current.borrow().is_none() {
+                    if was_open && undo_panel.composer.current().is_none() {
                         undo_panel.server.resume(&undo_session);
                     }
                     undo_panel.show(None);
@@ -322,7 +280,7 @@ impl Panel {
     fn set_listed(self: &Rc<Self>, listed: bool) {
         let resized = self.sidebar.get_visible() != listed;
         if self.views.visible_child_name().as_deref() == Some("settings") && (!listed || self.state.section.get() != Section::Settings) {
-            self.refresh_choices();
+            self.composer.refresh_choices();
         }
         self.sidebar.set_visible(listed);
         self.listing.save(&listed);
@@ -356,8 +314,8 @@ impl Panel {
     /// Puts the keyboard in the box to type a command in, leaving the chat where it is, and the models
     /// to switch to up to date.
     pub fn take_keyboard(self: &Rc<Self>) {
-        self.text.grab_focus();
-        self.refresh_choices();
+        self.composer.focus();
+        self.composer.refresh_choices();
     }
 
     /// Applies [status] to the header indicator without refreshing the full view.
@@ -384,7 +342,7 @@ impl Panel {
             self.apply_status(status);
         }
         let current = self.server.open_conversation();
-        self.shows(current.clone());
+        self.composer.shows(current.clone());
         // Only update live activity synchronously for the conversation already rendered in [chat];
         // when switching conversations, show_view swaps messages and activity together.
         if self.rendered.borrow().as_ref() == Some(&current) {
@@ -397,10 +355,10 @@ impl Panel {
     /// refresh when only mid-run tool steps changed.
     pub fn update_status(self: &Rc<Self>, status: &Activity) {
         let prev = self.activity.borrow().clone();
-        let prev_current = self.current.borrow().clone();
+        let prev_current = self.composer.current();
         self.apply_status(status);
         let current = self.server.open_conversation();
-        self.shows(current.clone());
+        self.composer.shows(current.clone());
         self.show_activity(current.as_deref());
         if self.refreshes.get() == 0 || needs_view_refresh(&prev, status, prev_current.as_deref(), current.as_deref()) {
             self.refresh(Panel::show_view);
@@ -423,11 +381,7 @@ impl Panel {
             chat.show_watching(&watching);
         }
         let running_here = current.is_some_and(|current| activity.running.iter().any(|running| running == current));
-        self.stop.set_visible(activity.speaking || running_here || here.is_some());
-        if !activity.speaking {
-            self.pause.set_active(false);
-        }
-        self.pause.set_visible(activity.speaking);
+        self.composer.activity(activity.speaking, running_here || here.is_some());
     }
 
     /// Gathers what the panel shows off the main loop, then hands it to [shown], unless a later refresh
@@ -450,7 +404,7 @@ impl Panel {
 
     fn show_view(self: &Rc<Self>, view: View) {
         let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker } = view;
-        self.shows(current.clone());
+        self.composer.shows(current.clone());
         if current.is_some() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
         }
@@ -470,21 +424,13 @@ impl Panel {
         };
         self.title.set_label(&title);
         self.title.set_tooltip_text(Some(&title));
-        let footer_was_visible = self.footer.get_visible();
-        self.footer.set_visible(task.is_none());
-        if !footer_was_visible && task.is_none() {
-            self.text.grab_focus();
-        }
+        self.composer.update(task.is_none(), context, worker);
         if let Some(task) = task {
             self.show_task_view(task, task_runs);
         } else {
             self.show_chat(conversation.map(|c| c.page).unwrap_or_default(), rows, run_task);
         }
         self.show_activity(current.as_deref());
-        self.shown_context.set(context);
-        self.show_context();
-        self.worker.replace(worker);
-        self.show_running();
     }
 }
 
