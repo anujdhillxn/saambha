@@ -13,6 +13,7 @@ pub mod process;
 pub mod reply;
 pub mod sandbox;
 pub mod sessions;
+mod transcript;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

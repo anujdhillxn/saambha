@@ -111,8 +111,7 @@ impl ClaudeCode {
         let previous = session.and_then(|id| {
             self.base.sessions.totals(conversation, id).map(|usage| usage.cost_usd).or_else(|| {
                 // Recover a missing baseline to avoid charging the whole session.
-                let transcript = std::fs::read_to_string(self.transcripts.join(format!("{id}.jsonl"))).ok()?;
-                transcript.lines().rev().find_map(|line| {
+                super::transcript::latest(self.transcripts.join(format!("{id}.jsonl")), |line| {
                     let record: Value = serde_json::from_str(line).ok()?;
                     (record["type"] == "cost-state").then(|| record["totalCostUSD"].as_f64()).flatten()
                 })
@@ -213,8 +212,7 @@ impl Assistant for ClaudeCode {
         let session = self.base.sessions.get(conversation)?;
         let reported: Option<usize> = std::fs::read_to_string(self.transcripts.join("saambha-context-window")).ok()
             .and_then(|window| window.trim().parse().ok());
-        let transcript = std::fs::read_to_string(self.transcripts.join(format!("{session}.jsonl"))).ok()?;
-        transcript.lines().rev().find_map(|line| {
+        super::transcript::latest(self.transcripts.join(format!("{session}.jsonl")), |line| {
             let record = serde_json::from_str::<Value>(line).ok()?;
             // A compaction since the last request to the model says what's left.
             let used = match record["compactMetadata"]["postTokens"].as_u64() {

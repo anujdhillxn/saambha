@@ -128,8 +128,7 @@ impl Codex {
         let sessions = &self.base.sessions;
         let previous = thread.and_then(|id| sessions.totals(conversation, id)).or_else(|| {
             // Read the rollout before exec appends this turn’s totals.
-            let rollout = std::fs::read_to_string(&before.as_ref()?.0).ok()?;
-            rollout.lines().rev().find_map(|line| {
+            super::transcript::latest(&before.as_ref()?.0, |line| {
                 let event: Value = serde_json::from_str(line).ok()?;
                 totals(&event["payload"]["info"]["total_token_usage"])
             })
