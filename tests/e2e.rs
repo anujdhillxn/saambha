@@ -62,14 +62,17 @@ async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
 #[tokio::test]
 async fn pause_and_carry_on_with_the_rest_of_a_reply() {
     use std::os::unix::fs::PermissionsExt;
-    use tokio::time::{Duration, Instant, sleep};
+    use tokio::time::{Duration, sleep};
 
-    // Pace the fake's four seconds in small chunks: a single sleep expires even while paused.
+    // Append across invocations so restarting the reply cannot erase repeated chunks.
     let work = support::prepare_work(&[]);
     let piper = work.path().join("paced-piper");
     std::fs::write(&piper, format!(r#"#!/bin/sh
 "{}" "$@" || exit 1
-for chunk in $(seq 1 80); do sleep 0.05; done
+for chunk in $(seq 1 80); do
+    echo "$chunk" >> "$HOME/chunks"
+    sleep 0.05
+done
 "#, support::fake("piper"))).unwrap();
     std::fs::set_permissions(&piper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let app = App::start_with_files(work, "claude", &[("PIPER_BIN", piper.to_str().unwrap())]).await;
@@ -83,26 +86,29 @@ for chunk in $(seq 1 80); do sleep 0.05; done
         let screen = app.on_screen().await;
         names.iter().all(|name| screen.iter().any(|s| s == name))
     };
-    assert!(eventually(async || app.spoken() == reply && shows(&[pause, "Send", "Stop"]).await).await,
-        "CHAT-31: expected Pause, Send and Stop while speaking {reply:?}, got {:?}", app.on_screen().await);
-    sleep(Duration::from_secs(2)).await;
+    let chunks = || app.file("chunks");
+    let expected: String = (1..=80).map(|n| format!("{n}\n")).collect();
+    assert!(eventually(async || app.spoken() == reply && !chunks().is_empty() && shows(&[pause, "Send", "Stop"]).await).await,
+        "CHAT-31: expected Pause, Send and Stop while speaking {reply:?}, got {:?}, chunks {:?}", app.on_screen().await, chunks());
     app.click(pause).await;
     assert!(eventually(async || shows(&[resume]).await).await,
-        "CHAT-31: paused {reply:?} halfway; expected Carry on, saw {:?}", app.on_screen().await);
-    sleep(Duration::from_secs(5)).await;
-    assert!(shows(&[&reply, resume, "Stop"]).await,
-        "CHAT-31: paused four-second {reply:?} for five seconds; expected same reply awaiting Carry on, saw {:?}", app.on_screen().await);
-    let start = Instant::now();
+        "CHAT-31: paused {reply:?}; expected Carry on, saw {:?}", app.on_screen().await);
+    let paused = chunks();
+    assert!(expected.starts_with(&paused) && paused != expected,
+        "CHAT-31: paused {reply:?}; expected part of chunks 1–80 in order, got {paused:?}");
+    // Leave the speaker several opportunities to advance while the reply is paused.
+    sleep(Duration::from_secs(1)).await;
+    assert!(shows(&[&reply, resume, "Stop"]).await && chunks() == paused,
+        "CHAT-31: expected {reply:?} still paused at {paused:?}, got {:?}, screen {:?}", chunks(), app.on_screen().await);
     app.click(resume).await;
-    assert!(eventually(async || shows(&[pause]).await).await,
-        "CHAT-31: carried on with {reply:?}; expected Pause while finishing it, saw {:?}", app.on_screen().await);
-    let ended = eventually(async || {
+    assert!(eventually(async || chunks().len() > paused.len() && shows(&[pause]).await).await,
+        "CHAT-31: carried on with {reply:?}; expected progress after {paused:?} with Pause available, got {:?}, screen {:?}", chunks(), app.on_screen().await);
+    assert!(eventually(async || {
         let screen = app.on_screen().await;
         screen.contains(&reply) && !screen.iter().any(|s| s == pause || s == resume || s == "Stop")
-    }).await;
-    let elapsed = start.elapsed().as_secs_f64();
-    assert!(ended && (1.0..3.3).contains(&elapsed),
-        "CHAT-31: carried on with {reply:?} halfway; expected speech and Pause to end after about two seconds, got {elapsed:.2}s, {:?}", app.on_screen().await);
+    }).await, "CHAT-31: expected speech controls gone after {reply:?}, saw {:?}", app.on_screen().await);
+    assert_eq!(chunks(), expected,
+        "CHAT-31: carried on with {reply:?} after {paused:?}; expected chunks 1–80 exactly once in order when Pause disappeared");
 }
 
 /// API-5
