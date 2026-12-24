@@ -52,6 +52,7 @@ impl Panel {
         let marked = gtk::Overlay::builder().child(&icon::new(icon::TASKS)).can_target(false).build();
         marked.add_overlay(&tasks_mark);
         tasks_button.set_child(Some(&marked));
+        let tasks_button = tasks_button.clone();
         let rail_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["rail"]).spacing(theme::RAIL_GAP)
             .width_request(theme::RAIL_WIDTH).hexpand(false).build();
         for button in &rail {
@@ -219,7 +220,7 @@ impl Panel {
                 })),
             }),
             tasks: Mounted::new(&tasks, task_list::TaskList {
-                server: server.clone(), button: rail[1].clone(), mark: tasks_mark,
+                server: server.clone(), button: tasks_button, mark: tasks_mark,
                 open: Box::new(glib::clone!(#[strong] panel, move |name| if let Some(panel) = panel.upgrade() { panel.open_task(name); })),
             }),
             server, card, sidebar, sections, rail, views, state, changed: Some(changed), list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
