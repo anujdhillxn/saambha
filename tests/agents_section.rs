@@ -71,13 +71,23 @@ async fn chat_models(app: &App, shown: &str, harness: &str) -> Vec<String> {
     let now = format!("{harness} · ");
     let found = std::cell::RefCell::new(None);
     let read = eventually(async || {
-        *found.borrow_mut() = app.on_screen().await.into_iter().find(|s| s.starts_with(&now) && s.contains(" Model ") && s.contains(" Effort"));
-        found.borrow().is_some()
+        let nodes = support::nodes(app).await;
+        if !nodes.iter().any(|n| n.name.starts_with(&now)) { return false; }
+        // The picker's combined accessible name can include slider values. Read the
+        // individual choices between the two field labels, preserving whole names.
+        let Some(start) = nodes.iter().position(|n| n.name == MODEL) else { return false };
+        let fields = &nodes[start + 1..];
+        let Some(end) = fields.iter().position(|n| n.name == "Effort") else { return false };
+        let models: Vec<_> = fields[..end].iter()
+            .filter(|n| matches!(n.role.as_str(), "button" | "push button" | "toggle button" | "radio button"))
+            .map(|n| n.name.clone()).collect();
+        if models.is_empty() { return false; }
+        *found.borrow_mut() = Some(models);
+        true
     }).await;
     assert!(read, "CHAT-11: opened the chat's picker ({label:?}) and picked harness {harness}; expected it to offer {harness}'s models; on screen: {:?}", app.on_screen().await);
     assert!(selected(app, harness).await, "CHAT-11: expected {harness} active in the chat segments");
-    let text = found.into_inner().unwrap();
-    text.split(" Model ").nth(1).unwrap().split(" Effort").next().unwrap().split(' ').map(String::from).collect()
+    found.into_inner().unwrap()
 }
 
 /// The chat's own pick label for the shown conversation, "<harness> · <model>" (CHAT-11).
