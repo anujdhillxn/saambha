@@ -245,6 +245,12 @@ async fn voice_shows_the_speech_command_check_again_and_skip() {
             states(&app, "Test microphone").await, states(&app, "Test speaker").await, states(&app, "Skip voice").await, app.on_screen().await);
     }
     assert_eq!(app.pid(), pid, "SETUP-6: {found}; expected no restart");
+    click_tab(&app, "Choose AI", &found).await;
+    expect(&app, async || app.on_screen().await.iter().any(|s| s.contains("Ready")),
+        format!("SETUP-1: {found}; returned to Choose AI; expected Claude Code still Ready")).await;
+    app.click("Continue").await;
+    expect(&app, async || buttons(&app, "Test microphone").await == 1 && buttons(&app, "Skip voice").await == 1,
+        format!("SETUP-1, SETUP-6: {found}; continued back to Voice; expected one Test microphone and one Skip voice")).await;
 
     app.click("Skip voice").await;
     expect(&app, async || app.on_screen().await.iter().any(|s| s == "Start on login"),
@@ -453,4 +459,77 @@ async fn the_chat_picker_offers_installed_harnesses_not_tested_in_setup() {
         app.click_dot().await;
     }
     check(&app, &did).await;
+}
+
+/// Starts [action] in the wizard, then closes it ([close]) or goes to another step: what [action] ran is stopped.
+async fn stops(action: &str, close: bool) {
+    let work = prepare_work(&[]);
+    let home = work.path().to_owned();
+    let cli = home.join(word());
+    let installer = home.join(word());
+    let marker = home.join(word());
+    let wait = format!("echo $$ > '{}'\nexec sleep 60", marker.display());
+    let status = match action {
+        "Install" => { executable(&installer, &format!("#!/bin/sh\n{wait}\n")); None }
+        "Sign in" => Some(1),
+        _ => Some(0),
+    };
+    if let Some(code) = status {
+        executable(&cli, &format!("#!/bin/sh\ncase \"$*\" in\n'auth status') exit {code};;\n'auth login'|--no-session-persistence*) {wait};;\n*) exit 1;;\nesac\n"));
+    }
+    if action == "Test microphone" {
+        executable(&cli, &std::fs::read_to_string(fake("setup-cli")).unwrap());
+        std::fs::create_dir(home.join("test-bin")).unwrap();
+        executable(&home.join("test-bin/sox"), &format!("#!/bin/sh\n{wait}\n"));
+        for file in ["voice/voice.onnx", "voice/voice.onnx.json", "whisper/model.bin"] {
+            std::fs::write(home.join(file), "{}").unwrap();
+        }
+    }
+    let app = App::start_setup(work, "claude", &first_run(&[
+        ("CLAUDE_BIN", cli.to_str().unwrap()), ("CLAUDE_INSTALL", installer.to_str().unwrap()),
+    ])).await;
+    let did = format!("fresh setup, Claude Code {action}");
+    open_choose_ai(&app, &did).await;
+    if action == "Test microphone" {
+        on_to_voice(&app, &did).await;
+        app.click(action).await;
+    } else {
+        click_on_card(&app, "Claude Code", action, &did).await;
+    }
+    if action == "Install" { app.click("Run").await; }
+    let pid = || std::fs::read_to_string(&marker).ok()?.trim().parse::<i32>().ok();
+    expect(&app, async || pid().is_some_and(support::running),
+        format!("SETUP-1: {did}; expected its command running")).await;
+    let child = pid().unwrap();
+    if close {
+        let x = |args: &[&str]| {
+            let mut cmd = std::process::Command::new("python3");
+            app.apply_display_env(&mut cmd);
+            let out = cmd.args(["support/windows.py", &app.pid().to_string()]).args(args).output().unwrap();
+            assert!(out.status.success(), "SETUP-1: {did}; expected window action {args:?} to succeed: {out:?}");
+            out.stdout
+        };
+        let windows: Vec<serde_json::Value> = serde_json::from_slice(&x(&["list"])).unwrap();
+        let window = windows.iter().filter(|w| w["shown"] == true)
+            .max_by_key(|w| w["width"].as_i64()).unwrap_or_else(|| panic!("SETUP-1: {did}; expected setup window; got {windows:?}"));
+        x(&["close", &window["id"].to_string()]);
+    } else {
+        click_tab(&app, if action == "Test microphone" { "Desktop" } else { "Voice" }, &did).await;
+    }
+    assert!(eventually(async || !support::running(child)).await,
+        "SETUP-1: {did}; close={close}; expected its command stopped; PID {child} still running");
+}
+
+const STEP_WORK: [&str; 4] = ["Install", "Sign in", "Test connection", "Test microphone"];
+
+/// SETUP-1, SETUP-4, SETUP-5, SETUP-6
+#[tokio::test]
+async fn leaving_a_step_stops_its_work() {
+    for action in STEP_WORK { stops(action, false).await; }
+}
+
+/// SETUP-1, SETUP-4, SETUP-5, SETUP-6
+#[tokio::test]
+async fn closing_the_wizard_stops_its_work() {
+    for action in STEP_WORK { stops(action, true).await; }
 }

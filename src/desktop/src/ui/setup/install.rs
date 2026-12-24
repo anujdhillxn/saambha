@@ -88,16 +88,11 @@ impl State {
     }
 }
 
-pub(in crate::ui) enum Host {
-    Wizard,
-    Settings(Rc<Scope>),
-}
-
 /// An *Install* button that runs [command] once confirmed, writing its notes with [note], and calls
 /// [done] when it succeeds. The widget keeps its state, so its holder may move it between parents.
-pub(in crate::ui) fn installer(host: Host, runtime: Handle, command: String, note: fn(&str) -> gtk::Label, done: impl Fn() + 'static) -> gtk::Box {
+pub(in crate::ui) fn installer(scope: Rc<Scope>, stop_on_exit: bool, runtime: Handle, command: String, note: fn(&str) -> gtk::Label, done: impl Fn() + 'static) -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, theme::SPACE_M);
-    let flow = Rc::new(Flow { host, root: root.downgrade(), runtime, command, note, done: Box::new(done), state: RefCell::new(State::Offered) });
+    let flow = Rc::new(Flow { scope, stop_on_exit, root: root.downgrade(), runtime, command, note, done: Box::new(done), state: RefCell::new(State::Offered) });
     flow.show();
     root
 }
@@ -106,7 +101,8 @@ pub(in crate::ui) fn installer(host: Host, runtime: Handle, command: String, not
 type Step = Box<dyn Fn(&Rc<Flow>)>;
 
 struct Flow {
-    host: Host,
+    scope: Rc<Scope>,
+    stop_on_exit: bool,
     root: glib::WeakRef<gtk::Box>,
     runtime: Handle,
     command: String,
@@ -128,7 +124,7 @@ impl Flow {
         if let Some(note) = state.note() { root.append(&(self.note)(&note)); }
         let button = |text: &str, next: Step| {
             let button = gtk::Button::builder().label(text).halign(gtk::Align::Start).build();
-            // The buttons own the flow, and its running install while it runs: it holds its widget weakly.
+            // The buttons own the flow: it holds its widget weakly.
             let flow = self.clone();
             button.connect_clicked(move |_| next(&flow));
             button
@@ -154,26 +150,15 @@ impl Flow {
         let (lines, mut said) = tokio::sync::mpsc::unbounded_channel();
         let command = self.command.clone();
         let job = self.runtime.spawn(async move { run(&command, lines).await });
-        let abort = job.abort_handle();
+        if self.stop_on_exit { self.scope.abort_on_end(&job); }
         let flow = self.clone();
-        let update = async move {
+        self.scope.spawn(async move {
             while let Some(line) = said.recv().await { flow.set(State::Running(line)); }
             match job.await.unwrap_or_else(|e| Err(e.to_string())) {
                 Ok(()) => { flow.set(State::Offered); (flow.done)(); }
                 Err(why) => flow.set(State::Failed(why)),
             }
-        };
-        match &self.host {
-            Host::Settings(scope) => { scope.spawn(update); }
-            // Only the wizard stops the install itself when its widget goes.
-            Host::Wizard => {
-                let update = glib::spawn_future_local(update);
-                self.root.upgrade().unwrap().connect_destroy(move |_| {
-                    abort.abort();
-                    update.abort();
-                });
-            }
-        }
+        });
     }
 }
 

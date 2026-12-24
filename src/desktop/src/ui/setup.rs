@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::preferences::Picks;
 use crate::shortcut::{self, Desktop};
-use crate::ui::{saved::Saved, server::Server, theme};
+use crate::ui::{component::{Component, Place, Scope}, saved::Saved, server::Server, theme};
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 enum Page { Welcome, Ai, Voice, Desktop, Skills, Review }
@@ -69,12 +69,11 @@ struct Wizard {
     file: Saved<Draft>,
     steps: gtk::Box,
     title: gtk::Label,
-    body: gtk::Box,
+    body: Place,
     error: gtk::Label,
     back: gtk::Button,
     next: gtk::Button,
     defaults: RefCell<std::collections::HashMap<&'static str, glib::WeakRef<gtk::Button>>>,
-    running: RefCell<Vec<tokio::task::AbortHandle>>,
     finished: Cell<bool>,
     login: Cell<Option<bool>>,
     /// This desktop, if Saambha can bind its shortcuts, and the voice shortcut bound there now.
@@ -124,7 +123,7 @@ pub fn first_run(server: &Server) -> bool {
     wizard.window.connect_close_request(glib::clone!(#[strong] main, move |_| { main.quit(); glib::Propagation::Proceed }));
     wizard.window.present();
     main.run();
-    wizard.cancel_jobs();
+    wizard.body.empty();
     if wizard.finished.get() { wizard.file.remove(); } else { wizard.file.save(&wizard.draft.borrow()); }
     wizard.finished.get()
 }
@@ -145,9 +144,9 @@ impl Wizard {
         title.add_css_class("setup-title");
         header.append(&title);
         content.append(&header);
-        let body = column();
-        body.add_css_class("setup-body");
-        content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&body).build());
+        let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
+        content.append(&view);
+        let body = Place::new(&view);
         let error = label("");
         error.add_css_class("setup-note");
         error.set_hexpand(true);
@@ -175,7 +174,7 @@ impl Wizard {
             draft.shortcut = Some(bound.clone().unwrap_or_else(|| shortcut::DEFAULT.into()));
         }
         let wizard = Rc::new(Self { window, server: server.clone(), draft: RefCell::new(draft), file,
-            steps, title, body, error, back, next, defaults: RefCell::default(), running: RefCell::default(), finished: Cell::default(), login: Cell::default(),
+            steps, title, body, error, back, next, defaults: RefCell::default(), finished: Cell::default(), login: Cell::default(),
             desktop, bound: RefCell::new(bound) });
         wizard.next.connect_clicked(glib::clone!(#[weak] wizard, move |_| wizard.advance()));
         wizard.back.connect_clicked(glib::clone!(#[weak] wizard, move |_| {
@@ -191,25 +190,16 @@ impl Wizard {
         wizard
     }
 
-    fn cancel_jobs(&self) {
-        for job in self.running.take() { job.abort(); }
-    }
-
     fn show(self: &Rc<Self>, page: Page) {
-        self.cancel_jobs();
         self.draft.borrow_mut().page = page;
         self.error.remove_css_class("error");
         self.error.set_text("");
-        while let Some(child) = self.body.first_child() { self.body.remove(&child); }
         self.back.set_label(if page == Page::Welcome { "Quit" } else { "Back" });
         self.next.set_sensitive(true);
         self.next.set_label(match page {
             Page::Welcome => "Set up Saambha", Page::Voice => "Skip voice", Page::Review => "Finish", _ => "Continue"
         });
         self.steps.set_visible(page != Page::Welcome);
-        if let Some(view) = self.body.parent().and_downcast::<gtk::Viewport>() {
-            view.vadjustment().unwrap().set_value(0.);
-        }
         while let Some(child) = self.steps.first_child() { self.steps.remove(&child); }
         if self.steps.get_visible() {
             for (index, (step, name)) in TABS.into_iter().enumerate() {
@@ -226,9 +216,18 @@ impl Wizard {
             Page::Voice => "Try voice chat", Page::Desktop => "Desktop preferences", Page::Skills => "Your skills",
             Page::Review => "Review your setup",
         });
+        self.body.show(self);
+    }
+}
+
+impl Component for &Rc<Wizard> {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, ()) {
+        let body = column();
+        body.add_css_class("setup-body");
+        let page = self.draft.borrow().page;
         match page {
             Page::Welcome => {
-                self.body.append(&label("Connect an AI to start chatting. You can change these choices in Settings."));
+                body.append(&label("Connect an AI to start chatting. You can change these choices in Settings."));
                 for (icon, title, detail) in [
                     ("network-server-symbolic", "Choose AI", "Use one or more accounts, a local model, or both."),
                     ("audio-input-microphone-symbolic", "Voice", "Try the microphone and speaker, or stick with typing."),
@@ -237,18 +236,21 @@ impl Wizard {
                     ("object-select-symbolic", "Review", "Check your default model and save your choices."),
                 ] {
                     let line = card_row(icon, title, detail);
-                    self.body.append(&line);
+                    body.append(&line);
                 }
-                self.body.append(&note("Saambha can run commands, open apps and change files with your account’s permissions."));
+                body.append(&note("Saambha can run commands, open apps and change files with your account’s permissions."));
             }
-            Page::Ai => self.ai(),
-            Page::Voice => self.voice(),
-            Page::Desktop => self.desktop(),
-            Page::Skills => self.skills(),
-            Page::Review => self.review(),
+            Page::Ai => self.ai(&body, scope),
+            Page::Voice => self.voice(&body, scope),
+            Page::Desktop => self.desktop(&body),
+            Page::Skills => self.skills(&body),
+            Page::Review => self.review(&body),
         }
+        (body.upcast(), ())
     }
+}
 
+impl Wizard {
     fn advance(self: &Rc<Self>) {
         let page = self.draft.borrow().page;
         if page != Page::Review {
@@ -283,8 +285,8 @@ impl Wizard {
         Ok(())
     }
 
-    fn voice(self: &Rc<Self>) {
-        self.body.append(&label("Voice is optional. You can always type your messages."));
+    fn voice(self: &Rc<Self>, body: &gtk::Box, scope: Rc<Scope>) {
+        body.append(&label("Voice is optional. You can always type your messages."));
         let s = &self.server.settings;
         let mic = gtk::Button::with_label("Test microphone");
         let speaker = gtk::Button::with_label("Test speaker");
@@ -294,19 +296,19 @@ impl Wizard {
         for (line, button) in [(input, &mic), (output, &speaker)] {
             button.set_valign(gtk::Align::Center);
             line.append(button);
-            self.body.append(&line);
+            body.append(&line);
         }
-        self.body.append(&status);
+        body.append(&status);
         let (input, output) = install::speech_tools(s);
         mic.set_sensitive(input);
         speaker.set_sensitive(output);
         if !(input && output) {
-            self.body.append(&note("Speech is built from source, so it needs a compiler. Run this in a terminal, then check again:"));
-            self.body.append(&speech_command(s));
+            body.append(&note("Speech is built from source, so it needs a compiler. Run this in a terminal, then check again:"));
+            body.append(&speech_command(s));
             let again = gtk::Button::builder().label("Check again").halign(gtk::Align::Start).build();
             // Showing the page afresh draws it from what's on disk now, as on first showing it.
             again.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| wizard.show(Page::Voice)));
-            self.body.append(&again);
+            body.append(&again);
         }
         speaker.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| {
             wizard.server.services.speaker.speak("This is how Saambha sounds.");
@@ -323,9 +325,9 @@ impl Wizard {
                 if !result.is_ok_and(|o| o.status.success()) { return Err("Check microphone access and SoX.".into()); }
                 services.transcriber.transcribe(&wav).await
             });
-            wizard.running.borrow_mut().push(job.abort_handle());
+            scope.abort_on_end(&job);
             let button = button.clone();
-            glib::spawn_future_local(async move {
+            scope.spawn(async move {
                 if let Ok(result) = job.await {
                     button.set_sensitive(true);
                     status.set_text(&result.unwrap_or_else(|e| e));
@@ -337,31 +339,31 @@ impl Wizard {
         }
     }
 
-    fn desktop(self: &Rc<Self>) {
+    fn desktop(self: &Rc<Self>, body: &gtk::Box) {
         let login = gtk::CheckButton::with_label("Start on login");
         login.add_css_class("setup-card");
-        self.body.append(&login);
+        body.append(&login);
         if self.login.get().is_none() && let Some(enabled) = login_enabled() {
             self.login.set(Some(enabled));
             self.draft.borrow_mut().login.get_or_insert(enabled);
         }
         login.set_sensitive(self.login.get().is_some());
         if self.login.get().is_none() {
-            self.body.append(&label("The Saambha user service is unavailable. You can still launch manually."));
+            body.append(&label("The Saambha user service is unavailable. You can still launch manually."));
         }
         login.set_active(self.draft.borrow().login.unwrap_or(false));
         login.connect_toggled(glib::clone!(#[weak(rename_to = wizard)] self, move |button| {
             wizard.draft.borrow_mut().login = Some(button.is_active());
         }));
         let line = card_row("input-keyboard-symbolic", "Voice shortcut", "Press it once to talk to Saambha, and again to send.");
-        self.body.append(&line);
+        body.append(&line);
         if self.desktop.is_none() {
-            self.body.append(&label("Saambha can't set shortcuts on this desktop. In its keyboard settings, add a shortcut that runs:"));
+            body.append(&label("Saambha can't set shortcuts on this desktop. In its keyboard settings, add a shortcut that runs:"));
             let command = label(&listen_command());
             command.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             command.add_css_class("monospace");
             command.set_selectable(true);
-            self.body.append(&command);
+            body.append(&command);
             return;
         }
         let accel = self.draft.borrow().shortcut.clone().unwrap_or_else(|| shortcut::DEFAULT.into());
@@ -373,23 +375,23 @@ impl Wizard {
         line.append(&pick);
     }
 
-    fn review(self: &Rc<Self>) {
+    fn review(self: &Rc<Self>, body: &gtk::Box) {
         let d = self.draft.borrow();
         for p in d.ready.iter().filter(|p| d.picks.contains(p)) {
             let state = if d.default == p.harness { "Default" } else { "Ready" };
             let line = card_row("network-server-symbolic", ai::title(&p.harness), &format!("{}  ·  {}", p.model, p.effort));
             line.append(&note(state));
-            self.body.append(&line);
+            body.append(&line);
         }
-        self.body.append(&label(if d.login.unwrap_or(false) { "Start on login" } else { "Launch manually" }));
+        body.append(&label(if d.login.unwrap_or(false) { "Start on login" } else { "Launch manually" }));
         if let (Some(_), Some(accel)) = (&self.desktop, &d.shortcut) {
-            self.body.append(&label(&format!("Voice shortcut {}", shortcut::label(accel))));
+            body.append(&label(&format!("Voice shortcut {}", shortcut::label(accel))));
         }
-        self.body.append(&label(&format!("Skills folder {}", d.skills.display())));
+        body.append(&label(&format!("Skills folder {}", d.skills.display())));
     }
 
-    fn skills(self: &Rc<Self>) {
-        self.body.append(&label("Skills teach Saambha new jobs. Keep them in a folder of your own; it's created when you finish."));
+    fn skills(self: &Rc<Self>, body: &gtk::Box) {
+        body.append(&label("Skills teach Saambha new jobs. Keep them in a folder of your own; it's created when you finish."));
         let current = self.draft.borrow().skills.display().to_string();
         let line = card_row("folder-symbolic", "Skills folder", &current);
         let path = line.last_child().and_then(|text| text.last_child()).and_downcast::<gtk::Label>().expect("the card's detail");
@@ -408,7 +410,7 @@ impl Wizard {
             }));
         }));
         line.append(&choose);
-        self.body.append(&line);
+        body.append(&line);
     }
 }
 

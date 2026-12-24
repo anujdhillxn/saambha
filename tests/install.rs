@@ -173,3 +173,33 @@ async fn install_shows_its_command_cancel_leaves_it_and_run_installs_or_reports_
         && active(&app, "claude").await && app.on_screen().await.iter().any(|s| s == "Model"),
         format!("HARN-1, CHAT-22: {ran}; expected claude checked again in place once it succeeded: ready, its line and Install gone, still selected on Harnesses")).await;
 }
+
+/// HARN-1: Run installs for this account even when the user goes back to Conversations.
+#[tokio::test]
+async fn settings_install_finishes_away_from_settings() {
+    let work = prepare_work(&[]);
+    let home = work.path().to_owned();
+    let bin = home.join(word());
+    let script = home.join(word());
+    let release = home.join(word());
+    let line = word();
+    installer(&script, &format!(
+        "echo '{line}'\nfor i in $(seq 100); do\n if [ -e '{}' ]; then exec cp '{}' '{}'; fi\n sleep 0.2\ndone\nexit 1",
+        release.display(), fake("claude"), bin.display()));
+    let app = App::start_with_files(work, "claude", &[("CLAUDE_BIN", bin.to_str().unwrap()),
+        ("CLAUDE_INSTALL", script.to_str().unwrap())]).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    let did = "opened Settings with Claude Code missing";
+    pick_missing(&app, "claude", did).await;
+    install(&app, "claude", &home, did).await;
+    app.click("Run").await;
+    expect(&app, async || app.on_screen().await.iter().any(|s| s.contains(&line)),
+        format!("HARN-1: {did}; clicked Install then Run; expected installer output {line:?}")).await;
+    app.click("Conversations").await;
+    expect(&app, async || !app.on_screen().await.contains(&"Harnesses".into()),
+        format!("CHAT-21: {did}; clicked Conversations while installing; expected to leave Settings")).await;
+    std::fs::write(&release, "").unwrap();
+    expect(&app, async || bin.is_file(),
+        format!("HARN-1: {did}; ran installer, left Settings and let it finish; expected Claude Code installed at {bin:?}, missing")).await;
+}

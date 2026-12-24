@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use super::{Picks, Wizard, column, label, note, probe, row, theme};
+use super::{Picks, Scope, Wizard, column, label, note, probe, row, theme};
 
 const PROVIDERS: [(&str, &str, &str); 4] = [
     ("codex", "Codex CLI", "OpenAI account · Prompts go to OpenAI. Charges may apply."),
@@ -27,8 +27,8 @@ pub(super) fn title(name: &str) -> &str {
 }
 
 impl Wizard {
-    pub(super) fn ai(self: &Rc<Self>) {
-        self.body.append(&label("Set up one or more AIs. You can mix cloud and local models."));
+    pub(super) fn ai(self: &Rc<Self>, body: &gtk::Box, scope: Rc<Scope>) {
+        body.append(&label("Set up one or more AIs. You can mix cloud and local models."));
         for (name, title, description) in PROVIDERS {
             let item = column();
             item.add_css_class("setup-card");
@@ -46,24 +46,24 @@ impl Wizard {
             let details = column();
             details.set_margin_top(theme::SPACE_M);
             item.append(&details);
-            self.body.append(&item);
-            if self.server.services.harnesses.get(name).is_some() { self.details(name, &details, &badge); }
+            body.append(&item);
+            if self.server.services.harnesses.get(name).is_some() { self.details(&scope, name, &details, &badge); }
         }
         self.refresh();
     }
 
     /// A harness's details: its options once it's installed, else its *Install*.
-    fn details(self: &Rc<Self>, name: &'static str, details: &gtk::Box, badge: &gtk::Label) {
+    fn details(self: &Rc<Self>, scope: &Rc<Scope>, name: &'static str, details: &gtk::Box, badge: &gtk::Label) {
         badge.set_text(badge_text(&self.server.settings, name));
         let Some(command) = install_command(&self.server.settings, name) else {
-            return self.options(name, details);
+            return self.options(scope, name, details);
         };
-        let installed = glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, move || {
+        let installed = glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, #[strong] scope, move || {
             if !probe::installed(&wizard.server.settings, name) { return; }
             while let Some(child) = details.first_child() { details.remove(&child); }
-            wizard.details(name, &details, &badge);
+            wizard.details(&scope, name, &details, &badge);
         });
-        details.append(&super::install::installer(super::install::Host::Wizard, self.server.runtime.clone(), command, note, installed));
+        details.append(&super::install::installer(scope.clone(), true, self.server.runtime.clone(), command, note, installed));
     }
 
     fn refresh(&self) {
@@ -78,7 +78,7 @@ impl Wizard {
         }
     }
 
-    fn options(self: &Rc<Self>, name: &'static str, details: &gtk::Box) {
+    fn options(self: &Rc<Self>, scope: &Rc<Scope>, name: &'static str, details: &gtk::Box) {
         let status = note("Loading models…");
         let fields = row();
         let actions = row();
@@ -106,9 +106,10 @@ impl Wizard {
             let agent = services.harnesses.get(name).expect("installed harness");
             (services.harnesses.models_of(agent).await, agent.efforts, agent.model.clone())
         });
-        self.running.borrow_mut().push(task.abort_handle());
+        scope.abort_on_end(&task);
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
+        let checks = scope.clone();
+        scope.spawn(async move {
             let Ok((mut models, efforts, initial)) = task.await else { return };
             let Some(wizard) = weak.upgrade() else { return };
             let p = wizard.pick(name).unwrap_or_else(|| {
@@ -139,7 +140,7 @@ impl Wizard {
             actions.set_sensitive(true);
             test.set_sensitive(true);
             for (button, sign_in) in [(&test, false), (&login, true)] {
-                button.connect_clicked(glib::clone!(#[weak] wizard, #[weak] status, #[weak] fields, #[weak] actions, move |button| {
+                button.connect_clicked(glib::clone!(#[weak] wizard, #[weak] status, #[weak] fields, #[weak] actions, #[strong(rename_to = scope)] checks, move |button| {
                     let Some(p) = wizard.pick(name) else { return };
                     {
                         let mut d = wizard.draft.borrow_mut();
@@ -153,14 +154,12 @@ impl Wizard {
                     let job = wizard.server.runtime.spawn(async move {
                         if sign_in { probe::sign_in(&s, name).await } else { probe::check(&s, &p).await }
                     });
-                    wizard.running.borrow_mut().push(job.abort_handle());
+                    scope.abort_on_end(&job);
                     let weak = Rc::downgrade(&wizard);
                     let target = button.downgrade();
-                    let parent = actions.parent().expect("options").downgrade();
-                    glib::spawn_future_local(async move {
+                    scope.spawn(async move {
                         let Ok(result) = job.await else { return };
-                        let (Some(wizard), Some(button), Some(parent)) = (weak.upgrade(), target.upgrade(), parent.upgrade()) else { return };
-                        if actions.parent().as_ref() != Some(&parent) { return; }
+                        let (Some(wizard), Some(button)) = (weak.upgrade(), target.upgrade()) else { return };
                         fields.set_sensitive(true);
                         actions.set_sensitive(true);
                         match result {

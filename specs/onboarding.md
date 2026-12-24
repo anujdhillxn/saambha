@@ -34,8 +34,8 @@ one download to a typed reply without opening a terminal. Only one working AI co
 
 - **SETUP-1** A fresh install opens a regular window with the tabs *Choose AI*, *Voice*, *Desktop* and
   *Skills*, and ends on *Review*, which isn't a tab. The tabs show the current step; clicking one goes to
-  that step without losing completed work. Each screen is usable by keyboard. Closing stops outstanding
-  setup work. Reopening resumes at the first unfinished step. Until the user finishes setup, automatic
+  that step without losing completed work. Each screen is usable by keyboard. Closing, or going
+  to another step, stops outstanding setup work. Reopening resumes at the first unfinished step. Until the user finishes setup, automatic
   startup and commands through the API stay disabled.
 - **SETUP-2** *Choose AI* shows four harness cards on one screen—*Codex CLI*, *Claude Code*,
   *Antigravity CLI* and *Local model (Ollama)*—each with its actions directly available. Each card shows its

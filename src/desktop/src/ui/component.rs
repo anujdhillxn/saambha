@@ -28,6 +28,11 @@ impl Scope {
         source
     }
 
+    pub fn abort_on_end<T>(&self, job: &tokio::task::JoinHandle<T>) {
+        let abort = job.abort_handle();
+        self.defer(move || abort.abort());
+    }
+
     pub fn listen(&self, object: &impl IsA<glib::Object>, id: glib::SignalHandlerId) {
         let object = object.as_ref();
         self.defer(glib::clone!(#[weak] object, move || object.disconnect(id)));
@@ -108,6 +113,15 @@ pub(super) fn while_mapped<T: 'static>(view: &gtk::ScrolledWindow, mount: impl F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ending_a_mount_cancels_its_registered_job() {
+        let mount = Mounted { handle: (), scope: Rc::default() };
+        let job = tokio::spawn(std::future::pending::<()>());
+        mount.scope.abort_on_end(&job);
+        drop(mount);
+        assert!(job.await.unwrap_err().is_cancelled());
+    }
 
     #[test]
     fn ending_a_mount_runs_cleanup_even_with_a_live_scope_reference() {
