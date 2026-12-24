@@ -221,3 +221,10 @@
   `agy` from `SAAMBHA_AGY_BIN models`, `codex` from `SAAMBHA_CODEX_BIN app-server` (`model/list`
   RPC), and `claude` from `SAAMBHA_CLAUDE_BIN` (`initialize` control request in stream-json mode).
   If listing models fails, the list is empty and the error is reported.
+- **CHAT-30** While the chat's input is empty it shows the command the shown conversation's last reply
+  offered as its next, or *Type a command* if it offered none. Tab in the empty input fills it in, unsent;
+  with text in it, or nothing offered, Tab moves on as usual.
+- **CHAT-31** While a reply is spoken, *Pause* shows beside *Send* and *Stop*: clicked, the speech pauses
+  and the button carries it on from there. It goes when the speech ends or is stopped.
+- **CHAT-32** A picture pasted into the input shows above it, with a button to remove it. Sending, with or
+  without text, gives the agent the pictures' files with the command, and clears them from the input.
