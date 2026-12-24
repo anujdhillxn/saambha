@@ -291,7 +291,7 @@ impl Panel {
 
 }
 
-impl super::Chat {
+impl super::ChatView {
     /// Lists live activity under the command: tool steps as the agent takes them, plus a working indicator
     /// row for the current task (e.g. "Thinking" or "Compacting") when no tool step is active.
     pub(super) fn show_working(&self, work: Option<&Work>) {

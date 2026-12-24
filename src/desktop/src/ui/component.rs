@@ -1,13 +1,13 @@
-//! A component owns a mounted view and its UI work. Only UI work belongs to its scope:
-//! dropping a local waiter detaches, rather than cancels, the runtime job it awaits.
 use std::{cell::RefCell, rc::Rc};
 use gtk::{glib, prelude::*};
 
-pub(super) struct Component<T> {
-    pub state: T,
-    scope: Rc<Scope>,
+/// A component builds its widgets from its data and returns any handle its parent needs.
+pub(super) trait Component<T = ()> {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, T);
 }
 
+/// A scope owns the UI work of one mount. Ending a local waiter detaches,
+/// rather than cancels, the runtime job it awaits.
 #[derive(Default)]
 pub(super) struct Scope {
     sources: RefCell<Vec<glib::Source>>,
@@ -34,45 +34,67 @@ impl Scope {
     }
 }
 
-impl<T> Component<T> {
-    pub fn mount(view: &gtk::ScrolledWindow, scope: Rc<Scope>, root: &impl IsA<gtk::Widget>, state: T) -> Self {
-        view.set_child(Some(root));
-        view.vadjustment().set_value(0.);
-        Self { state, scope }
-    }
+struct Mounted<T> {
+    handle: T,
+    scope: Rc<Scope>,
 }
 
-impl<T> Drop for Component<T> {
+impl<T> Drop for Mounted<T> {
     fn drop(&mut self) {
         for source in self.scope.sources.take() { source.destroy(); }
         for cleanup in self.scope.cleanup.take() { cleanup(); }
     }
 }
 
-type Build = dyn Fn(&Rc<Scope>, &gtk::Window, &Rc<Slot>) -> gtk::Widget;
-
-pub(super) struct Slot {
-    view: glib::WeakRef<gtk::ScrolledWindow>,
-    current: RefCell<Option<Component<()>>>,
-    build: Box<Build>,
+/// A parent's place for one child. Replacing or removing it ends its scope
+/// even if callbacks still hold the handle.
+pub(super) struct Place<T = ()> {
+    view: gtk::ScrolledWindow,
+    current: RefCell<Option<Mounted<T>>>,
 }
 
-impl Slot {
-    pub fn new(view: &gtk::ScrolledWindow, build: impl Fn(&Rc<Scope>, &gtk::Window, &Rc<Self>) -> gtk::Widget + 'static) -> Rc<Self> {
-        let slot = Rc::new(Self { view: view.downgrade(), current: RefCell::default(), build: Box::new(build) });
-        view.connect_map(glib::clone!(#[strong] slot, move |_| slot.reload()));
-        view.connect_unmap(glib::clone!(#[strong] slot, move |view| {
-            slot.current.take();
-            view.set_child(gtk::Widget::NONE);
-        }));
-        slot
+impl<T> Place<T> {
+    pub fn new(view: &gtk::ScrolledWindow) -> Self {
+        Self { view: view.clone(), current: RefCell::default() }
     }
 
-    pub fn reload(self: &Rc<Self>) {
-        let Some(view) = self.view.upgrade().filter(|v| v.is_mapped()) else { return };
-        self.current.take();
+    pub fn show(&self, component: impl Component<T>) -> T where T: Clone {
+        self.empty();
+        self.view.vadjustment().set_value(0.);
         let scope = Rc::default();
-        let root = (self.build)(&scope, &view.root().and_downcast::<gtk::Window>().unwrap(), self);
-        self.current.replace(Some(Component::mount(&view, scope, &root, ())));
+        let (root, handle) = component.build(Rc::clone(&scope));
+        self.view.set_child(Some(&root));
+        self.current.replace(Some(Mounted { handle: handle.clone(), scope }));
+        handle
+    }
+
+    pub fn shown(&self) -> Option<T> where T: Clone {
+        self.current.borrow().as_ref().map(|m| m.handle.clone())
+    }
+
+    pub fn empty(&self) {
+        self.current.take();
+        self.view.set_child(gtk::Widget::NONE);
+    }
+}
+
+impl<T> Drop for Place<T> {
+    fn drop(&mut self) {
+        self.empty();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ending_a_mount_runs_cleanup_even_with_a_live_scope_reference() {
+        let scope = Rc::new(Scope::default());
+        let count = Rc::new(std::cell::Cell::new(0));
+        scope.defer(glib::clone!(#[strong] count, move || count.set(count.get() + 1)));
+        drop(Mounted { handle: (), scope: scope.clone() });
+        assert_eq!(count.get(), 1);
+        assert!(scope.cleanup.borrow().is_empty());
     }
 }

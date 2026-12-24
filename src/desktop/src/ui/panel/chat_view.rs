@@ -16,7 +16,7 @@ use super::{CHAT_BATCH, PLACEHOLDER, Component, Panel, Scope, Server, Shown, Ste
 /// The most exchanges the chat holds at a time.
 const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTORY_PAGE;
 
-pub(super) struct Chat {
+pub(super) struct ChatView {
     pub server: Server,
     pub chat: gtk::Box,
     pub working: gtk::Box,
@@ -32,17 +32,21 @@ pub(super) struct Chat {
     scope: Rc<Scope>,
 }
 
-impl Drop for Chat {
+impl Drop for ChatView {
     fn drop(&mut self) {
         // Cancel even a read still queued on the blocking pool. An executing SQLite call runs out.
         if let Some(read) = self.reading.take() { read.abort(); }
     }
 }
 
-impl Panel {
-    pub(super) fn mount(&self, window: Window) -> Rc<Chat> {
-        self.content.take();
-        clear(&self.pinned);
+struct Chat {
+    server: Server,
+    scroller: gtk::ScrolledWindow,
+    window: Window,
+}
+
+impl Component<Rc<ChatView>> for Chat {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<ChatView>) {
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
@@ -53,16 +57,22 @@ impl Panel {
         chat.add_weak_ref_notify_local(|| {
             glib::idle_add_local_once(|| unsafe { libc::malloc_trim(0); });
         });
-        let scope = Rc::<Scope>::default();
         let root = Column::new(&chat);
-        let content = Rc::new(Chat {
-            server: self.server.clone(), chat, working, watching, working_on: Default::default(), watching_on: Default::default(),
-            scroller: self.scroller.clone(), window: Rc::new(RefCell::new(window)), stick: Rc::new(Cell::new(true)),
-            anchor: Cell::default(), loading: Cell::default(), reading: RefCell::default(), scope: scope.clone(),
+        let content = Rc::new(ChatView {
+            server: self.server, chat, working, watching, working_on: Default::default(), watching_on: Default::default(),
+            scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), stick: Rc::new(Cell::new(true)),
+            anchor: Cell::default(), loading: Cell::default(), reading: RefCell::default(), scope,
         });
-        self.content.replace(Some(Component::mount(&self.scroller, scope, &root, content.clone())));
-        Chat::connect(&content);
-        content
+        ChatView::connect(&content);
+        (root.upcast(), content)
+    }
+}
+
+impl Panel {
+    pub(super) fn mount(&self, window: Window) -> Rc<ChatView> {
+        let chat = self.content.show(Chat { server: self.server.clone(), scroller: self.scroller.clone(), window });
+        clear(&self.pinned);
+        chat
     }
 
     /// Shows [page] of a conversation (as [rows]), with a back link to [run_task] if it's a scheduled
@@ -106,7 +116,7 @@ impl Panel {
 
     /// Shows [window] afresh: its rows from exchange [from] on, else its latest batch, and
     /// the rows before as the chat needs them.
-    fn reset_chat(self: &Rc<Self>, window: Window, run_task: Option<String>, from: Option<i64>) -> Rc<Chat> {
+    fn reset_chat(self: &Rc<Self>, window: Window, run_task: Option<String>, from: Option<i64>) -> Rc<ChatView> {
         let start = from.and_then(|from| window.rows.iter().position(|(id, _)| *id == from))
             .unwrap_or(window.rows.len().saturating_sub(CHAT_BATCH));
         let empty = window.rows.is_empty();
@@ -149,7 +159,7 @@ impl Panel {
     }
 }
 
-impl Chat {
+impl ChatView {
     fn connect(chat: &Rc<Self>) {
         // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat;
         // and those after, once scrolled down to, if they were let go.

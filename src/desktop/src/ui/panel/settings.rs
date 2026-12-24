@@ -10,8 +10,7 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::shortcut::Desktop;
-use crate::ui::component::{Scope, Slot};
+use crate::ui::component::{Component, Place, Scope};
 use crate::ui::column::Column;
 use crate::ui::panel::widgets::{clear, effort_slider, fitted, harness_segments, model_list};
 use crate::ui::server::Server;
@@ -32,15 +31,26 @@ impl Page {
             Self::About => "About",
         }
     }
+
+    fn build(self, fill: impl FnOnce(&gtk::Box)) -> (gtk::Widget, ()) {
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XL)
+            .css_classes(["settings-page"]).build();
+        group(&body).append(&label(self.name(), "settings-title"));
+        fill(&body);
+        (Column::new(&body).upcast(), ())
+    }
 }
 
 pub(super) struct SettingsSection {
+    server: Server,
+    state: Rc<super::PanelState>,
+    place: Place,
     pub(super) list: gtk::ScrolledWindow,
     pub(super) view: gtk::ScrolledWindow,
 }
 
 impl SettingsSection {
-    pub(super) fn new(server: Server, state: Rc<super::PanelState>) -> Self {
+    pub(super) fn new(server: Server, state: Rc<super::PanelState>) -> Rc<Self> {
         let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["conversations", "settings-list"]).build();
         for page in Page::ALL {
             let title = gtk::Label::builder().label(page.name()).xalign(0.).build();
@@ -50,59 +60,74 @@ impl SettingsSection {
         let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true)
             .css_classes(["settings-view"]).build();
         rows.select_row(rows.row_at_index(state.settings_page.get()).as_ref());
-        let slot = Slot::new(&view, glib::clone!(#[strong] state, move |scope, window, slot| {
-            let page = Page::ALL[state.settings_page.get() as usize];
-            page.build(&server, scope, window, glib::clone!(#[weak] slot, move || slot.reload()))
-        }));
-        rows.connect_row_selected(move |_, row| {
+        let section = Rc::new(Self { server, state, place: Place::new(&view), list, view });
+        section.view.connect_map(glib::clone!(#[weak] section, move |_| section.show()));
+        section.view.connect_unmap(glib::clone!(#[weak] section, move |_| section.place.empty()));
+        rows.connect_row_selected(glib::clone!(#[weak] section, move |_, row| {
             if let Some(row) = row {
-                state.settings_page.set(row.index());
-                slot.reload();
+                section.state.settings_page.set(row.index());
+                section.show();
             }
-        });
-        Self { list, view }
+        }));
+        section
+    }
+
+    fn show(self: &Rc<Self>) {
+        if !self.view.is_mapped() { return; }
+        match Page::ALL[self.state.settings_page.get() as usize] {
+            Page::Harnesses => self.place.show(Harnesses {
+                server: self.server.clone(),
+                window: self.view.root().and_downcast::<gtk::Window>().unwrap(),
+            }),
+            Page::Voice => self.place.show(voice::Voice { server: self.server.clone(), section: Rc::downgrade(self) }),
+            Page::Desktop => self.place.show(Desktop),
+            Page::Advanced => self.place.show(advanced::Advanced { server: self.server.clone() }),
+            Page::About => self.place.show(About),
+        }
     }
 }
 
-impl Page {
-    fn build(self, server: &Server, scope: &Rc<Scope>, window: &gtk::Window, reload: impl Fn() + 'static) -> gtk::Widget {
-        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XL)
-            .css_classes(["settings-page"]).build();
-        group(&body).append(&label(self.name(), "settings-title"));
-        match self {
-            Page::Harnesses => Self::harnesses(server, scope, window, &body),
-            Page::Voice => voice::show(scope, server, &body, reload),
-            Page::Desktop => desktop(&body),
-            Page::Advanced => advanced::show(scope, server, &body),
-            Page::About => {
-                let about = group(&body);
-                about.append(&label(concat!("Saambha ", env!("CARGO_PKG_VERSION")), "setting-name"));
-                let copy = button("Copy version");
-                copy.connect_clicked(|button| button.clipboard().set_text(env!("CARGO_PKG_VERSION")));
-                about.append(&copy);
-            }
-        }
-        Column::new(&body).upcast()
-    }
+struct About;
 
-    fn harnesses(server: &Server, scope: &Rc<Scope>, window: &gtk::Window, body: &gtk::Box) {
-        let harness = group(body);
-        let segments = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        harness.append(&segments);
-        let why = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
-        harness.append(&why);
-        let fields = group(body);
-        let defaults = Rc::new(Defaults {
-            server: server.clone(), scope: scope.clone(), segments, why, fields,
-            readiness: RefCell::default(), installers: RefCell::default(), loading: RefCell::default(),
-        });
-        defaults.model_and_effort();
-        for name in server.services.harnesses.all() { defaults.find_out(name); }
-        // Installing or signing in happens in other windows: coming back finds out again.
-        scope.listen(window, window.connect_is_active_notify(glib::clone!(#[strong] defaults, move |window| {
-            if window.is_active() { defaults.find_out_again(); }
-        })));
-        defaults.show_segments();
+impl Component for About {
+    fn build(self, _: Rc<Scope>) -> (gtk::Widget, ()) {
+        Page::About.build(|body| {
+            let about = group(body);
+            about.append(&label(concat!("Saambha ", env!("CARGO_PKG_VERSION")), "setting-name"));
+            let copy = button("Copy version");
+            copy.connect_clicked(|button| button.clipboard().set_text(env!("CARGO_PKG_VERSION")));
+            about.append(&copy);
+        })
+    }
+}
+
+struct Harnesses {
+    server: Server,
+    window: gtk::Window,
+}
+
+impl Component for Harnesses {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, ()) {
+        Page::Harnesses.build(|body| {
+            let Self { server, window } = self;
+            let harness = group(body);
+            let segments = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            harness.append(&segments);
+            let why = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
+            harness.append(&why);
+            let fields = group(body);
+            let defaults = Rc::new(Defaults {
+                server: server.clone(), scope: scope.clone(), segments, why, fields,
+                readiness: RefCell::default(), installers: RefCell::default(), loading: RefCell::default(),
+            });
+            defaults.model_and_effort();
+            for name in server.services.harnesses.all() { defaults.find_out(name); }
+            // Installing or signing in happens in other windows: coming back finds out again.
+            scope.listen(&window, window.connect_is_active_notify(glib::clone!(#[strong] defaults, move |window| {
+                if window.is_active() { defaults.find_out_again(); }
+            })));
+            defaults.show_segments();
+        })
     }
 }
 
@@ -264,47 +289,53 @@ impl Defaults {
     }
 }
 
-fn desktop(body: &gtk::Box) {
-    let startup = group(body);
-    startup.append(&label("Start on login", "setting-name"));
-    let enabled = setup::login_enabled();
-    let toggle = switch("Start on login", enabled.unwrap_or(false));
-    toggle.set_sensitive(enabled.is_some());
-    startup.append(&toggle);
-    let error = label("", "setting-note");
-    startup.append(&error);
-    error.set_visible(enabled.is_none());
-    if enabled.is_none() { error.set_text("The Saambha user service is unavailable."); }
-    toggle.connect_state_set(move |toggle, enabled| {
-        if toggle.state() == enabled { return glib::Propagation::Proceed; }
-        if setup::set_login(enabled) {
-            error.set_visible(false);
-            glib::Propagation::Proceed
-        } else {
-            toggle.set_active(toggle.state());
-            error.set_text("Couldn’t change login startup.");
-            error.set_visible(true);
-            glib::Propagation::Stop
-        }
-    });
-    let shortcut = group(body);
-    shortcut.append(&label("Voice shortcut", "setting-name"));
-    if let Some(desktop) = Desktop::here() {
-        let status = label("Press once to record and again to send.", "setting-note");
-        let pick = setup::shortcut_button(desktop.current().as_deref(), glib::clone!(#[strong] status, move |accel| {
-            match desktop.bind(accel, &setup::listen_command()) {
-                Ok(()) => { status.set_text("Press once to record and again to send."); true }
-                Err(why) => { status.set_text(&why); false }
+struct Desktop;
+
+impl Component for Desktop {
+    fn build(self, _: Rc<Scope>) -> (gtk::Widget, ()) {
+        Page::Desktop.build(|body| {
+            let startup = group(body);
+            startup.append(&label("Start on login", "setting-name"));
+            let enabled = setup::login_enabled();
+            let toggle = switch("Start on login", enabled.unwrap_or(false));
+            toggle.set_sensitive(enabled.is_some());
+            startup.append(&toggle);
+            let error = label("", "setting-note");
+            startup.append(&error);
+            error.set_visible(enabled.is_none());
+            if enabled.is_none() { error.set_text("The Saambha user service is unavailable."); }
+            toggle.connect_state_set(move |toggle, enabled| {
+                if toggle.state() == enabled { return glib::Propagation::Proceed; }
+                if setup::set_login(enabled) {
+                    error.set_visible(false);
+                    glib::Propagation::Proceed
+                } else {
+                    toggle.set_active(toggle.state());
+                    error.set_text("Couldn’t change login startup.");
+                    error.set_visible(true);
+                    glib::Propagation::Stop
+                }
+            });
+            let shortcut = group(body);
+            shortcut.append(&label("Voice shortcut", "setting-name"));
+            if let Some(desktop) = crate::shortcut::Desktop::here() {
+                let status = label("Press once to record and again to send.", "setting-note");
+                let pick = setup::shortcut_button(desktop.current().as_deref(), glib::clone!(#[strong] status, move |accel| {
+                    match desktop.bind(accel, &setup::listen_command()) {
+                        Ok(()) => { status.set_text("Press once to record and again to send."); true }
+                        Err(why) => { status.set_text(&why); false }
+                    }
+                }));
+                pick.set_halign(gtk::Align::Start);
+                shortcut.append(&pick);
+                shortcut.append(&status);
+            } else {
+                shortcut.append(&label("Add this command in your desktop’s keyboard settings.", "setting-note"));
+                let command = label(&setup::listen_command(), "monospace");
+                command.set_selectable(true);
+                shortcut.append(&command);
             }
-        }));
-        pick.set_halign(gtk::Align::Start);
-        shortcut.append(&pick);
-        shortcut.append(&status);
-    } else {
-        shortcut.append(&label("Add this command in your desktop’s keyboard settings.", "setting-note"));
-        let command = label(&setup::listen_command(), "monospace");
-        command.set_selectable(true);
-        shortcut.append(&command);
+        })
     }
 }
 

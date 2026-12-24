@@ -19,8 +19,8 @@ use crate::ui::server::{Server, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
 use settings::SettingsSection;
-use chat_view::{Chat, rows};
-use super::component::{Component, Scope};
+use chat_view::{ChatView, rows};
+use super::component::{Component, Place, Scope};
 use listing::{ListedTask, SidebarRow, of_a_task, task_title};
 use sidebar::{Section, mark_on};
 use tasks::running;
@@ -89,6 +89,7 @@ pub struct Panel {
     agents: Rc<AgentsSection>,
     /// The conversation, or the Settings page picked, while the sidebar's on Settings.
     views: gtk::Stack,
+    _settings: Rc<SettingsSection>,
     state: Rc<PanelState>,
     changed: Option<glib::SignalHandlerId>,
     /// On the Tasks button while a task has something unread.
@@ -115,7 +116,7 @@ pub struct Panel {
     stop: gtk::Button,
     /// Pauses the reply being spoken, and carries it on.
     pause: gtk::ToggleButton,
-    content: RefCell<Option<Component<Rc<Chat>>>>,
+    content: Place<Rc<ChatView>>,
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
@@ -202,8 +203,8 @@ impl Panel {
         }
     }
 
-    fn content(&self) -> Option<Rc<Chat>> {
-        self.content.borrow().as_ref().map(|c| c.state.clone())
+    fn content(&self) -> Option<Rc<ChatView>> {
+        self.content.shown()
     }
 
     fn scroll_to_end(&self) {
