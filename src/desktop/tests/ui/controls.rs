@@ -265,6 +265,20 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
     if shown_in(&view, &world.card) {
         problems.push("going back to Conversations still shows the Settings page".to_string());
     }
+    for loading in [true, false] {
+        rail[2].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+        let page = find(&sidebar, "agents-section").unwrap();
+        if loading {
+            assert!(page.first_child().unwrap().next_sibling().is_none());
+        } else {
+            wait_for(|| shown_children(&page).len() > 1, "agents loaded");
+        }
+        let root = page.downgrade();
+        drop(page);
+        rail[0].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+        assert!(find(&sidebar, "agents-section").is_none());
+        wait_for(|| root.upgrade().is_none(), "Agents component freed");
+    }
     show_listing(world, listed);
     world._window.set_visible(false);
     report(problems)

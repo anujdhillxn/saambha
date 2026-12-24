@@ -1,3 +1,4 @@
+use crate::ui::component::while_mapped;
 use gtk::pango;
 use crate::ui::column::Column;
 use super::widgets::{bar, context_bar, drag_mark, fitted, icon_button};
@@ -19,12 +20,17 @@ impl Panel {
         tasks.set_placeholder(Some(&gtk::Label::builder().label("No tasks yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
-        let agents = AgentsSection::new(server.clone());
-        let settings = SettingsSection::new(server.clone(), state.clone());
+        let agents = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).build();
+        while_mapped(&agents, glib::clone!(#[strong] server, move |view| {
+            let place = Place::new(view);
+            place.show(agents::Agents(server.clone()));
+            place
+        }));
+        let (list, settings) = SettingsSection::widgets(server.clone(), state.clone());
         let scrolled = |list: &gtk::ListBox| gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build();
         for (section, content, extra) in [(Section::Conversations, scrolled(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents.root.clone(), None),
-                                          (Section::Settings, settings.list.clone(), None)] {
+                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents, None),
+                                          (Section::Settings, list, None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
             page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
@@ -194,7 +200,7 @@ impl Panel {
         body.append(&sidebar);
         let views = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         views.add_named(&main, Some("chat"));
-        views.add_named(&settings.view, Some("settings"));
+        views.add_named(&settings, Some("settings"));
         body.append(&views);
         // The header spans the card, above the conversations as well as the conversation.
         header.add_css_class("header");
@@ -204,7 +210,7 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, views, state, changed: Some(changed), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, _settings: settings, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            server, card, sidebar, sections, rail, views, state, changed: Some(changed), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
             model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: RefCell::default(), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });

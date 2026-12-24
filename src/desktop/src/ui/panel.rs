@@ -17,7 +17,6 @@ use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Server, TaskRun, View};
 use crate::ui::theme;
-use agents::AgentsSection;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
 use super::component::{Component, Place, Scope};
@@ -86,10 +85,8 @@ pub struct Panel {
     /// order; and the one shown, or last shown while the sidebar is put away.
     sections: gtk::Stack,
     rail: [gtk::Button; 4],
-    agents: Rc<AgentsSection>,
     /// The conversation, or the Settings page picked, while the sidebar's on Settings.
     views: gtk::Stack,
-    _settings: Rc<SettingsSection>,
     state: Rc<PanelState>,
     changed: Option<glib::SignalHandlerId>,
     /// On the Tasks button while a task has something unread.
@@ -367,9 +364,6 @@ impl Panel {
     /// The sidebar's section, and the header's toggle and the rail marked for whether it's open and on what.
     fn show_sidebar(self: &Rc<Self>) {
         let (listed, shown) = (self.sidebar.get_visible(), self.state.section.get());
-        if listed && shown == Section::Agents {
-            self.agents.show();
-        }
         self.sections.set_visible_child_name(shown.name());
         self.views.set_visible_child_name(if listed && shown == Section::Settings { "settings" } else { "chat" });
         self.list_button.set_tooltip_text(Some(if listed { "Hide the sidebar" } else { "Show the sidebar" }));

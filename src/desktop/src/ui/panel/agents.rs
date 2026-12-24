@@ -4,51 +4,34 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk::glib;
+use super::{Component, Scope};
 use gtk::prelude::*;
 
 use crate::agents::Agent;
-use crate::ui::panel::widgets::{clear, fitted};
+use crate::ui::panel::widgets::fitted;
 use crate::ui::server::Server;
 use crate::ui::theme;
 
-pub(super) struct AgentsSection {
-    server: Server,
-    /// Scrolled in the sidebar under its header.
-    pub(super) root: gtk::ScrolledWindow,
-    agents: gtk::Box,
-}
+pub(super) struct Agents(pub Server);
 
-impl AgentsSection {
-    pub(super) fn new(server: Server) -> Rc<Self> {
+impl Component for Agents {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, ()) {
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["agents-section"]).spacing(theme::SPACE_M).build();
-        let agents = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
-        content.append(&heading("Agents"));
-        content.append(&agents);
-        let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).child(&content).build();
-        Rc::new(AgentsSection { server, root, agents })
-    }
-
-    pub(super) fn show(self: &Rc<Self>) {
-        let section = self.clone();
-        glib::spawn_future_local(async move {
-            let agents = section.server.agents().await;
-            clear(&section.agents);
-            match agents {
-                Ok(agents) if agents.is_empty() => section.agents.append(&gtk::Label::builder().label("No agents").css_classes(["empty"]).build()),
+        content.append(&wrapped("Agents", "agents-heading"));
+        let entries = content.clone();
+        scope.spawn(async move {
+            match self.0.agents().await {
+                Ok(agents) if agents.is_empty() => entries.append(&gtk::Label::builder().label("No agents").css_classes(["empty"]).build()),
                 Ok(agents) => {
                     for (agent, model) in &agents {
-                        section.agents.append(&entry(agent, model));
+                        entries.append(&entry(agent, model));
                     }
                 }
-                Err(why) => section.agents.append(&wrapped(&why, "empty")),
+                Err(why) => entries.append(&wrapped(&why, "empty")),
             }
         });
+        (content.upcast(), ())
     }
-}
-
-fn heading(text: &str) -> gtk::Label {
-    wrapped(text, "agents-heading")
 }
 
 fn wrapped(text: &str, class: &str) -> gtk::Label {
