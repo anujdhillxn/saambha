@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::ui::component::{Component, Place, Scope};
+use crate::ui::component::{Component, Place, Scope, while_mapped};
 use crate::ui::column::Column;
 use crate::ui::panel::widgets::{clear, effort_slider, fitted, harness_segments, model_list};
 use crate::ui::server::Server;
@@ -59,7 +59,7 @@ impl SettingsSection {
         let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true)
             .css_classes(["settings-view"]).build();
         rows.select_row(rows.row_at_index(state.settings_page.get()).as_ref());
-        let current = super::build::while_mapped(&view, glib::clone!(#[strong] state, move |view| {
+        let current = while_mapped(&view, glib::clone!(#[strong] state, move |view| {
             let section = Rc::new(Self { server: server.clone(), state: state.clone(), place: Place::new(view), view: view.clone() });
             section.show();
             section

@@ -84,6 +84,14 @@ impl<T> Drop for Place<T> {
     }
 }
 
+/// Keep a section alive only until its view is unmapped, breaking the reference back to the view.
+pub(super) fn while_mapped<T: 'static>(view: &gtk::ScrolledWindow, mount: impl Fn(&gtk::ScrolledWindow) -> T + 'static) -> Rc<RefCell<Option<T>>> {
+    let current = Rc::new(RefCell::new(None));
+    view.connect_map(glib::clone!(#[strong] current, move |view| { current.replace(Some(mount(view))); }));
+    view.connect_unmap(glib::clone!(#[strong] current, move |_| { current.take(); }));
+    current
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
