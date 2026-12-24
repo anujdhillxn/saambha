@@ -298,6 +298,12 @@ def main(pid, command, *args):
             where = (box.x, box.y, box.width, box.height) if box else None
             print(f"{node.get_role_name()}\t{node.get_name()!r}\t{node.get_description()!r}\t{actions}\t{where}")
         return 0
+    if command == "pick-many":
+        # Reuse the same accessibility connection; don't wait for page contents between clicks.
+        for name in args:
+            if main(pid, "pick", name):
+                return 1
+        return 0
     if command == "pick":
         for i in range(root.get_child_count()):
             window = root.get_child_at_index(i)

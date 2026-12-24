@@ -406,9 +406,9 @@ impl Server {
         self.services.harnesses.set_default_harness(name);
     }
 
-    pub async fn set_default_model(&self, model: &str) {
+    pub fn set_default_model(&self, model: &str) {
         let (services, model) = (self.services.clone(), model.to_string());
-        let _ = self.runtime.spawn(async move { services.harnesses.set_default_model(&model).await }).await;
+        self.runtime.spawn(async move { services.harnesses.set_default_model(&model).await });
     }
 
     pub fn set_default_effort(&self, effort: &str) {

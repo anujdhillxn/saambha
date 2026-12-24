@@ -16,6 +16,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::settings::Settings;
+use crate::ui::component::Scope;
 use crate::ui::theme;
 
 /// The shell command that installs [name], shown before it runs: its install setting if set, else the built-in one.
@@ -89,9 +90,9 @@ impl State {
 
 /// An *Install* button that runs [command] once confirmed, writing its notes with [note], and calls
 /// [done] when it succeeds. The widget keeps its state, so its holder may move it between parents.
-pub(in crate::ui) fn installer(runtime: Handle, command: String, note: fn(&str) -> gtk::Label, done: impl Fn() + 'static) -> gtk::Box {
+pub(in crate::ui) fn installer(scope: Option<Rc<Scope>>, runtime: Handle, command: String, note: fn(&str) -> gtk::Label, done: impl Fn() + 'static) -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, theme::SPACE_M);
-    let flow = Rc::new(Flow { root: root.downgrade(), runtime, command, note, done: Box::new(done), state: RefCell::new(State::Offered) });
+    let flow = Rc::new(Flow { scope, root: root.downgrade(), runtime, command, note, done: Box::new(done), state: RefCell::new(State::Offered) });
     flow.show();
     root
 }
@@ -100,6 +101,7 @@ pub(in crate::ui) fn installer(runtime: Handle, command: String, note: fn(&str) 
 type Step = Box<dyn Fn(&Rc<Flow>)>;
 
 struct Flow {
+    scope: Option<Rc<Scope>>,
     root: glib::WeakRef<gtk::Box>,
     runtime: Handle,
     command: String,
@@ -148,18 +150,19 @@ impl Flow {
         let command = self.command.clone();
         let job = self.runtime.spawn(async move { run(&command, lines).await });
         // Leaving the wizard's page, or closing it, stops the install with its widget.
-        if let Some(root) = self.root.upgrade() {
+        if self.scope.is_none() && let Some(root) = self.root.upgrade() {
             let job = job.abort_handle();
             root.connect_destroy(move |_| job.abort());
         }
         let flow = self.clone();
-        glib::spawn_future_local(async move {
+        let update = async move {
             while let Some(line) = said.recv().await { flow.set(State::Running(line)); }
             match job.await.unwrap_or_else(|e| Err(e.to_string())) {
                 Ok(()) => { flow.set(State::Offered); (flow.done)(); }
                 Err(why) => flow.set(State::Failed(why)),
             }
-        });
+        };
+        if let Some(scope) = &self.scope { scope.spawn(update); } else { glib::spawn_future_local(update); }
     }
 }
 

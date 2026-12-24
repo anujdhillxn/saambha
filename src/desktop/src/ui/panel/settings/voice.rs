@@ -4,11 +4,11 @@ use std::path::Path;
 use gtk::glib;
 use gtk::prelude::*;
 
-use super::{Server, group, label, picker, switch};
+use super::{Scope, Server, group, label, picker, switch};
 use crate::ui::setup::{self, install};
 
 /// Shows the Voice page, calling [reopen] to show it again when asked to check for speech.
-pub(super) fn show(server: &Server, body: &gtk::Box, reopen: impl Fn() + 'static) {
+pub(super) fn show(scope: &Scope, server: &Server, body: &gtk::Box, reopen: impl Fn() + 'static) {
     let prefs = &server.services.preferences;
     let voice = prefs.voice();
     let enabled = group(body);
@@ -47,7 +47,7 @@ pub(super) fn show(server: &Server, body: &gtk::Box, reopen: impl Fn() + 'static
             tokio::process::Command::new("pactl").args(["--format=json", "list", kind]).output().await
         });
         let prefs = prefs.clone();
-        glib::spawn_future_local(async move {
+        scope.spawn(async move {
             let mut choices = vec![(String::new(), "System default".to_string())];
             if let Ok(Ok(out)) = list.await && out.status.success() {
                 choices.extend(devices(&out.stdout));

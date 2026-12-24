@@ -12,6 +12,7 @@ pub mod blocks;
 pub mod chat;
 pub mod chat_window;
 pub mod column;
+mod component;
 pub mod markdown;
 pub mod desktop;
 pub mod dot;

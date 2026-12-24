@@ -87,7 +87,6 @@ pub struct Panel {
     sections: gtk::Stack,
     rail: [gtk::Button; 4],
     agents: Rc<AgentsSection>,
-    settings: Rc<SettingsSection>,
     /// The conversation, or the Settings page picked, while the sidebar's on Settings.
     views: gtk::Stack,
     state: Rc<PanelState>,
@@ -375,9 +374,6 @@ impl Panel {
         let (listed, shown) = (self.sidebar.get_visible(), self.state.section.get());
         if listed && shown == Section::Agents {
             self.agents.show();
-        } else if listed && shown == Section::Settings
-            && self.views.visible_child_name().as_deref() != Some("settings") {
-            self.settings.reopen();
         }
         self.sections.set_visible_child_name(shown.name());
         self.views.set_visible_child_name(if listed && shown == Section::Settings { "settings" } else { "chat" });

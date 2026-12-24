@@ -11,6 +11,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::shortcut::Desktop;
+use crate::ui::component::{Scope, Slot};
 use crate::ui::column::Column;
 use crate::ui::panel::widgets::{clear, effort_slider, fitted, harness_segments, model_list};
 use crate::ui::server::Server;
@@ -34,14 +35,12 @@ impl Page {
 }
 
 pub(super) struct SettingsSection {
-    server: Server,
     pub(super) list: gtk::ScrolledWindow,
-    rows: gtk::ListBox,
     pub(super) view: gtk::ScrolledWindow,
 }
 
 impl SettingsSection {
-    pub(super) fn new(server: Server, state: Rc<super::PanelState>) -> Rc<Self> {
+    pub(super) fn new(server: Server, state: Rc<super::PanelState>) -> Self {
         let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["conversations", "settings-list"]).build();
         for page in Page::ALL {
             let title = gtk::Label::builder().label(page.name()).xalign(0.).build();
@@ -51,29 +50,30 @@ impl SettingsSection {
         let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true)
             .css_classes(["settings-view"]).build();
         rows.select_row(rows.row_at_index(state.settings_page.get()).as_ref());
-        let section = Rc::new(Self { server, list, rows, view });
-        section.rows.connect_row_selected(glib::clone!(#[weak] section, move |_, row| {
+        let slot = Slot::new(&view, glib::clone!(#[strong] state, move |scope, window, slot| {
+            let page = Page::ALL[state.settings_page.get() as usize];
+            page.build(&server, scope, window, glib::clone!(#[weak] slot, move || slot.reload()))
+        }));
+        rows.connect_row_selected(move |_, row| {
             if let Some(row) = row {
                 state.settings_page.set(row.index());
-                section.reopen();
+                slot.reload();
             }
-        }));
-        section
+        });
+        Self { list, view }
     }
+}
 
-    pub(super) fn reopen(self: &Rc<Self>) {
-        let Some(row) = self.rows.selected_row() else { return };
-        let page = Page::ALL[row.index() as usize];
+impl Page {
+    fn build(self, server: &Server, scope: &Rc<Scope>, window: &gtk::Window, reload: impl Fn() + 'static) -> gtk::Widget {
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XL)
             .css_classes(["settings-page"]).build();
-        self.view.set_child(Some(&Column::new(&body)));
-        self.view.vadjustment().set_value(0.);
-        group(&body).append(&label(page.name(), "settings-title"));
-        match page {
-            Page::Harnesses => self.harnesses(&body),
-            Page::Voice => voice::show(&self.server, &body, glib::clone!(#[weak(rename_to = section)] self, move || section.reopen())),
+        group(&body).append(&label(self.name(), "settings-title"));
+        match self {
+            Page::Harnesses => Self::harnesses(server, scope, window, &body),
+            Page::Voice => voice::show(scope, server, &body, reload),
             Page::Desktop => desktop(&body),
-            Page::Advanced => advanced::show(&self.server, &body),
+            Page::Advanced => advanced::show(scope, server, &body),
             Page::About => {
                 let about = group(&body);
                 about.append(&label(concat!("Saambha ", env!("CARGO_PKG_VERSION")), "setting-name"));
@@ -82,37 +82,26 @@ impl SettingsSection {
                 about.append(&copy);
             }
         }
+        Column::new(&body).upcast()
     }
 
-    fn harnesses(&self, body: &gtk::Box) {
+    fn harnesses(server: &Server, scope: &Rc<Scope>, window: &gtk::Window, body: &gtk::Box) {
         let harness = group(body);
         let segments = gtk::Box::new(gtk::Orientation::Vertical, 0);
         harness.append(&segments);
         let why = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
         harness.append(&why);
         let fields = group(body);
-        model_and_effort(&self.server, &fields);
-        let defaults = Defaults {
-            server: self.server.clone(),
-            segments: segments.downgrade(),
-            why: why.downgrade(),
-            fields: fields.downgrade(),
-            readiness: Rc::default(),
-            installers: Rc::default(),
-        };
-        for name in self.server.services.harnesses.all() { defaults.find_out(name); }
+        let defaults = Rc::new(Defaults {
+            server: server.clone(), scope: scope.clone(), segments, why, fields,
+            readiness: RefCell::default(), installers: RefCell::default(), loading: RefCell::default(),
+        });
+        defaults.model_and_effort();
+        for name in server.services.harnesses.all() { defaults.find_out(name); }
         // Installing or signing in happens in other windows: coming back finds out again.
-        body.connect_map(glib::clone!(#[strong] defaults, move |body| {
-            let Some(window) = body.root().and_downcast::<gtk::Window>() else { return };
-            let defaults = defaults.clone();
-            let focus = window.connect_is_active_notify(move |window| {
-                if window.is_active() { defaults.find_out_again(); }
-            });
-            let focus = RefCell::new(Some(focus));
-            body.connect_unmap(move |_| {
-                if let Some(focus) = focus.take() { window.disconnect(focus); }
-            });
-        }));
+        scope.listen(window, window.connect_is_active_notify(glib::clone!(#[strong] defaults, move |window| {
+            if window.is_active() { defaults.find_out_again(); }
+        })));
         defaults.show_segments();
     }
 }
@@ -131,21 +120,22 @@ fn stale(readiness: &HashMap<&'static str, Readiness>) -> Vec<&'static str> {
 }
 
 /// The default picks, with each harness's readiness on its segment and, for the selected one, why it
-/// isn't ready. It holds the widgets weakly, as their own handlers hold it.
-#[derive(Clone)]
+/// isn't ready. The window subscription owns this; buttons inside it borrow it weakly.
 struct Defaults {
     server: Server,
-    segments: glib::WeakRef<gtk::Box>,
-    why: glib::WeakRef<gtk::Box>,
-    fields: glib::WeakRef<gtk::Box>,
-    readiness: Rc<RefCell<HashMap<&'static str, Readiness>>>,
+    scope: Rc<Scope>,
+    segments: gtk::Box,
+    why: gtk::Box,
+    fields: gtk::Box,
+    loading: RefCell<Option<glib::Source>>,
+    readiness: RefCell<HashMap<&'static str, Readiness>>,
     /// Each missing harness's *Install*, kept across redraws so a running or failed install stays shown.
-    installers: Rc<RefCell<HashMap<&'static str, gtk::Box>>>,
+    installers: RefCell<HashMap<&'static str, gtk::Box>>,
 }
 
 impl Defaults {
     /// Finds out whether [name] is installed and signed in.
-    fn find_out(&self, name: &'static str) {
+    fn find_out(self: &Rc<Self>, name: &'static str) {
         let readiness = if !setup::probe::installed(&self.server.settings, name) { Readiness::Missing }
             else if name == "builtin" { Readiness::Ready }
             else { Readiness::Checking };
@@ -154,29 +144,27 @@ impl Defaults {
     }
 
     /// Finds out again for the harnesses that weren't ready, nor being checked.
-    fn find_out_again(&self) {
+    fn find_out_again(self: &Rc<Self>) {
         let stale = stale(&self.readiness.borrow());
         for name in stale { self.find_out(name); }
         self.show_readiness();
     }
 
-    fn show_segments(&self) {
-        let Some(segments) = self.segments.upgrade() else { return };
+    fn show_segments(self: &Rc<Self>) {
         let current = self.server.services.harnesses.defaults().harness;
-        let this = self.clone();
-        let picker = harness_segments(&self.server.services.harnesses.all(), &current, move |name| {
+        let picker = harness_segments(&self.server.services.harnesses.all(), &current, glib::clone!(#[weak(rename_to = this)] self, move |name| {
             this.server.set_default_harness(name);
-            if let Some(fields) = this.fields.upgrade() { model_and_effort(&this.server, &fields); }
+            this.model_and_effort();
             this.show_why();
-        });
+        }));
         picker.add_css_class("readiness");
-        segments.append(&picker);
+        self.segments.append(&picker);
         self.show_readiness();
     }
 
     /// Dims the segments of harnesses that aren't ready and says why the selected one isn't.
-    fn show_readiness(&self) {
-        let Some(picker) = self.segments.upgrade().and_then(|s| s.first_child()) else { return };
+    fn show_readiness(self: &Rc<Self>) {
+        let Some(picker) = self.segments.first_child() else { return };
         let mut next = picker.first_child();
         while let Some(segment) = next {
             let name = segment.downcast_ref::<gtk::Button>().and_then(|b| b.label()).unwrap_or_default();
@@ -187,9 +175,9 @@ impl Defaults {
         self.show_why();
     }
 
-    fn show_why(&self) {
-        let Some(why) = self.why.upgrade() else { return };
-        clear(&why);
+    fn show_why(self: &Rc<Self>) {
+        let why = &self.why;
+        clear(why);
         why.set_visible(false);
         let name = self.server.services.harnesses.defaults().harness;
         let Some(&readiness) = self.readiness.borrow().get(name.as_str()) else { return };
@@ -213,8 +201,7 @@ impl Defaults {
             }
             Readiness::SignedOut | Readiness::Unknown => {
                 let sign_in = button("Sign in");
-                let this = self.clone();
-                sign_in.connect_clicked(move |_| this.check(name, true));
+                sign_in.connect_clicked(glib::clone!(#[weak(rename_to = this)] self, move |_| this.check(name, true)));
                 why.append(&sign_in);
             }
             _ => {}
@@ -222,20 +209,20 @@ impl Defaults {
     }
 
     /// [name]'s *Install*, made the first time it's needed: once it succeeds, it finds out about [name] again.
-    fn installer(&self, name: &'static str) -> Option<gtk::Box> {
+    fn installer(self: &Rc<Self>, name: &'static str) -> Option<gtk::Box> {
         if let Some(install) = self.installers.borrow().get(name) { return Some(install.clone()); }
         let command = setup::install::command(&self.server.settings, name)?;
-        let this = self.clone();
-        let install = setup::install::installer(self.server.runtime.clone(), command, |text| label(text, "setting-note"), move || {
+        let installed = glib::clone!(#[weak(rename_to = this)] self, move || {
             this.find_out(name);
             this.show_readiness();
         });
+        let install = setup::install::installer(Some(self.scope.clone()), self.server.runtime.clone(), command, |text| label(text, "setting-note"), installed);
         self.installers.borrow_mut().insert(name, install.clone());
         Some(install)
     }
 
     /// Finds out whether [name] is signed in, signing in first if [sign_in], and shows what it finds.
-    fn check(&self, name: &'static str, sign_in: bool) {
+    fn check(self: &Rc<Self>, name: &'static str, sign_in: bool) {
         if sign_in {
             self.readiness.borrow_mut().insert(name, Readiness::SigningIn);
             self.show_why();
@@ -246,7 +233,7 @@ impl Defaults {
             setup::probe::signed_in(&settings, name).await
         });
         let this = self.clone();
-        glib::spawn_future_local(async move {
+        self.scope.spawn(async move {
             let readiness = match job.await.unwrap_or(None) {
                 Some(true) => Readiness::Ready,
                 Some(false) => Readiness::SignedOut,
@@ -256,30 +243,25 @@ impl Defaults {
             this.show_readiness();
         });
     }
-}
 
-fn model_and_effort(server: &Server, fields: &gtk::Box) {
-    clear(fields);
-    let loading = label("Loading models…", "setting-note");
-    fields.append(&loading);
-    let loading = loading.downgrade();
-    let server = server.clone();
-    glib::spawn_future_local(async move {
-        let (current, models, efforts) = server.defaults().await;
-        // The user may have selected a different harness while its models were loading.
-        let Some(fields) = loading.upgrade().and_then(|w| w.parent()).and_downcast::<gtk::Box>() else { return };
+    fn model_and_effort(&self) {
+        if let Some(task) = self.loading.take() { task.destroy(); }
+        let fields = self.fields.clone();
         clear(&fields);
-        fields.append(&label("Model", "setting-name"));
-        let list = model_list(models, &current.model, glib::clone!(#[strong] server, move |model| {
-            let (server, model) = (server.clone(), model.to_string());
-            glib::spawn_future_local(async move { server.set_default_model(&model).await });
-        }));
-        fields.append(&list);
-        fields.append(&label("Effort", "setting-name"));
-        let effort = effort_slider(efforts, &current.effort, move |value| server.set_default_effort(value));
-        effort.update_property(&[gtk::accessible::Property::Label("Effort")]);
-        fields.append(&effort);
-    });
+        fields.append(&label("Loading models…", "setting-note"));
+        let server = self.server.clone();
+        self.loading.replace(Some(self.scope.spawn(async move {
+            let (current, models, efforts) = server.defaults().await;
+            clear(&fields);
+            fields.append(&label("Model", "setting-name"));
+            let list = model_list(models, &current.model, glib::clone!(#[strong] server, move |model| server.set_default_model(model)));
+            fields.append(&list);
+            fields.append(&label("Effort", "setting-name"));
+            let effort = effort_slider(efforts, &current.effort, move |value| server.set_default_effort(value));
+            effort.update_property(&[gtk::accessible::Property::Label("Effort")]);
+            fields.append(&effort);
+        })));
+    }
 }
 
 fn desktop(body: &gtk::Box) {

@@ -63,7 +63,7 @@ impl Wizard {
             while let Some(child) = details.first_child() { details.remove(&child); }
             wizard.details(name, &details, &badge);
         });
-        details.append(&super::install::installer(self.server.runtime.clone(), command, note, installed));
+        details.append(&super::install::installer(None, self.server.runtime.clone(), command, note, installed));
     }
 
     fn refresh(&self) {

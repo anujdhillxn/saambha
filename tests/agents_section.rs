@@ -394,3 +394,90 @@ async fn an_agent_repo_with_none_adds_none_and_no_agents_shows_only_when_none_ar
     assert!(!shown.contains(&*empty.path().to_string_lossy()),
         "AGENT-6: {when}; expected no agent listed from {} (it holds none); it shows:\n{shown}", empty.path().display());
 }
+
+/// CHAT-6: the sidebar toggle is the leftmost header button above the rail.
+async fn exits(app: &App) -> [String; 3] {
+    let tree = support::nodes(app).await;
+    let rail = tree.iter().find(|n| n.name == "Conversations");
+    let toggle = tree.iter().filter(|n| n.role.ends_with("button") && n.shown()
+        && rail.is_some_and(|r| n.bottom() <= r.at[1])).min_by_key(|n| n.at[0])
+        .unwrap_or_else(|| panic!("CHAT-6: expected sidebar toggle above rail; saw {tree:?}")).name.clone();
+    ["Conversations".into(), toggle, "Close".into()]
+}
+
+/// Leave without waiting for a save or pressing Enter, then return via the rail.
+async fn leave_and_return(app: &App, exit: &str, edit: &str) {
+    app.click(exit).await;
+    assert!(eventually(async || {
+        if exit == "Close" {
+            !app.on_screen().await.iter().any(|s| s == "Close")
+        } else {
+            chat_pick(app).await.is_some()
+        }
+    }).await, "CHAT-21, CHAT-22: {edit}, clicked {exit}; expected Settings gone and {}; saw {:?}",
+        if exit == "Close" { "chat hidden" } else { "conversation visible" }, app.on_screen().await);
+    if exit == "Close" { app.click_dot().await; }
+    app.click("Settings").await;
+}
+
+/// CHAT-21, CHAT-22, AGENT-5: leave directly from a new default model.
+#[tokio::test]
+async fn leaving_settings_saves_model() {
+    let app = App::start("agy", &[], &[]).await;
+    app.click_dot().await;
+    open_settings(&app).await;
+    let models = ["gemini-4-hydrogen", "gemini-4-neon"];
+    for exit in &exits(&app).await {
+        assert!(eventually(async || selected(&app, models[0]).await || selected(&app, models[1]).await).await,
+            "AGENT-4: expected agy model selected from {models:?}; saw {:?}", app.on_screen().await);
+        let model = models[usize::from(selected(&app, models[0]).await)];
+        app.click(model).await;
+        leave_and_return(&app, exit, model).await;
+        assert!(eventually(async || selected(&app, model).await && preferences(&app)["models"]["agy"] == model).await,
+            "CHAT-21, CHAT-22, AGENT-5: picked agy model {model}, immediately clicked {exit}, returned to Settings; expected it selected and saved; preferences {}, saw {:?}", preferences(&app), app.on_screen().await);
+    }
+}
+
+/// CHAT-21, CHAT-22, CHAT-26: leaving a focused field commits a valid edit.
+#[tokio::test]
+async fn leaving_settings_saves_advanced_field() {
+    let app = App::start("claude", &[], &[]).await;
+    app.click_dot().await;
+    open_settings(&app).await;
+    app.pick("Advanced").await;
+    for exit in &exits(&app).await {
+        let path = format!("/tmp/{}", word());
+        assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Skills directory")
+            && desktop(app.pid(), &["focus-field"]).await.status.success()).await
+            && desktop(app.pid(), &["type", &path]).await.status.success(),
+            "CHAT-26: expected to edit Skills directory to {path}; saw {:?}", app.on_screen().await);
+        leave_and_return(&app, exit, &path).await;
+        let field = async || String::from_utf8_lossy(&desktop(app.pid(), &["field"]).await.stdout).trim().to_owned();
+        assert!(eventually(async || {
+            let prefs = preferences(&app);
+            let saved = &prefs["advanced"]["skills_dir"];
+            (saved == &path || saved == &serde_json::json!([path])) && field().await == path
+        }).await, "CHAT-21, CHAT-22, CHAT-26: edited Skills directory to {path}, immediately clicked {exit}, returned to Settings; expected saved path in Advanced; preferences {}, field {:?}, saw {:?}", preferences(&app), field().await, app.on_screen().await);
+    }
+}
+
+/// CHAT-21: no waits for intermediate pages to load.
+#[tokio::test]
+async fn rapid_settings_switching_shows_only_last_page_once() {
+    let app = App::start("claude", &[], &[]).await;
+    app.click_dot().await;
+    open_settings(&app).await;
+    let pages = ["Voice", "Desktop", "Advanced", "About", "Harnesses"];
+    let mut picks = vec!["pick-many"];
+    picks.extend(pages.repeat(3));
+    picks.push("Desktop");
+    assert!(desktop(app.pid(), &picks).await.status.success(),
+        "CHAT-21: expected to click {picks:?} in succession; saw {:?}", app.on_screen().await);
+    assert!(eventually(async || {
+        let item = desktop(app.pid(), &["item", "Desktop"]).await;
+        let shown = app.on_screen().await;
+        String::from_utf8_lossy(&item.stdout).lines().any(|l| l == "state: selected")
+            && shown.iter().filter(|s| *s == "Voice shortcut").count() == 1
+            && !shown.iter().any(|s| matches!(s.as_str(), "Microphone" | "Skills directory" | "Copy version" | "Effort"))
+    }).await, "CHAT-21: picked {pages:?} three times then Desktop; expected Desktop highlighted, Voice shortcut once and no other page contents; saw {:?}", app.on_screen().await);
+}

@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::{Server, group, label};
 use crate::agent::preferences::advanced;
 
-pub(super) fn show(server: &Server, body: &gtk::Box) {
+pub(super) fn show(scope: &super::Scope, server: &Server, body: &gtk::Box) {
     let settings = &server.settings;
     let intro = group(body);
     intro.append(&label("Press Enter or leave a field to save. Restart Saambha to apply changes.", "setting-note"));
@@ -41,7 +41,7 @@ pub(super) fn show(server: &Server, body: &gtk::Box) {
         row.append(&status);
         let last = RefCell::new(text);
         let preferences = server.services.preferences.clone();
-        entry.connect_activate(glib::clone!(#[weak] status, move |entry| {
+        entry.connect_activate(glib::clone!(#[strong] status, move |entry| {
             let text = entry.text();
             let text = text.trim();
             if text == *last.borrow() {
@@ -61,8 +61,9 @@ pub(super) fn show(server: &Server, body: &gtk::Box) {
             status.set_visible(true);
         }));
         let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(glib::clone!(#[weak] entry, move |_| entry.emit_activate()));
+        focus.connect_leave(|focus| focus.widget().and_downcast::<gtk::Entry>().unwrap().emit_activate());
         entry.add_controller(focus);
+        scope.defer(move || entry.emit_activate());
     }
 }
 
