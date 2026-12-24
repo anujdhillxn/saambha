@@ -230,6 +230,11 @@ if [ -n "$home" ]; then # the turn, kept in the thread's rollout
     jq -nc --arg a "$answer" '{timestamp: (now | todate), type: "response_item", payload: {type: "message", role: "assistant", content: [{type: "output_text", text: $a}]}}' >> "$rollout"
 fi
 if [ -f "$home/codex_requests" ]; then
+    # Earlier rollout events for a long turn, before the final token counts.
+    if [ -f "$home/codex_events" ]; then
+        cat "$home/codex_events" >> "$rollout"
+        printf "%s" "$rollout" > "$home/codex_rollout_path"
+    fi
     window=$(cat "$home/codex_window" 2>/dev/null || echo 258400)
     day=$(date +%Y/%m/%d)
     mkdir -p "$home/sessions/$day"

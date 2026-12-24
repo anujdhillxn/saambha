@@ -709,3 +709,55 @@ async fn claude_usage_is_per_message_and_a_branch_copies_the_session() {
     assert!(calls[4]["session"] != calls[3]["session"] && copy.contains(&branch_request) && tool.is_some_and(|t| copy.contains(&t)),
         "CHAT-14: {sent}; expected a separate session holding the original tool result and latest exchange; got {calls:?}");
 }
+
+/// CHAT-3, CHAT-4: clicking after a restart compacts the same Claude conversation.
+#[tokio::test]
+async fn claude_context_survives_restart_and_click_compacts() {
+    claude_compaction(false).await;
+}
+
+/// CHAT-3, CHAT-4: above the threshold, compact before resuming.
+#[tokio::test]
+async fn claude_compacts_before_resuming_above_threshold() {
+    claude_compaction(true).await;
+}
+
+async fn claude_compaction(automatic: bool) {
+    let bin = support::fake_claude();
+    let settings = [("CLAUDE_BIN", bin.as_str()), ("AUTO_COMPACT", if automatic { "0.10" } else { "0.95" })];
+    let app = App::start("claude", &settings, &[]).await;
+    app.click_dot().await;
+    let typed = word();
+    let used = 120_000 + RandomState::new().hash_one(0u8) % 50_000;
+    app.write("agent/claude_turn", &format!("0.01 1000 1 {used} 10 0 0"));
+    app.write("agent/claude_request", &json!({"input_tokens":used,"output_tokens":10}).to_string());
+    app.type_in_chat(&typed).await;
+    let sent = format!("sent {typed:?} on Claude with {used} input tokens");
+    let check = async |app: &App, when: &str| {
+        assert!(eventually(async || context_bar(app).await.and_then(|b| support::context::bar_tokens(&b))
+            .is_some_and(|(n, _)| (n - used as f64).abs() < 75.0)).await,
+            "CHAT-3: {sent}; expected that usage {when}, saw {:?}", context_bar(app).await);
+    };
+    check(&app, "after reply").await;
+    let session = runs(&app)[0]["session"].clone();
+    let app = app.restart(&settings).await;
+    app.click_dot().await;
+    check(&app, "after restart").await;
+    let next = word();
+    if automatic {
+        app.type_in_chat(&next).await;
+    } else {
+        assert!(drag(&app, 0.3, 0.3).await, "CHAT-4: {sent}, restarted; no bar to click: {:?}", app.descriptions().await);
+    }
+    let action = if automatic { format!("sent {next:?} above threshold") } else { "clicked context".into() };
+    assert!(eventually(async || runs(&app).get(1).is_some_and(|call| call["session"] == session &&
+        call["input"].as_str().is_some_and(|s| s.contains("/compact")))).await,
+        "CHAT-4: {sent}, restarted and {action}; expected Claude compaction on {session} first, got {:?}", runs(&app));
+    if automatic {
+        assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains("You said:") && s.contains(&next))).await,
+            "CHAT-4: {sent}, restarted and {action}; expected reply after compacting, saw {:?}", app.on_screen().await);
+        let calls = runs(&app);
+        assert!(calls.len() == 3 && calls[2]["session"] == session && calls[2]["input"].as_str().is_some_and(|s| s.contains(&next)),
+            "CHAT-4: {sent}, restarted and {action}; expected one follow-up on {session}, got {calls:?}");
+    }
+}
