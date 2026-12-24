@@ -325,20 +325,11 @@ impl Harness {
     pub fn branch(&self, from: &str, to: &str, new: &str, file: impl Fn(&str) -> PathBuf) -> Result<(), String> {
         let old = self.sessions.get(from).ok_or("it has no session of the conversation")?;
         let (source, into) = (file(&old), file(new));
-        let text = std::fs::read_to_string(&source).map_err(|e| format!("can't read {}: {e}", source.display()))?;
-        let mut copy = String::with_capacity(text.len());
-        for line in text.split_inclusive('\n') {
-            // Session IDs in messages, including tool arguments and results, are part of the conversation.
-            if let Ok(mut record) = serde_json::from_str::<Value>(line) && record["sessionId"] == old {
-                record["sessionId"] = Value::String(new.into());
-                copy.push_str(&record.to_string());
-                copy.push('\n');
-            } else {
-                copy.push_str(line);
-            }
-        }
-        std::fs::write(&into, copy).map_err(|e| format!("can't write {}: {e}", into.display()))?;
-        self.sessions.fork(from, &old, to, new)
+        transcript::copy(&source, &into, &old, new)
+            .map_err(|e| format!("can't copy {} to {}: {e}", source.display(), into.display()))?;
+        self.sessions.fork(from, &old, to, new).inspect_err(|_| {
+            let _ = std::fs::remove_file(into);
+        })
     }
 
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], with [input] on its stdin and [env]
@@ -672,6 +663,26 @@ pub mod tests {
         base.sessions.set("c5", "gone");
         assert!(base.branch("c5", "c6", "f6", file).is_err()); // its file is missing
         assert_eq!(base.sessions.get("c6"), None);
+    }
+
+    #[test]
+    fn branching_preserves_other_lines_and_discards_partial_copies() {
+        let fakes = Fakes::default();
+        let base = harness(&fakes, "claude", "haiku", "low");
+        let file = |id: &str| fakes.dir.path().join(format!("{id}.jsonl"));
+        base.sessions.set("c1", "old");
+        let mut bytes = "not json\r\n".repeat(2000).into_bytes();
+        bytes.push(0xff);
+        std::fs::write(file("old"), &bytes).unwrap();
+        assert!(base.branch("c1", "c2", "new", file).is_err());
+        assert!(!file("new").exists());
+        assert!(!base.knows("c2"));
+
+        bytes.pop();
+        bytes.extend_from_slice(br#"{ "sessionId": "other" }"#);
+        std::fs::write(file("old"), &bytes).unwrap();
+        base.branch("c1", "c2", "new", file).unwrap();
+        assert_eq!(std::fs::read(file("new")).unwrap(), bytes);
     }
 
     #[tokio::test]

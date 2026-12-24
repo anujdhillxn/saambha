@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -39,10 +40,35 @@ pub(super) fn latest<T>(path: impl AsRef<Path>, mut find: impl FnMut(&str) -> Op
     if end == 0 { None } else { visit(&mut line, terminated) }
 }
 
+pub(super) fn copy(source: &Path, into: &Path, old: &str, new: &str) -> io::Result<()> {
+    let file = File::open(source)?;
+    let len = file.metadata()?.len();
+    let mut reader = BufReader::new(file.take(len));
+    let mut temp = tempfile::NamedTempFile::new_in(into.parent().unwrap())?;
+    let mut writer = BufWriter::new(&mut temp);
+    let mut line = String::new();
+    while reader.read_line(&mut line)? != 0 {
+        // Session IDs inside messages and tool arguments are part of the conversation.
+        if let Ok(mut record) = serde_json::from_str::<serde_json::Value>(&line) && record["sessionId"] == old {
+            record["sessionId"] = new.into();
+            writeln!(writer, "{record}")?;
+        } else {
+            writer.write_all(line.as_bytes())?;
+        }
+        line.clear();
+    }
+    if reader.get_ref().limit() != 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    writer.flush()?;
+    drop(writer);
+    temp.persist(into)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use tempfile::NamedTempFile;
 
     #[test]
