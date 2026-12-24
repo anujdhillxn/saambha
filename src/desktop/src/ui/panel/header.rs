@@ -7,22 +7,30 @@ use gtk::pango;
 const POP_OUT: &str = "Pop out";
 const POP_IN: &str = "Back to the card";
 
+/// Card actions supplied by the panel; native window controls act on their own window.
 pub(super) struct Header {
     pub close: Box<dyn Fn()>,
+    /// Moves the chat from the stage into its own window or back.
     pub pop: Box<dyn Fn()>,
     pub sidebar: Box<dyn Fn()>,
     pub details: Box<dyn Fn()>,
 }
 
+/// The panel’s handle for naming the current view and making its header the window’s title bar.
 pub(super) struct Bar {
     list_button: gtk::Button,
+    /// Beside a task’s name, folds its details away without hiding its runs.
     toggle: gtk::Button,
     title: gtk::Label,
     pop: gtk::Button,
+    /// Dismisses the card on the stage; the window has its own close button.
     close: gtk::Button,
     header: gtk::Box,
+    /// Wraps the header for dragging and maximizing only in the window, never on the stage.
     handle: gtk::WindowHandle,
+    /// Minimize, maximize and quit replace the card’s close button in the window.
     controls: [gtk::Button; 3],
+    /// Stands in for the desktop dot in the window: a state colour or a running-count badge.
     doing: gtk::DrawingArea,
     doing_state: Rc<std::cell::Cell<(State, usize)>>,
 }
@@ -87,7 +95,6 @@ impl Component<Bar> for Header {
 }
 
 impl Bar {
-    // Only the window gets a handle: on the stage it would move the stage.
     pub fn set_windowed(&self, card: &gtk::Box, windowed: bool) {
         let (glyph, tip) = if windowed { (icon::POP_IN, POP_IN) } else { (icon::POP_OUT, POP_OUT) };
         self.pop.set_child(Some(&icon::new(glyph)));
