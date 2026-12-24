@@ -25,8 +25,9 @@ const OPEN: Use = Use { cpu: 0.02, wakeups: 40.0, memory: 60.0 }; // a caret bli
 const WORKING: Use = Use { cpu: 0.05, wakeups: 80.0, memory: 35.0 };
 const WORKING_OPEN: Use = Use { cpu: 0.05, wakeups: 80.0, memory: 60.0 };
 const EXCHANGES: usize = 30;
-/// What a harness keeps of a conversation after days of work.
-const TRANSCRIPT_MB: usize = 60;
+/// What a harness keeps of a conversation after days of work. Not more: malloc hands blocks past 32 MB
+/// straight back, so reading a longer one whole would go unnoticed.
+const TRANSCRIPT_MB: usize = 30;
 const CONCURRENT: usize = 5; // conversations working at once, for COST-4
 
 const TICKS_PER_S: f64 = 100.0; // USER_HZ, the unit of /proc/<pid>/stat's CPU times
