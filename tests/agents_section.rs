@@ -85,20 +85,22 @@ async fn chat_pick(app: &App) -> Option<String> {
     app.on_screen().await.into_iter().find(|s| s.contains(" · ") && !s.contains('▾') && ["claude", "agy", "builtin"].iter().any(|h| s.starts_with(h)))
 }
 
-/// CHAT-21, CHAT-22: settings replace the conversation and return to the last page without losing a draft.
+/// CHAT-21, CHAT-22, CHAT-26: Settings keeps the last page, valid edits and chat draft across switches.
 #[tokio::test]
 async fn settings_keep_the_selected_page_and_the_chat_draft() {
     let app = App::start("claude", &[], &[]).await;
     app.click_dot().await;
     let draft = word();
-    assert!(eventually(async || desktop(app.pid(), &["type", &draft]).await.status.success()).await);
+    assert!(eventually(async || desktop(app.pid(), &["type", &draft]).await.status.success()).await,
+        "CHAT-21: expected to enter draft {draft:?} before opening Settings; saw {:?}", app.on_screen().await);
     open_settings(&app).await;
     for (page, field) in [("Harnesses", "Effort"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("Advanced", "Skills directory"), ("About", "Copy version")] {
         app.pick(page).await;
         assert!(eventually(async || app.on_screen().await.iter().any(|s| s == field)).await,
             "CHAT-21: expected {field} on {page}, saw {:?}", app.on_screen().await);
         let shown = app.on_screen().await;
-        assert!(!shown.iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Test connection" | "Test speaker" | "Skip voice")));
+        assert!(!shown.iter().any(|s| matches!(s.as_str(), "Save" | "Continue" | "Test connection" | "Test speaker" | "Skip voice")),
+            "CHAT-22: expected no save, setup or test controls on {page}; saw {shown:?}");
     }
     app.click("Conversations").await;
     assert!(eventually(async || {
@@ -107,7 +109,10 @@ async fn settings_keep_the_selected_page_and_the_chat_draft() {
     }).await, "CHAT-21: the conversation lost its draft");
     app.click("Settings").await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Copy version")).await,
-        "CHAT-21: Settings did not return to About");
+        "CHAT-21: Settings did not return to About; saw {:?}", app.on_screen().await);
+
+    rapid_settings_switching_shows_only_last_page_once(&app).await;
+    leaving_settings_saves_advanced_field(&app).await;
 }
 
 /// AGENT-4, AGENT-5, CHAT-10
@@ -439,34 +444,26 @@ async fn leaving_settings_saves_model() {
 }
 
 /// CHAT-21, CHAT-22, CHAT-26: leaving a focused field commits a valid edit.
-#[tokio::test]
-async fn leaving_settings_saves_advanced_field() {
-    let app = App::start("claude", &[], &[]).await;
-    app.click_dot().await;
-    open_settings(&app).await;
+async fn leaving_settings_saves_advanced_field(app: &App) {
     app.pick("Advanced").await;
-    for exit in &exits(&app).await {
+    for exit in &exits(app).await {
         let path = format!("/tmp/{}", word());
         assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Skills directory")
             && desktop(app.pid(), &["focus-field"]).await.status.success()).await
             && desktop(app.pid(), &["type", &path]).await.status.success(),
             "CHAT-26: expected to edit Skills directory to {path}; saw {:?}", app.on_screen().await);
-        leave_and_return(&app, exit, &path).await;
+        leave_and_return(app, exit, &path).await;
         let field = async || String::from_utf8_lossy(&desktop(app.pid(), &["field"]).await.stdout).trim().to_owned();
         assert!(eventually(async || {
-            let prefs = preferences(&app);
+            let prefs = preferences(app);
             let saved = &prefs["advanced"]["skills_dir"];
             (saved == &path || saved == &serde_json::json!([path])) && field().await == path
-        }).await, "CHAT-21, CHAT-22, CHAT-26: edited Skills directory to {path}, immediately clicked {exit}, returned to Settings; expected saved path in Advanced; preferences {}, field {:?}, saw {:?}", preferences(&app), field().await, app.on_screen().await);
+        }).await, "CHAT-21, CHAT-22, CHAT-26: edited Skills directory to {path}, immediately clicked {exit}, returned to Settings; expected saved path in Advanced; preferences {}, field {:?}, saw {:?}", preferences(app), field().await, app.on_screen().await);
     }
 }
 
 /// CHAT-21: no waits for intermediate pages to load.
-#[tokio::test]
-async fn rapid_settings_switching_shows_only_last_page_once() {
-    let app = App::start("claude", &[], &[]).await;
-    app.click_dot().await;
-    open_settings(&app).await;
+async fn rapid_settings_switching_shows_only_last_page_once(app: &App) {
     let pages = ["Voice", "Desktop", "Advanced", "About", "Harnesses"];
     let mut picks = vec!["pick-many"];
     picks.extend(pages.repeat(3));
