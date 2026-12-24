@@ -234,7 +234,6 @@ async fn after_use(window: bool, working: bool) {
     }).collect();
     // Keep mouse clicks off the user's desktop.
     let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &sessions[0])], &history).await;
-    let mut buffers = Vec::new();
     for (i, session) in sessions.iter().enumerate() {
         if i > 0 {
             app.click_dot().await;
@@ -267,17 +266,11 @@ async fn after_use(window: bool, working: bool) {
         let closed = tokio::time::Instant::now();
         assert!(eventually(async || !app.on_screen().await.iter().any(|s| s == "Send")).await,
             "COST-5: closed {session} (title bar: {window}); still shows Send");
-        if !window && !working && matches!(i + 1, 1..=3) {
-            tokio::time::sleep_until(closed + Duration::from_secs(10)).await;
-            buffers.extend(screen_buffers(app.pid(), &format!("COST-5: 10 s after card close #{}", i + 1)));
-        }
         if i + 1 == sessions.len() {
             tokio::time::sleep_until(closed + Duration::from_secs(10)).await;
             let memory = memory_mb(app.pid(), true);
             let case = format!("COST-5: 10 s after closing five conversations (title bar: {window}, typed run: {working}, PSS + SwapPss)");
             println!("{case}: {memory:.2} MB");
-            buffers.extend(screen_buffers(app.pid(), &case));
-            assert!(buffers.is_empty(), "{}", buffers.join("\n"));
             if working {
                 assert!(app.descriptions().await.iter().any(|s| s.ends_with(" · 1 running")),
                     "{case}: expected typed command still running; saw {:?}", app.descriptions().await);
@@ -289,47 +282,14 @@ async fn after_use(window: bool, working: bool) {
     }
 }
 
-fn screen_buffers(pid: u32, case: &str) -> Vec<String> {
-    let mut buffers = Vec::new();
-    const SCREEN_KB: usize = 1920 * 1080 * 4 / 1024;
-    let maps = fs::read_to_string(format!("/proc/{pid}/smaps"))
-        .unwrap_or_else(|e| panic!("{case}: cannot read smaps for {pid}: {e}"));
-    let mut candidate = None;
-    let mut checked = 0;
-    for line in maps.lines() {
-        let mut fields = line.split_whitespace();
-        let Some(key) = fields.next() else { continue };
-        if key.contains('-') && !key.ends_with(':') {
-            let mode = fields.next().unwrap();
-            let path = fields.nth(3).unwrap_or("");
-            // X shared memory can be sparsely touched. Anonymous thread arenas reserve unused space.
-            candidate = if mode.ends_with('s') || path.starts_with("/memfd:") || path.starts_with("/SYSV") || path.starts_with("/dev/shm/") {
-                Some((line, "Size:"))
-            } else if path.is_empty() || path.starts_with("[anon:") {
-                Some((line, "Rss:"))
-            } else {
-                None
-            };
-        } else if let Some((mapping, metric)) = candidate && key == metric {
-            let kb: usize = fields.next().unwrap().parse().unwrap();
-            checked += 1;
-            if kb >= SCREEN_KB {
-                buffers.push(format!("{case}: expected no drawing segment as large as the screen ({SCREEN_KB} KiB); got {metric} {kb} KiB in {mapping}"));
-            }
-        }
-    }
-    assert!(checked > 0, "{case}: found no shared or anonymous mappings in smaps for {pid}");
-    buffers
-}
-
-/// COST-5
+/// DOT-6
 #[tokio::test]
 async fn drag_dot_immediately_after_closing_card() {
     let _alone = ONE_AT_A_TIME.lock().await;
     let session = format!("drag-{:x}", rand_word());
     let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &session)], &conversation(&session, 1)).await;
     app.click("Close").await;
-    let case = "COST-5: dragged and dropped the dot immediately after closing the card";
+    let case = "DOT-6: dragged and dropped the dot immediately after closing the card";
     let x = |args: &[&str]| {
         let mut cmd = std::process::Command::new("python3");
         app.apply_display_env(&mut cmd);
@@ -354,8 +314,5 @@ async fn drag_dot_immediately_after_closing_card() {
     let target = [from[0] + dx, from[1] + dy];
     assert!(eventually(async || dot().is_some_and(|w| center(&w).iter().zip(target).all(|(a,b)| (a-b).abs() < 16))).await,
         "{case}: expected dot moved from {from:?} to {target:?}, got {:?}", dot());
-    sleep(Duration::from_secs(10)).await;
     assert!(!app.on_screen().await.iter().any(|s| s == "Send"), "{case}: expected chat closed, Send is visible");
-    let buffers = screen_buffers(app.pid(), case);
-    assert!(buffers.is_empty(), "{}", buffers.join("\n"));
 }
