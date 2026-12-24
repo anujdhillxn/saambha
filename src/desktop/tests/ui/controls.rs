@@ -142,6 +142,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         while let Some(c) = child { n += buttons(&c); child = c.next_sibling(); }
         n
     }
+    world._window.present();
     let listed = find(&world.card, "sidebar").unwrap().get_visible();
     let mut problems = Vec::new();
     let rail = shown_children(&find(&world.card, "rail").unwrap());
@@ -167,6 +168,18 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
     if !shown_in(&view, &world.card) || shown().is_empty() {
         problems.push(format!("opening Settings shows {:?} in place of the conversation", shown()));
     }
+    let leave = |sidebar: bool| {
+        let page = find(&view, "settings-page").unwrap();
+        let root = page.parent().unwrap().downgrade();
+        let widgets: Vec<_> = shown_children(&page).iter().map(|group| group.downgrade()).collect();
+        drop(page);
+        if sidebar { show_listing(world, false); } else { rail[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked(); }
+        assert!(find(&view, "settings-page").is_none());
+        let notify = glib::subclass::SignalId::lookup("notify", gtk::Window::static_type()).unwrap();
+        assert!(!glib::signal::signal_has_handler_pending(&world._window, notify, Some(glib::Quark::from_str("is-active")), true));
+        wait_for(|| root.upgrade().is_none() && widgets.iter().all(|w| w.upgrade().is_none()), "Settings component and groups freed");
+        if sidebar { show_listing(world, true); } else { rail[4].clone().downcast::<gtk::Button>().unwrap().emit_clicked(); }
+    };
     for (row, expected) in rows.iter().zip([
         &["Harnesses", "Model", "Effort"][..],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
@@ -179,6 +192,8 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         } else {
             row.emit_activate();
         }
+        // Leave before the main loop can deliver any page loads.
+        leave(false);
         wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
         if row.index() == 0 {
             check_picks(&view)?;
@@ -230,6 +245,15 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
                 }
             }
         }
+        if title == "Advanced" {
+            let entry = find(&view, "agent-timeout").unwrap().downcast::<gtk::Entry>().unwrap();
+            entry.grab_focus();
+            entry.set_text("902");
+        }
+        leave(true);
+        if title == "Advanced" {
+            assert_eq!(find(&view, "agent-timeout").unwrap().downcast::<gtk::Entry>().unwrap().text(), "902");
+        }
     }
     show_listing(world, false);
     if shown_in(&view, &world.card) { problems.push("closing the sidebar left Settings open".into()); }
@@ -242,6 +266,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         problems.push("going back to Conversations still shows the Settings page".to_string());
     }
     show_listing(world, listed);
+    world._window.set_visible(false);
     report(problems)
 }
 

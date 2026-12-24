@@ -285,15 +285,15 @@ impl Server {
     }
 
     /// The exchanges of [session] before the exchange [before], a page of them, read on the server's runtime.
-    pub async fn older(&self, session: &str, before: i64) -> Page {
+    pub fn older(&self, session: &str, before: i64) -> tokio::task::JoinHandle<Page> {
         let (services, session, size) = (self.services.clone(), session.to_string(), HISTORY_PAGE);
-        self.runtime.spawn_blocking(move || services.history.page(&session, Some(before), size)).await.unwrap_or_default()
+        self.runtime.spawn_blocking(move || services.history.page(&session, Some(before), size))
     }
 
     /// The exchanges of [session] after the exchange [after], a page of them, read on the server's runtime.
-    pub async fn newer(&self, session: &str, after: i64) -> Page {
+    pub fn newer(&self, session: &str, after: i64) -> tokio::task::JoinHandle<Page> {
         let (services, session, size) = (self.services.clone(), session.to_string(), HISTORY_PAGE);
-        self.runtime.spawn_blocking(move || services.history.forwards(&session, after + 1, None, size)).await.unwrap_or_default()
+        self.runtime.spawn_blocking(move || services.history.forwards(&session, after + 1, None, size))
     }
 
     /// Runs the task [name] now, off its schedule.
@@ -406,9 +406,9 @@ impl Server {
         self.services.harnesses.set_default_harness(name);
     }
 
-    pub async fn set_default_model(&self, model: &str) {
+    pub fn set_default_model(&self, model: &str) {
         let (services, model) = (self.services.clone(), model.to_string());
-        let _ = self.runtime.spawn(async move { services.harnesses.set_default_model(&model).await }).await;
+        self.runtime.spawn(async move { services.harnesses.set_default_model(&model).await });
     }
 
     pub fn set_default_effort(&self, effort: &str) {

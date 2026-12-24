@@ -366,11 +366,6 @@ impl Desktop {
             }
             let panel = d.panel.take().expect("closed chat");
             d.fixed.remove(panel.widget());
-            // Let GTK finish disposing the tree before returning free pages to the OS.
-            #[cfg(target_env = "gnu")]
-            panel.widget().add_weak_ref_notify_local(|| {
-                glib::idle_add_local_once(|| unsafe { libc::malloc_trim(0); });
-            });
         }));
         self.release.replace(Some(timer));
     }

@@ -78,7 +78,10 @@ pub(super) fn a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_
         held(&mut problems);
         last = now.last().cloned().unwrap_or_default();
     }
+    let old = find(&main_widget(world), "chat").unwrap().downgrade();
+    let rows: Vec<_> = all(&world.card, "said").iter().map(|w| w.downgrade()).collect();
     open(0);
+    wait_for(|| old.upgrade().is_none() && rows.iter().all(|row| row.upgrade().is_none()), "the previous conversation and its rows to be released");
     report(problems)
 }
 
