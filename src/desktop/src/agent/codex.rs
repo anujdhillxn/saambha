@@ -285,20 +285,23 @@ impl Codex {
     /// before the turn), so an earlier turn's is never taken for it; else, [combined], however far past
     /// the window.
     fn turn_context(&self, thread: &str, before: Option<&(PathBuf, u64)>, combined: usize, model: &str) -> Context {
-        use std::io::{Read, Seek, SeekFrom};
+        use std::io::{BufRead, BufReader, Seek, SeekFrom};
 
-        let mut turn = String::new();
-        if let Some(path) = self.rollout(thread) && let Ok(mut file) = std::fs::File::open(&path) {
+        let (used, window) = self.rollout(thread).and_then(|path| {
+            let mut file = std::fs::File::open(&path).ok()?;
             let from = before.filter(|(before, _)| *before == path).map_or(0, |(_, len)| *len);
-            if file.seek(SeekFrom::Start(from)).and_then(|_| file.read_to_string(&mut turn)).is_err() {
-                turn.clear();
+            file.seek(SeekFrom::Start(from)).ok()?;
+            let (mut used, mut window) = (None, None);
+            for line in BufReader::new(file).lines() {
+                let Ok(event) = serde_json::from_str::<Value>(&line.ok()?) else { continue };
+                if event["type"] == "event_msg" && event["payload"]["type"] == "token_count" {
+                    let info = &event["payload"]["info"];
+                    used = info["last_token_usage"]["input_tokens"].as_u64().filter(|&n| n > 0).or(used);
+                    window = info["model_context_window"].as_u64().filter(|&n| n > 0).or(window);
+                }
             }
-        }
-        let counts: Vec<Value> = turn.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|event| event["type"] == "event_msg" && event["payload"]["type"] == "token_count")
-            .map(|event| event["payload"]["info"].clone()).collect();
-        let used = counts.iter().rev().find_map(|info| info["last_token_usage"]["input_tokens"].as_u64().filter(|&n| n > 0));
-        let window = counts.iter().rev().find_map(|info| info["model_context_window"].as_u64().filter(|&n| n > 0));
+            Some((used, window))
+        }).unwrap_or_default();
         Context {
             used: used.map_or(combined, |n| n as usize),
             window: window.map_or_else(|| self.context_window(model), |n| n as usize),
@@ -557,6 +560,16 @@ mod tests {
         std::fs::write(day.join("rollout-2026-12-14T17-11-55-thread-1.jsonl"), earlier).unwrap();
         std::fs::write(day.join("rollout-other-thread-2.jsonl"), token_count(Some(30))).unwrap();
         codex.base.sessions.set("c1", "thread-1");
+    }
+
+    #[test]
+    fn last_positive_request_and_window_can_come_from_different_counts() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        let last = token_count(Some(0)).replace("2000", "4000");
+        with_rollout(&agent, &format!("{}not json\n{}", token_count(Some(700)), last.trim_end()));
+
+        assert_eq!(agent.turn_context("thread-1", None, 900, "gpt-test"), Context { used: 700, window: 4000 });
     }
 
     // CHAT-3
