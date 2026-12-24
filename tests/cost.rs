@@ -355,7 +355,7 @@ async fn open_after_switching() {
 async fn long_chat(app: &App, case: &str, used: u64) {
     let reading = async || support::context::context_bar(app).await;
     let matches = |bar: &str| support::context::bar_tokens(bar)
-        .is_some_and(|(shown, _)| (shown - used as f64).abs() <= 62.0);
+        .is_some_and(|(shown, _)| support::context::near(shown, used as f64));
     // Allow several 10 s refreshes, then leave the app alone.
     for _ in 0..40 {
         if reading().await.as_deref().is_some_and(matches) {
