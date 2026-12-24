@@ -6,6 +6,7 @@ use super::*;
 
 const PLACEHOLDER: &str = "Type a command";
 
+/// Inputs and panel callbacks for mounting the command composer.
 pub(super) struct Footer {
     pub server: Server,
     pub state: Rc<PanelState>,
@@ -13,6 +14,7 @@ pub(super) struct Footer {
     pub refresh: Box<dyn Fn()>,
 }
 
+/// The panel’s handle for focusing the input and updating it as the conversation changes.
 pub(super) struct Composer {
     server: Server,
     state: Rc<PanelState>,
@@ -275,10 +277,10 @@ impl Composer {
     /// Shows the picture in [path] above the entry, to send with the command.
     fn add_picture(self: &Rc<Self>, path: std::path::PathBuf) {
         let thumbnail = gtk::Picture::for_filename(&path);
-        thumbnail.set_size_request(48, 48);
+        thumbnail.set_size_request(theme::ATTACHMENT_SIZE, theme::ATTACHMENT_SIZE);
         thumbnail.set_content_fit(gtk::ContentFit::Cover);
         let remove = gtk::Button::builder().label("×").tooltip_text("Remove").valign(gtk::Align::Start).build();
-        let chip = gtk::Box::builder().spacing(2).build();
+        let chip = gtk::Box::builder().spacing(theme::SPACE_XXS).build();
         chip.append(&thumbnail);
         chip.append(&remove);
         remove.connect_clicked(glib::clone!(#[weak(rename_to = composer)] self, #[weak] chip, #[strong] path, move |_| {
