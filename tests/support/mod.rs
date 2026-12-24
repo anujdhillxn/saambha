@@ -355,6 +355,10 @@ impl App {
         Client { http, url: self.url.clone() }
     }
 
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.work.path().join(path)
+    }
+
     pub fn file(&self, path: &str) -> String {
         std::fs::read_to_string(self.work.path().join(path)).unwrap_or_default()
     }

@@ -1,4 +1,4 @@
-//! COST-1, COST-2, COST-3, COST-4, COST-5, COST-6 (specs/cost.md): the app, left alone, must cost next to nothing, little more
+//! COST-1, COST-2, COST-3, COST-4, COST-5, COST-6, COST-7 (specs/cost.md): the app, left alone, must cost next to nothing, little more
 //! with its chat open, and not much while working (runs kept going by the fake claude on hang), even with
 //! several conversations working at once. It runs the release build on its own port and files (a second dot shows meanwhile) and
 //! measures what it uses while it sits idle. The desktop is in use meanwhile, so it judges the quietest
@@ -25,6 +25,8 @@ const OPEN: Use = Use { cpu: 0.02, wakeups: 40.0, memory: 60.0 }; // a caret bli
 const WORKING: Use = Use { cpu: 0.05, wakeups: 80.0, memory: 35.0 };
 const WORKING_OPEN: Use = Use { cpu: 0.05, wakeups: 80.0, memory: 60.0 };
 const EXCHANGES: usize = 30;
+/// What a harness keeps of a conversation after days of work.
+const TRANSCRIPT_MB: usize = 30;
 const CONCURRENT: usize = 5; // conversations working at once, for COST-4
 
 const TICKS_PER_S: f64 = 100.0; // USER_HZ, the unit of /proc/<pid>/stat's CPU times
@@ -346,4 +348,28 @@ async fn open_after_switching() {
     let memory = memory_mb(app.pid(), true);
     assert!(memory > 0.0 && memory < 50.0, "{case}: expected under 50 MB after 10 s, got {memory:.2} MB");
     within(&case, samples(app.pid(), true).await, Use { memory: 50.0, ..OPEN });
+}
+
+/// COST-7
+#[tokio::test]
+#[ignore = "on-demand release build cost measurement"]
+async fn open_on_a_conversation_with_a_long_transcript() {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let (app, _) = loaded_chat(1).await;
+    app.type_in_chat(&format!("Work {:x}", rand_word())).await;
+    let transcript = || fs::read_dir(app.path(".claude/projects")).ok()?.flatten()
+        .flat_map(|project| fs::read_dir(project.path()).into_iter().flatten().flatten())
+        .map(|file| file.path()).find(|path| path.extension().is_some_and(|e| e == "jsonl"));
+    assert!(eventually(async || transcript().is_some()).await, "COST-7: typed a command; expected a transcript, found none");
+    let used = 1000 + rand_word() % 100_000;
+    let earlier = json!({"type": "user", "message": {"role": "user", "content": "x".repeat(50_000)}}).to_string() + "\n";
+    let latest = json!({"type": "assistant", "message": {"usage": {"input_tokens": used}}}).to_string() + "\n";
+    fs::write(transcript().unwrap(), earlier.repeat(TRANSCRIPT_MB * 20) + &latest).unwrap();
+    // The chat looks for changes every 10 s: long enough for several.
+    sleep(Duration::from_secs(45)).await;
+    let case = format!("COST-7: the chat open on a conversation with a transcript of {TRANSCRIPT_MB} MB (PSS + SwapPss)");
+    let bar = support::context::context_bar(&app).await;
+    let shown = bar.as_deref().and_then(support::context::bar_tokens).map(|(shown, _)| shown);
+    assert!(shown.is_some_and(|shown| (shown - used as f64).abs() < 1024.0), "{case}: expected {used} tokens in the context bar, got {bar:?}");
+    within(&case, samples(app.pid(), true).await, OPEN);
 }
