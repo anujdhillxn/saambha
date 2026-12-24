@@ -35,20 +35,36 @@ async fn a_command_with_speak_none_replies_without_speaking() {
     }
 }
 
-/// API-4
+/// API-4, CHAT-31
 #[tokio::test]
 async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
         let local = app.device(HERE);
+        app.click_dot().await;
         app.write("voice/speech_seconds", "30");
 
         local.post("/command", Some(json!({"text": "tell me a long story"}))).await;
         assert!(eventually(async || app.spoken() == "You said: tell me a long story").await, "{harness}");
         let speaking = app.piper();
+        let state = || std::fs::read_to_string(format!("/proc/{speaking}/stat")).unwrap_or_default()
+            .split_whitespace().nth(2).unwrap_or_default().to_owned();
+        let has = async |name: &str| app.on_screen().await.iter().any(|s| s == name);
+        let pause = "Pause the reply";
+        let resume = "Carry on with the reply";
+        assert!(eventually(async || has(pause).await && has("Send").await && has("Stop").await).await,
+            "CHAT-31: {harness} speaking the story; expected Pause, Send and Stop, saw {:?}", app.on_screen().await);
+        app.click(pause).await;
+        assert!(eventually(async || state() == "T" && has(resume).await).await,
+            "CHAT-31: clicked Pause; expected speech {speaking} suspended and Carry on offered, got {:?}, {:?}", state(), app.on_screen().await);
+        app.click(resume).await;
+        assert!(eventually(async || running(speaking) && state() != "T" && has(pause).await).await,
+            "CHAT-31: clicked Carry on; expected same speech {speaking} running with Pause, got {:?}, {:?}", state(), app.on_screen().await);
         local.post("/command", Some(json!({"text": "stop", "speak": "none"}))).await;
 
         assert!(eventually(async || !running(speaking)).await, "{harness}");
+        assert!(eventually(async || has("Send").await && !has(pause).await && !has(resume).await).await,
+            "CHAT-31: stopped speech {speaking} with another command; expected pause control gone, saw {:?}", app.on_screen().await);
     }
 }
 

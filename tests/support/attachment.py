@@ -1,4 +1,4 @@
-"""DOT-5: paste a solid-colour picture, or look for its thumbnail on the isolated desktop."""
+"""CHAT-32, DOT-5: paste a solid-colour picture, or look for its thumbnail on the isolated desktop."""
 import sys
 
 import gi
@@ -10,9 +10,14 @@ from windows import X, XK, d, tops, xtest
 
 pid, action, colour = sys.argv[1:]
 rgb = bytes.fromhex(colour)
-if action == "visible":
+if action.startswith("/"):
+    image = GdkPixbuf.Pixbuf.new_from_file(action)
+    sys.exit(0 if image.get_pixels()[:3] == rgb and image.get_width() == image.get_height() == 96 else 1)
+
+if action == "visible" or action.startswith("above:"):
     root = Gdk.get_default_root_window()
-    shot = Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), root.get_height())
+    bottom = root.get_height() if action == "visible" else int(action.split(":")[1])
+    shot = Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), bottom)
     # Look for several solid horizontal runs rather than incidental individual pixels.
     count = shot.get_pixels().count(rgb * 6)
     print(f"Found {count} runs of six #{colour} pixels")
