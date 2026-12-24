@@ -19,6 +19,13 @@ async fn header_spans_sidebar_and_conversation(app: &App, where_: &str) {
         button_starting(&tree, CONTROLS[2].1).map(|(_, at)| at)
             .unwrap_or_else(|| panic!("CHAT-6, WIN-1: with the chat in its window, expected the window's close control (a button named Close…) at the right of its header; the accessibility tree:\n{tree}"))
     };
+    // Measure the shortest container spanning both ends of the header.
+    let bar = tree.lines().filter_map(|line| extents(line, &["panel"], ""))
+        .filter(|[x, y, w, h]| *x <= toggle[0] && x + w >= end[0] + end[2]
+            && [toggle, end].iter().all(|at| (*y..y + h).contains(&(at[1] + at[3] / 2))))
+        .min_by_key(|at| at[3]);
+    assert_eq!(bar.map(|at| at[3]), Some(36),
+        "CHAT-6: opened the chat in its {where_}; expected a 36 px header spanning the sidebar toggle {toggle:?} and Close {end:?}; found {bar:?} (x, y, width, height); tree:\n{tree}");
     header.push((last, end));
     let below = new[1].min(send[1]);
     for (name, at) in &header {
