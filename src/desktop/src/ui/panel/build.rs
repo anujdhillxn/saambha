@@ -9,15 +9,9 @@ impl Panel {
     /// into its window or back, [logs] opens the detailed logs, and [resized] is told when its size changes.
     pub fn new(server: Server, state: Rc<PanelState>, listing: Saved<bool>, close: impl Fn() + 'static, pop: impl Fn() + 'static,
                logs: impl Fn() + 'static, resized: impl Fn() + 'static) -> Rc<Self> {
-        let seen_file = Saved::new(glib::user_data_dir().join("saambha/tasks_seen.json"));
-        let pinned_file: Saved<HashSet<String>> = listing.sibling("pinned.json");
-        let conversations = gtk::ListBox::builder().css_classes(["conversations"]).build();
-        conversations.set_placeholder(Some(&gtk::Label::builder().label("No conversations yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let sidebar = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["sidebar"]).width_request(theme::SIDEBAR_WIDTH)
             .hexpand(false) // its width, however its rows expand: opening it mustn't narrow the conversation
             .visible(listing.load().unwrap_or(true)).build();
-        let tasks = gtk::ListBox::builder().css_classes(["conversations"]).build();
-        tasks.set_placeholder(Some(&gtk::Label::builder().label("No tasks yet").css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
         let agents = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).build();
@@ -27,9 +21,11 @@ impl Panel {
             place
         }));
         let (list, settings) = SettingsSection::widgets(server.clone(), state.clone());
-        let scrolled = |list: &gtk::ListBox| gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(list).build();
-        for (section, content, extra) in [(Section::Conversations, scrolled(&conversations), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                          (Section::Tasks, scrolled(&tasks), None), (Section::Agents, agents, None),
+        let scrolled = || gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
+        let conversations = scrolled();
+        let tasks = scrolled();
+        for (section, content, extra) in [(Section::Conversations, conversations.clone(), Some(new_button.clone().upcast::<gtk::Widget>())),
+                                          (Section::Tasks, tasks.clone(), None), (Section::Agents, agents, None),
                                           (Section::Settings, list, None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
@@ -209,10 +205,25 @@ impl Panel {
         card.append(&body);
         let handle = gtk::WindowHandle::new();
 
-        let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, views, state, changed: Some(changed), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: RefCell::default(), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
-            seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
+        let panel = Rc::new_cyclic(|panel: &std::rc::Weak<Self>| Panel {
+            conversations: Mounted::new(&conversations, conversations::ConversationList {
+                server: server.clone(), pins: listing.sibling("pinned.json"),
+                opened: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
+                    panel.state.viewing.replace(None);
+                    panel.show(None);
+                    panel.focus();
+                })),
+                refresh: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.show(None); })),
+                delete: Box::new(glib::clone!(#[strong] panel, move |session, title| if let Some(panel) = panel.upgrade() {
+                    panel.delete_conversation(session, title);
+                })),
+            }),
+            tasks: Mounted::new(&tasks, task_list::TaskList {
+                server: server.clone(), button: rail[1].clone(), mark: tasks_mark,
+                open: Box::new(glib::clone!(#[strong] panel, move |name| if let Some(panel) = panel.upgrade() { panel.open_task(name); })),
+            }),
+            server, card, sidebar, sections, rail, views, state, changed: Some(changed), list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), shown: RefCell::default(), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
         panel.show_pictures();
@@ -252,11 +263,6 @@ impl Panel {
             panel.show(None);
             panel.focus();
         }));
-        panel.tasks.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
-            let task = panel.tasks_listed.borrow().get(row.index() as usize).map(|task| (task.name.clone(), task.last));
-            let Some((name, last)) = task else { return };
-            panel.open_task(&name, last);
-        }));
         // Tasks run on their own: look for what they've said now and then.
         // The whole view, as a refresh of its own would drop one already asked for.
         glib::timeout_add_seconds_local(10, glib::clone!(#[weak] panel, #[upgrade_or] glib::ControlFlow::Break, move || {
@@ -264,19 +270,6 @@ impl Panel {
                 panel.show(None);
             }
             glib::ControlFlow::Continue
-        }));
-        panel.conversations.connect_row_activated(glib::clone!(#[weak] panel, move |_, row| {
-            let session = panel.listed.borrow().get(row.index() as usize).and_then(|item| match item {
-                SidebarRow::Conversation(listed) => Some(listed.session.clone()),
-                SidebarRow::Subtask(listed) => Some(listed.session.clone()),
-                SidebarRow::Heading(_) => None,
-            });
-            if let Some(session) = session {
-                panel.state.viewing.replace(None);
-                panel.server.resume(&session);
-                panel.show(None);
-                panel.focus();
-            }
         }));
         panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.open_conversation().as_deref())));
         panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));

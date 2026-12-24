@@ -79,6 +79,14 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
         problems.push("  the header has a menu".into());
     }
     let list = || all(&w.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+    let lists = || all(&w.card, "conversations").into_iter().map(|widget| {
+        let list = widget.downcast::<gtk::ListBox>().unwrap();
+        (list.clone(), list.row_at_index(0), list.selected_row())
+    }).collect::<Vec<_>>();
+    let before = lists();
+    w.panel.show(None);
+    settle(&w);
+    if lists() != before { problems.push("unchanged sidebar lists lost their rows or selection".into()); }
     for row in (0..).map_while(|n| list().row_at_index(n)) {
         let menus = all(row.upcast_ref(), "row-menu");
         let tips: Vec<Option<String>> = menus.iter().map(|b| b.tooltip_text().map(Into::into)).collect();

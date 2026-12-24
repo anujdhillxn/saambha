@@ -19,22 +19,24 @@ use crate::ui::server::{Server, TaskRun, View};
 use crate::ui::theme;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
-use super::component::{Component, Place, Scope};
-use listing::{ListedTask, SidebarRow, of_a_task, task_title};
+use super::component::{Component, Mounted, Place, Scope};
+use listing::task_title;
 use sidebar::{Section, mark_on};
 use tasks::running;
 pub use toast::{Toast, ToastAction};
 
 mod agents;
 mod build;
-mod composer;
 mod chat_view;
+mod composer;
+mod conversations;
 mod drafts;
-mod settings;
 mod faded;
 mod listing;
 mod reveal;
+mod settings;
 mod sidebar;
+mod task_list;
 mod tasks;
 mod toast;
 mod widgets;
@@ -89,9 +91,8 @@ pub struct Panel {
     views: gtk::Stack,
     state: Rc<PanelState>,
     changed: Option<glib::SignalHandlerId>,
-    /// On the Tasks button while a task has something unread.
-    tasks_mark: gtk::Box,
-    conversations: gtk::ListBox,
+    conversations: Mounted<Rc<conversations::Conversations>>,
+    tasks: Mounted<Rc<task_list::Tasks>>,
     list_button: gtk::Button,
     /// Whether the sidebar is open, kept for next time.
     listing: Saved<bool>,
@@ -119,17 +120,8 @@ pub struct Panel {
     scroller: gtk::ScrolledWindow,
     /// Generic floating toast overlay at the bottom of the conversation pane.
     toast: Rc<Toast>,
-    /// Pinned conversation session IDs, kept across restarts.
-    pinned_sessions: RefCell<HashSet<String>>,
-    pinned_file: Saved<HashSet<String>>,
-    /// Conversations hidden pending Undo dismissal before permanent history removal.
-    pending_deletes: RefCell<HashSet<String>>,
-    /// Parent conversation sessions whose nested agents accordion is expanded in the sidebar.
-    expanded_conversations: RefCell<HashSet<String>>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
-    /// Sessions of subtask conversations nested under a parent in Conversations (neither pinned nor deleted).
-    nested_subtasks: RefCell<HashSet<String>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
     /// The command composer at the bottom, hidden while viewing a task's run list.
@@ -163,14 +155,6 @@ pub struct Panel {
     switchable: std::cell::Cell<bool>,
     /// Who works on the conversation shown, if it's an agent's task.
     worker: RefCell<Option<Worker>>,
-    /// The tasks' list, the tasks listed, and when each was last looked at (kept in [seen_file]), for
-    /// the dot on those with something new.
-    tasks: gtk::ListBox,
-    tasks_listed: RefCell<Vec<ListedTask>>,
-    seen: RefCell<std::collections::HashMap<String, f64>>,
-    seen_file: Saved<std::collections::HashMap<String, f64>>,
-    /// The rows listed in the Conversations list, in order.
-    listed: RefCell<Vec<SidebarRow>>,
     shown: RefCell<Option<Shown>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
     current: RefCell<Option<String>>,
@@ -234,23 +218,16 @@ impl Panel {
 
     /// Toggles the pinned state of [session] and persists it across restarts.
     pub fn toggle_pin(self: &Rc<Self>, session: &str) {
-        if of_a_task(&self.tasks_listed.borrow(), session) || self.nested_subtasks.borrow().contains(session) {
+        if self.tasks.contains(session) || self.conversations.nested(session) {
             return;
         }
-        {
-            let mut pinned = self.pinned_sessions.borrow_mut();
-            if !pinned.remove(session) {
-                pinned.insert(session.to_string());
-            }
-            self.pinned_file.save(&pinned);
-        }
-        self.show(None);
+        self.conversations.toggle_pin(session);
     }
 
     /// Removes [session] from the list immediately, stopping any active run and switching to
     /// New conversation if open, with an Undo toast that permanently erases history on dismiss.
     pub fn delete_conversation(self: &Rc<Self>, session: String, title: String) {
-        if of_a_task(&self.tasks_listed.borrow(), &session) || self.nested_subtasks.borrow().contains(&session) {
+        if self.tasks.contains(&session) || self.conversations.nested(&session) {
             return;
         }
         self.server.stop(Some(&session));
@@ -259,7 +236,7 @@ impl Panel {
             self.state.viewing.replace(None);
             self.server.new_conversation();
         }
-        self.pending_deletes.borrow_mut().insert(session.clone());
+        self.conversations.hide(&session);
         self.show(None);
         let undo_panel = self.clone();
         let undo_session = session.clone();
@@ -270,7 +247,7 @@ impl Panel {
             Some(ToastAction {
                 label: "Undo".into(),
                 run: Box::new(move || {
-                    undo_panel.pending_deletes.borrow_mut().remove(&undo_session);
+                    undo_panel.conversations.restore(&undo_session);
                     if was_open && undo_panel.current.borrow().is_none() {
                         undo_panel.server.resume(&undo_session);
                     }
@@ -278,13 +255,7 @@ impl Panel {
                 }),
             }),
             Some(Box::new(move || {
-                commit_panel.pending_deletes.borrow_mut().remove(&commit_session);
-                let mut pinned = commit_panel.pinned_sessions.borrow_mut();
-                if pinned.remove(&commit_session) {
-                    commit_panel.pinned_file.save(&pinned);
-                }
-                drop(pinned);
-                commit_panel.server.delete_conversation(&commit_session);
+                commit_panel.conversations.commit(&commit_session);
                 commit_panel.show(None);
             })),
         );
@@ -485,8 +456,8 @@ impl Panel {
         }
         let viewing_task = self.state.viewing.borrow().clone();
         *self.rendered.borrow_mut() = Some(current.clone());
-        self.show_conversations(&listings, current.as_deref());
-        self.show_tasks(tasks, current.as_deref(), viewing_task.as_deref());
+        self.conversations.update(&self.activity.borrow(), &listings, current.as_deref());
+        self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
         let now = glib::DateTime::now_local().expect("the time now");
         let title = match (&task, &run_task) {
             (Some(task), _) => task_title(&task.name),

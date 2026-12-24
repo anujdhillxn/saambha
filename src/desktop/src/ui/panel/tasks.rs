@@ -15,13 +15,8 @@ use super::widgets::fitted;
 use super::{Panel, Shown, window};
 
 impl Panel {
-    /// Opens [name]'s task view (details card and chronological run list), marking runs up to [last] seen.
-    pub(super) fn open_task(self: &Rc<Self>, name: &str, last: Option<f64>) {
-        if let Some(last) = last {
-            self.seen.borrow_mut().insert(name.to_string(), last);
-            self.seen_file.save(&self.seen.borrow());
-            self.tasks_listed.borrow_mut().clear(); // to draw it again, without its dot
-        }
+    pub(super) fn open_task(self: &Rc<Self>, name: &str) {
+        self.tasks.mark_seen(name);
         self.state.viewing.replace(Some(name.to_string()));
         self.server.new_conversation();
         self.show(None);
