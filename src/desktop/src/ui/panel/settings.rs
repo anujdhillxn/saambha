@@ -241,7 +241,7 @@ impl Defaults {
             this.find_out(name);
             this.show_readiness();
         });
-        let install = setup::install::installer(setup::install::Host::Settings(self.scope.clone()), self.server.runtime.clone(), command, |text| label(text, "setting-note"), installed);
+        let install = setup::install::installer(self.scope.clone(), false, self.server.runtime.clone(), command, |text| label(text, "setting-note"), installed);
         self.installers.borrow_mut().insert(name, install.clone());
         Some(install)
     }
