@@ -44,7 +44,6 @@ impl Panel {
         }
         *self.shown.borrow_mut() = Some(shown);
         let view = self.mount(window::Window::default());
-        self.toggle.set_visible(true);
         self.fold(&task.name);
 
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).css_classes(["task-about"]).build();
