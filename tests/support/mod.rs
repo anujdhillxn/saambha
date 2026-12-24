@@ -230,6 +230,8 @@ impl App {
             ("HEAVY_CPU_LOAD", "100".into()), // parallel test runs on 4-core CI runners shouldn't trip the CPU-busy pause
         ];
         let mut command = Command::new(binary());
+        // A test's own stand-ins for system commands come first.
+        if dir.join("test-bin").is_dir() { command.env("PATH", format!("{}:{}", path("test-bin"), std::env::var("PATH").unwrap())); }
         // Only these settings: none inherited from a Saambha this runs under.
         for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("SAAMBHA_")) {
             command.env_remove(name);
