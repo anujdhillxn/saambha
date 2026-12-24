@@ -13,3 +13,4 @@ release build at its quietest over a few 5-second windows, with its processes' m
   card, or the window from its title bar), and however many times it was opened and closed and how many
   conversations of 30 exchanges, each with every kind of component, it showed, scrolled
   all the way through. The memory holds too while a command typed in that chat is still being worked on.
+  It holds on a 1920×1080 screen as on a smaller one.

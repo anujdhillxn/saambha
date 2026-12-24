@@ -18,7 +18,6 @@ const SIGTERM: usize = 15;
 const F_SETFD: i32 = 2;
 const A11Y_CONFIG: &str = "/usr/share/defaults/at-spi2/accessibility.conf";
 const REGISTRYD: &str = "/usr/libexec/at-spi2-registryd";
-const SCREEN: &str = "1280x1024x24";
 
 unsafe extern "C" {
     fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
@@ -260,6 +259,7 @@ fn read_line_from_pipe(mut reader: std::io::PipeReader) -> String {
 }
 
 fn create_slot(id: usize) -> (Slot, Vec<Child>) {
+    let screen = if env!("CARGO_CRATE_NAME") == "cost" { "1920x1080x24" } else { "1280x1024x24" };
     // 1. Xvfb with -displayfd for an atomic free display number.
     let (disp_r, disp_w) = std::io::pipe().expect("pipe for Xvfb");
     let fd = disp_w.as_raw_fd();
@@ -270,7 +270,7 @@ fn create_slot(id: usize) -> (Slot, Vec<Child>) {
         xvfb_cmd.env("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);
     }
     xvfb_cmd
-        .args(["-displayfd", &fd.to_string(), "-screen", "0", SCREEN, "-nolisten", "tcp"])
+        .args(["-displayfd", &fd.to_string(), "-screen", "0", screen, "-nolisten", "tcp"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

@@ -115,3 +115,215 @@ async fn reopening_keeps_an_unsent_picture() {
         "DOT-5: left picture #{colour} attached without sending, reopened after 12s; expected same thumbnail, got {:?}; saw {:?}",
         picture("visible"), app.on_screen().await);
 }
+
+fn randr(app: &App, args: &[&str]) {
+    let mut cmd = std::process::Command::new("python3");
+    app.apply_display_env(&mut cmd);
+    let out = cmd.arg(support("resize.py")).args(args).output().unwrap();
+    assert!(out.status.success(), "DOT-6: RandR {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+// The display can be leased again even after an assertion fails.
+struct Restore<'a>(&'a App, String);
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let mut cmd = std::process::Command::new("python3");
+        self.0.apply_display_env(&mut cmd);
+        let _ = cmd.arg(support("resize.py")).arg(&self.1).status();
+    }
+}
+
+fn keyboard(app: &App) -> std::process::Child {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new("python3");
+    app.apply_display_env(&mut cmd);
+    let mut child = cmd.arg(support("keyboard.py")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "focused", "DOT-6: other window didn't get keyboard focus");
+    child
+}
+
+async fn bounds(app: &App, command: &str) -> Option<[i64; 4]> {
+    let [left, top, _, _] = place(&windows(app).into_iter().find(|w| dock(w) && place(w)[2] > DOT)?);
+    let [x, y, w, h] = serde_json::from_str::<[i64; 4]>(&ask(app, &[command]).await).ok()?;
+    Some([left + x, top + y, w, h])
+}
+
+async fn check_card(app: &App, size: [i64; 2], dot: [i64; 4], case: &str) {
+    let [dx, dy, dw, dh] = dot;
+    let beside = |[x, y, w, h]: [i64; 4]| {
+        let gap_x = (dx - x - w).max(x - dx - dw);
+        let gap_y = (dy - y - h).max(y - dy - dh);
+        w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= size[0] && y + h <= size[1]
+            && (gap_x >= 0 || gap_y >= 0)
+            && gap_x.max(0).pow(2) + gap_y.max(0).pow(2) <= dw.pow(2)
+    };
+    assert!(eventually(async || bounds(app, "card-bounds").await.is_some_and(beside)).await,
+        "{case}: expected open card wholly on {size:?} clear of dot {dot:?} and within {dw}px of it, got {:?}", bounds(app, "card-bounds").await);
+}
+
+/// DOT-6, WIN-2, WIN-3
+#[tokio::test]
+async fn resize_screen() {
+    let (app, _) = open(1).await;
+    let original = screen(&app);
+    let restore = Restore(&app, format!("{}x{}", original[0], original[1]));
+    let small = String::from("1024x768");
+    let initial = dot(&app).unwrap_or_else(|| panic!("DOT-6: expected initial dot, got {:?}", windows(&app)));
+    let [left, top, width, height] = place(&initial);
+    assert_eq!([left, top], [original[0]-width-8, original[1]-height-8], "DOT-6: expected default dot 8 px from both bottom right edges on {original:?}, got {initial}");
+    check_card(&app, original, place(&initial), "DOT-6: before resize").await;
+
+    let mut focus_losses = Vec::new();
+    for state in ["closed", "open", "window", "dragged"] {
+        let dx = -number(100, 175);
+        let dy = -number(300, 390);
+        if state == "dragged" {
+            close(&app).await;
+            let out = x(&app, &["drag", &id(&dot(&app).unwrap()), &(width/2).to_string(), &(height/2).to_string(), &dx.to_string(), &dy.to_string()]);
+            let dropped = [left + dx, top + dy, width, height];
+            assert!(out.status.success() && eventually(async || dot(&app).is_some_and(|w| place(&w) == dropped)).await,
+                "DOT-6: dragged by {dx},{dy}; expected dot at {dropped:?}, got {:?}", dot(&app));
+        }
+        for (mode, size) in [(&small, [1024, 768]), (&restore.1, original)] {
+            let case = format!("DOT-6: resized to {size:?} with chat {state}");
+            let mut window = None;
+            let mut other = None;
+            match state {
+                "closed" => close(&app).await,
+                "window" => window = Some(pop_out(&app).await),
+                "open" => other = Some(keyboard(&app)),
+                _ if size == original => close(&app).await,
+                _ => (),
+            }
+            randr(&app, &[mode]);
+            assert_eq!(screen(&app), size, "{case}: Xvfb did not resize");
+            if let Some(w) = window {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                assert!(dot(&app).is_none(), "{case}: WIN-3 expected hidden dot, saw {:?}", dot(&app));
+                x(&app, &["close", &id(&w)]);
+            }
+            let wanted = if state == "dragged" {
+                [(left + dx).min(size[0]-width), (top + dy).min(size[1]-height), width, height]
+            } else {
+                [size[0]-width-8, size[1]-height-8, width, height]
+            };
+            assert!(eventually(async || dot(&app).is_some_and(|w| place(&w) == wanted)).await,
+                "{case}: expected dot at {wanted:?}, got {:?}", dot(&app));
+            if let Some(child) = other {
+                check_card(&app, size, wanted, &case).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let out = child.wait_with_output().unwrap();
+                if !out.status.success() {
+                    let loss = format!("{case}: expected keyboard to stay with other window: {}", String::from_utf8_lossy(&out.stderr));
+                    eprintln!("{loss}");
+                    focus_losses.push(loss);
+                }
+                close(&app).await;
+            }
+            let click = desktop(app.pid(), &["dot"]).await;
+            assert!(click.status.success(), "{case}: could not click dot: {click:?}");
+            check_card(&app, size, wanted, &format!("{case}, clicked dot")).await;
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            check_card(&app, size, wanted, &format!("{case}, four seconds after click")).await;
+        }
+    }
+    assert!(focus_losses.is_empty(), "{}", focus_losses.join("\n"));
+}
+
+fn accessibility_reader(app: &App) -> std::process::Child {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new("python3");
+    app.apply_display_env(&mut cmd);
+    let mut reader = cmd.arg(support("reader.py")).arg(app.pid().to_string())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut ready = String::new();
+    BufReader::new(reader.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "ready", "DOT-5: accessibility reader failed to start");
+    reader
+}
+
+/// DOT-5
+#[tokio::test]
+async fn reopen_while_reading_accessibility_tree() {
+    let (app, _) = open(1).await;
+    let reader = accessibility_reader(&app);
+    for cycle in 1..=30 {
+        close(&app).await;
+        app.click_dot().await;
+        assert!(eventually(async || shows(&app, "Pop out").await).await,
+            "DOT-5: Close then dot while reading windows, cycle {cycle}: expected live card, saw {:?}", app.on_screen().await);
+    }
+    assert!(reader.wait_with_output().unwrap().status.success(), "DOT-5: accessibility reader failed during reopen");
+    assert!(shows(&app, "Pop out").await, "DOT-5: expected live card after 30 reopens during accessibility reads");
+}
+
+/// DOT-6
+#[tokio::test]
+async fn clicking_card_field_reclaims_keyboard() {
+    use std::io::Write;
+    let (app, _) = open(1).await;
+    let mut other = keyboard(&app);
+    let [x, y, w, h] = bounds(&app, "field-bounds").await
+        .unwrap_or_else(|| panic!("DOT-6: expected open card's text field, saw {:?}", windows(&app)));
+    assert!(w > 0 && h > 0, "DOT-6: expected clickable field, got {w}x{h}");
+    let (x, y) = (x + w / 2, y + h / 2);
+    let text = word();
+    writeln!(other.stdin.take().unwrap(), "{x} {y} {text}").unwrap();
+    let out = other.wait_with_output().unwrap();
+    let typed = eventually(async || ask(&app, &["field"]).await == text).await;
+    assert!(typed && out.status.success(),
+        "DOT-6: with another window focused, clicked field at ({x},{y}) and typed {text:?} through X; expected it only in the card, got {:?} in card; keyboard probe {}: {}",
+        ask(&app, &["field"]).await, out.status, String::from_utf8_lossy(&out.stderr));
+}
+
+/// DOT-5, WIN-2, CHAT-10
+#[tokio::test]
+async fn changing_windows_while_reading_accessibility_tree() {
+    let (app, _) = open(1).await;
+    let reader = accessibility_reader(&app);
+    let logs = || windows(&app).into_iter().find(|w| w["title"] == "Saambha logs");
+    for round in 1..=10 {
+        let step = |action: &str| eprintln!("DOT-5, WIN-2: accessibility reader round {round}: {action}");
+        step("Pop out");
+        pop_out(&app).await;
+        step("Back to the card");
+        app.click("Back to the card").await;
+        assert!(eventually(async || shows(&app, "Pop out").await).await,
+            "WIN-2: round {round}, expected card after Back to the card, saw {:?}", app.on_screen().await);
+        step("Pop out again");
+        let chat = pop_out(&app).await;
+        step("close chat from title bar");
+        x(&app, &["close", &id(&chat)]);
+        assert!(eventually(async || chat_window(&app).is_none() && dot(&app).is_some()).await,
+            "WIN-2: round {round}, expected dot instead of chat window after title-bar close, saw {:?}", windows(&app));
+        step("click dot after title-bar close");
+        app.click_dot().await;
+
+        for hide in [false, true] {
+            step("open Logs from rail");
+            app.click("Logs").await;
+            assert!(eventually(async || logs().is_some()).await,
+                "CHAT-10: round {round}, expected Saambha logs after clicking Logs, saw {:?}", windows(&app));
+            if hide {
+                step("close card with Logs open");
+                close(&app).await;
+            }
+            step(if hide { "close Logs after card" } else { "close Logs before card" });
+            let log = logs().unwrap_or_else(|| panic!("CHAT-10: round {round}, Logs vanished before close, saw {:?}", windows(&app)));
+            x(&app, &["close", &id(&log)]);
+            assert!(eventually(async || logs().is_none()).await,
+                "DOT-5, CHAT-10: round {round}, expected Logs gone after close, saw {:?}", windows(&app));
+        }
+        step("reopen card after closing Logs");
+        app.click_dot().await;
+        assert!(eventually(async || shows(&app, "Pop out").await).await,
+            "DOT-5: round {round}, expected live card after clicking dot, saw {:?}", app.on_screen().await);
+    }
+    assert!(reader.wait_with_output().unwrap().status.success(), "DOT-5, WIN-2: reader failed during window changes");
+    assert!(app.device(HERE).get("/status").await.0.is_success(), "DOT-5, WIN-2: no response after 10 rounds of window changes");
+}

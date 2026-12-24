@@ -18,6 +18,7 @@ import sys
 import time
 
 from Xlib import X, XK, Xatom, display, protocol
+from Xlib.error import BadWindow, BadDrawable
 from Xlib.ext import xtest
 
 d = display.Display()
@@ -41,7 +42,11 @@ def tops(pid):
     found = []
 
     def walk(window, depth):
-        for child in window.query_tree().children:
+        try:
+            children = window.query_tree().children
+        except (BadWindow, BadDrawable):
+            return
+        for child in children:
             owner = prop(child, "_NET_WM_PID")
             if owner is not None and len(owner) and owner[0] == pid:
                 found.append(child)
@@ -102,7 +107,13 @@ def main(pid, command=None, *args):
         return 0 if prop(root, "_NET_SUPPORTING_WM_CHECK") is not None else 1
     pid = int(pid)
     if command == "list":
-        print(json.dumps([describe(w) for w in tops(pid)]))
+        visible = []
+        for window in tops(pid):
+            try:
+                visible.append(describe(window))
+            except (BadWindow, BadDrawable):
+                continue  # destroyed between query_tree and the last property read
+        print(json.dumps(visible))
         return 0
     if command == "close-chat":
         for candidate in tops(pid):

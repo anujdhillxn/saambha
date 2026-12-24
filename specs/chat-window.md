@@ -17,7 +17,8 @@ The chat can leave its card by the dot for an ordinary window, and come back.
   chat is only ever in one place at a time.
 - **WIN-4** The window keeps its size, position and maximized state from one opening to the next. Whether
   the chat is in the window is kept too: Saambha starts with the chat in the window, and the dot hidden
-  from the start, when it was left there.
+  from the start, when it was left there. Fullscreen isn't kept: a window
+  put away or left fullscreen comes back as it was before F11.
 - **WIN-5** In a window wider than the card, the conversation stays a readable width (at most about 900
   pixels), centred. The sidebar, the command field, the context bar and everything else work as in the
   card.

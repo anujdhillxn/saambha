@@ -7,13 +7,42 @@ use std::ffi::{CStr, c_long};
 
 use gdk4_x11::x11::xlib::{self, Xlib};
 use gdk4_x11::{X11Display, X11Monitor, X11Surface};
-use gtk::gdk;
+use gtk::glib;
 use gtk::prelude::*;
 
-/// The primary monitor's area that panels and docks leave free.
-pub fn free_area(window: &gtk::Window) -> gdk::Rectangle {
+/// The primary monitor, whose work area excludes panels and docks.
+pub fn primary(window: &gtk::Window) -> X11Monitor {
     let display = WidgetExt::display(window).downcast::<X11Display>().expect("an X11 display");
-    display.primary_monitor().downcast::<X11Monitor>().expect("an X11 monitor").workarea()
+    display.primary_monitor().downcast::<X11Monitor>().expect("an X11 monitor")
+}
+
+/// GDK exposes the work area as a getter, not a property. Watch the root properties
+/// behind it, preserving the events GDK already selected.
+pub fn watch_work_area(window: &gtk::Window, changed: impl Fn() + 'static) {
+    let (x, display, _) = handles(window);
+    let gdk = WidgetExt::display(window).downcast::<X11Display>().unwrap();
+    // SAFETY: GDK owns the live display and lends the event for this callback only.
+    unsafe {
+        let root = (x.XDefaultRootWindow)(display);
+        let mut attrs = std::mem::MaybeUninit::uninit();
+        if (x.XGetWindowAttributes)(display, root, attrs.as_mut_ptr()) != 0 {
+            (x.XSelectInput)(display, root, attrs.assume_init().your_event_mask | xlib::PropertyChangeMask);
+        }
+        gdk.connect_xevent(move |display, event| {
+            if (*event).type_ == xlib::PropertyNotify && (*event).property.window == root {
+                let atom = (*event).property.atom;
+                if gdk4_x11::x11_get_xatom_name_for_display(display, atom).is_some_and(|name| affects_work_area(&name)) {
+                    changed();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    }
+}
+
+fn affects_work_area(name: &str) -> bool {
+    matches!(name, "_NET_WORKAREA" | "_NET_CURRENT_DESKTOP" | "_NET_SUPPORTED")
+        || name.starts_with("_GTK_WORKAREAS_D")
 }
 
 /// Whether [window] is on X11, where an app can say where its windows go.
@@ -48,6 +77,9 @@ pub fn set_icon(window: &gtk::Window, icon: &[c_long]) {
 pub fn make_dock(window: &gtk::Window) {
     surface(window).set_user_time(0); // not to be focused when shown
     let (x, display, xid) = handles(window);
+    // X11 exposes the dock before GTK paints it. Pixel zero is transparent on its ARGB visual.
+    // SAFETY: a live display and window, before mapping.
+    unsafe { (x.XSetWindowBackground)(display, xid, 0); }
     let atom = |name: &CStr| {
         // SAFETY: a live display, and a NUL-terminated name.
         unsafe { (x.XInternAtom)(display, name.as_ptr(), xlib::False) }
@@ -63,6 +95,13 @@ pub fn make_dock(window: &gtk::Window) {
     };
     set(c"_NET_WM_WINDOW_TYPE", xlib::XA_ATOM, &[atom(c"_NET_WM_WINDOW_TYPE_DOCK") as c_long]);
     set(c"_NET_WM_DESKTOP", xlib::XA_CARDINAL, &[0xFFFF_FFFF]); // all of them
+}
+
+/// Keeps the dot above the newly mapped stage.
+pub fn raise(window: &gtk::Window) {
+    let (x, display, xid) = handles(window);
+    // SAFETY: a live display and window.
+    unsafe { (x.XRaiseWindow)(display, xid); }
 }
 
 /// Asks the window manager to keep [window] above the others. Once it's shown: GTK sets the
@@ -198,4 +237,17 @@ fn handles(window: &gtk::Window) -> (Xlib, *mut xlib::Display, xlib::Window) {
     let x = Xlib::open().expect("libX11, which GTK uses");
     // SAFETY: the display outlives the app's windows.
     (x, unsafe { display.xdisplay() }, surface.xid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_area_changes_with_panels_and_workspaces_not_focus() {
+        for property in ["_NET_WORKAREA", "_GTK_WORKAREAS_D0", "_GTK_WORKAREAS_D12", "_NET_CURRENT_DESKTOP"] {
+            assert!(affects_work_area(property));
+        }
+        assert!(!affects_work_area("_NET_ACTIVE_WINDOW"));
+    }
 }

@@ -70,6 +70,10 @@ pub struct App {
 impl Drop for App {
     fn drop(&mut self) {
         display::unregister_pid(self.process.id());
+        if let Ok(Some(status)) = self.process.try_wait() {
+            eprintln!("Saambha {} exited before teardown: {status}", self.process.id());
+            return;
+        }
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
@@ -254,7 +258,7 @@ impl App {
         let probe = app.device(HERE);
         let pid = app.pid();
         let answers = async || if on_desktop {
-            let out = desktop(pid, &["names"]).await;
+            let out = desktop_request(pid, &["names"]).await;
             out.status.success() && !out.stdout.is_empty()
         } else {
             probe.http.get(format!("{}/status", probe.url)).send().await.is_ok_and(|r| r.status() == StatusCode::OK)
@@ -554,6 +558,20 @@ pub fn read_history(path: &Path) -> Vec<Value> {
 }
 
 pub async fn desktop(pid: u32, args: &[&str]) -> std::process::Output {
+    let out = desktop_request(pid, args).await;
+    // Linux stat field 52 is the wait status. Don't reap the child: App owns it.
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some((_, fields)) = stat.rsplit_once(") ")
+        && fields.starts_with("Z ")
+        && let Some(raw) = fields.split_whitespace().nth(49).and_then(|n| n.parse().ok())
+    {
+        use std::os::unix::process::ExitStatusExt;
+        panic!("Saambha {pid} died during accessibility check {:?}: {}", args.first(), std::process::ExitStatus::from_raw(raw));
+    }
+    out
+}
+
+async fn desktop_request(pid: u32, args: &[&str]) -> std::process::Output {
     if let Some(slot) = display::slot_for_pid(pid) {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         return tokio::task::spawn_blocking(move || {

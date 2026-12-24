@@ -18,7 +18,7 @@ use crate::ui::chat_window::{ChatWindow, Placement};
 use crate::ui::dot::{self, DotView, Look};
 use crate::ui::layout::{self, Point, Rect, Size};
 use crate::ui::logs;
-use crate::ui::overlay;
+use crate::ui::{layer_shell, overlay, x11};
 use crate::ui::panel::Panel;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
@@ -62,7 +62,7 @@ struct Stage {
     /// Whether the chat is in its window, not the card.
     windowed: bool,
     status: Activity,
-    card: Rect,
+    output: overlay::Output,
 }
 
 /// The pointer's button, down on the dot, and how far it's been dragged.
@@ -79,14 +79,11 @@ impl Desktop {
                  window: Saved<Placement>, open: bool, dot_frame: Duration) -> Rc<Self> {
         let look = Look { state: Activity::default().look().0, speaking: false, running: 0 };
         let dot = DotView::new(look, false, dot_frame);
-        let dot_window = overlay_window(app, dot.widget(), Some((dot::BOX, dot::BOX)));
-        // Faded away, not hidden, while it isn't dragged: GTK doesn't draw a window with nothing in
-        // it, which would leave the panel's last frame on the screen as it's put away.
         let dragged = DotView::new(look, true, dot_frame);
         dragged.widget().set_can_target(false);
         let fixed = gtk::Fixed::new();
         fixed.put(dragged.widget(), 0.0, 0.0);
-        let stage = overlay_window(app, &fixed, None);
+        let (stage, dot_window) = overlay::windows(app, &fixed, dot.widget());
 
         let desktop = Rc::new_cyclic(|me: &Weak<Desktop>| {
             let window = ChatWindow::new(
@@ -118,19 +115,17 @@ impl Desktop {
                     open: false,
                     windowed: false,
                     status: Activity::default(),
-                    card: Rect { x: 0, y: 0, width: 0, height: 0 },
+                    output: overlay::Output::default(),
                 }),
             }
         });
-        overlay::make_dot(&desktop.dot_window);
-        overlay::make_stage(&desktop.stage);
         desktop.wire_dot();
         desktop.wire_stage();
         desktop.watch_status();
         if desktop.window.windowed() {
             desktop.pop_out();
         }
-        desktop.stage.set_visible(true); // it then puts the dot where it goes, and shows it
+        desktop.watch_screen();
         desktop
     }
 
@@ -193,34 +188,50 @@ impl Desktop {
         self.dot.widget().set_cursor_from_name(cursor);
     }
 
+    fn watch_screen(self: &Rc<Self>) {
+        let monitors = WidgetExt::display(&self.stage).monitors();
+        overlay::watch_monitors(&monitors, glib::clone!(#[weak(rename_to = d)] self, move || d.screen_changed()));
+        if x11::is_x11(&self.stage) {
+            WidgetExt::realize(&self.stage);
+            x11::watch_work_area(&self.stage, glib::clone!(#[weak(rename_to = d)] self, move || d.screen_changed()));
+        }
+        self.screen_changed();
+    }
+
+    fn screen_changed(self: &Rc<Self>) {
+        let Some((monitor, area)) = self.state.borrow_mut().output.changed(&self.stage) else { return };
+        if layer_shell::is_supported() {
+            layer_shell::set_monitor(&self.stage, &monitor);
+            layer_shell::set_monitor(&self.dot_window, &monitor);
+            // Only a configured layer knows the space left by panels.
+            self.stage.set_visible(true);
+        } else {
+            self.stage.set_default_size(area.width(), area.height());
+            x11::move_to(&self.stage, area.x(), area.y());
+            self.resized(Size { width: area.width(), height: area.height() });
+        }
+    }
+
     fn wire_stage(self: &Rc<Self>) {
         self.stage.connect_realize(glib::clone!(#[weak(rename_to = d)] self, move |_| {
+            if !layer_shell::is_supported() { return; }
             let surface = d.stage.surface().expect("a realized window");
             let me = Rc::downgrade(&d);
             surface.connect_layout(move |_, width, height| {
                 if let Some(d) = me.upgrade() {
-                    d.resized(Size { width, height });
+                    let size = Size { width, height };
+                    if d.state.borrow().screen != size {
+                        d.resized(size);
+                    }
+                    // Never tear down the surface inside its layout signal.
+                    glib::idle_add_local_once(glib::clone!(#[weak] d, move || d.put_away_stage()));
                 }
             });
         }));
 
-        let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
-        click.connect_pressed(glib::clone!(#[weak(rename_to = d)] self, move |gesture, _, x, y| {
-            if !d.state.borrow().open {
-                return;
-            }
-            let panel = d.panel();
-            let card = panel.widget();
-            // A click in one of the panel's popups (the model list) comes from the popup's own surface.
-            let in_popup = gesture.current_event().is_some_and(|event| event.surface() != d.stage.surface());
-            let on_card = in_popup || d.stage.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|w| &w == card || w.is_ancestor(card));
-            if on_card {
-                // A window a command brought up can take the keyboard, and clicking a dock window
-                // doesn't take it back (X11): the panel asks for it again.
-                d.take_input();
-            }
+        overlay::keyboard_on_click(&self.stage, glib::clone!(#[weak(rename_to = d)] self, #[upgrade_or] None, move || {
+            d.state.borrow().open.then(|| d.panel().widget().clone())
         }));
-        self.stage.add_controller(click);
 
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(glib::clone!(#[weak(rename_to = d)] self, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
@@ -265,17 +276,30 @@ impl Desktop {
         }
     }
 
-    /// The stage takes its screen's size once shown, and again when that changes.
     fn resized(self: &Rc<Self>, screen: Size) {
-        if self.state.borrow().screen == screen {
-            return;
+        let movement = {
+            let mut state = self.state.borrow_mut();
+            state.screen = screen;
+            state.press.as_ref().and_then(|press| press.moved)
+        };
+        if let Some((dx, dy)) = movement {
+            self.dragged_by(dx, dy, false);
+        } else {
+            self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
+            self.panel_resized();
         }
-        self.state.borrow_mut().screen = screen;
-        self.close_panel();
-        self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
         if self.open_once_placed.take() {
             self.open_panel();
         }
+    }
+
+    fn put_away_stage(&self) {
+        let state = self.state.borrow();
+        if state.open || state.drag_from.is_some() || state.settling.is_some() || !self.stage.is_visible() {
+            return;
+        }
+        drop(state);
+        overlay::put_away(&self.stage, self.dot.widget());
     }
 
     fn place_dot_window(&self, rect: Rect) {
@@ -292,29 +316,19 @@ impl Desktop {
         self.dot_window.set_visible(!self.state.borrow().windowed);
     }
 
-    fn take_input(&self) {
-        let (open, card) = {
-            let state = self.state.borrow();
-            (state.open, state.card)
-        };
-        let parts: &[Rect] = if open { &[card] } else { &[] };
-        overlay::set_input(&self.stage, parts, open);
-    }
-
     /// Puts the card beside the dot at the panel's size: as it opens, and when its size changes.
     fn place_card(&self) {
-        let mut state = self.state.borrow_mut();
+        let state = self.state.borrow();
         let (width, height) = self.panel().fit(state.screen.height);
-        state.card = layout::place_panel(state.screen, state.at, Size { width, height }, GAP, MARGIN);
-        let card = state.card;
+        let card = layout::place_panel(state.screen, state.at, Size { width, height }, GAP, MARGIN);
         drop(state);
         self.fixed.move_(self.panel().widget(), card.x.into(), card.y.into());
+        overlay::set_card(&self.stage, Some(card));
     }
 
     fn panel_resized(&self) {
         if self.state.borrow().open {
             self.place_card();
-            self.take_input();
         }
     }
 
@@ -375,9 +389,10 @@ impl Desktop {
             return;
         }
         if self.state.borrow().screen.width == 0 {
-            self.open_once_placed.set(true); // placing it would close it
+            self.open_once_placed.set(true);
             return;
         }
+        self.stage.set_visible(true);
         // Again, in case the window manager has moved the stage since the dot was placed.
         let at = self.state.borrow().at;
         self.place_dot_window(at);
@@ -389,7 +404,7 @@ impl Desktop {
             state.status.clone()
         };
         self.panel().widget().set_visible(true);
-        self.take_input();
+        overlay::set_keyboard(&self.stage, true);
         self.panel().show(Some(&status));
         self.panel().take_keyboard();
     }
@@ -402,8 +417,11 @@ impl Desktop {
             }
             state.open = false;
         }
+        // Otherwise the unmapped stage can retain the focused editor and its panel.
+        GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
         self.panel().widget().set_visible(false);
-        self.take_input();
+        overlay::release_input(&self.stage);
+        self.put_away_stage();
         self.release_soon();
     }
 
@@ -428,8 +446,10 @@ impl Desktop {
             state.status.clone()
         };
         if self.stage.is_realized() {
-            self.take_input();
+            GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
+            overlay::release_input(&self.stage);
         }
+        self.put_away_stage();
         self.dot_window.set_visible(false);
         let panel = self.panel();
         let card = panel.widget();
@@ -485,7 +505,17 @@ impl Desktop {
                 }
             }
             self.close_panel();
-            self.dot.set_away(true);
+            self.dragged.widget().set_visible(true);
+            self.stage.set_visible(true);
+            // Leave the original dot up until the stage starts drawing the drag.
+            self.dragged.widget().add_tick_callback(glib::clone!(#[weak(rename_to = d)] self,
+                #[upgrade_or] glib::ControlFlow::Break, move |_, _| {
+                    if d.state.borrow().drag_from.is_some() {
+                        d.dot.set_away(true);
+                    }
+                    glib::ControlFlow::Break
+                }
+            ));
         }
         let rect = self.dragged_to(dx, dy);
         self.dragged.set_look(self.dot.look());
@@ -501,25 +531,12 @@ impl Desktop {
         let settling = glib::timeout_add_local_once(SETTLE, glib::clone!(#[weak(rename_to = d)] self, move || {
             d.state.borrow_mut().settling = None;
             d.dragged.set_away(true);
+            // Its old position must not set a minimum size for the next mapping.
+            d.dragged.widget().set_visible(false);
+            d.put_away_stage();
         }));
         let mut state = self.state.borrow_mut();
         state.drag_from = None;
         state.settling = Some(settling);
     }
-}
-
-/// A see-through window without decorations, showing [child]; [size] if it's fixed.
-fn overlay_window(app: &gtk::Application, child: &impl IsA<gtk::Widget>, size: Option<(i32, i32)>) -> gtk::Window {
-    let window = gtk::ApplicationWindow::builder()
-        .application(app)
-        .title("Saambha")
-        .decorated(false)
-        .css_classes(["overlay"])
-        .child(child)
-        .build();
-    if let Some((width, height)) = size {
-        window.set_default_size(width, height);
-        window.set_resizable(false);
-    }
-    window.upcast()
 }

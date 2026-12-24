@@ -279,6 +279,14 @@ async fn f11_back_to_card_while_fullscreen() {
     leave_fullscreen(app, last, "Back to the card").await;
 }
 
+/// WIN-4, WIN-7
+#[tokio::test]
+async fn f11_restart_while_fullscreen() {
+    let (app, last) = open(3).await;
+    pop_out(&app).await;
+    leave_fullscreen(app, last, "restart").await;
+}
+
 async fn leave_fullscreen(app: App, last: String, action: &str) {
     let [width, height] = screen(&app);
     let full = async || chat_window(&app).is_some_and(|w| w["fullscreen"] == true && place(&w)[2..] == [width, height]);
@@ -296,12 +304,17 @@ async fn leave_fullscreen(app: App, last: String, action: &str) {
     tokio::time::sleep(Duration::from_millis(500)).await;
     x(&app, &["key", &current, "F11"]);
     assert!(eventually(full).await, "WIN-7: pressed F11 before {action}; expected fullscreen, got {:?}", chat_window(&app));
+    if action == "restart" {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let app = app.restart(&[]).await;
+        assert!(eventually(async || chat_window(&app).is_some_and(|w| w["fullscreen"] == false && place(&w) == wanted)).await,
+            "WIN-4, WIN-7: restarted while fullscreen; expected non-fullscreen window at pre-F11 {wanted:?}, got {:?}", windows(&app));
+        return;
+    }
     let button = action == "Back to the card";
     if button {
-        if !shows(&app, action).await {
-            println!("WIN-7: Back to the card is not shown in fullscreen");
-            return;
-        }
+        assert!(eventually(async || shows(&app, action).await).await,
+            "WIN-2, WIN-7: expected Back to the card in fullscreen; saw {:?}", app.on_screen().await);
         app.click(action).await;
     } else {
         x(&app, &["close", &current]);

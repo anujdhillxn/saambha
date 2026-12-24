@@ -281,3 +281,38 @@ async fn after_use(window: bool, working: bool) {
         }
     }
 }
+
+/// DOT-6
+#[tokio::test]
+async fn drag_dot_immediately_after_closing_card() {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let session = format!("drag-{:x}", rand_word());
+    let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &session)], &conversation(&session, 1)).await;
+    app.click("Close").await;
+    let case = "DOT-6: dragged and dropped the dot immediately after closing the card";
+    let x = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("python3");
+        app.apply_display_env(&mut cmd);
+        let out = cmd.args(["support/windows.py", &app.pid().to_string()]).args(args).output().unwrap();
+        assert!(out.status.success(), "{case}: X request {args:?} failed: {out:?}");
+        out.stdout
+    };
+    let dot = || {
+        let windows: Vec<Value> = serde_json::from_slice(&x(&["list"])).unwrap();
+        windows.into_iter().find(|w| w["shown"] == true && w["width"].as_i64().unwrap() <= 128
+            && w["height"].as_i64().unwrap() <= 128 && w["type"].as_array().unwrap().contains(&json!("_NET_WM_WINDOW_TYPE_DOCK")))
+    };
+    let before = dot().unwrap_or_else(|| panic!("{case}: expected visible dot, got {}", String::from_utf8_lossy(&x(&["list"]))));
+    let center = |w: &Value| [("x", "width"), ("y", "height")].map(|(pos, size)| {
+        w[pos].as_i64().unwrap() + w[size].as_i64().unwrap() / 2
+    });
+    let from = center(&before);
+    let dx = (150 + (rand_word() % 150) as i64) * if from[0] < 960 { 1 } else { -1 };
+    let dy = if from[1] < 540 { 120 } else { -120 };
+    x(&["drag", &before["id"].to_string(), &(before["width"].as_i64().unwrap()/2).to_string(),
+        &(before["height"].as_i64().unwrap()/2).to_string(), &dx.to_string(), &dy.to_string()]);
+    let target = [from[0] + dx, from[1] + dy];
+    assert!(eventually(async || dot().is_some_and(|w| center(&w).iter().zip(target).all(|(a,b)| (a-b).abs() < 16))).await,
+        "{case}: expected dot moved from {from:?} to {target:?}, got {:?}", dot());
+    assert!(!app.on_screen().await.iter().any(|s| s == "Send"), "{case}: expected chat closed, Send is visible");
+}

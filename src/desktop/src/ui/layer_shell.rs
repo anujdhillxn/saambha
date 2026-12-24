@@ -34,6 +34,7 @@ pub enum Keyboard {
 unsafe extern "C" {
     fn gtk_layer_is_supported() -> gboolean;
     fn gtk_layer_init_for_window(window: *mut GtkWindow);
+    fn gtk_layer_set_monitor(window: *mut GtkWindow, monitor: *mut gtk::gdk::ffi::GdkMonitor);
     fn gtk_layer_set_namespace(window: *mut GtkWindow, name: *const c_char);
     fn gtk_layer_set_layer(window: *mut GtkWindow, layer: c_int);
     fn gtk_layer_set_anchor(window: *mut GtkWindow, edge: Edge, anchor: gboolean);
@@ -65,6 +66,12 @@ pub fn init(window: &gtk::Window, namespace: &str, anchors: &[Edge]) {
             gtk_layer_set_anchor(window, edge, 1);
         }
     }
+}
+
+/// Keep both layers on the same output even if the pointer moves between mappings.
+pub fn set_monitor(window: &gtk::Window, monitor: &gtk::gdk::Monitor) {
+    // SAFETY: a live layer window and monitor on the main thread.
+    unsafe { gtk_layer_set_monitor(raw(window), monitor.to_glib_none().0) }
 }
 
 /// [window]'s distance from the [edge] it's held to.

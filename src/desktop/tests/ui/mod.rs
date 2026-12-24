@@ -55,6 +55,8 @@ const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
 pub(super) fn run() -> std::process::ExitCode {
     gtk::init().expect("a display: where there's none, run under xvfb-run");
     theme::apply(&gdk::Display::default().expect("a display"));
+    monitor_changes_are_seen_without_a_mapped_stage();
+    stage_releases_its_surface_between_uses();
     dropdown_selection_is_gray();
     let world = world();
     let checks: [(&str, Check); 28] = [
@@ -162,4 +164,113 @@ fn show_listing(world: &World, listed: bool) {
     let (_, height, _, _) = world.card.measure(gtk::Orientation::Vertical, width);
     world.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
     world.laid_out.set((width, height));
+}
+
+fn stage_releases_its_surface_between_uses() {
+    use saambha::ui::overlay;
+
+    let app = gtk::Application::builder().application_id("org.saambha.OverlayTest").build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let disc = gtk::DrawingArea::new();
+    let painted = Rc::new(std::cell::Cell::new(false));
+    disc.set_draw_func(glib::clone!(#[strong] painted, move |_, _, _, _| painted.set(true)));
+    let fixed = gtk::Fixed::new();
+    let card = gtk::Box::default();
+    card.append(&gtk::Button::with_label("Card"));
+    fixed.put(&card, 0.0, 0.0);
+    let (stage, dot) = overlay::windows(&app, &fixed, &disc);
+    overlay::keyboard_on_click(&stage, move || Some(card.clone()));
+    let mut output = overlay::Output::default();
+    assert!(output.changed(&stage).is_some());
+    assert!(output.changed(&stage).is_none(), "unchanged work area triggered reflow");
+    dot.set_visible(true);
+    wait_for(|| painted.get(), "dot paint");
+    for _ in 0..2 {
+        painted.set(false);
+        stage.set_visible(true);
+        wait_for(|| stage.is_mapped(), "stage mapping");
+        let surface = stage.surface().unwrap();
+        assert_transparent_before_paint(&surface);
+        wait_for(|| stage.pick(20.0, 16.0, gtk::PickFlags::DEFAULT).is_some_and(|w| w.is_ancestor(&fixed)), "card layout");
+        keyboard_on_click_not_reflow(&stage);
+        overlay::put_away(&stage, &disc);
+        assert!(surface.is_destroyed());
+        let windows = gtk::Window::toplevels();
+        assert_eq!(windows.item(windows.n_items() - 1).and_downcast::<gtk::Window>(), Some(dot.clone()));
+        assert!(!stage.is_mapped());
+        assert!(dot.is_mapped());
+        overlay::place_dot(&dot, &stage, [0; 4]);
+        overlay::release_input(&stage);
+        if saambha::ui::x11::is_x11(&stage) {
+            wait_for(|| painted.get(), "dot paint to release the shared buffer");
+        }
+    }
+    stage.destroy();
+    dot.destroy();
+}
+
+/// Read synchronously after mapping, before the main loop can draw GTK's first frame.
+fn assert_transparent_before_paint(surface: &gdk::Surface) {
+    use gdk4_x11::{X11Display, X11Surface, x11::xlib};
+
+    let Some(window) = surface.downcast_ref::<X11Surface>() else { return };
+    let display = surface.display().downcast::<X11Display>().unwrap();
+    let x = xlib::Xlib::open().unwrap();
+    // SAFETY: the mapped window and display are live. Read one row inside the window,
+    // then release the image returned by Xlib.
+    unsafe {
+        let mut attrs = std::mem::MaybeUninit::uninit();
+        assert_ne!((x.XGetWindowAttributes)(display.xdisplay(), window.xid(), attrs.as_mut_ptr()), 0);
+        let attrs = attrs.assume_init();
+        let row = (x.XGetImage)(display.xdisplay(), window.xid(), 0, attrs.height / 2,
+                                attrs.width as u32, 1, !0, xlib::ZPixmap);
+        assert!(!row.is_null());
+        let opaque = (0..attrs.width).filter(|&i| (x.XGetPixel)(row, i, 0) >> 24 != 0).count();
+        (x.XDestroyImage)(row);
+        assert_eq!(opaque, 0, "stage flashed before its first frame");
+    }
+}
+
+fn monitor_changes_are_seen_without_a_mapped_stage() {
+    let monitor = gdk::Display::default().unwrap().monitors().item(0).and_downcast::<gdk::Monitor>().unwrap();
+    let outputs = gtk::gio::ListStore::new::<gdk::Monitor>();
+    outputs.append(&monitor);
+    let changes = Rc::new(Cell::new(0));
+    saambha::ui::overlay::watch_monitors(outputs.upcast_ref(), glib::clone!(#[strong] changes, move || {
+        changes.set(changes.get() + 1);
+    }));
+    monitor.notify("geometry");
+    assert_eq!(changes.get(), 1);
+    outputs.remove(0);
+    monitor.notify("geometry");
+    assert_eq!(changes.get(), 2);
+    outputs.append(&monitor);
+    assert_eq!(changes.get(), 3);
+    monitor.notify("geometry");
+    assert_eq!(changes.get(), 4);
+}
+
+fn keyboard_on_click_not_reflow(stage: &gtk::Window) {
+    use gdk4_x11::{X11Display, X11Surface, x11::xlib};
+    use saambha::ui::{layout::Rect, overlay, x11};
+
+    let Some(window) = stage.surface().and_downcast::<X11Surface>() else { return };
+    let display = window.display().downcast::<X11Display>().unwrap();
+    let x = xlib::Xlib::open().unwrap();
+    x11::set_accept_focus(stage, false);
+    overlay::set_card(stage, Some(Rect { x: 10, y: 10, width: 200, height: 100 }));
+    // SAFETY: the stage is mapped; Xlib allocates the hints and we free them after reading.
+    let accepts_focus = || unsafe {
+        let hints = (x.XGetWMHints)(display.xdisplay(), window.xid());
+        assert!(!hints.is_null());
+        let accepts = (*hints).input;
+        (x.XFree)(hints.cast());
+        accepts
+    };
+    assert_eq!(accepts_focus(), xlib::False);
+    let click = stage.observe_controllers().iter::<glib::Object>().flatten()
+        .filter_map(|c| c.downcast::<gtk::GestureClick>().ok())
+        .find(|c| c.button() == 0 && c.propagation_phase() == gtk::PropagationPhase::Capture).unwrap();
+    click.emit_by_name::<()>("pressed", &[&1i32, &20.0f64, &16.0f64]);
+    assert_eq!(accepts_focus(), xlib::True);
 }
