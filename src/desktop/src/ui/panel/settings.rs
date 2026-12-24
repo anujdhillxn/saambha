@@ -45,12 +45,11 @@ pub(super) struct SettingsSection {
     server: Server,
     state: Rc<super::PanelState>,
     place: Place,
-    pub(super) list: gtk::ScrolledWindow,
-    pub(super) view: gtk::ScrolledWindow,
+    view: gtk::ScrolledWindow,
 }
 
 impl SettingsSection {
-    pub(super) fn new(server: Server, state: Rc<super::PanelState>) -> Rc<Self> {
+    pub(super) fn widgets(server: Server, state: Rc<super::PanelState>) -> (gtk::ScrolledWindow, gtk::ScrolledWindow) {
         let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["conversations", "settings-list"]).build();
         for page in Page::ALL {
             let title = gtk::Label::builder().label(page.name()).xalign(0.).build();
@@ -60,20 +59,21 @@ impl SettingsSection {
         let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true)
             .css_classes(["settings-view"]).build();
         rows.select_row(rows.row_at_index(state.settings_page.get()).as_ref());
-        let section = Rc::new(Self { server, state, place: Place::new(&view), list, view });
-        section.view.connect_map(glib::clone!(#[weak] section, move |_| section.show()));
-        section.view.connect_unmap(glib::clone!(#[weak] section, move |_| section.place.empty()));
-        rows.connect_row_selected(glib::clone!(#[weak] section, move |_, row| {
-            if let Some(row) = row {
-                section.state.settings_page.set(row.index());
-                section.show();
-            }
+        let current = super::build::while_mapped(&view, glib::clone!(#[strong] state, move |view| {
+            let section = Rc::new(Self { server: server.clone(), state: state.clone(), place: Place::new(view), view: view.clone() });
+            section.show();
+            section
         }));
-        section
+        rows.connect_row_selected(move |_, row| {
+            if let Some(row) = row {
+                state.settings_page.set(row.index());
+                if let Some(section) = current.borrow().as_ref() { section.show(); }
+            }
+        });
+        (list, view)
     }
 
     fn show(self: &Rc<Self>) {
-        if !self.view.is_mapped() { return; }
         match Page::ALL[self.state.settings_page.get() as usize] {
             Page::Harnesses => self.place.show(Harnesses {
                 server: self.server.clone(),
