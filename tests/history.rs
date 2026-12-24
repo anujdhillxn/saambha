@@ -414,3 +414,59 @@ async fn unrelated_large_conversations_stay_out_of_memory() {
     println!("HIST-5: {used:.1} MB PSS");
     assert!(used > 1.0 && used < 60.0, "HIST-5, COST-2: a quiet open chat of 30 short exchanges, with {OTHERS} other titled conversations holding 32 MiB of chat content; expected under 60 MB (PSS); it used {used:.0} MB");
 }
+
+async fn two_chats(n: usize) -> (App, String, String) {
+    let (a, b) = (word(), word());
+    let mut history = Vec::new();
+    for name in [&a, &b] {
+        for i in 0..n {
+            // Make even a small initial page tall enough to scroll in the long chats.
+            history.push(json!({"session": name, "time": 1_700_000_000 + i,
+                "said": if n > 2 { word().repeat(50) } else { word() }, "reply": format!("Logged {name} {i}.")}));
+        }
+        let first = history.len() - n;
+        history[first]["title"] = json!(name);
+    }
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &a)], &history).await;
+    show_chat(&app).await;
+    let last = format!("Logged {a} {}.", n - 1);
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
+        "HIST-4: opened {a}; expected {last}; saw {:?}", app.on_screen().await);
+    (app, a, b)
+}
+
+/// CHAT-2, HIST-4
+#[tokio::test]
+async fn switching_during_scroll_loads_only_the_new_history() {
+    let (app, a, b) = two_chats(100).await;
+    let what = format!("CHAT-2, HIST-4: scrolled {a} to the top and immediately picked {b}");
+    let old = format!("Logged {a} ");
+    let new = format!("Logged {b} ");
+    assert!(eventually(async || {
+        let out = desktop(app.pid(), &["scroll-and-pick", &old, &b]).await;
+        assert_ne!(out.status.code(), Some(2), "{what}; click failed after scroll: {out:?}");
+        out.status.success()
+    }).await, "{what}; never found a scrollable history and target row: {:?}", app.on_screen().await);
+    let last = format!("{new}99.");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
+        "{what}; expected {last}; saw {:?}", app.on_screen().await);
+    let first = format!("{new}0.");
+    let out = desktop(app.pid(), &["scroll-to-first", &new, &first, &old]).await;
+    assert!(out.status.success(), "{what}; expected {first} and no {old} replies; got {out:?}, screen {:?}", app.on_screen().await);
+}
+
+/// CHAT-2, HIST-4
+#[tokio::test]
+async fn switching_rapidly_shows_the_last_pick_once() {
+    let (app, a, b) = two_chats(2).await;
+    let picks = ["pick-many", &b, &a, &b, &a, &b];
+    let out = desktop(app.pid(), &picks).await;
+    let what = format!("CHAT-2, HIST-4: rapid picks {picks:?}");
+    assert!(out.status.success(), "{what}; could not complete picks: {out:?}");
+    let replies = [a, b].iter().flat_map(|name| (0..2).map(move |i| format!("Logged {name} {i}."))).collect::<Vec<_>>();
+    assert!(eventually(async || shown(&app, &replies).await == [2, 3]).await,
+        "{what}; expected only {:?} once each; saw {:?}", &replies[2..], app.on_screen().await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(shown(&app, &replies).await, [2, 3],
+        "{what}; expected last pick to stay shown once (indices in {replies:?}); saw {:?}", app.on_screen().await);
+}

@@ -1,21 +1,70 @@
-use std::rc::Rc;
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use gtk::glib;
 use gtk::prelude::*;
 
 use crate::history::Page;
 use crate::ui::chat::{self, Row};
+use crate::ui::column::Column;
 use crate::ui::theme;
 
 use super::listing::task_title;
 use super::widgets::{bubble, clear, taken};
 use super::window::Window;
-use super::{CHAT_BATCH, PLACEHOLDER, Panel, Shown};
+use super::{CHAT_BATCH, PLACEHOLDER, Component, Panel, Scope, Server, Shown, Step, Watching};
 
 /// The most exchanges the chat holds at a time.
 const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTORY_PAGE;
 
+pub(super) struct Chat {
+    pub server: Server,
+    pub chat: gtk::Box,
+    pub working: gtk::Box,
+    pub working_on: RefCell<Vec<Step>>,
+    pub watching: gtk::Box,
+    pub watching_on: RefCell<Vec<Watching>>,
+    pub window: Rc<RefCell<Window>>,
+    scroller: gtk::ScrolledWindow,
+    pub stick: Rc<Cell<bool>>,
+    anchor: Cell<Option<f64>>,
+    loading: Cell<bool>,
+    reading: RefCell<Option<tokio::task::AbortHandle>>,
+    scope: Rc<Scope>,
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        // Cancel even a read still queued on the blocking pool. An executing SQLite call runs out.
+        if let Some(read) = self.reading.take() { read.abort(); }
+    }
+}
+
 impl Panel {
+    pub(super) fn mount(&self, window: Window) -> Rc<Chat> {
+        self.content.take();
+        clear(&self.pinned);
+        let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
+        let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
+        let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
+        chat.append(&working);
+        chat.append(&watching);
+        // Return free pages only once GTK has disposed of the old tree.
+        #[cfg(target_env = "gnu")]
+        chat.add_weak_ref_notify_local(|| {
+            glib::idle_add_local_once(|| unsafe { libc::malloc_trim(0); });
+        });
+        let scope = Rc::<Scope>::default();
+        let root = Column::new(&chat);
+        let content = Rc::new(Chat {
+            server: self.server.clone(), chat, working, watching, working_on: Default::default(), watching_on: Default::default(),
+            scroller: self.scroller.clone(), window: Rc::new(RefCell::new(window)), stick: Rc::new(Cell::new(true)),
+            anchor: Cell::default(), loading: Cell::default(), reading: RefCell::default(), scope: scope.clone(),
+        });
+        self.content.replace(Some(Component::mount(&self.scroller, scope, &root, content.clone())));
+        Chat::connect(&content);
+        content
+    }
+
     /// Shows [page] of a conversation (as [rows]), with a back link to [run_task] if it's a scheduled
     /// task's run conversation. If it's the one shown, it's what the chat holds read again: what's new
     /// is added, and if anything held changed, it's built again with the same exchange in view.
@@ -30,24 +79,25 @@ impl Panel {
         let same = !session.is_empty() && self.shown.borrow().as_ref() == Some(&shown);
         *self.shown.borrow_mut() = Some(shown);
         if same {
-            let grown = self.window.borrow_mut().grow(page.clone(), rows.clone());
+            let chat = self.content().unwrap();
+            let grown = chat.window.borrow_mut().grow(page.clone(), rows.clone());
             if let Some(from) = grown {
-                self.build_at_end(from);
-                let gone = self.window.borrow_mut().trim_start(KEPT);
-                self.let_go_above(&gone);
+                chat.build_at_end(from);
+                let gone = chat.window.borrow_mut().trim_start(KEPT);
+                chat.let_go_above(&gone);
                 return;
             }
             // built again from the same exchange, the same distance from the end in view
             let from = {
-                let window = self.window.borrow();
+                let window = chat.window.borrow();
                 window.rows.get(window.built).map(|(id, _)| *id)
             };
             let adjustment = self.scroller.vadjustment();
             let from_end = adjustment.upper() - adjustment.value();
-            self.reset_chat(Window::new(session, page, rows), run_task, from);
-            if !self.stick.get() {
-                self.anchor.set(Some(from_end));
-            }
+            let stick = chat.stick.get();
+            let chat = self.reset_chat(Window::new(session, page, rows), run_task, from);
+            chat.stick.set(stick);
+            if !stick { chat.anchor.set(Some(from_end)); }
             return;
         }
         self.reset_chat(Window::new(session, page, rows), run_task, None);
@@ -56,13 +106,11 @@ impl Panel {
 
     /// Shows [window] afresh: its rows from exchange [from] on, else its latest batch, and
     /// the rows before as the chat needs them.
-    fn reset_chat(self: &Rc<Self>, window: Window, run_task: Option<String>, from: Option<i64>) {
+    fn reset_chat(self: &Rc<Self>, window: Window, run_task: Option<String>, from: Option<i64>) -> Rc<Chat> {
         let start = from.and_then(|from| window.rows.iter().position(|(id, _)| *id == from))
             .unwrap_or(window.rows.len().saturating_sub(CHAT_BATCH));
         let empty = window.rows.is_empty();
-        *self.window.borrow_mut() = window;
-        clear(&self.chat);
-        clear(&self.pinned);
+        let content = self.mount(window);
         self.toggle.set_visible(false);
         if let Some(name) = run_task {
             let back = gtk::Button::builder()
@@ -75,6 +123,8 @@ impl Panel {
                 panel.open_task(&name, last);
             }));
             self.pinned.append(&back);
+            let pinned = self.pinned.clone();
+            content.scope.defer(move || pinned.remove(&back));
             self.pinned.set_visible(true);
         } else {
             self.pinned.set_visible(false);
@@ -87,17 +137,49 @@ impl Panel {
                 .justify(gtk::Justification::Center)
                 .vexpand(true)
                 .build();
-            self.chat.append(&empty);
+            content.chat.prepend(&empty);
         }
-        self.chat.append(&self.working);
-        self.chat.append(&self.watching);
-        self.window.borrow_mut().built = start;
-        self.build_at_end(start);
-        // the rows before, till they fill the chat
+        content.window.borrow_mut().built = start;
+        content.build_at_end(start);
         let (width, height) = (self.scroller.width().min(theme::CONVERSATION_WIDEST), self.scroller.height());
         if width > 0 && height > 0 {
-            while self.chat.measure(gtk::Orientation::Vertical, width).1 <= height && self.build_older() {}
+            while content.chat.measure(gtk::Orientation::Vertical, width).1 <= height && content.build_older() {}
         }
+        content
+    }
+}
+
+impl Chat {
+    fn connect(chat: &Rc<Self>) {
+        // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat;
+        // and those after, once scrolled down to, if they were let go.
+        chat.scope.listen(&chat.scroller, chat.scroller.connect_edge_reached(glib::clone!(#[weak] chat, move |_, edge| match edge {
+            gtk::PositionType::Top => chat.show_older(),
+            gtk::PositionType::Bottom => chat.show_newer(),
+            _ => {}
+        })));
+        let adjustment = chat.scroller.vadjustment();
+        chat.scope.listen(&adjustment, adjustment.connect_changed(glib::clone!(#[weak] chat, move |adjustment| {
+            if adjustment.upper() <= adjustment.page_size() {
+                chat.show_older();
+            }
+        })));
+        // As the chat grows, its end stays in view if it was, and otherwise what's in view stays.
+        chat.scope.listen(&adjustment, adjustment.connect_upper_notify(glib::clone!(#[weak] chat, move |adjustment| {
+            if chat.stick.get() {
+                chat.scroll_to(adjustment, end(adjustment));
+            } else if let Some(from_end) = chat.anchor.take() {
+                chat.scroll_to(adjustment, adjustment.upper() - from_end);
+            }
+        })));
+        chat.scope.listen(&adjustment, adjustment.connect_page_size_notify(glib::clone!(#[weak] chat, move |adjustment| {
+            if chat.stick.get() {
+                chat.scroll_to(adjustment, end(adjustment));
+            }
+        })));
+        chat.scope.listen(&adjustment, adjustment.connect_value_changed(glib::clone!(#[weak] chat, move |adjustment| {
+            chat.stick.set(adjustment.value() >= end(adjustment) - 1.0 && !chat.window.borrow().later);
+        })));
     }
 
     /// Builds the rows the chat holds from [from] on, after those built.
@@ -121,7 +203,7 @@ impl Panel {
 
     /// Builds the rows before those the chat shows, a batch of them, keeping what's in view where it is.
     /// Deferred off layout signals so GTK doesn't drop the resize queued inside size_allocate.
-    pub(super) fn show_older(self: &Rc<Self>) {
+    fn show_older(self: &Rc<Self>) {
         let nothing = {
             let window = self.window.borrow();
             window.built == 0 && window.before().is_none()
@@ -129,12 +211,12 @@ impl Panel {
         if nothing || self.loading.replace(true) {
             return;
         }
-        glib::idle_add_local_once(glib::clone!(#[weak(rename_to = panel)] self, move || {
-            panel.loading.set(false);
-            let adjustment = panel.scroller.vadjustment();
+        self.scope.spawn(glib::clone!(#[weak(rename_to = chat)] self, async move {
+            chat.loading.set(false);
+            let adjustment = chat.scroller.vadjustment();
             let from_end = adjustment.upper() - adjustment.value();
-            if panel.build_older() && !panel.stick.get() {
-                panel.anchor.set(Some(from_end));
+            if chat.build_older() && !chat.stick.get() {
+                chat.anchor.set(Some(from_end));
             }
         }));
     }
@@ -173,17 +255,17 @@ impl Panel {
     /// builds the rows before those the chat shows, letting go of the latest past what it keeps, unless
     /// it moved on meanwhile.
     fn read_older(self: &Rc<Self>, session: String, before: i64) {
-        if self.reading.replace(true) {
-            return;
-        }
-        let (panel, server) = (Rc::downgrade(self), self.server.clone());
-        glib::spawn_future_local(async move {
-            let page = server.older(&session, before).await;
-            let Some(panel) = panel.upgrade() else { return };
-            panel.reading.set(false);
+        if self.reading.borrow().is_some() { return; }
+        let read = self.server.older(&session, before);
+        self.reading.replace(Some(read.abort_handle()));
+        let chat = Rc::downgrade(self);
+        self.scope.spawn(async move {
+            let page = read.await.unwrap_or_default();
+            let Some(chat) = chat.upgrade() else { return };
+            chat.reading.take();
             let gone = {
-                let mut window = panel.window.borrow_mut();
-                if window.session != session || window.before() != Some(before) {
+                let mut window = chat.window.borrow_mut();
+                if window.before() != Some(before) {
                     return;
                 }
                 let now = glib::DateTime::now_local().expect("the time now");
@@ -192,43 +274,43 @@ impl Panel {
                 window.trim_end(KEPT)
             };
             // what's in view stays the same distance from the end, less what's let go below it
-            let adjustment = panel.scroller.vadjustment();
+            let adjustment = chat.scroller.vadjustment();
             let from_end = adjustment.upper() - adjustment.value() - height(&gone);
-            gone.iter().for_each(|widget| panel.chat.remove(widget));
-            if panel.build_older() && !panel.stick.get() {
-                panel.anchor.set(Some(from_end));
+            gone.iter().for_each(|widget| chat.chat.remove(widget));
+            if chat.build_older() && !chat.stick.get() {
+                chat.anchor.set(Some(from_end));
             }
         });
     }
 
     /// Reads the page of exchanges after those the chat holds, once scrolled down to them, off the main
     /// loop, then builds their rows, letting go of the earliest past what it keeps.
-    pub(super) fn show_newer(self: &Rc<Self>) {
+    fn show_newer(self: &Rc<Self>) {
         let (session, after) = {
             let window = self.window.borrow();
             (window.session.clone(), window.after())
         };
         let Some(after) = after else { return };
-        if self.reading.replace(true) {
-            return;
-        }
-        let (panel, server) = (Rc::downgrade(self), self.server.clone());
-        glib::spawn_future_local(async move {
-            let page = server.newer(&session, after).await;
-            let Some(panel) = panel.upgrade() else { return };
-            panel.reading.set(false);
+        if self.reading.borrow().is_some() { return; }
+        let read = self.server.newer(&session, after);
+        self.reading.replace(Some(read.abort_handle()));
+        let chat = Rc::downgrade(self);
+        self.scope.spawn(async move {
+            let page = read.await.unwrap_or_default();
+            let Some(chat) = chat.upgrade() else { return };
+            chat.reading.take();
             let from = {
-                let mut window = panel.window.borrow_mut();
-                if window.session != session || window.after() != Some(after) {
+                let mut window = chat.window.borrow_mut();
+                if window.after() != Some(after) {
                     return;
                 }
                 let now = glib::DateTime::now_local().expect("the time now");
                 let rows = chat::tagged(&page.entries, window.entries.last().map(|entry| entry.time), &now);
                 window.append(page, rows)
             };
-            panel.build_at_end(from);
-            let gone = panel.window.borrow_mut().trim_start(KEPT);
-            panel.let_go_above(&gone);
+            chat.build_at_end(from);
+            let gone = chat.window.borrow_mut().trim_start(KEPT);
+            chat.let_go_above(&gone);
         });
     }
 
@@ -289,7 +371,7 @@ impl Panel {
     /// Sets [adjustment] to [value] and re-queues the viewport's allocation off layout signals:
     /// calling `set_value` inside `GtkViewport::size_allocate` drops the viewport's `queue_allocate`,
     /// leaving the rendered scroll offset behind the adjustment's value.
-    pub(super) fn scroll_to(&self, adjustment: &gtk::Adjustment, value: f64) {
+    fn scroll_to(&self, adjustment: &gtk::Adjustment, value: f64) {
         adjustment.set_value(value);
         if let Some(viewport) = self.scroller.child() {
             glib::idle_add_local_full(glib::Priority::HIGH_IDLE, glib::clone!(#[weak] viewport, #[upgrade_or] glib::ControlFlow::Break, move || {
@@ -326,7 +408,7 @@ fn height(widgets: &[gtk::Widget]) -> f64 {
 }
 
 /// The scroll position at the end of [adjustment].
-pub(super) fn end(adjustment: &gtk::Adjustment) -> f64 {
+fn end(adjustment: &gtk::Adjustment) -> f64 {
     (adjustment.upper() - adjustment.page_size()).max(0.0)
 }
 

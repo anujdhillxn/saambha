@@ -1,4 +1,4 @@
-//! COST-1, COST-2, COST-3, COST-4, COST-5 (specs/cost.md): the app, left alone, must cost next to nothing, little more
+//! COST-1, COST-2, COST-3, COST-4, COST-5, COST-6 (specs/cost.md): the app, left alone, must cost next to nothing, little more
 //! with its chat open, and not much while working (runs kept going by the fake claude on hang), even with
 //! several conversations working at once. It runs the release build on its own port and files (a second dot shows meanwhile) and
 //! measures what it uses while it sits idle. The desktop is in use meanwhile, so it judges the quietest
@@ -224,28 +224,13 @@ async fn closed_after_use_while_typing_run_continues() {
 
 async fn after_use(window: bool, working: bool) {
     let _alone = ONE_AT_A_TIME.lock().await;
-    let sessions: Vec<_> = (0..5).map(|_| format!("bench-{:x}", rand_word())).collect();
-    let history: Vec<_> = sessions.iter().flat_map(|session| {
-        let mut entries = conversation(session, EXCHANGES);
-        entries[0]["said"] = json!(format!("Command First {session}"));
-        entries[0]["title"] = json!(session);
-        entries[EXCHANGES - 1]["said"] = json!(format!("Command Last {session}"));
-        entries
-    }).collect();
-    // Keep mouse clicks off the user's desktop.
-    let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &sessions[0])], &history).await;
+    let (app, sessions) = loaded_chat(5).await;
     for (i, session) in sessions.iter().enumerate() {
         if i > 0 {
             app.click_dot().await;
             app.pick(session).await;
         }
-        let last = format!("Command Last {session}");
-        assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
-            "COST-5: opened {session}; expected {last}, saw {:?}", app.on_screen().await);
-        let first = format!("Command First {session}");
-        let scroll = support::desktop(app.pid(), &["scroll-to-first", "Command ", &first]).await;
-        assert!(scroll.status.success(),
-            "COST-5: scrolled {session} to the top repeatedly, never saw {first} in the viewport: {scroll:?}");
+        scroll_through(&app, session, "COST-5").await;
         if working && i + 1 == sessions.len() {
             app.write("agent/claude_mode", "hang");
             let text = format!("Work {:x}", rand_word());
@@ -315,4 +300,50 @@ async fn drag_dot_immediately_after_closing_card() {
     assert!(eventually(async || dot().is_some_and(|w| center(&w).iter().zip(target).all(|(a,b)| (a-b).abs() < 16))).await,
         "{case}: expected dot moved from {from:?} to {target:?}, got {:?}", dot());
     assert!(!app.on_screen().await.iter().any(|s| s == "Send"), "{case}: expected chat closed, Send is visible");
+}
+
+
+async fn loaded_chat(count: usize) -> (App, Vec<String>) {
+    let sessions: Vec<_> = (0..count).map(|_| format!("bench-{:x}", rand_word())).collect();
+    let history: Vec<_> = sessions.iter().flat_map(|session| {
+        let mut entries = conversation(session, EXCHANGES);
+        entries[0]["said"] = json!(format!("Command First {session}"));
+        entries[0]["title"] = json!(session);
+        entries[EXCHANGES - 1]["said"] = json!(format!("Command Last {session}"));
+        entries
+    }).collect();
+    // Keep mouse clicks off the user's desktop.
+    let app = App::start_with_wm("claude", &[("OPEN_CONVERSATION", &sessions[0])], &history).await;
+    (app, sessions)
+}
+
+async fn scroll_through(app: &App, session: &str, spec: &str) {
+    let last = format!("Command Last {session}");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
+        "{spec}: opened {session}; expected {last}, saw {:?}", app.on_screen().await);
+    let first = format!("Command First {session}");
+    let scroll = support::desktop(app.pid(), &["scroll-to-first", "Command ", &first]).await;
+    assert!(scroll.status.success(),
+        "{spec}: scrolled {session} to the top repeatedly, never saw {first} in the viewport: {scroll:?}");
+}
+
+/// COST-6
+#[tokio::test]
+#[ignore = "on-demand release build cost measurement"]
+async fn open_after_switching() {
+    let _alone = ONE_AT_A_TIME.lock().await;
+    let (app, sessions) = loaded_chat(6).await;
+    for pair in sessions.windows(2) {
+        scroll_through(&app, &pair[0], "COST-6").await;
+        app.pick(&pair[1]).await;
+    }
+    let switched = tokio::time::Instant::now();
+    let last = format!("Command Last {}", sessions.last().unwrap());
+    let case = format!("COST-6: switched after scrolling through five conversations; expected {last} (PSS + SwapPss)");
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
+        "{case}; saw {:?}", app.on_screen().await);
+    tokio::time::sleep_until(switched + Duration::from_secs(10)).await;
+    let memory = memory_mb(app.pid(), true);
+    assert!(memory > 0.0 && memory < 50.0, "{case}: expected under 50 MB after 10 s, got {memory:.2} MB");
+    within(&case, samples(app.pid(), true).await, Use { memory: 50.0, ..OPEN });
 }

@@ -263,3 +263,55 @@ fn check_release(server: &Server, dir: &Path) {
         assert!(!glib::signal::signal_has_handler_pending(&input, changed, None, true));
     }
 }
+
+/// COST-6: switch while the previous chat's older page is queued, then request the next chat's
+/// older page before the blocking pool can finish either read.
+pub(super) fn switching_during_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings::new(dir.path(), dir.path(), |_| None).unwrap();
+    let size = saambha::settings::HISTORY_PAGE;
+    let exchanges = ["first", "second"].into_iter().flat_map(|session| (0..=size).map(move |i| {
+        json!({"session": session, "time": i + 1, "said": format!("{session} {i}"), "reply": "ok"}).to_string()
+    })).collect::<Vec<_>>();
+    seed_history(&settings.history_database, &exchanges);
+    let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
+    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone(), &settings);
+    let panel = Panel::new(server.clone(), Rc::default(), Saved::new(dir.path().join("listing")), || {}, || {}, || {}, || {});
+    let card = panel.widget().upcast_ref();
+    server.resume("first");
+    panel.show(None);
+    wait_for(|| panel.settled(), "first chat");
+    let chat = find(card, "chat").unwrap();
+    let scroller = chat.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+    let old = chat.downgrade();
+    drop(chat);
+    let drain = || while glib::MainContext::default().iteration(false) {};
+    let older = || {
+        scroller.emit_by_name::<()>("edge-reached", &[&gtk::PositionType::Top]);
+        drain();
+    };
+    let request_page = || {
+        wait_for(|| {
+            older();
+            all(card, "said").len() == size
+        }, "the held page to build");
+        older();
+    };
+    let block = || {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        runtime.spawn_blocking(move || wait.recv());
+        release
+    };
+    // Queue the view between the two barriers, and both page reads behind the second.
+    let view = block();
+    server.resume("second");
+    panel.show(None);
+    drain();
+    let reads = block();
+    request_page();
+    drop(view);
+    wait_for(|| panel.settled() && old.upgrade().is_none(), "first chat released");
+    request_page();
+    drop(reads);
+    wait_for(|| all(card, "said").len() > size, "second chat's older page");
+}

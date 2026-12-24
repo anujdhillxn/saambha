@@ -109,15 +109,9 @@ impl Panel {
             button.set_visible(false);
         }
 
-        let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
-        let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
-        let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
-        chat.append(&working);
-        chat.append(&watching);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
-            .child(&Column::new(&chat))
             .build();
 
         let text = gtk::TextView::builder().buffer(&state.buffer).wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
@@ -210,8 +204,8 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new(Panel {
-            server, card, sidebar, sections, rail, agents, views, state, changed: Some(changed), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, chat, working, working_on: RefCell::new(Vec::new()), watching, watching_on: RefCell::new(Vec::new()), activity: RefCell::default(), scroller, stick: Rc::new(std::cell::Cell::new(true)), anchor: Rc::default(), loading: Rc::default(), toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: Rc::default(), window: Rc::default(), reading: Default::default(), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, agents, views, state, changed: Some(changed), tasks_mark, conversations, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, content: RefCell::default(), activity: RefCell::default(), scroller, toast, pinned_sessions: RefCell::new(pinned_file.load().unwrap_or_default()), pinned_file, pending_deletes: RefCell::new(HashSet::new()), expanded_conversations: RefCell::new(HashSet::new()), expanded_task_runs: RefCell::new(HashSet::new()), nested_subtasks: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
+            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), listed: RefCell::new(Vec::new()), shown: RefCell::default(), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file, tasks, tasks_listed: RefCell::new(Vec::new()),
         });
         panel.show_sidebar();
@@ -277,35 +271,6 @@ impl Panel {
                 panel.show(None);
                 panel.focus();
             }
-        }));
-        // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat;
-        // and those after, once scrolled down to, if they were let go.
-        panel.scroller.connect_edge_reached(glib::clone!(#[weak] panel, move |_, edge| match edge {
-            gtk::PositionType::Top => panel.show_older(),
-            gtk::PositionType::Bottom => panel.show_newer(),
-            _ => {}
-        }));
-        let adjustment = panel.scroller.vadjustment();
-        adjustment.connect_changed(glib::clone!(#[weak] panel, move |adjustment| {
-            if adjustment.upper() <= adjustment.page_size() {
-                panel.show_older();
-            }
-        }));
-        // As the chat grows, its end stays in view if it was, and otherwise what's in view stays.
-        adjustment.connect_upper_notify(glib::clone!(#[weak] panel, move |adjustment| {
-            if panel.stick.get() {
-                panel.scroll_to(adjustment, end(adjustment));
-            } else if let Some(from_end) = panel.anchor.take() {
-                panel.scroll_to(adjustment, adjustment.upper() - from_end);
-            }
-        }));
-        adjustment.connect_page_size_notify(glib::clone!(#[weak] panel, move |adjustment| {
-            if panel.stick.get() {
-                panel.scroll_to(adjustment, end(adjustment));
-            }
-        }));
-        adjustment.connect_value_changed(glib::clone!(#[weak] panel, move |adjustment| {
-            panel.stick.set(adjustment.value() >= end(adjustment) - 1.0 && !panel.window.borrow().later);
         }));
         panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.open_conversation().as_deref())));
         panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));

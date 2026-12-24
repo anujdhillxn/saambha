@@ -1,10 +1,10 @@
-//! A scrolled slot owns one component while mapped. Only UI work belongs to its scope:
+//! A component owns a mounted view and its UI work. Only UI work belongs to its scope:
 //! dropping a local waiter detaches, rather than cancels, the runtime job it awaits.
 use std::{cell::RefCell, rc::Rc};
 use gtk::{glib, prelude::*};
 
-struct Component {
-    root: gtk::Widget,
+pub(super) struct Component<T> {
+    pub state: T,
     scope: Rc<Scope>,
 }
 
@@ -28,12 +28,21 @@ impl Scope {
         source
     }
 
-    pub fn listen(&self, window: &gtk::Window, id: glib::SignalHandlerId) {
-        self.defer(glib::clone!(#[weak] window, move || window.disconnect(id)));
+    pub fn listen(&self, object: &impl IsA<glib::Object>, id: glib::SignalHandlerId) {
+        let object = object.as_ref();
+        self.defer(glib::clone!(#[weak] object, move || object.disconnect(id)));
     }
 }
 
-impl Drop for Component {
+impl<T> Component<T> {
+    pub fn mount(view: &gtk::ScrolledWindow, scope: Rc<Scope>, root: &impl IsA<gtk::Widget>, state: T) -> Self {
+        view.set_child(Some(root));
+        view.vadjustment().set_value(0.);
+        Self { state, scope }
+    }
+}
+
+impl<T> Drop for Component<T> {
     fn drop(&mut self) {
         for source in self.scope.sources.take() { source.destroy(); }
         for cleanup in self.scope.cleanup.take() { cleanup(); }
@@ -44,7 +53,7 @@ type Build = dyn Fn(&Rc<Scope>, &gtk::Window, &Rc<Slot>) -> gtk::Widget;
 
 pub(super) struct Slot {
     view: glib::WeakRef<gtk::ScrolledWindow>,
-    current: RefCell<Option<Component>>,
+    current: RefCell<Option<Component<()>>>,
     build: Box<Build>,
 }
 
@@ -64,9 +73,6 @@ impl Slot {
         self.current.take();
         let scope = Rc::default();
         let root = (self.build)(&scope, &view.root().and_downcast::<gtk::Window>().unwrap(), self);
-        let child = Component { root, scope };
-        view.set_child(Some(&child.root));
-        view.vadjustment().set_value(0.);
-        self.current.replace(Some(child));
+        self.current.replace(Some(Component::mount(&view, scope, &root, ())));
     }
 }

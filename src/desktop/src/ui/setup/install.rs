@@ -88,11 +88,16 @@ impl State {
     }
 }
 
+pub(in crate::ui) enum Host {
+    Wizard,
+    Settings(Rc<Scope>),
+}
+
 /// An *Install* button that runs [command] once confirmed, writing its notes with [note], and calls
 /// [done] when it succeeds. The widget keeps its state, so its holder may move it between parents.
-pub(in crate::ui) fn installer(scope: Option<Rc<Scope>>, runtime: Handle, command: String, note: fn(&str) -> gtk::Label, done: impl Fn() + 'static) -> gtk::Box {
+pub(in crate::ui) fn installer(host: Host, runtime: Handle, command: String, note: fn(&str) -> gtk::Label, done: impl Fn() + 'static) -> gtk::Box {
     let root = gtk::Box::new(gtk::Orientation::Vertical, theme::SPACE_M);
-    let flow = Rc::new(Flow { scope, root: root.downgrade(), runtime, command, note, done: Box::new(done), state: RefCell::new(State::Offered) });
+    let flow = Rc::new(Flow { host, root: root.downgrade(), runtime, command, note, done: Box::new(done), state: RefCell::new(State::Offered) });
     flow.show();
     root
 }
@@ -101,7 +106,7 @@ pub(in crate::ui) fn installer(scope: Option<Rc<Scope>>, runtime: Handle, comman
 type Step = Box<dyn Fn(&Rc<Flow>)>;
 
 struct Flow {
-    scope: Option<Rc<Scope>>,
+    host: Host,
     root: glib::WeakRef<gtk::Box>,
     runtime: Handle,
     command: String,
@@ -149,11 +154,7 @@ impl Flow {
         let (lines, mut said) = tokio::sync::mpsc::unbounded_channel();
         let command = self.command.clone();
         let job = self.runtime.spawn(async move { run(&command, lines).await });
-        // Leaving the wizard's page, or closing it, stops the install with its widget.
-        if self.scope.is_none() && let Some(root) = self.root.upgrade() {
-            let job = job.abort_handle();
-            root.connect_destroy(move |_| job.abort());
-        }
+        let abort = job.abort_handle();
         let flow = self.clone();
         let update = async move {
             while let Some(line) = said.recv().await { flow.set(State::Running(line)); }
@@ -162,7 +163,17 @@ impl Flow {
                 Err(why) => flow.set(State::Failed(why)),
             }
         };
-        if let Some(scope) = &self.scope { scope.spawn(update); } else { glib::spawn_future_local(update); }
+        match &self.host {
+            Host::Settings(scope) => { scope.spawn(update); }
+            // Only the wizard stops the install itself when its widget goes.
+            Host::Wizard => {
+                let update = glib::spawn_future_local(update);
+                self.root.upgrade().unwrap().connect_destroy(move |_| {
+                    abort.abort();
+                    update.abort();
+                });
+            }
+        }
     }
 }
 

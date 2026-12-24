@@ -19,7 +19,8 @@ use crate::ui::server::{Server, TaskRun, View};
 use crate::ui::theme;
 use agents::AgentsSection;
 use settings::SettingsSection;
-use chat_view::{end, rows};
+use chat_view::{Chat, rows};
+use super::component::{Component, Scope};
 use listing::{ListedTask, SidebarRow, of_a_task, task_title};
 use sidebar::{Section, mark_on};
 use tasks::running;
@@ -43,7 +44,6 @@ mod window;
 /// What the chat pane currently shows: either a conversation or a task's run list.
 #[derive(PartialEq)]
 enum Shown {
-    /// What it holds is in [Panel::window].
     Conversation {
         session: String,
         run_task: Option<String>,
@@ -115,22 +115,10 @@ pub struct Panel {
     stop: gtk::Button,
     /// Pauses the reply being spoken, and carries it on.
     pause: gtk::ToggleButton,
-    chat: gtk::Box,
-    /// The steps of the command being worked on, at the end of the chat.
-    working: gtk::Box,
-    working_on: RefCell<Vec<Step>>,
-    /// The background commands being watched in this conversation, at the end of the chat.
-    watching: gtk::Box,
-    watching_on: RefCell<Vec<Watching>>,
+    content: RefCell<Option<Component<Rc<Chat>>>>,
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
-    /// Whether the chat's end is in view, so it's kept there as the chat grows.
-    stick: Rc<std::cell::Cell<bool>>,
-    /// How far from the chat's end the view was when rows were added above it, to keep it there.
-    anchor: Rc<std::cell::Cell<Option<f64>>>,
-    /// Whether [Panel::show_older] is waiting for the chat to be laid out.
-    loading: Rc<std::cell::Cell<bool>>,
     /// Generic floating toast overlay at the bottom of the conversation pane.
     toast: Rc<Toast>,
     /// Pinned conversation session IDs, kept across restarts.
@@ -185,11 +173,7 @@ pub struct Panel {
     seen_file: Saved<std::collections::HashMap<String, f64>>,
     /// The rows listed in the Conversations list, in order.
     listed: RefCell<Vec<SidebarRow>>,
-    shown: Rc<RefCell<Option<Shown>>>,
-    /// What the chat holds of the conversation shown.
-    window: Rc<RefCell<window::Window>>,
-    /// Whether a page of exchanges before those read is being read.
-    reading: std::cell::Cell<bool>,
+    shown: RefCell<Option<Shown>>,
     /// The conversation the chat shows (None: New conversation), which what's typed goes to.
     current: RefCell<Option<String>>,
     /// The conversation whose messages are rendered in [chat] (None before the first view).
@@ -209,11 +193,21 @@ impl Drop for Panel {
 
 impl Panel {
     pub(super) fn latest(&self) {
-        if self.window.borrow().later {
-            self.shown.take();
-            self.window.take();
+        if let Some(chat) = self.content() {
+            if chat.window.borrow().later {
+                self.shown.take();
+                chat.window.take();
+            }
+            chat.scroll_to_end();
         }
-        self.scroll_to_end();
+    }
+
+    fn content(&self) -> Option<Rc<Chat>> {
+        self.content.borrow().as_ref().map(|c| c.state.clone())
+    }
+
+    fn scroll_to_end(&self) {
+        if let Some(chat) = self.content() { chat.scroll_to_end(); }
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -335,18 +329,18 @@ impl Panel {
     /// Runs [moved], which moves the card elsewhere, keeping where the chat is scrolled to.
     /// The same part of the conversation stays in view, however its rows rewrap at the new width.
     pub fn keep_scroll(&self, moved: impl FnOnce()) {
-        if self.stick.get() {
+        let Some(content) = self.content().filter(|c| !c.stick.get()) else {
             moved(); // the end stays in view
             return;
-        }
+        };
         let adjustment = self.scroller.vadjustment();
-        let anchor = chat::anchor(&rows(&self.chat), adjustment.value());
+        let anchor = chat::anchor(&rows(&content.chat), adjustment.value());
         moved();
         let Some(anchor) = anchor else { return };
         // Each frame until the rows are laid out at the new width and stay put.
-        let (chat, last, frames) = (self.chat.clone(), std::cell::Cell::new(None), std::cell::Cell::new(0));
-        self.scroller.add_tick_callback(move |_, _| {
-            let target = chat::anchored(&rows(&chat), anchor);
+        let (last, frames) = (std::cell::Cell::new(None), std::cell::Cell::new(0));
+        content.chat.add_tick_callback(move |chat, _| {
+            let target = chat::anchored(&rows(chat), anchor);
             adjustment.set_value(target);
             frames.set(frames.get() + 1);
             let settled = last.get() == Some(target) && (adjustment.value() - target).abs() < 0.5;
@@ -457,9 +451,11 @@ impl Panel {
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = current.and_then(|current| activity.work_in(current));
-        self.show_working(here);
-        let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
-        self.show_watching(&watching);
+        if let Some(chat) = self.content() {
+            chat.show_working(here);
+            let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
+            chat.show_watching(&watching);
+        }
         let running_here = current.is_some_and(|current| activity.running.iter().any(|running| running == current));
         self.stop.set_visible(activity.speaking || running_here || here.is_some());
         if !activity.speaking {
@@ -475,7 +471,7 @@ impl Panel {
         self.refreshes.set(refresh);
         let (panel, server) = (Rc::downgrade(self), self.server.clone());
         let viewing = self.state.viewing.borrow().clone();
-        let read = self.window.borrow().span();
+        let read = self.content().and_then(|c| c.window.borrow().span());
         glib::spawn_future_local(async move {
             let view = server.view(viewing, read).await;
             let Some(panel) = panel.upgrade() else { return };
@@ -494,7 +490,6 @@ impl Panel {
         }
         let viewing_task = self.state.viewing.borrow().clone();
         *self.rendered.borrow_mut() = Some(current.clone());
-        self.show_activity(current.as_deref());
         self.show_conversations(&listings, current.as_deref());
         self.show_tasks(tasks, current.as_deref(), viewing_task.as_deref());
         let now = glib::DateTime::now_local().expect("the time now");
@@ -519,6 +514,7 @@ impl Panel {
         } else {
             self.show_chat(conversation.map(|c| c.page).unwrap_or_default(), rows, run_task);
         }
+        self.show_activity(current.as_deref());
         self.shown_context.set(context);
         self.show_context();
         self.worker.replace(worker);

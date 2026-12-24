@@ -304,15 +304,16 @@ def main(pid, command, *args):
             if main(pid, "pick", name):
                 return 1
         return 0
-    if command == "pick":
+    if command in ("pick", "scroll-and-pick"):
+        target = args[-1] if command == "scroll-and-pick" else args[0]
         for i in range(root.get_child_count()):
             window = root.get_child_at_index(i)
             for node in showing(window):
                 if node.get_role_name() != "list":
                     continue
                 items = [node.get_child_at_index(j) for j in range(node.get_child_count())]
-                holding = [j for j, item in enumerate(items) if any(inner.get_name() == args[0] for inner in showing(item))]
-                nth = int(args[1]) if len(args) > 1 else 0
+                holding = [j for j, item in enumerate(items) if any(inner.get_name() == target for inner in showing(item))]
+                nth = int(args[1]) if command == "pick" and len(args) > 1 else 0
                 if len(holding) <= nth:
                     continue
                 # AT-SPI tells where the item is in its window; find that window on X by its size.
@@ -322,6 +323,10 @@ def main(pid, command, *args):
                 if at is None:
                     print(f"no X window of {pid} sized {size.width}x{size.height}", file=sys.stderr)
                     return 1
+                if command == "scroll-and-pick":
+                    # Resolve the row before scrolling so the click follows immediately.
+                    point = (at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2)
+                    return main(pid, "scroll-click", args[0], *point)
                 return 0 if click_at(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2) else 1
         return 1
     if command == "dot":
@@ -435,7 +440,7 @@ def main(pid, command, *args):
                 print(json.dumps({"left": min(a for a, _ in spans), "right": max(b for _, b in spans), "window": width}))
                 return 0
         return 1
-    if command in ("scroll", "scroll-to-first"):
+    if command in ("scroll", "scroll-to-first", "scroll-click"):
         for node in everything(root):
             if node.get_role_name() == "scroll pane" and any((n.get_name() or "").startswith(args[0]) for n in showing(node)):
                 for i in range(node.get_child_count()):  # its scroll bars
@@ -443,12 +448,22 @@ def main(pid, command, *args):
                     value = bar.get_value_iface() if bar.get_role_name() == "scroll bar" else None
                     if value is None:
                         continue
+                    if command == "scroll-click":
+                        if value.get_current_value() <= 0:
+                            return 1
+                        value.set_current_value(0.0)
+                        return 0 if click_at(*args[1:]) else 2
                     if command == "scroll-to-first":
                         # Reaching the top may prepend another exchange and move the scrollbar.
                         # Keep the same bar while the history grows rather than walking it all per step.
                         for _ in range(80):
                             value.set_current_value(0.0)
                             time.sleep(0.1)
+                            if len(args) > 2:
+                                for label in showing(node):
+                                    if (label.get_name() or "").startswith(args[2]):
+                                        print("unexpected reply", label.get_name())
+                                        return 2
                             if value.get_current_value() > 0:
                                 continue
                             area = node.get_extents(Atspi.CoordType.WINDOW)

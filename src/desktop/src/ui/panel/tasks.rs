@@ -11,7 +11,7 @@ use crate::ui::server::{SubtaskRun, TaskRun};
 use crate::ui::theme;
 
 use super::sidebar::accordion_toggle;
-use super::widgets::{clear, fitted};
+use super::widgets::fitted;
 use super::{Panel, Shown, window};
 
 impl Panel {
@@ -48,9 +48,7 @@ impl Panel {
             return;
         }
         *self.shown.borrow_mut() = Some(shown);
-        *self.window.borrow_mut() = window::Window::default();
-        clear(&self.chat);
-        clear(&self.pinned);
+        let view = self.mount(window::Window::default());
         self.toggle.set_visible(true);
         self.fold(&task.name);
 
@@ -79,7 +77,7 @@ impl Panel {
                 .justify(gtk::Justification::Center)
                 .vexpand(true)
                 .build();
-            self.chat.append(&empty);
+            view.chat.append(&empty);
         } else {
             let now = glib::DateTime::now_local().expect("the time now");
             for run in runs {
@@ -116,7 +114,7 @@ impl Panel {
                 button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
                 let session = run.session.clone();
                 button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
-                self.chat.append(&button);
+                view.chat.append(&button);
                 if !run.subtasks.is_empty() {
                     let expanded = self.expanded_task_runs.borrow().contains(&run.session);
                     let any_running = run.subtasks.iter().any(|a| running_now.contains(&a.session));
@@ -146,8 +144,8 @@ impl Panel {
                             button.update_state(&[gtk::accessible::State::Expanded(Some(now_expanded))]);
                         }
                     ));
-                    self.chat.append(&toggle);
-                    self.chat.append(&subtasks_box);
+                    view.chat.append(&toggle);
+                    view.chat.append(&subtasks_box);
                 }
             }
         }

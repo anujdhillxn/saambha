@@ -289,6 +289,9 @@ impl Panel {
         button
     }
 
+}
+
+impl super::Chat {
     /// Lists live activity under the command: tool steps as the agent takes them, plus a working indicator
     /// row for the current task (e.g. "Thinking" or "Compacting") when no tool step is active.
     pub(super) fn show_working(&self, work: Option<&Work>) {
@@ -318,6 +321,9 @@ impl Panel {
         *self.watching_on.borrow_mut() = watches.to_vec();
     }
 
+}
+
+impl Panel {
     /// Shows the card of task [name], or folds it away, as last left, with the toggle to do the other.
     pub(super) fn fold(&self, name: &str) {
         let collapsed = self.collapsed.load().unwrap_or_default().contains(name);

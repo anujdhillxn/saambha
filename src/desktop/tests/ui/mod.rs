@@ -58,6 +58,7 @@ pub(super) fn run() -> std::process::ExitCode {
     monitor_changes_are_seen_without_a_mapped_stage();
     stage_releases_its_surface_between_uses();
     dropdown_selection_is_gray();
+    switching_during_read();
     let world = world();
     let checks: [(&str, Check); 28] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
