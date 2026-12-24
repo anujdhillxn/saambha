@@ -1,34 +1,170 @@
-use super::widgets::{clear, effort_slider, harness_segments, model_list};
+use gtk::pango;
+use crate::agents::team::Worker;
+use super::tasks::running;
+use super::widgets::{clear, context_bar, drag_mark, effort_slider, harness_segments, icon_button, model_list};
 use super::*;
 
-impl Panel {
-    pub(super) fn connect_composer(self: &Rc<Self>, send_button: &gtk::Button) {
-        let panel = self;
+const PLACEHOLDER: &str = "Type a command";
+
+/// Inputs and panel callbacks for mounting the command composer.
+pub(super) struct Footer {
+    pub server: Server,
+    pub state: Rc<PanelState>,
+    pub sent: Box<dyn Fn()>,
+    pub refresh: Box<dyn Fn()>,
+}
+
+/// The panel’s handle for focusing the input and updating it as the conversation changes.
+pub(super) struct Composer {
+    server: Server,
+    state: Rc<PanelState>,
+    sent: Box<dyn Fn()>,
+    refresh: Box<dyn Fn()>,
+    stop: gtk::Button,
+    /// Pauses the reply being spoken, and carries it on.
+    pause: gtk::ToggleButton,
+    /// The command composer at the bottom, hidden while viewing a task's run list.
+    footer: gtk::Box,
+    /// What's typed: Enter sends it, Shift+Enter starts a new line.
+    text: gtk::TextView,
+    /// Shown in [text] while it's empty: the command the last reply offered (Tab takes it), else a hint.
+    placeholder: gtk::Label,
+    /// The command the last reply offered, if it did.
+    next: RefCell<String>,
+    attachments: gtk::Box,
+    /// How full the model's context is: clicked, it compacts the conversation; its mark is dragged to
+    /// set where conversations are compacted.
+    context: gtk::Button,
+    /// What the bar draws: the share used, and its colour.
+    fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>,
+    /// Where on the bar its mark is: the share of the context past which conversations are compacted.
+    mark: Rc<std::cell::Cell<f64>>,
+    /// The context the bar shows, if any.
+    shown_context: std::cell::Cell<Option<crate::agent::Context>>,
+    model: gtk::Button,
+    model_name: gtk::Label,
+    model_arrow: gtk::Label,
+    models: gtk::Box,
+    models_popup: gtk::Popover,
+    /// Whether main Saambha has harnesses, models or efforts to switch between.
+    switchable: std::cell::Cell<bool>,
+    /// Who works on the conversation shown, if it's an agent's task.
+    worker: RefCell<Option<Worker>>,
+    /// The conversation the chat shows (None: New conversation), which what's typed goes to.
+    current: RefCell<Option<String>>,
+}
+
+impl Component<Rc<Composer>> for Footer {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<Composer>) {
+        let Self { server, state, sent, refresh } = self;
+        let text = gtk::TextView::builder().buffer(&state.buffer).wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
+        // As wide as the field, whatever it says (an offered command can be long): cut short past that.
+        let placeholder = gtk::Label::builder().label(PLACEHOLDER).css_classes(["placeholder"]).xalign(0.0)
+            .halign(gtk::Align::Fill).valign(gtk::Align::Start).can_target(false)
+            .ellipsize(pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).build();
+        placeholder.set_visible(state.buffer.char_count() == 0);
+        let changed = state.buffer.connect_changed(glib::clone!(#[weak] placeholder, move |buffer| placeholder.set_visible(buffer.char_count() == 0)));
+        let field = gtk::Overlay::builder().child(&gtk::ScrolledWindow::builder()
+            .child(&text).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
+        // One line high, whatever is typed: more lines scroll.
+        let line_height = text.create_pango_layout(Some("Ag")).pixel_size().1;
+        if let Some(scroller) = field.child().and_downcast::<gtk::ScrolledWindow>() {
+            scroller.set_min_content_height(line_height);
+            scroller.set_max_content_height(line_height);
+        }
+        field.add_overlay(&placeholder);
+        scope.listen(&state.buffer, changed);
+        field.add_css_class("field");
+        field.set_hexpand(true);
+        let send_button = icon_button(icon::SEND, "Send");
+        send_button.add_css_class("primary");
+        let stop = icon_button(icon::STOP, "Stop");
+        for button in [&send_button, &stop] {
+            button.add_css_class("action");
+        }
+        stop.add_css_class("stop");
+        stop.set_visible(false);
+        let pause = gtk::ToggleButton::builder().child(&icon::new(icon::PAUSE)).css_classes(["icon", "action"]).tooltip_text("Pause the reply").visible(false).build();
+        pause.connect_toggled(|pause| {
+            let paused = pause.is_active();
+            pause.set_child(Some(&icon::new(if paused { icon::PLAY } else { icon::PAUSE })));
+            pause.set_tooltip_text(Some(if paused { "Carry on with the reply" } else { "Pause the reply" }));
+        });
+        let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
+        let mark = Rc::new(std::cell::Cell::new(server.auto_compact()));
+        let context = gtk::Button::builder().child(&context_bar(fill.clone(), mark.clone())).css_classes(["context"])
+            .valign(gtk::Align::Center).visible(false).build();
+        context.update_property(&[gtk::accessible::Property::Label("Context")]);
+        // Offering nothing to switch to until the models are listed (see show_choices).
+        let (model_name, model_arrow) = (gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).max_width_chars(theme::MODEL_NAME_CHARS).build(), gtk::Label::builder().label("▾").visible(false).build());
+        let model_parts = gtk::Box::builder().spacing(theme::SPACE_XS).build();
+        model_parts.append(&model_name);
+        model_parts.append(&model_arrow);
+        let model = gtk::Button::builder().child(&model_parts).css_classes(["meta", "model"]).tooltip_text("Harness, model and effort").sensitive(false).build();
+        // Over the panel, above the model and lined up with its right edge (the panel's content edge),
+        // so choosing one changes nothing in the panel's layout and nothing sticks out of it.
+        let models_popup = gtk::Popover::builder().child(&models).css_classes(["models"]).position(gtk::PositionType::Top)
+            .halign(gtk::Align::End).has_arrow(false).build();
+        models_popup.set_parent(&model);
+        let meta = gtk::Box::builder().spacing(theme::SPACE_L).build();
+        meta.append(&context);
+        model.set_hexpand(true);
+        model.set_halign(gtk::Align::End); // on the right, with or without the context bar
+        meta.append(&model);
+        let actions = gtk::Box::builder().spacing(theme::SPACE_XS).build();
+        for button in [send_button.upcast_ref::<gtk::Widget>(), stop.upcast_ref(), pause.upcast_ref()] {
+            actions.append(button);
+        }
+        meta.append(&actions);
+        let footer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["footer"]).spacing(theme::SPACE_S).build();
+        let attachments = gtk::Box::builder().spacing(theme::GAP).visible(false).build();
+        for part in [attachments.upcast_ref::<gtk::Widget>(), field.upcast_ref(), meta.upcast_ref()] {
+            footer.append(part);
+        }
+
+        scope.defer(glib::clone!(#[strong] models_popup, move || models_popup.unparent()));
+        let composer = Rc::new(Composer {
+            server, state, sent, refresh, footer, stop, pause, text, placeholder, next: RefCell::default(), attachments,
+            context, fill, mark, shown_context: Default::default(), model, model_name, model_arrow,
+            models, models_popup, switchable: Default::default(), worker: RefCell::default(), current: RefCell::default(),
+        });
+        composer.show_pictures();
+        let bar = composer.context.child().and_downcast::<gtk::DrawingArea>().expect("the context bar");
+        let dragged = drag_mark(&bar, composer.mark.clone(), glib::clone!(#[weak] composer, move |to| {
+            composer.mark.set(to);
+            composer.show_context();
+        }), glib::clone!(#[weak] composer, move |to| composer.server.set_auto_compact(to)));
+        composer.context.connect_clicked(glib::clone!(#[weak] composer, move |_| if !dragged.get() {
+            composer.server.compact();
+        }));
+        composer.stop.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.server.stop(composer.server.open_conversation().as_deref())));
+        composer.pause.connect_toggled(glib::clone!(#[weak] composer, move |pause| composer.server.pause_speaking(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
         let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-        paste.connect_key_pressed(glib::clone!(#[weak] panel, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, modifiers| {
+        paste.connect_key_pressed(glib::clone!(#[weak] composer, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, modifiers| {
             if matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter) && !modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
-                panel.send();
+                composer.send();
                 return glib::Propagation::Stop;
             }
             // Tab in an empty field takes the command the last reply offered.
-            if key == gtk::gdk::Key::Tab && panel.text.buffer().char_count() == 0 {
-                let next = panel.next.borrow().clone();
+            if key == gtk::gdk::Key::Tab && composer.text.buffer().char_count() == 0 {
+                let next = composer.next.borrow().clone();
                 if !next.is_empty() {
-                    panel.text.buffer().set_text(&next);
+                    composer.text.buffer().set_text(&next);
                     return glib::Propagation::Stop;
                 }
             }
             let ctrl_v = modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) && matches!(key, gtk::gdk::Key::v | gtk::gdk::Key::V);
-            let clipboard = panel.text.clipboard();
+            let clipboard = composer.text.clipboard();
             if !ctrl_v || !clipboard.formats().contains_type(gtk::gdk::Texture::static_type()) {
                 return glib::Propagation::Proceed;
             }
-            let panel = Rc::downgrade(&panel);
+            let composer = Rc::downgrade(&composer);
             glib::spawn_future_local(async move {
                 match clipboard.read_texture_future().await {
                     Ok(Some(texture)) => {
-                        if let Some(panel) = panel.upgrade() { panel.attach(&texture); }
+                        if let Some(composer) = composer.upgrade() { composer.attach(&texture); }
                     }
                     Ok(None) => {}
                     Err(e) => log::warn!("Can't read the pasted picture: {e}"),
@@ -36,17 +172,49 @@ impl Panel {
             });
             glib::Propagation::Stop
         }));
-        panel.text.add_controller(paste);
-        send_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.send()));
-        panel.model.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            if panel.worker.borrow().is_none() {
-                panel.models_popup.popup();
+        composer.text.add_controller(paste);
+        send_button.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.send()));
+        composer.model.connect_clicked(glib::clone!(#[weak] composer, move |_| {
+            if composer.worker.borrow().is_none() {
+                composer.models_popup.popup();
             }
         }));
+        (composer.footer.clone().upcast(), composer)
+    }
+}
+
+impl Composer {
+    pub(super) fn current(&self) -> Option<String> { self.current.borrow().clone() }
+
+    pub(super) fn focus(&self) { self.text.grab_focus(); }
+
+    pub(super) fn offer(&self, next: String) {
+        self.placeholder.set_label(if next.is_empty() { PLACEHOLDER } else { &next });
+        self.next.replace(next);
+    }
+
+    pub(super) fn activity(&self, speaking: bool, working: bool) {
+        self.stop.set_visible(speaking || working);
+        if !speaking {
+            self.pause.set_active(false);
+        }
+        self.pause.set_visible(speaking);
+    }
+
+    pub(super) fn update(&self, visible: bool, context: Option<crate::agent::Context>, worker: Option<Worker>) {
+        let footer_was_visible = self.footer.get_visible();
+        self.footer.set_visible(visible);
+        if !footer_was_visible && visible {
+            self.text.grab_focus();
+        }
+        self.shown_context.set(context);
+        self.show_context();
+        self.worker.replace(worker);
+        self.show_running();
     }
 
     /// How full the shown context is, against the mark.
-    pub(super) fn show_context(&self) {
+    fn show_context(&self) {
         let context = self.shown_context.get();
         if let Some(context) = context {
             let fill = chat::fill(context, self.mark.get());
@@ -84,7 +252,7 @@ impl Panel {
         self.show_pictures();
     }
 
-    pub(super) fn show_pictures(self: &Rc<Self>) {
+    fn show_pictures(self: &Rc<Self>) {
         clear(&self.attachments);
         let pictures = self.state.attached.borrow();
         self.attachments.set_visible(!pictures.is_empty());
@@ -109,16 +277,16 @@ impl Panel {
     /// Shows the picture in [path] above the entry, to send with the command.
     fn add_picture(self: &Rc<Self>, path: std::path::PathBuf) {
         let thumbnail = gtk::Picture::for_filename(&path);
-        thumbnail.set_size_request(48, 48);
+        thumbnail.set_size_request(theme::ATTACHMENT_SIZE, theme::ATTACHMENT_SIZE);
         thumbnail.set_content_fit(gtk::ContentFit::Cover);
         let remove = gtk::Button::builder().label("×").tooltip_text("Remove").valign(gtk::Align::Start).build();
-        let chip = gtk::Box::builder().spacing(2).build();
+        let chip = gtk::Box::builder().spacing(theme::SPACE_XXS).build();
         chip.append(&thumbnail);
         chip.append(&remove);
-        remove.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, #[weak] chip, #[strong] path, move |_| {
-            panel.state.attached.borrow_mut().retain(|p| *p != path);
-            panel.attachments.remove(&chip);
-            panel.attachments.set_visible(!panel.state.attached.borrow().is_empty());
+        remove.connect_clicked(glib::clone!(#[weak(rename_to = composer)] self, #[weak] chip, #[strong] path, move |_| {
+            composer.state.attached.borrow_mut().retain(|p| *p != path);
+            composer.attachments.remove(&chip);
+            composer.attachments.set_visible(!composer.state.attached.borrow().is_empty());
         }));
         self.attachments.append(&chip);
     }
@@ -136,31 +304,31 @@ impl Panel {
         clear(&self.attachments);
         self.attachments.set_visible(false);
         let text = with_pictures(&typed, &pictures);
-        let conversation = self.current.borrow().clone();
-        let (panel, server) = (Rc::downgrade(self), self.server.clone());
-        self.scroll_to_end();
+        let conversation = self.current();
+        let (composer, server) = (Rc::downgrade(self), self.server.clone());
+        (self.sent)();
         glib::spawn_future_local(async move {
             server.send_command(conversation.as_deref(), &text, crate::services::Source::Typed).await;
-            if let Some(panel) = panel.upgrade() { panel.show(None); }
+            if let Some(composer) = composer.upgrade() { (composer.refresh)(); }
         });
     }
 
     /// Lists the current harness's models again and offers them, keeping the keyboard where it is.
     pub(super) fn refresh_choices(self: &Rc<Self>) {
-        let (panel, server) = (Rc::downgrade(self), self.server.clone());
+        let (composer, server) = (Rc::downgrade(self), self.server.clone());
         glib::spawn_future_local(async move {
             let harness = server.harness().0;
             let models = server.models().await;
-            let Some(panel) = panel.upgrade() else { return };
-            if panel.server.harness().0 == harness {
-                panel.show_choices(models);
+            let Some(composer) = composer.upgrade() else { return };
+            if composer.server.harness().0 == harness {
+                composer.show_choices(models);
             }
         });
     }
 
     /// Names the harness, model and effort the next command runs with on the button, which offers
     /// them to switch unless an agent's task is shown: that runs as its AGENT.md says.
-    pub(super) fn show_running(&self) {
+    fn show_running(&self) {
         let ((harness, _), model, (effort, _)) = (self.server.harness(), self.server.model(), self.server.effort());
         let (label, tip) = running(self.worker.borrow().as_ref(), &harness, &model, &effort);
         self.model_name.set_label(&label);
@@ -183,22 +351,22 @@ impl Panel {
         clear(&self.models);
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         self.models.append(&heading("Harness"));
-        let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = panel)] self, move |name| {
-            panel.server.switch_harness(name);
-            panel.refresh_choices();
+        let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
+            composer.server.switch_harness(name);
+            composer.refresh_choices();
         }));
         self.models.append(&segments);
         self.models.append(&heading("Model"));
-        let list = model_list(models, &model, glib::clone!(#[weak(rename_to = panel)] self, move |name| {
+        let list = model_list(models, &model, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
             let model = name.to_string();
-            let (panel, server) = (Rc::downgrade(&panel), panel.server.clone());
+            let (composer, server) = (Rc::downgrade(&composer), composer.server.clone());
             glib::spawn_future_local(async move {
                 server.switch_model(&model).await;
-                let Some(panel) = panel.upgrade() else { return };
-                if panel.server.model() == model {
-                    panel.show_running();
+                let Some(composer) = composer.upgrade() else { return };
+                if composer.server.model() == model {
+                    composer.show_running();
                 } else {
-                    panel.refresh_choices();
+                    composer.refresh_choices();
                 }
             });
         }));
@@ -209,10 +377,10 @@ impl Panel {
         if efforts.len() > 1 {
             self.models.append(&heading("Effort"));
             // Keep the slider in place while dragging. Only the button's label follows.
-            let slider = effort_slider(efforts, &effort, glib::clone!(#[weak(rename_to = panel)] self, move |picked| {
-                if picked != panel.server.effort().0 {
-                    panel.server.switch_effort(picked);
-                    panel.show_running();
+            let slider = effort_slider(efforts, &effort, glib::clone!(#[weak(rename_to = composer)] self, move |picked| {
+                if picked != composer.server.effort().0 {
+                    composer.server.switch_effort(picked);
+                    composer.show_running();
                 }
             }));
             self.models.append(&slider);

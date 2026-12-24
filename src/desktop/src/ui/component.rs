@@ -40,10 +40,10 @@ pub(super) struct Mounted<T> {
 }
 
 impl<T> Mounted<T> {
-    pub fn new(view: &gtk::ScrolledWindow, component: impl Component<T>) -> Self {
+    pub fn new(attach: impl FnOnce(&gtk::Widget), component: impl Component<T>) -> Self {
         let scope = Rc::default();
         let (root, handle) = component.build(Rc::clone(&scope));
-        view.set_child(Some(&root));
+        attach(&root);
         Self { handle, scope }
     }
 }
@@ -75,7 +75,7 @@ impl<T> Place<T> {
     pub fn show(&self, component: impl Component<T>) -> T where T: Clone {
         self.empty();
         self.view.vadjustment().set_value(0.);
-        let mounted = Mounted::new(&self.view, component);
+        let mounted = Mounted::new(|root| self.view.set_child(Some(root)), component);
         let handle = mounted.handle.clone();
         self.current.replace(Some(mounted));
         handle

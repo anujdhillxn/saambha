@@ -472,14 +472,15 @@ async fn a_watch_finishing_in_a_conversation_not_shown_runs_with_its_own_picks()
         "CHAT-16: a watch finishing in {session} (agy) while the chat shows a new conversation (claude); expected the pickers still to show \"claude · claude-haiku-5-5\"; on screen: {shown:?}");
 }
 
-/// CHAT-17
+/// CHAT-17, CHAT-30
 #[tokio::test]
 async fn unsent_text_is_kept_per_conversation_and_sending_clears_only_the_shown_ones() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let [(first, first_reply, first_said), (other, other_reply, other_said)] =
         [(), ()].map(|_| (format!("conversation-{}", word()), format!("Noted {}.", word()), format!("{} {}", word(), word())));
+    let offer = format!("next {}", word());
     let history = [
-        json!({"time": now - 120, "said": first_said, "reply": first_reply, "session": first}),
+        json!({"time": now - 120, "next": offer, "said": first_said, "reply": first_reply, "session": first}),
         json!({"time": now - 60, "said": other_said, "reply": other_reply, "session": other}),
     ];
     let app = App::start("claude", &[("OPEN_CONVERSATION", &first), ("CONVERSATION_TTL", &TWO_HOURS.to_string())], &history).await;
@@ -488,11 +489,34 @@ async fn unsent_text_is_kept_per_conversation_and_sending_clears_only_the_shown_
     let [a, b, n] = [(), (), ()].map(|_| format!("{} {} {}", word(), word(), word()));
     let field = async |want: &str| eventually(async || unsent(&app).await.as_deref() == Some(want)).await;
 
+    let focus = async || desktop(app.pid(), &["focus"]).await.stdout;
+    let tab = async |text: &str, moves: bool| {
+        assert!(desktop(app.pid(), &["focus-field"]).await.status.success(),
+            "CHAT-30: couldn't focus the command field holding {text:?}: {:?}", app.on_screen().await);
+        let before = focus().await;
+        assert!(desktop(app.pid(), &["key", "Tab"]).await.status.success(),
+            "CHAT-30: couldn't press Tab with {text:?} in the input");
+        if moves {
+            assert!(eventually(async || { let after = focus().await; !after.is_empty() && after != before }).await && field(text).await,
+                "CHAT-30: Tab with {text:?} should move focus and preserve text; focus {:?} -> {:?}, input {:?}",
+                String::from_utf8_lossy(&before), String::from_utf8_lossy(&focus().await), unsent(&app).await);
+        }
+    };
+    assert!(field("").await && app.on_screen().await.contains(&offer),
+        "CHAT-30: expected empty input showing {offer:?}, got {:?}, screen {:?}", unsent(&app).await, app.on_screen().await);
+    tab("", false).await;
+    assert!(field(&offer).await && runs(&app).is_empty(),
+        "CHAT-30: Tab should fill {offer:?} unsent; got {:?}, calls {:?}", unsent(&app).await, runs(&app));
+
     type_unsent(&app, &a).await;
+    tab(&a, true).await;
     app.pick(&other_said).await;
     assert!(shows(&app, &other_reply, Some(&first_reply)).await, "test setup: picked {other}; on screen: {:?}", app.on_screen().await);
     assert!(field("").await,
         "CHAT-17: typed {a:?} unsent in {first}, then switched to {other}, which has none; expected an empty input; it holds {:?}", unsent(&app).await);
+    assert!(app.on_screen().await.iter().any(|s| s.contains("Type a command")),
+        "CHAT-30: switched to {other} with no offer; expected Type a command, saw {:?}", app.on_screen().await);
+    tab("", true).await;
     type_unsent(&app, &b).await;
     app.click("New conversation").await;
     assert!(eventually(async || !app.on_screen().await.contains(&other_reply)).await, "test setup: clicked New conversation; on screen: {:?}", app.on_screen().await);

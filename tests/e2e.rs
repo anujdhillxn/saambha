@@ -35,12 +35,13 @@ async fn a_command_with_speak_none_replies_without_speaking() {
     }
 }
 
-/// API-4
+/// API-4, CHAT-31
 #[tokio::test]
 async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
         let local = app.device(HERE);
+        app.click_dot().await;
         app.write("voice/speech_seconds", "30");
 
         local.post("/command", Some(json!({"text": "tell me a long story"}))).await;
@@ -49,7 +50,65 @@ async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
         local.post("/command", Some(json!({"text": "stop", "speak": "none"}))).await;
 
         assert!(eventually(async || !running(speaking)).await, "{harness}");
+        assert!(eventually(async || {
+            let screen = app.on_screen().await;
+            screen.iter().any(|s| s == "Send") && !screen.iter().any(|s| s == "Pause the reply" || s == "Carry on with the reply")
+        }).await,
+            "CHAT-31: stopped speech {speaking} with another command; expected pause control gone, saw {:?}", app.on_screen().await);
     }
+}
+
+/// CHAT-31
+#[tokio::test]
+async fn pause_and_carry_on_with_the_rest_of_a_reply() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::time::{Duration, sleep};
+
+    // Append across invocations so restarting the reply cannot erase repeated chunks.
+    let work = support::prepare_work(&[]);
+    let piper = work.path().join("paced-piper");
+    std::fs::write(&piper, format!(r#"#!/bin/sh
+"{}" "$@" || exit 1
+for chunk in $(seq 1 80); do
+    echo "$chunk" >> "$HOME/chunks"
+    sleep 0.05
+done
+"#, support::fake("piper"))).unwrap();
+    std::fs::set_permissions(&piper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let app = App::start_with_files(work, "claude", &[("PIPER_BIN", piper.to_str().unwrap())]).await;
+    app.click_dot().await;
+    let text = support::word();
+    let reply = format!("You said: {text}");
+    app.device(HERE).post("/command", Some(json!({"text": text}))).await;
+    let pause = "Pause the reply";
+    let resume = "Carry on with the reply";
+    let shows = async |names: &[&str]| {
+        let screen = app.on_screen().await;
+        names.iter().all(|name| screen.iter().any(|s| s == name))
+    };
+    let chunks = || app.file("chunks");
+    let expected: String = (1..=80).map(|n| format!("{n}\n")).collect();
+    assert!(eventually(async || app.spoken() == reply && !chunks().is_empty() && shows(&[pause, "Send", "Stop"]).await).await,
+        "CHAT-31: expected Pause, Send and Stop while speaking {reply:?}, got {:?}, chunks {:?}", app.on_screen().await, chunks());
+    app.click(pause).await;
+    assert!(eventually(async || shows(&[resume]).await).await,
+        "CHAT-31: paused {reply:?}; expected Carry on, saw {:?}", app.on_screen().await);
+    let paused = chunks();
+    assert!(expected.starts_with(&paused) && paused != expected,
+        "CHAT-31: paused {reply:?}; expected part of chunks 1–80 in order, got {paused:?}");
+    // Leave the speaker several opportunities to advance while the reply is paused.
+    sleep(Duration::from_secs(1)).await;
+    assert!(shows(&[&reply, resume, "Stop"]).await && chunks() == paused,
+        "CHAT-31: expected {reply:?} still paused at {paused:?}, got {:?}, screen {:?}", chunks(), app.on_screen().await);
+    app.click(resume).await;
+    assert!(eventually(async || chunks().len() > paused.len() && shows(&[pause]).await).await,
+        "CHAT-31: carried on with {reply:?}; expected progress after {paused:?} with Pause available, got {:?}, screen {:?}", chunks(), app.on_screen().await);
+    assert!(eventually(async || {
+        let screen = app.on_screen().await;
+        screen.contains(&reply) && !screen.iter().any(|s| s == pause || s == resume || s == "Stop")
+    }).await, "CHAT-31: expected speech controls gone after {reply:?}, saw {:?}", app.on_screen().await);
+    assert_eq!(chunks(), expected,
+        "CHAT-31: carried on with {reply:?} after {paused:?}; expected chunks 1–80 exactly once in order when Pause disappeared");
 }
 
 /// API-5

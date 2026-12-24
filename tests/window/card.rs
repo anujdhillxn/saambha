@@ -93,16 +93,18 @@ async fn reopen_at_latest_includes_new_messages() {
         "DOT-5: left at latest, received {marker} while closed; expected bottom {bottom}, got {scroll}");
 }
 
-/// DOT-5
+/// DOT-5, CHAT-17, CHAT-32
 #[tokio::test]
 async fn reopening_keeps_an_unsent_picture() {
     let (app, _) = open(1).await;
-    let colour = format!("{:02x}{:02x}{:02x}", number(180, 250), number(10, 80), number(100, 170));
-    let picture = |action: &str| {
+    let random_colour = || format!("{:02x}{:02x}{:02x}", number(180, 250), number(10, 80), number(100, 170));
+    let colour = random_colour();
+    let check = |action: &str, colour: &str| {
         let mut cmd = std::process::Command::new("python3");
         app.apply_display_env(&mut cmd);
-        cmd.arg(support("attachment.py")).arg(app.pid().to_string()).args([action, &colour]).output().unwrap()
+        cmd.arg(support("attachment.py")).arg(app.pid().to_string()).args([action, colour]).output().unwrap()
     };
+    let picture = |action: &str| check(action, &colour);
     let paste = picture("paste");
     assert!(paste.status.success(), "DOT-5: couldn't paste picture #{colour}: {}", String::from_utf8_lossy(&paste.stderr));
     let visible = async || picture("visible").status.success();
@@ -114,6 +116,37 @@ async fn reopening_keeps_an_unsent_picture() {
     assert!(eventually(visible).await,
         "DOT-5: left picture #{colour} attached without sending, reopened after 12s; expected same thumbnail, got {:?}; saw {:?}",
         picture("visible"), app.on_screen().await);
+
+    for (i, text) in [word(), String::new()].iter().enumerate() {
+        let colour = if i == 0 { colour.clone() } else { random_colour() };
+        let picture = |action: &str| check(action, &colour);
+        let case = format!("CHAT-32: pasted #{colour} and sent {text:?}");
+        assert!((i == 0 || picture("paste").status.success()) && eventually(async || {
+            let Some([_, y, _, _]) = bounds(&app, "field-bounds").await else { return false };
+            picture(&format!("above:{y}")).status.success()
+        }).await, "{case}: expected a thumbnail above the field before sending, saw {:?}", app.on_screen().await);
+        app.type_in_chat(text).await;
+        let calls = || app.file("agent/claude_calls.jsonl");
+        assert!(eventually(async || calls().lines().count() > i).await,
+            "{case}: expected Claude to run, got {}", calls());
+        let call: Value = serde_json::from_str(calls().lines().nth(i).unwrap()).unwrap();
+        let input = call["input"].as_str().unwrap_or_default();
+        let path = input.split_whitespace().map(|s| s.trim_matches(['[', ']', ',', '"']))
+            .find(|s| Path::new(s).is_absolute() && Path::new(s).is_file()).unwrap_or_default();
+        assert!(input.contains(text) && !path.is_empty() && picture(path).status.success(),
+            "{case}: expected command with a readable file matching #{colour}, got {input:?}");
+        assert!(eventually(async || picture("visible").status.code() == Some(1)).await, "CHAT-17, {case}: expected thumbnail cleared, got {:?}", picture("visible"));
+    }
+
+    let colour = random_colour();
+    let picture = |action: &str| check(action, &colour);
+    assert!(picture("paste").status.success() && eventually(async || picture("visible").status.success()).await,
+        "CHAT-32: pasted #{colour} to remove it; expected thumbnail, saw {:?}", app.on_screen().await);
+    let cleared = async || picture("visible").status.code() == Some(1);
+    assert!(app.on_screen().await.iter().any(|s| s == "Remove"),
+        "CHAT-32: expected Remove for #{colour}, saw {:?}", app.on_screen().await);
+    app.click("×").await;
+    assert!(eventually(cleared).await, "CHAT-32: clicked Remove for #{colour}; thumbnail still present: {:?}", picture("visible"));
 }
 
 fn randr(app: &App, args: &[&str]) {

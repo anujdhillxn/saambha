@@ -118,6 +118,7 @@ pub const ROW_INSET: i32 = EDGE - LIST_INSET;
 /// Inside a bubble, a text box or a button with words.
 pub const FIELD_X: i32 = SPACE_L;
 pub const FIELD_Y: i32 = SPACE_M;
+pub const ATTACHMENT_SIZE: i32 = 48;
 
 /// The bar showing how full the model's context is, and the mark on it where it's compacted.
 pub const CONTEXT_BAR_WIDTH: i32 = 96;

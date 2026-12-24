@@ -11,7 +11,7 @@ use crate::ui::theme;
 use super::listing::task_title;
 use super::widgets::{bubble, clear, taken};
 use super::window::Window;
-use super::{CHAT_BATCH, PLACEHOLDER, Component, Panel, Scope, Server, Shown, Step, Watching};
+use super::{CHAT_BATCH, Component, Panel, Scope, Server, Shown, Step, Watching};
 
 /// The most exchanges the chat holds at a time.
 const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTORY_PAGE;
@@ -82,8 +82,7 @@ impl Panel {
         let session = page.entries.first().map(|entry| entry.session.clone()).unwrap_or_default();
         if !page.later {
             let next = page.entries.last().map(|entry| entry.next.clone()).unwrap_or_default();
-            self.placeholder.set_label(&if next.is_empty() { PLACEHOLDER.to_string() } else { next.clone() });
-            *self.next.borrow_mut() = next;
+            self.composer.offer(next);
         }
         let shown = Shown::Conversation { session: session.clone(), run_task: run_task.clone() };
         let same = !session.is_empty() && self.shown.borrow().as_ref() == Some(&shown);

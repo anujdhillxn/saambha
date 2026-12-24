@@ -1,7 +1,7 @@
 use crate::ui::component::while_mapped;
 use gtk::pango;
 use crate::ui::column::Column;
-use super::widgets::{bar, context_bar, drag_mark, fitted, icon_button};
+use super::widgets::{bar, fitted, icon_button};
 use super::*;
 
 impl Panel {
@@ -117,72 +117,6 @@ impl Panel {
             .vexpand(true)
             .build();
 
-        let text = gtk::TextView::builder().buffer(&state.buffer).wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
-        // As wide as the field, whatever it says (an offered command can be long): cut short past that.
-        let placeholder = gtk::Label::builder().label(PLACEHOLDER).css_classes(["placeholder"]).xalign(0.0)
-            .halign(gtk::Align::Fill).valign(gtk::Align::Start).can_target(false)
-            .ellipsize(pango::EllipsizeMode::End).max_width_chars(1).hexpand(true).build();
-        placeholder.set_visible(state.buffer.char_count() == 0);
-        let changed = state.buffer.connect_changed(glib::clone!(#[weak] placeholder, move |buffer| placeholder.set_visible(buffer.char_count() == 0)));
-        let field = gtk::Overlay::builder().child(&gtk::ScrolledWindow::builder()
-            .child(&text).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
-        // One line high, whatever is typed: more lines scroll.
-        let line_height = text.create_pango_layout(Some("Ag")).pixel_size().1;
-        if let Some(scroller) = field.child().and_downcast::<gtk::ScrolledWindow>() {
-            scroller.set_min_content_height(line_height);
-            scroller.set_max_content_height(line_height);
-        }
-        field.add_overlay(&placeholder);
-        let suggested = placeholder.clone();
-        field.add_css_class("field");
-        field.set_hexpand(true);
-        let send_button = icon_button(icon::SEND, "Send");
-        send_button.add_css_class("primary");
-        let stop = icon_button(icon::STOP, "Stop");
-        for button in [&send_button, &stop] {
-            button.add_css_class("action");
-        }
-        stop.add_css_class("stop");
-        stop.set_visible(false);
-        let pause = gtk::ToggleButton::builder().child(&icon::new(icon::PAUSE)).css_classes(["icon", "action"]).tooltip_text("Pause the reply").visible(false).build();
-        pause.connect_toggled(|pause| {
-            let paused = pause.is_active();
-            pause.set_child(Some(&icon::new(if paused { icon::PLAY } else { icon::PAUSE })));
-            pause.set_tooltip_text(Some(if paused { "Carry on with the reply" } else { "Pause the reply" }));
-        });
-        let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-        let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
-        let mark = Rc::new(std::cell::Cell::new(server.auto_compact()));
-        let context = gtk::Button::builder().child(&context_bar(fill.clone(), mark.clone())).css_classes(["context"])
-            .valign(gtk::Align::Center).visible(false).build();
-        context.update_property(&[gtk::accessible::Property::Label("Context")]);
-        // Offering nothing to switch to until the models are listed (see show_choices).
-        let (model_name, model_arrow) = (gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).max_width_chars(theme::MODEL_NAME_CHARS).build(), gtk::Label::builder().label("▾").visible(false).build());
-        let model_parts = gtk::Box::builder().spacing(theme::SPACE_XS).build();
-        model_parts.append(&model_name);
-        model_parts.append(&model_arrow);
-        let model = gtk::Button::builder().child(&model_parts).css_classes(["meta", "model"]).tooltip_text("Harness, model and effort").sensitive(false).build();
-        // Over the panel, above the model and lined up with its right edge (the panel's content edge),
-        // so choosing one changes nothing in the panel's layout and nothing sticks out of it.
-        let models_popup = gtk::Popover::builder().child(&models).css_classes(["models"]).position(gtk::PositionType::Top)
-            .halign(gtk::Align::End).has_arrow(false).build();
-        models_popup.set_parent(&model);
-        let meta = gtk::Box::builder().spacing(theme::SPACE_L).build();
-        meta.append(&context);
-        model.set_hexpand(true);
-        model.set_halign(gtk::Align::End); // on the right, with or without the context bar
-        meta.append(&model);
-        let actions = gtk::Box::builder().spacing(theme::SPACE_XS).build();
-        for button in [send_button.upcast_ref::<gtk::Widget>(), stop.upcast_ref(), pause.upcast_ref()] {
-            actions.append(button);
-        }
-        meta.append(&actions);
-        let footer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["footer"]).spacing(theme::SPACE_S).build();
-        let attachments = gtk::Box::builder().spacing(theme::GAP).visible(false).build();
-        for part in [attachments.upcast_ref::<gtk::Widget>(), field.upcast_ref(), meta.upcast_ref()] {
-            footer.append(part);
-        }
-
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
         let toast = Toast::new(std::time::Duration::from_secs(server.settings.toast_seconds));
@@ -191,7 +125,6 @@ impl Panel {
         // The conversation's parts kept a readable width, centred, in a wide window.
         main.append(&Column::new(&pinned));
         main.append(&pane);
-        main.append(&Column::new(&footer));
         let body = gtk::Box::builder().css_classes(["body"]).vexpand(true).build();
         body.append(&rail_box);
         body.append(&sidebar);
@@ -207,7 +140,12 @@ impl Panel {
         let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new_cyclic(|panel: &std::rc::Weak<Self>| Panel {
-            conversations: Mounted::new(&conversations, conversations::ConversationList {
+            composer: Mounted::new(|root| main.append(&Column::new(root)), composer::Footer {
+                server: server.clone(), state: state.clone(),
+                sent: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.scroll_to_end(); })),
+                refresh: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.show(None); })),
+            }),
+            conversations: Mounted::new(|root| conversations.set_child(Some(root)), conversations::ConversationList {
                 server: server.clone(), pins: listing.sibling("pinned.json"),
                 opened: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
                     panel.state.viewing.replace(None);
@@ -219,15 +157,13 @@ impl Panel {
                     panel.delete_conversation(session, title);
                 })),
             }),
-            tasks: Mounted::new(&tasks, task_list::TaskList {
+            tasks: Mounted::new(|root| tasks.set_child(Some(root)), task_list::TaskList {
                 server: server.clone(), button: tasks_button, mark: tasks_mark,
                 open: Box::new(glib::clone!(#[strong] panel, move |name| if let Some(panel) = panel.upgrade() { panel.open_task(name); })),
             }),
-            server, card, sidebar, sections, rail, views, state, changed: Some(changed), list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, stop, pause, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, footer, placeholder: suggested, next: RefCell::default(), toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), text, attachments, context, fill, mark, shown_context: std::cell::Cell::default(), model, model_name,
-            model_arrow, models, models_popup, switchable: Default::default(), worker: RefCell::default(), shown: RefCell::default(), current: RefCell::new(None), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, views, state, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
-        panel.show_pictures();
         panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.set_listed(!panel.sidebar.get_visible())));
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
@@ -238,14 +174,6 @@ impl Panel {
         close_button.connect_clicked(move |_| close());
         panel.pop.connect_clicked(move |_| pop());
         logs_button.connect_clicked(move |_| logs());
-        let bar = panel.context.child().and_downcast::<gtk::DrawingArea>().expect("the context bar");
-        let dragged = drag_mark(&bar, panel.mark.clone(), glib::clone!(#[weak] panel, move |to| {
-            panel.mark.set(to);
-            panel.show_context();
-        }), glib::clone!(#[weak] panel, move |to| panel.server.set_auto_compact(to)));
-        panel.context.connect_clicked(glib::clone!(#[weak] panel, move |_| if !dragged.get() {
-            panel.server.compact();
-        }));
         panel.toggle.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             let Some(name) = panel.shown.borrow().as_ref().and_then(|shown| match shown {
                 Shown::Task { name, .. } => Some(name.clone()),
@@ -272,9 +200,6 @@ impl Panel {
             }
             glib::ControlFlow::Continue
         }));
-        panel.stop.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.server.stop(panel.server.open_conversation().as_deref())));
-        panel.pause.connect_toggled(glib::clone!(#[weak] panel, move |pause| panel.server.pause_speaking(pause.is_active())));
-        panel.connect_composer(&send_button);
         panel
     }
 }
