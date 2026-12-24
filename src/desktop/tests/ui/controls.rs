@@ -316,6 +316,8 @@ pub(super) fn in_the_window_the_header_is_its_title_bar(world: &World) -> Result
         }
     }
     world.panel.set_windowed(false);
+    assert_eq!(world.card.first_child().as_ref(), Some(&header));
+    for tip in ["Pop out", "Close"] { assert!(button(&header, tip).unwrap().get_visible()); }
     show_listing(world, listed);
     if find(&world.card, "header").unwrap().parent().as_ref() != Some(world.card.upcast_ref()) || button(&world.card, "Minimize").is_some_and(|b| b.get_visible()) {
         problems.push("back in the card, the header isn't the card's own, without the window's controls".to_string());

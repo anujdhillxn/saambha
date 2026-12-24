@@ -9,9 +9,8 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::glib;
 
-use crate::status::{Activity, State, Step, Watching};
+use crate::status::{Activity, Step, Watching};
 use crate::ui::chat;
-use crate::ui::dot;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Server, TaskRun, View};
@@ -30,6 +29,7 @@ mod composer;
 mod conversations;
 mod drafts;
 mod faded;
+mod header;
 mod listing;
 mod reveal;
 mod settings;
@@ -58,8 +58,6 @@ enum Shown {
 
 /// The most frames [Panel::keep_scroll] waits for the chat to settle at its new width.
 const KEEP_SCROLL_FRAMES: u32 = 30;
-const POP_OUT: &str = "Pop out";
-const POP_IN: &str = "Back to the card";
 /// The chat's rows built at a time: the latest when a conversation opens, the ones before as it's
 /// scrolled up to (or while what's shown doesn't fill the chat), so a long conversation opens as
 /// quickly as a short one. About an exchange's worth: GTK lays out every row built, in view or not, and
@@ -90,24 +88,10 @@ pub struct Panel {
     composer: Mounted<Rc<composer::Composer>>,
     conversations: Mounted<Rc<conversations::Conversations>>,
     tasks: Mounted<Rc<task_list::Tasks>>,
-    list_button: gtk::Button,
+    header: Mounted<header::Bar>,
     /// Whether the sidebar is open, kept for next time.
     listing: Saved<bool>,
     resized: Box<dyn Fn()>,
-    title: gtk::Label,
-    /// Takes the chat out of the card into a window of its own, and back.
-    pop: gtk::Button,
-    /// Closes the card; hidden in the window, whose title bar closes it.
-    close: gtk::Button,
-    /// The header, which is the window's title bar while the chat is in it: held by [handle] there.
-    header: gtk::Box,
-    /// Lets the header move and maximize the window: only there, as on the stage it would move the stage.
-    handle: gtk::WindowHandle,
-    /// The window's minimize, maximize and close buttons, at the header's end while the chat is in it.
-    controls: [gtk::Button; 3],
-    /// In the window's header, where the dot isn't shown: a coloured dot or running-count badge for what Saambha is doing.
-    doing: gtk::DrawingArea,
-    doing_state: Rc<std::cell::Cell<(State, usize)>>,
     content: Place<Rc<ChatView>>,
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
@@ -118,8 +102,6 @@ pub struct Panel {
     expanded_task_runs: RefCell<HashSet<String>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
-    /// Beside a task's name in the header: shows or hides its card.
-    toggle: gtk::Button,
     /// The tasks whose card is folded away, kept across restarts.
     collapsed: Saved<std::collections::HashSet<String>>,
     shown: RefCell<Option<Shown>>,
@@ -231,25 +213,12 @@ impl Panel {
     /// Readies the card for its window ([windowed]) or for the stage: its look, the Pop out button, and
     /// what Saambha is doing in the header, which the dot shows otherwise.
     pub fn set_windowed(&self, windowed: bool) {
-        let (glyph, tip) = if windowed { (icon::POP_IN, POP_IN) } else { (icon::POP_OUT, POP_OUT) };
-        self.pop.set_child(Some(&icon::new(glyph)));
-        self.pop.set_tooltip_text(Some(tip));
-        self.close.set_visible(!windowed);
-        self.doing.set_visible(windowed);
-        for button in &self.controls {
-            button.set_visible(windowed);
-        }
+        self.header.set_windowed(&self.card, windowed);
         if windowed {
-            self.card.remove(&self.header);
-            self.handle.set_child(Some(&self.header));
-            self.card.prepend(&self.handle);
             self.card.add_css_class("windowed");
             self.card.set_size_request(-1, -1);
         } else {
             self.card.remove_css_class("windowed");
-            self.card.remove(&self.handle);
-            self.handle.set_child(None::<&gtk::Widget>);
-            self.card.prepend(&self.header);
         }
     }
 
@@ -295,8 +264,7 @@ impl Panel {
         let (listed, shown) = (self.sidebar.get_visible(), self.state.section.get());
         self.sections.set_visible_child_name(shown.name());
         self.views.set_visible_child_name(if listed && shown == Section::Settings { "settings" } else { "chat" });
-        self.list_button.set_tooltip_text(Some(if listed { "Hide the sidebar" } else { "Show the sidebar" }));
-        mark_on(&self.list_button, listed);
+        self.header.sidebar_open(listed);
         for (button, section) in self.rail.iter().zip(Section::ALL) {
             let active = listed && section == shown;
             mark_on(button, active);
@@ -324,15 +292,7 @@ impl Panel {
             self.show_toast("Couldn’t copy the session. No branch was created.", None, None);
         }
         *self.activity.borrow_mut() = status.clone();
-        let (state, line) = status.look();
-        let running = status.running_count();
-        let described = dot::status_line(&line, running);
-        let look_changed = self.doing_state.replace((state, running)) != (state, running);
-        self.doing.set_tooltip_text(Some(&described));
-        self.doing.update_property(&[gtk::accessible::Property::Description(&described)]);
-        if look_changed {
-            self.doing.queue_draw();
-        }
+        self.header.show_activity(status);
     }
 
     /// Shows [status] (else keeps what's shown), the conversations, the current one and its title, and
@@ -422,8 +382,7 @@ impl Panel {
             },
             (None, None) => conversation.as_ref().map(|c| c.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
         };
-        self.title.set_label(&title);
-        self.title.set_tooltip_text(Some(&title));
+        self.header.name(&title);
         self.composer.update(task.is_none(), context, worker);
         if let Some(task) = task {
             self.show_task_view(task, task_runs);

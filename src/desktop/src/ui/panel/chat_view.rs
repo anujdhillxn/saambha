@@ -120,7 +120,7 @@ impl Panel {
             .unwrap_or(window.rows.len().saturating_sub(CHAT_BATCH));
         let empty = window.rows.is_empty();
         let content = self.mount(window);
-        self.toggle.set_visible(false);
+        self.header.task_details(None);
         if let Some(name) = run_task {
             let back = gtk::Button::builder()
                 .label(format!("← {}", task_title(&name)))

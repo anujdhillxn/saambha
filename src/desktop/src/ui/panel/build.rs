@@ -1,7 +1,6 @@
 use crate::ui::component::while_mapped;
-use gtk::pango;
 use crate::ui::column::Column;
-use super::widgets::{bar, fitted, icon_button};
+use super::widgets::{bar, icon_button};
 use super::*;
 
 impl Panel {
@@ -62,56 +61,6 @@ impl Panel {
             rail_box.append(button);
         }
 
-        let title = fitted(gtk::Label::builder().css_classes(["title"]).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
-        let list_button = icon_button(icon::CONVERSATIONS, "");
-        let close_button = icon_button(icon::CLOSE, "Close");
-        let pop_button = icon_button(icon::POP_OUT, POP_OUT);
-        let doing_state = Rc::new(std::cell::Cell::new((State::Ready, 0)));
-        let doing = gtk::DrawingArea::builder()
-            .content_width(theme::ICON)
-            .content_height(theme::ICON)
-            .valign(gtk::Align::Center)
-            .accessible_role(gtk::AccessibleRole::Img)
-            .visible(false)
-            .build();
-        doing.set_draw_func(glib::clone!(#[strong] doing_state, move |_, cr, width, height| {
-            let (state, running) = doing_state.get();
-            let (cx, cy, size) = (f64::from(width) / 2.0, f64::from(height) / 2.0, f64::from(width.min(height)));
-            if state == State::Working && let Some(count) = dot::badge_text(running) {
-                dot::draw_badge(cr, cx, cy, size / 2.0 - 0.5, &count);
-                return;
-            }
-            let color = theme::state(state);
-            cr.arc(cx, cy, size / 4.0, 0.0, std::f64::consts::TAU);
-            cr.set_source_rgba(color.red, color.green, color.blue, color.alpha);
-            let _ = cr.fill();
-        }));
-        // As wide as its name, so the toggle sits right after it, ellipsized when there isn't room:
-        // the box it's in takes what's left of the header.
-        title.set_hexpand(false);
-        title.set_max_width_chars(-1);
-        let toggle = icon_button(icon::COLLAPSE, "Hide the task's details");
-        toggle.set_visible(false);
-        toggle.add_css_class("toggle");
-        let named = gtk::Box::builder().hexpand(true).build();
-        named.append(&title);
-        named.append(&toggle);
-        let controls = [icon_button(icon::MINIMIZE, "Minimize"), icon_button(icon::MAXIMIZE, "Maximize"), icon_button(icon::QUIT, "Close the window")];
-        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), pop_button.clone().upcast(), close_button.clone().upcast()];
-        parts.extend(controls.iter().map(|button| button.clone().upcast()));
-        let header = bar(&parts);
-        let [minimize, maximize, quit] = &controls;
-        let window = |button: &gtk::Button| button.root().and_downcast::<gtk::Window>().expect("the header is in a window");
-        minimize.connect_clicked(move |button| window(button).minimize());
-        maximize.connect_clicked(move |button| {
-            let window = window(button);
-            window.set_maximized(!window.is_maximized());
-        });
-        quit.connect_clicked(move |button| window(button).close());
-        for button in &controls {
-            button.set_visible(false);
-        }
-
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -133,13 +82,17 @@ impl Panel {
         views.add_named(&settings, Some("settings"));
         body.append(&views);
         // The header spans the card, above the conversations as well as the conversation.
-        header.add_css_class("header");
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
-        card.append(&header);
         card.append(&body);
-        let handle = gtk::WindowHandle::new();
 
         let panel = Rc::new_cyclic(|panel: &std::rc::Weak<Self>| Panel {
+            header: Mounted::new(|root| card.prepend(root), header::Header {
+                close: Box::new(close), pop: Box::new(pop),
+                sidebar: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
+                    panel.set_listed(!panel.sidebar.get_visible());
+                })),
+                details: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.toggle_details(); })),
+            }),
             composer: Mounted::new(|root| main.append(&Column::new(root)), composer::Footer {
                 server: server.clone(), state: state.clone(),
                 sent: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.scroll_to_end(); })),
@@ -161,31 +114,16 @@ impl Panel {
                 server: server.clone(), button: tasks_button, mark: tasks_mark,
                 open: Box::new(glib::clone!(#[strong] panel, move |name| if let Some(panel) = panel.upgrade() { panel.open_task(name); })),
             }),
-            server, card, sidebar, sections, rail, views, state, list_button, listing, resized: Box::new(resized), title, pop: pop_button, close: close_button.clone(), header, handle, controls, doing, doing_state, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, toggle: toggle.clone(), collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
-        panel.list_button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.set_listed(!panel.sidebar.get_visible())));
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
                 panel.state.section.set(section);
                 panel.set_listed(true);
             }));
         }
-        close_button.connect_clicked(move |_| close());
-        panel.pop.connect_clicked(move |_| pop());
         logs_button.connect_clicked(move |_| logs());
-        panel.toggle.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-            let Some(name) = panel.shown.borrow().as_ref().and_then(|shown| match shown {
-                Shown::Task { name, .. } => Some(name.clone()),
-                Shown::Conversation { .. } => None,
-            }) else { return };
-            let mut collapsed = panel.collapsed.load().unwrap_or_default();
-            if !collapsed.remove(&name) {
-                collapsed.insert(name.clone());
-            }
-            panel.collapsed.save(&collapsed);
-            panel.fold(&name);
-        }));
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.state.viewing.replace(None);
             panel.server.new_conversation();

@@ -6,7 +6,7 @@ use crate::status::{Watching, Work};
 use crate::ui::icon;
 use crate::ui::theme;
 
-use super::{Panel, Scope, Server};
+use super::{Panel, Scope, Server, Shown};
 use super::listing::{Mark, working_rows};
 use super::widgets::{clear, step, watch_row, working_or_stop};
 
@@ -113,12 +113,21 @@ impl super::ChatView {
 }
 
 impl Panel {
+    pub(super) fn toggle_details(&self) {
+        let Some(Shown::Task { name, .. }) = &*self.shown.borrow() else { return };
+        let mut collapsed = self.collapsed.load().unwrap_or_default();
+        if !collapsed.remove(name) {
+            collapsed.insert(name.clone());
+        }
+        self.collapsed.save(&collapsed);
+        self.fold(name);
+    }
+
     /// Shows the card of task [name], or folds it away, as last left, with the toggle to do the other.
     pub(super) fn fold(&self, name: &str) {
         let collapsed = self.collapsed.load().unwrap_or_default().contains(name);
         self.pinned.set_visible(!collapsed);
-        self.toggle.set_child(Some(&icon::new(if collapsed { icon::EXPAND } else { icon::COLLAPSE })));
-        self.toggle.set_tooltip_text(Some(if collapsed { "Show the task's details" } else { "Hide the task's details" }));
+        self.header.task_details(Some(collapsed));
     }
 }
 
