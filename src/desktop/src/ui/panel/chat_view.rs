@@ -129,8 +129,7 @@ impl Panel {
                 .halign(gtk::Align::Start)
                 .build();
             back.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| {
-                let last = panel.tasks_listed.borrow().iter().find(|t| t.name == name).and_then(|t| t.last);
-                panel.open_task(&name, last);
+                panel.open_task(&name);
             }));
             self.pinned.append(&back);
             let pinned = self.pinned.clone();

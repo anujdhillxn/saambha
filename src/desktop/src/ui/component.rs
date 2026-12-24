@@ -34,9 +34,23 @@ impl Scope {
     }
 }
 
-struct Mounted<T> {
+pub(super) struct Mounted<T> {
     handle: T,
     scope: Rc<Scope>,
+}
+
+impl<T> Mounted<T> {
+    pub fn new(view: &gtk::ScrolledWindow, component: impl Component<T>) -> Self {
+        let scope = Rc::default();
+        let (root, handle) = component.build(Rc::clone(&scope));
+        view.set_child(Some(&root));
+        Self { handle, scope }
+    }
+}
+
+impl<T> std::ops::Deref for Mounted<T> {
+    type Target = T;
+    fn deref(&self) -> &T { &self.handle }
 }
 
 impl<T> Drop for Mounted<T> {
@@ -61,10 +75,9 @@ impl<T> Place<T> {
     pub fn show(&self, component: impl Component<T>) -> T where T: Clone {
         self.empty();
         self.view.vadjustment().set_value(0.);
-        let scope = Rc::default();
-        let (root, handle) = component.build(Rc::clone(&scope));
-        self.view.set_child(Some(&root));
-        self.current.replace(Some(Mounted { handle: handle.clone(), scope }));
+        let mounted = Mounted::new(&self.view, component);
+        let handle = mounted.handle.clone();
+        self.current.replace(Some(mounted));
         handle
     }
 
