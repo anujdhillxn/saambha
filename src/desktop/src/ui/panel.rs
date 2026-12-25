@@ -225,7 +225,7 @@ impl Panel {
     /// Runs [moved], which moves the card elsewhere, keeping where the chat is scrolled to.
     /// The same part of the conversation stays in view, however its rows rewrap at the new width.
     pub fn keep_scroll(&self, moved: impl FnOnce()) {
-        let Some(content) = self.content().filter(|c| !c.stick.get()) else {
+        let Some(content) = self.content().filter(|c| !c.sticking()) else {
             moved(); // the end stays in view
             return;
         };
@@ -351,13 +351,21 @@ impl Panel {
         self.refreshes.set(refresh);
         let (panel, server) = (Rc::downgrade(self), self.server.clone());
         let viewing = self.state.viewing.borrow().clone();
-        let read = self.content().and_then(|c| c.window.borrow().span());
+        let span = |panel: &Panel| panel.content().and_then(|c| c.window.borrow().span());
+        let mut read = span(self);
         glib::spawn_future_local(async move {
-            let view = server.view(viewing, read).await;
-            let Some(panel) = panel.upgrade() else { return };
-            if panel.refreshes.get() == refresh {
-                shown(&panel, view);
-                panel.refreshed.set(refresh);
+            loop {
+                let view = server.view(viewing.clone(), read.clone()).await;
+                let Some(panel) = panel.upgrade() else { return };
+                if panel.refreshes.get() != refresh { return; }
+                // Paging may have moved either boundary while the snapshot was being read.
+                let held = span(&panel);
+                if held == read {
+                    shown(&panel, view);
+                    panel.refreshed.set(refresh);
+                    return;
+                }
+                read = held;
             }
         });
     }
