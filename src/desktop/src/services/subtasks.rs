@@ -102,6 +102,7 @@ impl Services {
         };
         let (steps, usage) = steps.taken();
         self.answer_in(&conversation, exchange, reply::plain(&said), steps, usage).await;
+        self.status.set_steps(&conversation, Vec::new());
         self.status.set_task(&conversation, "Handing back");
         let summary: String = text.lines().next().unwrap_or_default().chars().take(72).collect();
         let (me, from, message) = (self.clone(), conversation.clone(), format!("{}: {summary}", task.agent));
@@ -214,8 +215,8 @@ mod tests {
 
         soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
         assert_eq!(*w.agent.tasks.lock().unwrap(), [Some("Working".into()), Some("Running skill spotify".into())]);
-        let running = Step { what: "skill spotify".into(), done: false };
-        assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }]]);
+        let running = Step { note: false, what: "skill spotify".into(), done: false };
+        assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }, Step { note: true, what: "You said: Turn strangers away".into(), done: true }]]);
         let exchange = w.services.history.entries().into_iter().find(|e| e.session == task).unwrap();
         assert_eq!(exchange.steps, ["skill spotify"]);
     }

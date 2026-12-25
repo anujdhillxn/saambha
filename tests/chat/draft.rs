@@ -30,7 +30,7 @@ done
 async fn event(app: &App, run: usize, index: usize, data: &str) {
     let dir = app.path(&format!("run{run}"));
     assert!(eventually(async || dir.exists()).await,
-        "CHAT-33: expected agy attempt {run} to receive {data}; never started: {:?}, {}", app.on_screen().await, app.report());
+        "CHAT-33, CHAT-34: expected agy attempt {run} to receive {data}; never started: {:?}, {}", app.on_screen().await, app.report());
     app.write("pending", data);
     std::fs::rename(app.path("pending"), dir.join(index.to_string())).unwrap();
 }
@@ -138,3 +138,5 @@ async fn draft_clears_on_retry_and_only_final_answer_is_saved_and_spoken(app: &A
         "CHAT-33: rejected {rejected}, validated {answer}; expected only validated speech and history; got {:?}, {:?}, response {response:?}", app.spoken(), app.history());
     visible
 }
+
+mod notes;

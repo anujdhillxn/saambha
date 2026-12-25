@@ -91,7 +91,11 @@ impl super::ChatView {
         }
         clear(&self.working);
         for taken in &rows {
-            self.working.append(&step(&taken.what, taken.done));
+            if taken.note {
+                self.working.append(&gtk::Label::builder().label(&taken.what).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build());
+            } else {
+                self.working.append(&step(&taken.what, taken.done));
+            }
         }
         self.working.set_visible(!rows.is_empty());
         *self.working_on.borrow_mut() = rows;

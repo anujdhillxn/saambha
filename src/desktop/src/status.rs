@@ -14,6 +14,7 @@ pub enum State {
 /// A step the agent takes, e.g. "bash: pactl list sinks"; done once it moves on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
+    pub note: bool,
     pub what: String,
     pub done: bool,
 }
@@ -251,7 +252,7 @@ mod tests {
         let status = Status::new();
         status.set_task("c1", "Thinking");
         status.set_task("c2", "Thinking");
-        let step = Step { what: "skill spotify".into(), done: false };
+        let step = Step { note: false, what: "skill spotify".into(), done: false };
 
         status.set_task("c1", "Running skill spotify");
         status.set_steps("c1", vec![step.clone()]);
@@ -271,7 +272,7 @@ mod tests {
         let status = Status::new();
         status.set_running(vec!["c1".into()]);
         status.set_task("c1", "Running bash");
-        status.set_steps("c1", vec![Step { what: "bash: ls".into(), done: false }]);
+        status.set_steps("c1", vec![Step { note: false, what: "bash: ls".into(), done: false }]);
 
         status.done("c1");
         let work = status.activity().work_in("c1").cloned().expect("still working on queued run");
@@ -286,7 +287,7 @@ mod tests {
     #[test]
     fn set_steps_creates_work_if_none_is_present() {
         let status = Status::new();
-        let step = Step { what: "bash: pwd".into(), done: false };
+        let step = Step { note: false, what: "bash: pwd".into(), done: false };
         status.set_steps("c1", vec![step.clone()]);
         assert_eq!(status.activity().work_in("c1").map(|w| w.steps.clone()), Some(vec![step]));
     }

@@ -3,13 +3,23 @@ use std::sync::{Arc, Mutex};
 use crate::agent::{Event, Usage};
 use crate::status::{Status, Step};
 
-/// The steps an agent takes in a conversation as it works, shown as it takes them and kept with its reply.
+#[derive(Default)]
+struct Activity {
+    rows: Vec<Step>,
+    streaming_note: bool,
+}
+
+fn prose(text: &str) -> bool {
+    let text = text.trim_start();
+    !text.starts_with('{') && ["```", "~~~"].iter().all(|fence| !fence.starts_with(text) && !text.starts_with(fence))
+}
+
 pub(super) struct StepTracker {
     /// Where they're shown, unless the run isn't.
     status: Option<Arc<Status>>,
     conversation: String,
     pub(super) stream: tokio::sync::watch::Sender<String>,
-    steps: Mutex<Vec<Step>>,
+    steps: Mutex<Activity>,
     usage: Mutex<Option<Usage>>,
 }
 
@@ -27,7 +37,8 @@ impl StepTracker {
     }
 
     pub(super) fn on_event(&self, event: Event) {
-        let mut steps = self.steps.lock().unwrap();
+        let mut activity = self.steps.lock().unwrap();
+        let Activity { rows: steps, streaming_note } = &mut *activity;
         // A step is done once the agent moves on: to its next step, or to saying something.
         let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
         match event {
@@ -39,26 +50,41 @@ impl StepTracker {
                 }
             }
             Event::Delta { start, text } => {
-                if self.status.is_some() {
-                    self.stream.send_modify(|buffer| {
-                        if start { buffer.clear(); }
-                        buffer.push_str(&text);
-                    });
+                if self.status.is_none() { return; }
+                if start {
+                    move_on();
+                    *streaming_note = false;
+                    self.show(|status| status.set_task(&self.conversation, "Thinking"));
                 }
-                if !start { return; }
-                move_on();
-                self.show(|status| status.set_task(&self.conversation, "Thinking"));
+                self.stream.send_modify(|buffer| {
+                    if start { buffer.clear(); }
+                    buffer.push_str(&text);
+                });
+                let buffer = self.stream.borrow();
+                if *streaming_note {
+                    steps.last_mut().unwrap().what.push_str(&text);
+                } else if prose(&buffer) {
+                    steps.push(Step { note: true, what: buffer.trim_start().into(), done: true });
+                    *streaming_note = true;
+                } else if !start {
+                    return;
+                }
             }
             Event::Text(text) => {
                 log::info!("STREAM text: {text:?}");
                 move_on();
+                if self.status.is_some() && prose(&text) && !*streaming_note {
+                    steps.push(Step { note: true, what: text, done: true });
+                }
+                *streaming_note = false;
                 self.show(|status| status.set_task(&self.conversation, "Thinking"));
             }
             Event::ToolUse(tool) => {
                 log::info!("STREAM tool: {tool}");
                 move_on();
                 self.show(|status| status.set_task(&self.conversation, &format!("Running {tool}")));
-                steps.push(Step { what: tool, done: false });
+                *streaming_note = false;
+                steps.push(Step { note: false, what: tool, done: false });
             }
         }
         self.show(|status| status.set_steps(&self.conversation, steps.clone()));
@@ -72,13 +98,47 @@ impl StepTracker {
 
     /// The steps taken, to keep with the reply, and what they used.
     pub(super) fn taken(self) -> (Vec<String>, Option<Usage>) {
-        (self.steps.into_inner().unwrap().into_iter().map(|step| step.what).collect(), self.usage.into_inner().unwrap())
+        (self.steps.into_inner().unwrap().rows.into_iter().filter(|step| !step.note).map(|step| step.what).collect(), self.usage.into_inner().unwrap())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // CHAT-34
+    #[test]
+    fn bracketed_prose_is_a_note() {
+        assert!(prose("[Update] Checking files"));
+    }
+
+    // CHAT-34
+    #[test]
+    fn notes_stream_in_place_between_tools_but_only_tools_are_kept() {
+        let status = Arc::new(Status::new());
+        let tracker = StepTracker::new(status.clone(), "c1");
+        let rows = || status.activity().work_in("c1").unwrap().steps.clone();
+        let delta = |start, text: &str| tracker.on_event(Event::Delta { start, text: text.into() });
+        delta(true, "  ");
+        assert!(rows().is_empty());
+        delta(false, "Checking");
+        assert_eq!(rows()[0].what, "Checking");
+        delta(false, " files");
+        tracker.on_event(Event::Text("Checking files".into()));
+        tracker.on_event(Event::ToolUse("read".into()));
+        tracker.on_event(Event::Text("Found it".into()));
+        tracker.on_event(Event::ToolUse("edit".into()));
+        for document in ["  {", "  ```json", "~~~json"] {
+            delta(true, &document[..1]);
+            delta(false, &document[1..]);
+            tracker.on_event(Event::Text(document.into()));
+        }
+        assert_eq!(rows().iter().map(|s| (s.what.as_str(), s.note)).collect::<Vec<_>>(),
+            [("Checking files", true), ("read", false), ("Found it", true), ("edit", false)]);
+        assert_eq!(tracker.taken().0, ["read", "edit"]);
+        status.done("c1");
+        assert!(status.activity().work_in("c1").is_none());
+    }
 
     #[test]
     fn step_tracker_accumulates_usage_across_attempts() {

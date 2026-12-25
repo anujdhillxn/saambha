@@ -78,7 +78,7 @@ pub(super) fn activity_waits_for_conversation_switch(world: &World) -> Result<()
         working: vec![Work {
             conversation: "current".into(),
             task: "Working".into(),
-            steps: vec![Step { what: "bash: cargo test".into(), done: false }],
+            steps: vec![Step { note: false, what: "bash: cargo test".into(), done: false }],
         }],
         watching: vec![Watching { id: 1, conversation: "current".into(), command: "gh pr checks --watch".into() }],
         ..Activity::default()
@@ -223,7 +223,7 @@ pub(super) fn thinking_indicator_shows_while_working_without_active_step(world: 
         working: vec![Work {
             conversation: "current".into(),
             task: "Thinking".into(),
-            steps: vec![Step { what: "skill spotify".into(), done: true }],
+            steps: vec![Step { note: false, what: "skill spotify".into(), done: true }],
         }],
         ..Activity::default()
     });
