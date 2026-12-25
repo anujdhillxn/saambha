@@ -1,8 +1,10 @@
 //! The actions skills declare in their SKILL.md's frontmatter, for a reply's components to trigger as
 //! "<skill>.<action>":
 //!
-//!     actions:
-//!       mark: ["python3", "mark.py"]
+//! ```yaml
+//! actions:
+//!   mark: ["python3", "mark.py"]
+//! ```
 //!
 //! Each is a program and a script in the skill's folder, with any arguments after, given what triggered
 //! it as JSON on its input.
