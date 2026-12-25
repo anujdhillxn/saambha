@@ -32,8 +32,8 @@ How the chat draws the components of a reply (see the system prompt's component 
   declaration, a `"type"` change on a fill, a reference cycle, or an unfilled stub missing required fields
   when the reply completes is rejected as an invalid reply. During live streaming (CHAT-33), declared stubs
   whose fill has not yet arrived render as muted skeleton placeholders in their layout slots (such as grid
-  cells) until their fill streams in and replaces them. Both `"reply"` forms compile into the same component
-  tree for validation, rendering, and history, and are accepted across all harnesses.
+  cells) until their fill streams in and replaces them. Both `"reply"` forms produce equivalent validation,
+  rendered output, and saved history, and are accepted across all harnesses.
 - **COMP-6** A `ref` component (`{"type": "ref", "path": "<file>"}`) accepts an optional boolean `"live"`
   (`false` by default). When `"live"` is omitted or `false`, `ref` resolves once on arrival and saves that
   snapshot in history so later edits to the file do not alter the saved message. When `"live"` is `true`,
