@@ -338,6 +338,7 @@ impl Panel {
         let here = current.and_then(|current| activity.work_in(current));
         if let Some(chat) = self.content() {
             chat.show_working(here);
+            chat.show_draft(current.and_then(|id| activity.drafts.get(id)).cloned());
             let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
             chat.show_watching(&watching);
         }

@@ -8,18 +8,22 @@ pub(super) struct StepTracker {
     /// Where they're shown, unless the run isn't.
     status: Option<Arc<Status>>,
     conversation: String,
+    pub(super) stream: tokio::sync::watch::Sender<String>,
     steps: Mutex<Vec<Step>>,
     usage: Mutex<Option<Usage>>,
 }
 
 impl StepTracker {
     pub(super) fn new(status: Arc<Status>, conversation: &str) -> Self {
-        StepTracker { status: Some(status), conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default() }
+        Self { status: Some(status), ..Self::unshown(conversation) }
     }
 
     /// For a run the dot and the chat don't show.
     pub(super) fn unshown(conversation: &str) -> Self {
-        StepTracker { status: None, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default() }
+        Self {
+            stream: tokio::sync::watch::Sender::new(String::new()),
+            status: None, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default(),
+        }
     }
 
     pub(super) fn on_event(&self, event: Event) {
@@ -33,6 +37,17 @@ impl StepTracker {
                     Some(existing) => *existing += usage,
                     None => *total = Some(usage),
                 }
+            }
+            Event::Delta { start, text } => {
+                if self.status.is_some() {
+                    self.stream.send_modify(|buffer| {
+                        if start { buffer.clear(); }
+                        buffer.push_str(&text);
+                    });
+                }
+                if !start { return; }
+                move_on();
+                self.show(|status| status.set_task(&self.conversation, "Thinking"));
             }
             Event::Text(text) => {
                 log::info!("STREAM text: {text:?}");

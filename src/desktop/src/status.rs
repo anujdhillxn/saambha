@@ -43,6 +43,7 @@ pub struct Activity {
     pub listening: bool,
     /// The commands the agent is working on, each in its conversation, oldest first.
     pub working: Vec<Work>,
+    pub drafts: std::collections::HashMap<String, std::sync::Arc<crate::agent::reply::Component>>,
     pub speaking: bool,
     /// The conversations with a run going on, a command's or a task's.
     pub running: Vec<String>,
@@ -157,10 +158,25 @@ impl Status {
         });
     }
 
+    pub fn draft(&self, conversation: &str, draft: Option<crate::agent::reply::Component>) {
+        self.activity.send_if_modified(|a| {
+            if a.work_in(conversation).is_none() || a.drafts.get(conversation).map(AsRef::as_ref) == draft.as_ref() {
+                return false;
+            }
+            if let Some(component) = draft {
+                a.drafts.insert(conversation.into(), component.into());
+            } else {
+                a.drafts.remove(conversation);
+            }
+            true
+        });
+    }
+
     /// The agent is done with a command in [conversation]. If another run is still queued in
     /// [conversation], resets its work to Thinking rather than clearing it.
     pub fn done(&self, conversation: &str) {
         self.activity.send_modify(|a| {
+            a.drafts.remove(conversation);
             if a.running.iter().any(|c| c == conversation) {
                 match a.working.iter_mut().find(|work| work.conversation == conversation) {
                     Some(work) => {
@@ -201,6 +217,7 @@ mod tests {
     #[test]
     fn the_most_pressing_thing_shows() {
         let busy = Activity {
+            drafts: Default::default(),
             model_cold: Some("Loading the model".into()),
             listening: false,
             working: vec![Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps: Vec::new() }],

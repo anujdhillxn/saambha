@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
@@ -152,6 +153,192 @@ pub enum Item {
 const MAX_COLUMNS: u32 = 4;
 /// The longest "next": it's one line in the command field.
 const MAX_NEXT_CHARS: usize = 200;
+
+/// Close a JSON prefix at its last usable value, leaving depth checks to the
+/// same deserializer that reads the final reply.
+fn prefix(text: &str) -> Option<Value> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Position { Document, Component, Children, Data }
+
+    struct Frame {
+        position: Position,
+        close: char,
+        before: usize,
+        atomic: bool,
+    }
+
+    let mut stack = Vec::new();
+    let mut input = text.strip_prefix('{')?;
+    stack.push(Frame { position: Position::Document, close: '}', before: 0, atomic: false });
+    let mut end = 1;
+    let mut quote = false;
+    let mut key = true;
+    let mut field: Option<String> = None;
+    while let Some(parent) = stack.last_mut() {
+        input = input.trim_start();
+        let Some(&token) = input.as_bytes().first() else { break };
+        let type_value = parent.position == Position::Component && field.as_deref() == Some("type");
+        match token {
+            b'{' | b'[' => {
+                key = token == b'{';
+                let position = match (parent.position, field.as_deref(), token) {
+                    (Position::Document, Some("reply"), b'{') | (Position::Children, _, b'{') => Position::Component,
+                    (Position::Component, Some("children" | "items"), b'[') => Position::Children,
+                    _ => Position::Data,
+                };
+                stack.push(Frame { position, close: if key { '}' } else { ']' }, before: end, atomic: false });
+            }
+            b'}' | b']' => {
+                if parent.close != char::from(token) { return None; }
+                stack.pop();
+                key = false;
+            }
+            b',' => {
+                key = parent.close == '}';
+                input = &input[1..];
+                continue;
+            }
+            b':' => {
+                key = false;
+                input = &input[1..];
+                continue;
+            }
+            _ => {
+                let mut stream = serde_json::Deserializer::from_str(input).into_iter::<Value>();
+                match stream.next()? {
+                    Ok(value) => {
+                        input = &input[stream.byte_offset()..];
+                        if key {
+                            let Value::String(name) = value else { return None };
+                            field = Some(name);
+                            continue;
+                        }
+                        if type_value {
+                            parent.atomic = matches!(value.as_str(), Some("image" | "choices" | "ref"));
+                        }
+                        end = text.len() - input.len();
+                        field = None;
+                        continue;
+                    }
+                    Err(error) if !key && !type_value && token == b'"' && error.is_eof() => {
+                        // At most a surrogate pair (two unicode escapes) can be pending.
+                        let start = text.len() - input.len();
+                        for _ in 0..3 {
+                            if serde_json::from_str::<String>(&format!("{input}\"")).is_ok() {
+                                end = start + input.len();
+                                quote = true;
+                                break;
+                            }
+                            input = input.rsplit_once('\\')?.0;
+                        }
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        field = None;
+        input = &input[1..];
+        end = text.len() - input.len();
+    }
+    if let Some(index) = stack.iter().position(|frame| frame.atomic) {
+        end = stack[index].before;
+        stack.truncate(index);
+        quote = false;
+    }
+    let mut json = text[..end].to_owned();
+    if quote { json.push('"'); }
+    json.extend(stack.iter().rev().map(|frame| frame.close));
+    serde_json::from_str(&json).ok()
+}
+
+pub(crate) fn draft(text: &str, skills: &[PathBuf], refs: &Path) -> Option<Component> {
+    let mut document = prefix(unfenced(text.trim()))?;
+    if let Some(reply) = document.get_mut("reply").filter(|r| !r.is_null()) {
+        let places: Vec<_> = skills.iter().map(PathBuf::as_path).chain([refs]).collect();
+        let component: Component = serde_json::from_value(readable(reply.take(), &places)?).ok()?;
+        component.check(skills).ok()?;
+        return Some(component);
+    }
+    let say = document["say"].as_str()?;
+    (!say.trim().is_empty()).then(|| Component::Text { text: say.into() })
+}
+
+/// Finish each container after its children so empty groups disappear too.
+fn readable(root: Value, places: &[&Path]) -> Option<Value> {
+    enum Visit {
+        Enter(Value),
+        Finish(Value, &'static str, usize),
+    }
+    let mut pending = vec![Visit::Enter(root)];
+    let mut ready = Vec::new();
+    while let Some(visit) = pending.pop() {
+        match visit {
+            Visit::Enter(mut value) => {
+                if value["type"] == "ref" && resolve(&mut value, places, true).is_err() { continue; }
+                let field = match value["type"].as_str() {
+                    Some("list") => "items",
+                    Some("card" | "grid" | "stack") => "children",
+                    _ => {
+                        if value.is_string() || prepare_component(&mut value) { ready.push(value); }
+                        continue;
+                    }
+                };
+                let children = value.get_mut(field).and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+                pending.push(Visit::Finish(value, field, ready.len()));
+                pending.extend(children.into_iter().rev().map(Visit::Enter));
+            }
+            Visit::Finish(mut value, field, start) => {
+                let mut children = ready.split_off(start);
+                if field == "children" { children.retain(|child| !child.is_string()); }
+                if children.is_empty() && value["type"] != "card" { continue; }
+                value[field] = Value::Array(children);
+                if prepare_component(&mut value) { ready.push(value); }
+            }
+        }
+    }
+    ready.pop()
+}
+
+fn prepare_component(value: &mut Value) -> bool {
+    let Some(object) = value.as_object_mut() else { return false };
+    let labelled = |key: &str| object.get(key).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    match object.get("type").and_then(Value::as_str) {
+        Some("text" | "badge" | "check") if !labelled("text") => return false,
+        Some("check") => {
+            object.entry("done").or_insert(false.into());
+            object.remove("on_done");
+        }
+        Some("card") if !labelled("title") => return false,
+        Some("stack" | "grid" | "card") => {
+            if let Some(check) = object.get_mut("check").and_then(Value::as_object_mut) {
+                check.remove("on_done");
+            }
+            if object.get("check").is_some_and(|c| !c["done"].is_boolean()) { object.remove("check"); }
+            if !matches!(object.get("direction").and_then(Value::as_str), Some("horizontal" | "vertical")) {
+                object.remove("direction");
+            }
+        }
+        Some("table") => {
+            let Some(columns) = object.get("columns").and_then(Value::as_array) else { return false };
+            let width = columns.len();
+            if width == 0 { return false; }
+            let rows = object.entry("rows").or_insert(Value::Array(Vec::new()));
+            if let Some(last) = rows.as_array_mut().and_then(|r| r.last_mut()).and_then(Value::as_array_mut) {
+                last.resize(width, Value::String(String::new()));
+            }
+        }
+        Some("badge") => {
+            if !matches!(object.get("tone").and_then(Value::as_str), Some("neutral" | "good" | "warn" | "bad")) {
+                object.remove("tone");
+            }
+        }
+        Some("fields") => return object.get("fields").and_then(Value::as_object).is_some_and(|f| !f.is_empty()),
+        Some("text" | "image" | "choices" | "list") => {}
+        _ => return false,
+    }
+    true
+}
 
 fn two() -> u32 {
     2
@@ -427,6 +614,60 @@ impl Component {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preview(text: &str) -> Option<Component> {
+        draft(text, &[], Path::new("/nonexistent"))
+    }
+
+    #[test]
+    fn incomplete_strings_and_fences_never_leak_syntax() {
+        assert_eq!(preview("~"), None);
+        for tail in ["", "\\", "\\u0", "\\ud83d", "\\ud83d\\ude"] {
+            let text = format!("```json\n{{\"say\":\"Hello\\nworld{tail}");
+            assert_eq!(preview(&text), Some(Component::Text { text: "Hello\nworld".into() }));
+        }
+        assert_eq!(preview(r#"{"say":"Hi","reply":{"type":"text","text":"Long"#), Some(Component::Text { text: "Long".into() }));
+    }
+
+    #[test]
+    fn a_type_field_is_data_even_when_it_names_an_atomic_component() {
+        for kind in ["image", "choices", "ref"] {
+            let start = r#"{"reply":{"type":"fields","fields":{"name":"photo","type":""#;
+            for suffix in ["", "\",\"note\":\"growing"] {
+                let Some(Component::Fields { fields }) = preview(&format!("{start}{kind}{suffix}")) else { panic!("{kind}") };
+                assert_eq!(fields["name"], "photo");
+                assert_eq!(fields["type"], kind);
+            }
+        }
+    }
+
+    #[test]
+    fn partial_children_preserve_readable_siblings() {
+        let start = r#"{"reply":{"type":"stack","children":[{"type":"check","text":"one"},"#;
+        for tail in [r#"{"type":"grid""#, r#"{"type":"stack","children":["#, r#"{"type":"image","src":"photo""#, r#"{"type":"choices","options":["Yes"]"#, r#"{"type":"card""#, r#"{"type":"badge""#] {
+            let Some(Component::Stack { children, .. }) = preview(&format!("{start}{tail}")) else { panic!("{tail}") };
+            assert_eq!(children.len(), 1);
+            assert!(matches!(children[0], Component::Check(_)));
+        }
+        let Some(Component::Stack { children, .. }) = preview(&format!("{start}{{\"type\":\"image\",\"src\":\"photo\"}}")) else { panic!() };
+        assert_eq!(children.len(), 2);
+    }
+
+    #[test]
+    fn nested_groups_keep_their_own_readable_children() {
+        let text = r#"{"reply":{"type":"stack","children":[{"type":"text","text":"first"},{"type":"grid","children":[{"type":"list","items":["second",{"type":"badge","text":"third"#;
+        assert_eq!(preview(text).unwrap().text(), "first\n- second\n- third");
+        assert!(preview(&format!("{{\"reply\":{}", "[".repeat(10_000))).is_none());
+    }
+
+    #[test]
+    fn tables_grow_from_headers_to_padded_rows() {
+        let start = r#"{"reply":{"type":"table","columns":["A","B"]"#;
+        assert!(matches!(preview(start), Some(Component::Table { rows, .. }) if rows.is_empty()));
+        let text = format!(r#"{start},"rows":[["a","b"],["c"#);
+        let Some(Component::Table { rows, .. }) = preview(&text) else { panic!() };
+        assert_eq!(rows, [["a", "b"], ["c", ""]]);
+    }
 
     fn check_(text: &str) -> Result<Reply, String> {
         check(text, &["/nonexistent".into()], Path::new("/nonexistent"))
