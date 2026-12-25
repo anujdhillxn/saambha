@@ -28,13 +28,15 @@
   context intact and lets the pending message proceed.
 - **CHAT-5** While a command runs in the shown conversation, the chat shows live activity below the messages:
   each tool step taken (checked once done, with a three-dot working indicator—dots appearing one after
-  another—while running), and when no tool step is running (before the first tool call, during compaction,
-  or after every step finishes), an active row with that three-dot working indicator labelled with the
-  current task (such as `Thinking` or `Compacting`, or `Thinking` once prior steps have finished). The live
-  activity clears once the reply arrives or the run stops, and only appears in the conversation that is
-  running. When switching conversations, live activity and watched-command rows switch together with the
-  conversation's messages and never appear under the previous conversation's messages before its messages
-  are replaced.
+  another—while running), and when no tool step is running and no live reply draft (CHAT-33) is showing
+  (before the first tool call, during compaction, or after every step finishes), an active row with that
+  three-dot working indicator labelled with the current task (such as `Thinking` or `Compacting`, or
+  `Thinking` once prior steps have finished). While a live reply draft is showing and no tool step is
+  running, that idle activity row is hidden (and if there are no tool steps or intermediate notes, the
+  activity area takes no vertical space). The live activity clears once the reply arrives or the run stops,
+  and only appears in the conversation that is running. When switching conversations, live activity and
+  watched-command rows switch together with the conversation's messages and never appear under the previous
+  conversation's messages before its messages are replaced.
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, pop-out and close
   buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the

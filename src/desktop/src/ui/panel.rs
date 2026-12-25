@@ -339,12 +339,12 @@ impl Panel {
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = current.and_then(|current| activity.work_in(current));
         if let Some(chat) = self.content() {
-            chat.show_working(here);
             let same = self.rendered.borrow().as_ref().is_some_and(|id| id.as_deref() == current);
             let draft = current.filter(|_| same).and_then(|id| activity.drafts.get(id));
             if !same || history_loaded || draft.is_some() || !chat.draft_saved() {
                 chat.show_draft(draft.cloned());
             }
+            chat.show_working(here);
             let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
             chat.show_watching(&watching);
         }

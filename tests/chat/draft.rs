@@ -52,7 +52,7 @@ async fn shown(app: &App, sent: &str, yes: &[&str], no: &[&str]) {
         yes.iter().all(|s| screen.iter().any(|name| name == s))
             && no.iter().chain(["```", "\"say\":", "\"reply\":", "\"type\":"].iter())
                 .all(|s| !screen.iter().any(|name| if *s == "Thinking" { name == s } else { name.contains(s) }))
-    }).await, "CHAT-33: {sent}; expected {yes:?}, without {no:?}, JSON or fences; saw {:?}", app.on_screen().await);
+    }).await, "CHAT-5, CHAT-33: {sent}; expected {yes:?}, without {no:?}, JSON or fences; saw {:?}", app.on_screen().await);
 }
 
 /// CHAT-33, CHAT-5
@@ -73,24 +73,26 @@ async fn draft_grows_switches_and_stops(app: &App, run: usize) -> String {
     let typed = format!("{} {}", word(), word());
     app.type_in_chat(&typed).await;
     let (say, first, title, header, cell) = (word(), word(), word(), word(), word());
+    shown(app, &format!("typed {typed} before first delta"), &["Thinking"], &[]).await;
     let start = format!("\x60\x60\x60json\n{{\"say\":\"{say}");
     delta(app, run, 1, &start).await;
-    shown(app, &start, &[&say, "Thinking"], &[]).await;
+    shown(app, &start, &[&say], &["Thinking"]).await;
     let text = format!(r#"","reply":{{"type":"stack","children":[{{"type":"text","text":"{first}"#);
     delta(app, run, 2, &text).await;
-    shown(app, &text, &[&first, "Thinking"], &[&say]).await;
+    shown(app, &text, &[&first], &[&say, "Thinking"]).await;
     let more = word();
     let table = format!(r#" {more}"}},{{"type":"card","title":"{title}","children":[{{"type":"table","columns":["{header}","B"],"rows":[["{cell}"#);
     delta(app, run, 3, &table).await;
     let grown = format!("{first} {more}");
-    let live = [&*grown, &title, &header, &cell, "Thinking"];
-    shown(app, &table, &live, &[&say]).await;
+    let live = [&*grown, &title, &header, &cell];
+    let cleared = [&*grown, &title, &header, &cell, "Thinking"];
+    shown(app, &table, &live, &[&say, "Thinking"]).await;
     app.click("New conversation").await;
-    shown(app, "opened another conversation", &[], &live).await;
+    shown(app, "opened another conversation", &[], &cleared).await;
     app.pick(&typed).await;
-    shown(app, &format!("returned to {typed}"), &live, &[&say]).await;
+    shown(app, &format!("returned to {typed}"), &live, &[&say, "Thinking"]).await;
     app.click("Stop").await;
-    shown(app, "stopped agy", &[], &live).await;
+    shown(app, "stopped agy", &[], &cleared).await;
     // The sidebar title also contains the command; watch only the chat.
     app.click("Hide the sidebar").await;
     typed
@@ -101,7 +103,7 @@ async fn draft_clears_on_failure(app: &App, run: usize) {
     let draft = word();
     let chunk = format!(r#"{{"say":"{draft}"#);
     delta(app, run, 1, &chunk).await;
-    shown(app, &chunk, &[&draft], &[]).await;
+    shown(app, &chunk, &[&draft], &["Thinking"]).await;
     event(app, run, 2, "fail").await;
     shown(app, "agy exited 1 after partial say", &[], &[&draft, "Thinking"]).await;
 }
@@ -114,7 +116,7 @@ async fn draft_clears_on_retry_and_only_final_answer_is_saved_and_spoken(app: &A
     let rejected = word();
     let chunk = format!(r#"{{"say":"{rejected}"#);
     delta(app, run, 1, &chunk).await;
-    shown(app, &chunk, &[&rejected], &[]).await;
+    shown(app, &chunk, &[&rejected], &["Thinking"]).await;
     finish(app, run, 2, &json!({"say":rejected,"reply":{"type":"image","src":""}})).await;
     let retry = run + 1;
     assert!(eventually(async || app.path(&format!("run{retry}")).exists()).await,
@@ -122,7 +124,7 @@ async fn draft_clears_on_retry_and_only_final_answer_is_saved_and_spoken(app: &A
     shown(app, "retry after invalid image", &["Thinking"], &[&rejected]).await;
     let partial = word();
     delta(app, retry, 1, &format!(r#"{{"say":"{partial}"#)).await;
-    shown(app, "retry streaming say", &[&partial], &[&rejected]).await;
+    shown(app, "retry streaming say", &[&partial], &[&rejected, "Thinking"]).await;
     assert!(app.spoken().is_empty() && !app.history().iter().any(|e| e["said"] == said && e.get("reply").is_some()),
         "CHAT-33: before validation expected no speech or saved reply; got {:?}, {:?}", app.spoken(), app.history());
     let spoken = format!("{partial} {}", word());

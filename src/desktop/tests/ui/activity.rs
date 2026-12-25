@@ -269,6 +269,9 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
         status.draft("current", Some(Component::Text { text: text.into() }));
         world.panel.update_status(&status.activity());
         let draft = find(&world.card, "draft").ok_or("missing .draft")?.downcast::<gtk::Box>().unwrap();
+        if draft.prev_sibling().unwrap().get_visible() {
+            return Err("idle activity still visible above draft".into());
+        }
         if draft.orientation() != gtk::Orientation::Vertical || !draft.is_sensitive() || !draft.is_mapped() {
             return Err("draft isn't vertical, sensitive and mapped".into());
         }
@@ -310,15 +313,26 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
         return Err("draft remained during validation retry".into());
     }
 
+    let steps = rejected.prev_sibling().unwrap();
+    if !steps.is_mapped() || labels_in(&steps) != ["Thinking"] {
+        return Err("Thinking didn't return during validation retry".into());
+    }
+
+    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    db.execute("INSERT INTO exchanges(conversation_id, asked_at, said)
+                SELECT id, last_at + 1, 'Stream a reply' FROM conversations WHERE session = 'current'", []).unwrap();
+    let id = db.last_insert_rowid();
+    world.panel.show(Some(&status.activity()));
+    wait_for(|| world.panel.settled(), "pending command");
+
     show("Streaming")?;
     let draft = show("Streaming a reply")?;
     let live = draft.first_child().unwrap().downcast::<gtk::Label>().unwrap();
     let full = crate::painted_alpha(&live);
-    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    let chat = draft.parent().unwrap();
+    let y = bounds(&live, &chat).y();
     let details = json!({"type": "text", "text": live.text().as_str()}).to_string();
-    db.execute("INSERT INTO exchanges(conversation_id, asked_at, said, details)
-                SELECT id, last_at + 1, 'Stream a reply', ?1 FROM conversations WHERE session = 'current'", [details]).unwrap();
-    let id = db.last_insert_rowid();
+    db.execute("UPDATE exchanges SET details = ?1 WHERE id = ?2", (&details, id)).unwrap();
     status.finish("current", true);
     world.panel.update_status(&status.activity());
     let held = live.is_mapped() && crate::painted_alpha(&live) == full;
@@ -330,6 +344,10 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
     db.execute("DELETE FROM exchanges WHERE id = ?1", [id]).unwrap();
     let saved = saved.ok_or("missing saved reply")?;
     wait_for(|| saved.width() > 0 && saved.height() > 0, "saved reply layout");
+    let saved_y = bounds(&saved, &chat).y();
+    if saved_y != y {
+        return Err(format!("reply moved vertically from {y} to {saved_y}"));
+    }
     if !held || !swapped || !saved.is_mapped() || crate::painted_alpha(&saved) != full {
         return Err("draft didn't swap directly to a fully opaque saved reply".into());
     }

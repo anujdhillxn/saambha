@@ -174,10 +174,10 @@ pub(super) fn order_conversations(
 }
 
 /// The live activity rows shown below the messages for a running conversation.
-pub(super) fn working_rows(work: Option<&Work>) -> Vec<Step> {
+pub(super) fn working_rows(work: Option<&Work>, drafting: bool) -> Vec<Step> {
     let Some(work) = work else { return Vec::new() };
     let mut rows = work.steps.clone();
-    if !rows.iter().any(|s| !s.done) {
+    if !drafting && !rows.iter().any(|s| !s.done) {
         let label = if rows.is_empty() && !work.task.is_empty() {
             work.task.clone()
         } else {
@@ -245,10 +245,10 @@ mod tests {
     #[test]
     fn working_rows_shows_task_indicator_when_no_steps_yet() {
         let work = Work { conversation: "c1".into(), task: "Thinking".into(), steps: Vec::new() };
-        assert_eq!(working_rows(Some(&work)), vec![Step { note: false, what: "Thinking".into(), done: false }]);
+        assert_eq!(working_rows(Some(&work), false), vec![Step { note: false, what: "Thinking".into(), done: false }]);
 
         let compacting = Work { conversation: "c1".into(), task: "Compacting".into(), steps: Vec::new() };
-        assert_eq!(working_rows(Some(&compacting)), vec![Step { note: false, what: "Compacting".into(), done: false }]);
+        assert_eq!(working_rows(Some(&compacting), false), vec![Step { note: false, what: "Compacting".into(), done: false }]);
     }
 
     #[test]
@@ -258,14 +258,15 @@ mod tests {
             Step { note: false, what: "bash: playerctl play".into(), done: false },
         ];
         let work = Work { conversation: "c1".into(), task: "Running bash: playerctl play".into(), steps: steps.clone() };
-        assert_eq!(working_rows(Some(&work)), steps);
+        assert_eq!(working_rows(Some(&work), false), steps);
     }
 
     #[test]
     fn working_rows_appends_thinking_indicator_once_all_steps_finish() {
         let steps = vec![Step { note: false, what: "skill spotify".into(), done: true }];
         let work = Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps };
-        assert_eq!(working_rows(Some(&work)), vec![
+        assert_eq!(working_rows(Some(&work), true), work.steps);
+        assert_eq!(working_rows(Some(&work), false), vec![
             Step { note: false, what: "skill spotify".into(), done: true },
             Step { note: false, what: "Thinking".into(), done: false },
         ]);
@@ -273,7 +274,7 @@ mod tests {
 
     #[test]
     fn working_rows_is_empty_when_not_working() {
-        assert!(working_rows(None).is_empty());
+        assert!(working_rows(None, false).is_empty());
     }
 
     fn listing(session: &str, time: f64, subtasks: Vec<SubtaskRun>) -> Listing {
