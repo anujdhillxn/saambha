@@ -65,5 +65,5 @@ How the chat draws the components of a reply (see the system prompt's component 
   referencing an unregistered `"action"` name is rejected as invalid. When triggered, the registered action
   receives a JSON object with `"action"` (the action name), `"inputs"` (an object mapping each requested
   `id` to its current value in that message's state, or all state values when `"inputs"` is omitted), and
-  `"source"` (the triggering component's JSON, with `"done"` reflecting the current checked state for
-  checks and cards).
+  `"source"` (the triggering component's serialized JSON—optional empty fields on checks and cards may be
+  omitted—with `"done"` reflecting the current checked state for checks and cards).
