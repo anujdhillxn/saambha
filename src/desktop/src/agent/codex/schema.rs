@@ -164,10 +164,11 @@ mod tests {
             {"id": "c", "type": null, "title": null, "subtitle": null, "link": null, "body": null, "check": null, "tags": null,
              "fields": [{"name": "Total", "value": "12"}], "children": null},
         ]}).to_string();
-        let details = crate::agent::reply::check(&reply(text.clone()), &[], refs.path()).unwrap().details;
+        let rules = crate::agent::reply::rules(&[], refs.path());
+        let details = crate::agent::reply::check(&reply(text.clone()), &rules).unwrap().details;
         assert_eq!(serde_json::from_str::<Value>(&details).unwrap(), json!({"type": "stack", "direction": "vertical", "children": [
             {"type": "card", "title": "Report", "fields": {"Total": "12"}}, {"type": "text", "text": "Noted"}]}));
-        let draft = crate::agent::reply::draft(&text, &[], refs.path()).unwrap();
+        let draft = crate::agent::reply::draft(&text, &rules).unwrap();
         assert_eq!(json!(draft).to_string(), details.parse::<Value>().unwrap().to_string());
     }
 

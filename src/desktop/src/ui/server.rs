@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
+use json_blocks::{Component, Held, Rules, saved};
 use tokio::runtime::Handle;
 
 use crate::agent::preferences::Picks;
-use crate::agent::reply::{self, Component};
 use crate::agents::Agent;
 use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
@@ -78,10 +78,10 @@ impl Server {
     pub fn set_done(&self, session: &str, exchange: i64, path: &[usize], done: bool) -> Option<String> {
         let mut now = None;
         self.services.history.change_details(session, exchange, |details| {
-            now = reply::set_done(details, path, done);
+            now = saved::set_done(details, path, done);
             now.clone()
         });
-        if let Some(ticked) = now.as_deref().and_then(|details| reply::tickable_at(details, path)) {
+        if let Some(ticked) = now.as_deref().and_then(|details| saved::tickable_at(details, path)) {
             let services = self.services.clone();
             self.runtime.spawn(async move { services.ticked(ticked).await });
         }
@@ -93,23 +93,26 @@ impl Server {
     pub fn choose(&self, session: &str, exchange: i64, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
         let mut answered = None;
         self.services.history.change_details(session, exchange, |details| {
-            answered = reply::choose(details, path, chosen);
+            answered = saved::choose(details, path, chosen);
             answered.as_ref().map(|(details, _)| details.clone())
         });
         answered
     }
 
-    /// Reads [file], that of the live ref at [path] in the reply [exchange] in [session], again, and keeps
-    /// what it holds in the history: the reply's details now, and the component to draw for the ref, if
-    /// it's another. None if there's nothing new, or the file holds nothing valid.
-    pub async fn refresh(&self, session: &str, exchange: i64, path: &[usize], file: &str) -> Option<(String, Option<Component>)> {
-        let (services, session, path, file) = (self.services.clone(), session.to_string(), path.to_vec(), file.to_string());
+    /// What a reply's components can point to now.
+    pub fn reply_rules(&self) -> Rules {
+        self.services.reply_rules()
+    }
+
+    /// Keeps [held], what the file of the live ref at [path] in the reply [exchange] in [session] holds, in
+    /// the history: the reply's details now, and the component to draw for the ref, if it's another. None
+    /// if there's nothing new.
+    pub async fn refresh(&self, session: &str, exchange: i64, path: Vec<usize>, held: Held) -> Option<(String, Option<Component>)> {
+        let (services, session) = (self.services.clone(), session.to_string());
         self.runtime.spawn_blocking(move || {
-            let held = reply::read(&file, &services.skills_dir.all(), &services.refs_dir)
-                .inspect_err(|why| log::debug!("Keeping what a live ref showed: {why}")).ok()?;
             let mut refreshed = None;
             let kept = services.history.change_details(&session, exchange, |details| {
-                refreshed = reply::refresh(details, &path, held);
+                refreshed = saved::refresh(details, &path, held);
                 refreshed.as_ref().map(|(details, _)| details.clone())
             });
             refreshed.filter(|_| kept)

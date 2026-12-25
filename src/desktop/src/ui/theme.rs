@@ -4,6 +4,7 @@
 //! filled in here (GTK 4.14 has no CSS variables).
 
 use gtk::gdk;
+use json_blocks::theme::{Palette, Radii, Spacing};
 
 use crate::status::State;
 
@@ -48,6 +49,12 @@ impl Rgba {
     fn css(self) -> String {
         let byte = |c: f64| (c * 255.0).round() as u8;
         format!("rgba({}, {}, {}, {})", byte(self.red), byte(self.green), byte(self.blue), self.alpha)
+    }
+}
+
+impl From<Rgba> for gdk::RGBA {
+    fn from(color: Rgba) -> Self {
+        Self::new(color.red as f32, color.green as f32, color.blue as f32, color.alpha as f32)
     }
 }
 
@@ -199,7 +206,8 @@ pub fn state(state: State) -> Rgba {
     }
 }
 
-/// The stylesheet: the colours defined ahead of it, and each var(--name) in it the length of that name.
+/// The stylesheet: the colours defined ahead of it, each var(--name) in it the length of that name, and a
+/// reply's components' after it.
 pub fn stylesheet() -> String {
     let named = [
         ("ready", READY),
@@ -225,23 +233,39 @@ pub fn stylesheet() -> String {
     ];
     let mut css: String = named.iter().map(|(name, color)| format!("@define-color {name} {};\n", color.css())).collect();
     css.push_str(&with_lengths(include_str!("style.css")));
+    css.push_str(&blocks().css());
     css
 }
 
 /// [css] with each var(--name) the length of that name, in pixels.
 fn with_lengths(css: &str) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(at) = rest.find("var(--") {
-        out.push_str(&rest[..at]);
-        let name_end = rest[at..].find(')').map(|end| at + end).expect("a var() closed");
-        let name = &rest[at + "var(--".len()..name_end];
+    json_blocks::theme::fill(css, |name| {
         let length = LENGTHS.iter().find(|(known, _)| *known == name).unwrap_or_else(|| panic!("no length --{name} in theme.rs"));
-        out.push_str(&format!("{}px", length.1));
-        rest = &rest[name_end + 1..];
+        format!("{}px", length.1)
+    })
+}
+
+/// The look of a reply's components.
+pub fn blocks() -> json_blocks::Theme {
+    json_blocks::Theme {
+        palette: Palette {
+            surface: CONTROL.into(),
+            badge: CONTROL_HOVER.into(),
+            border: BORDER.into(),
+            muted: TEXT_MUTED.into(),
+            good: READY.into(),
+            warn: ASKING.into(),
+            bad: STOP.into(),
+        },
+        spacing: Spacing { xxs: SPACE_XXS, xs: SPACE_XS, s: SPACE_S, m: SPACE_M, l: SPACE_L },
+        radii: Radii { card: RADIUS_FIELD, badge: RADIUS_CONTROL },
+        card_inset: ROW_INSET,
+        hairline: HAIRLINE,
+        text_small: TEXT_SMALL,
+        text_tiny: TEXT_TINY,
+        image_tallest: IMAGE_TALLEST,
+        skeleton_height: SKELETON_HEIGHT,
     }
-    out.push_str(rest);
-    out
 }
 
 /// Styles the app's windows on [display]: its own look, the same on every desktop.
@@ -275,6 +299,12 @@ mod tests {
     fn the_stylesheet_has_the_lengths_filled_in() {
         assert_eq!(with_lengths("padding: 0 var(--bar-inset); min-height: var(--bar);"), "padding: 0 10px; min-height: 36px;");
         assert!(!stylesheet().contains("var("));
+    }
+
+    #[test]
+    fn a_replys_components_have_the_panels_look() {
+        let css = stylesheet();
+        assert!(css.contains(".ui-table {\n  border: 1px solid rgb(61,61,61);\n  border-radius: 12px;"), "{css}");
     }
 
     #[test]

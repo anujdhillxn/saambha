@@ -1,6 +1,7 @@
 use super::*;
 
-use saambha::agent::reply::Component;
+use json_blocks::Component;
+use saambha::agent::reply;
 
 /// CHAT-33, COMP-5: a flat reply's stubs hold their places in the layout as skeletons.
 pub(super) fn stubs_show_as_skeletons_till_filled(world: &World) -> Result<(), String> {
@@ -47,7 +48,7 @@ pub(super) fn a_live_ref_follows_its_file_while_shown(world: &World) -> Result<(
     };
     std::fs::write(&file, text("one")).unwrap();
     let reply = json!({"reply": [{"children": [{"type": "text", "text": "Beside it"}, {"id": "r", "type": "ref"}]}, {"id": "r", "path": file, "live": true}]});
-    let details = saambha::agent::reply::check(&reply.to_string(), &[], &folder)?.details;
+    let details = reply::check(&reply.to_string(), &reply::rules(&[], &folder))?.details;
 
     let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -56,7 +57,7 @@ pub(super) fn a_live_ref_follows_its_file_while_shown(world: &World) -> Result<(
     let id = db.last_insert_rowid();
     let kept = || -> String {
         let details: String = db.query_row("SELECT details FROM exchanges WHERE id = ?1", [id], |row| row.get(0)).unwrap();
-        saambha::agent::reply::as_text(&details)
+        json_blocks::saved::as_text(&details)
     };
     let drawn = || all(&world.card, "ui-text").into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).collect::<Vec<_>>();
     let shows = |text: &str| drawn().iter().any(|label| label.text() == text);

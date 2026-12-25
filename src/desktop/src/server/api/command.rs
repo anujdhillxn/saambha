@@ -61,8 +61,8 @@ pub(super) fn answered(input: &str, reply: &Reply, raw: bool) -> Value {
     if raw {
         return json!({ "input": input, "text": reply.summary });
     }
-    json!({ "input": input, "text": reply.summary, "details": crate::agent::reply::as_text(&reply.details),
-            "ui": crate::agent::reply::component(&reply.details), "next": reply.next })
+    json!({ "input": input, "text": reply.summary, "details": json_blocks::saved::as_text(&reply.details),
+            "ui": json_blocks::saved::from_json(&reply.details), "next": reply.next })
 }
 
 /// The max_turns [given], if any: a whole number, at least 1.
