@@ -26,7 +26,7 @@ pub(crate) struct Node {
     pub value: Value,
     /// The nodes of its children, by the field they're in.
     pub children: Vec<(&'static str, Vec<usize>)>,
-    /// What a later entry fills it by.
+    /// What a later entry fills it by, and what its value goes by if it's interactive (see stateful).
     pub id: Option<String>,
     pub filled: bool,
     level: usize,
@@ -48,8 +48,8 @@ impl Tree {
         let mut root = object(entries.next().expect("not empty").1, 0, field)?;
         root.entry("type").or_insert("stack".into());
         let id = root.remove("id").map(|id| text(&id).ok_or_else(|| format!("the \"id\" of entry 0 of {field:?} isn't text"))).transpose()?;
-        let ids = id.into_iter().map(|id| (id, 0)).collect();
-        let mut tree = Tree { nodes: vec![Node::new(root.into(), None, 1)], ids: Some(ids) };
+        let ids = id.iter().map(|id| (id.clone(), 0)).collect();
+        let mut tree = Tree { nodes: vec![Node::new(root.into(), id, 1)], ids: Some(ids) };
         tree.expand(0, unfinished && last == 0)?;
         for (i, entry) in entries {
             tree.fill(object(entry, i, field)?, i, field, unfinished && last == i)?;
@@ -146,6 +146,10 @@ impl Tree {
             for (field, children) in &node.children {
                 value[*field] = children.iter().filter_map(|&child| built[child].take()).collect();
             }
+            // One it has already is its file's, if it was a ref.
+            if let Some(id) = &node.id && stateful(&value) && value.get("id").is_none() {
+                value["id"] = id.as_str().into();
+            }
             built[at] = finish(node, value);
         }
         built.swap_remove(0)
@@ -156,7 +160,12 @@ pub(crate) const TOO_DEEP: &str = "its components are nested too deeply";
 
 impl Node {
     fn new(value: Value, id: Option<String>, level: usize) -> Node {
-        Node { value, children: Vec::new(), id, filled: false, level }
+        Node { value, children: Vec::new(), id, filled: level == 1, level }
+    }
+
+    /// Whether it's one that later entries can fill, not the root.
+    pub fn is_stub(&self) -> bool {
+        self.id.is_some() && self.level > 1
     }
 }
 
@@ -166,6 +175,15 @@ fn without_nulls(mut component: Value) -> Value {
         fields.retain(|_, field| !field.is_null());
     }
     component
+}
+
+/// Whether [component] holds a value by its id (see Component::state).
+fn stateful(component: &Value) -> bool {
+    match component["type"].as_str() {
+        Some("input" | "check" | "choices") => true,
+        Some("card") => component["check"].is_object(),
+        _ => false,
+    }
 }
 
 fn object(entry: Value, i: usize, field: &str) -> Result<Map<String, Value>, String> {
@@ -206,6 +224,20 @@ mod tests {
                 {"type": "card", "title": "Y", "children": [{"type": "text", "text": "deep"}]}]},
             {"type": "badge", "text": "whole"}]}));
         assert_eq!(built(json!([{"type": "text", "text": "Hi"}])).unwrap(), json!({"type": "text", "text": "Hi"}));
+    }
+
+    // COMP-8
+    #[test]
+    fn interactive_components_keep_their_ids() {
+        let flat = json!([{"id": "root", "type": "card", "title": "T", "check": {"done": false}, "children": [
+                {"id": "a", "type": "input"}, {"id": "b", "type": "check"}, {"id": "c", "type": "card", "title": "C"}, {"id": "t", "type": "text", "text": "x"},
+                {"id": "d", "type": "choices", "options": ["A"]}]},
+            {"id": "b", "done": true}]);
+        assert_eq!(built(flat).unwrap(), json!({"id": "root", "type": "card", "title": "T", "check": {"done": false}, "children": [
+            {"id": "a", "type": "input"}, {"id": "b", "type": "check", "done": true}, {"type": "card", "title": "C"}, {"type": "text", "text": "x"},
+            {"id": "d", "type": "choices", "options": ["A"]}]}));
+        assert_eq!(built(json!([{"id": "a", "type": "input"}])).unwrap(), json!({"id": "a", "type": "input"}));
+        assert_eq!(built(json!({"type": "input", "id": "a"})).unwrap(), json!({"type": "input", "id": "a"}));
     }
 
     #[test]

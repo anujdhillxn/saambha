@@ -99,6 +99,14 @@ impl Server {
         answered
     }
 
+    /// Runs the action [name], which a reply triggered, with what it's [given], in the background.
+    pub fn act(&self, name: &str, given: serde_json::Value) {
+        match self.services.actions().dispatch(name, given) {
+            Some(run) => { self.runtime.spawn(run); }
+            None => log::warn!("No skill has the action {name:?} any more"),
+        }
+    }
+
     /// What a reply's components can point to now.
     pub fn reply_rules(&self) -> Rules {
         self.services.reply_rules()

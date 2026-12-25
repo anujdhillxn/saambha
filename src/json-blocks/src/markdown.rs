@@ -1,17 +1,22 @@
 //! Markdown as Pango markup for labels, parsed by pulldown-cmark:
 //! headings, bold, italics, strikethrough, code, links, lists, quotes and (one row a line) tables.
 
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream};
 
 /// [text] (markdown) as Pango markup.
 pub fn to_pango(text: &str) -> String {
+    to_pango_with(text, str::to_string)
+}
+
+/// As to_pango, with the words in [text] as [fill] makes them, plain even where they'd be markdown.
+pub(crate) fn to_pango_with(text: &str, fill: impl Fn(&str) -> String) -> String {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut out = String::new();
     let mut lists: Vec<Option<u64>> = Vec::new(); // each open list's next number, None if bulleted
     let mut quotes = 0;
     let mut cells = 0; // in the table row being written
     let mut as_is = 0; // inside links and code blocks, where bare web addresses aren't made links
-    for event in Parser::new_ext(text, options) {
+    for event in TextMergeStream::new(Parser::new_ext(text, options)) {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {}
@@ -100,9 +105,10 @@ pub fn to_pango(text: &str) -> String {
                 TagEnd::Table => block(&mut out, false),
                 _ => {}
             },
-            Event::Text(text) if as_is == 0 => out.push_str(&linkify(&text)),
-            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => out.push_str(&escape(&text)),
-            Event::Code(code) => out.push_str(&format!("<tt>{}</tt>", escape(&code))),
+            Event::Text(text) if as_is == 0 => out.push_str(&linkify(&fill(&text))),
+            Event::Text(text) => out.push_str(&escape(&fill(&text))),
+            Event::Html(text) | Event::InlineHtml(text) => out.push_str(&escape(&text)),
+            Event::Code(code) => out.push_str(&format!("<tt>{}</tt>", escape(&fill(&code)))),
             Event::SoftBreak | Event::HardBreak => out.push('\n'),
             Event::Rule => {
                 out.push_str("―――");
@@ -196,6 +202,12 @@ mod tests {
         assert_eq!(to_pango("See https://x.y/a?b=1&c. Or [z](https://z.z)"),
                    "See <a href=\"https://x.y/a?b=1&amp;c\">https://x.y/a?b=1&amp;c</a>. Or <a href=\"https://z.z\">z</a>");
         assert_eq!(to_pango("`https://x.y`"), "<tt>https://x.y</tt>");
+    }
+
+    #[test]
+    fn what_is_filled_in_is_plain_text() {
+        let fill = |text: &str| text.replace("$my_id", "*a* <b>");
+        assert_eq!(to_pango_with("Hi **$my_id** `$my_id`", fill), "Hi <b>*a* &lt;b&gt;</b> <tt>*a* &lt;b&gt;</tt>");
     }
 
     #[test]

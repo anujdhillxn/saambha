@@ -4,7 +4,10 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 async fn streaming(url: &str) -> App {
-    let work = support::prepare_work(&[]);
+    streaming_in(url, support::prepare_work(&[]), &[]).await
+}
+
+async fn streaming_in(url: &str, work: tempfile::TempDir, extra: &[(&str, &str)]) -> App {
     let bin = work.path().join("stream-agy");
     let fake = std::fs::read_to_string(support::fake("agy")).unwrap();
     // Keep the supplied CLI's login, models, hooks and conversation handling.
@@ -22,7 +25,9 @@ done
 "#;
     std::fs::write(&bin, format!("{start}{stream}")).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let app = App::start_with_files(work, "agy", &[("AGY_BIN", bin.to_str().unwrap()), ("OLLAMA_URL", url)]).await;
+    let mut env = extra.to_vec();
+    env.extend([("AGY_BIN", bin.to_str().unwrap()), ("OLLAMA_URL", url)]);
+    let app = App::start_with_files(work, "agy", &env).await;
     app.click_dot().await;
     app
 }
@@ -268,3 +273,4 @@ async fn live_nested_and_flat() {
     let app = app.restart(&[("OPEN_CONVERSATION", &session)]).await;
     shown(&app, &format!("{sent}, restarted without live files"), &latest, &absent).await;
 }
+mod actions;

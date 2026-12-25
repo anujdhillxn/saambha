@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use json_blocks::ActionRegistry;
+
 use crate::agent::{Answer, Assistant, Options};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
@@ -10,6 +12,7 @@ use crate::open_conversation::OpenConversation;
 use crate::agent::harnesses::{Harnesses, Overrides};
 use crate::agent::reply::{self, Reply};
 use crate::runs::{Run, Runs};
+use crate::skill_actions;
 use crate::status::Status;
 use crate::voice_output::narrator::Speaker;
 use crate::voice_input::whisper::Transcriber;
@@ -41,11 +44,11 @@ pub struct Services {
     pub transcriber: Box<dyn Transcriber>,
     /// Commands run on a schedule, each in a conversation of its own.
     pub tasks: crate::tasks::Tasks,
-    /// Where the skills are: the only scripts a check's on_done may run.
+    /// Where the skills are: the only scripts a check's on_done or an action may run.
     pub skills_dir: crate::agent::SkillsDirs,
     /// Where scripts write the components a reply's refs point to, besides the skills folder.
     pub refs_dir: std::path::PathBuf,
-    /// How long a check's on_done may run.
+    /// How long a check's on_done or an action may run.
     pub on_done_timeout: std::time::Duration,
     /// Times a reply that isn't valid goes back to the agent to fix.
     pub reply_tries: u64,
@@ -333,7 +336,13 @@ impl Services {
 
     /// What a reply's components can point to, with the skills folders as they are now.
     pub fn reply_rules(&self) -> json_blocks::Rules {
-        reply::rules(&self.skills_dir.all(), &self.refs_dir)
+        let (skills, timeout) = (self.skills_dir.clone(), self.on_done_timeout);
+        reply::rules(&self.skills_dir.all(), &self.refs_dir, Arc::new(move || skill_actions::registry(&skills.skills(), timeout)))
+    }
+
+    /// The actions of the skills as they are now.
+    pub fn actions(&self) -> ActionRegistry {
+        skill_actions::registry(&self.skills_dir.skills(), self.on_done_timeout)
     }
 
     /// The reply [answer] is. One that isn't valid goes back to the agent (in [conversation]) with what's
@@ -374,24 +383,8 @@ impl Services {
             Ok(hook) => hook,
             Err(why) => return log::warn!("Not running an on_done: {why}"),
         };
-        log::info!("Ticked: running {command:?}");
         let input = serde_json::to_vec(&ticked).expect("a component as JSON");
-        let run = async {
-            let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder)
-                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-                .kill_on_drop(true).spawn()?;
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                stdin.write_all(&input).await?;
-            }
-            child.wait_with_output().await
-        };
-        match tokio::time::timeout(self.on_done_timeout, run).await {
-            Ok(Ok(out)) if out.status.success() => log::info!("on_done: {}", String::from_utf8_lossy(&out.stdout).trim()),
-            Ok(Ok(out)) => log::warn!("on_done failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()),
-            Ok(Err(e)) => log::warn!("on_done couldn't run: {e}"),
-            Err(_) => log::warn!("on_done took over {}s, stopped it", self.on_done_timeout.as_secs()),
-        }
+        skill_actions::run("on_done", &command, &folder, &input, self.on_done_timeout).await;
     }
 
     /// Stops the user's commands running, and any speech.
@@ -461,14 +454,33 @@ mod tests {
         std::fs::create_dir_all(&skills).unwrap();
         let (script, out) = (skills.join("mark.sh"), skills.join("ticked.json"));
         std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();
-        let check = json_blocks::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], text: String::new() };
-        let card = json_blocks::Component::Card { title: "A".into(), check: Some(check),
-            subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(), children: Vec::new() };
+        let check = json_blocks::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], ..Default::default() };
+        let card = json_blocks::Component::Card { title: "A".into(), check: Some(check.into()),
+            subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(),
+            id: None, action: None, inputs: None, children: Vec::new() };
 
         w.services.ticked(card).await;
 
         let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
         assert_eq!((ticked["check"]["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
+    }
+
+    // COMP-9, SKILL-5
+    #[tokio::test]
+    async fn a_reply_can_trigger_only_the_actions_of_the_skills_as_they_are_now() {
+        let w = world();
+        let skill = w.services.skills_dir.own().join("jobs");
+        let button = r#"{"reply": {"type": "button", "label": "Go", "action": "jobs.mark"}}"#;
+        assert!(reply::check(button, &w.services.reply_rules()).unwrap_err().contains("\"jobs.mark\" isn't registered"));
+        assert!(reply::draft(button, &w.services.reply_rules()).is_some());
+
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nactions:\n  mark: [sh, mark.sh]\n---\n").unwrap();
+        std::fs::write(skill.join("mark.sh"), "cat > given").unwrap();
+
+        assert!(reply::check(button, &w.services.reply_rules()).is_ok());
+        w.services.actions().dispatch("jobs.mark", json!({"inputs": {}})).unwrap().await;
+        assert_eq!(std::fs::read_to_string(skill.join("given")).unwrap(), r#"{"inputs":{}}"#);
     }
 
     /// Sets [w]'s clock past the hour the open conversation is kept for, unused.

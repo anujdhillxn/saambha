@@ -121,13 +121,20 @@ mod tests {
                 assert_eq!(children["items"]["$ref"], "#/$defs/Component");
             }
         }
-        assert_eq!(kinds, ["text", "check", "card", "grid", "stack", "table", "list", "fields", "choices", "badge", "image", "ref"]);
-        assert!(takes_null(&variants[11]["properties"]["live"]));
-        assert!(!takes_null(&variants[11]["properties"]["path"]));
+        assert_eq!(kinds, ["text", "check", "card", "grid", "stack", "table", "list", "fields", "choices", "input", "button", "badge", "image", "ref"]);
+        assert!(takes_null(&variants[13]["properties"]["live"]));
+        assert!(!takes_null(&variants[13]["properties"]["path"]));
+        // Empty, these would mean something else than left out.
+        for (kind, optional) in [(1, &["id", "action", "inputs"][..]), (2, &["id", "action", "inputs"]), (8, &["id"]), (9, &["id", "value", "placeholder", "action", "inputs"]), (10, &["inputs", "tone"])] {
+            for name in optional {
+                assert!(takes_null(&variants[kind]["properties"][name]), "{} {name}", kinds[kind]);
+            }
+        }
     }
 
     fn takes_null(property: &Value) -> bool {
-        property["anyOf"].as_array().is_some_and(|variants| variants.contains(&json!({"type": "null"})))
+        property["type"].as_array().is_some_and(|types| types.contains(&json!("null")))
+            || property["anyOf"].as_array().is_some_and(|variants| variants.contains(&json!({"type": "null"})))
     }
 
     #[test]
@@ -136,7 +143,7 @@ mod tests {
         assert_eq!(schema["properties"]["reply"]["anyOf"].as_array().unwrap().last().unwrap(), &json!({"type": "array", "items": {"$ref": "#/$defs/Entry"}}));
         for (kind, needed) in [("Entry", &[][..]), ("Stub", &["id", "type"])] {
             let variants = schema["$defs"][kind]["anyOf"].as_array().unwrap();
-            assert_eq!(variants.len(), 12);
+            assert_eq!(variants.len(), 14);
             for variant in variants {
                 let properties = variant["properties"].as_object().unwrap();
                 assert_eq!(variant["additionalProperties"], false);
@@ -164,7 +171,7 @@ mod tests {
             {"id": "c", "type": null, "title": null, "subtitle": null, "link": null, "body": null, "check": null, "tags": null,
              "fields": [{"name": "Total", "value": "12"}], "children": null},
         ]}).to_string();
-        let rules = crate::agent::reply::rules(&[], refs.path());
+        let rules = crate::agent::reply::rules(&[], refs.path(), std::sync::Arc::new(json_blocks::ActionRegistry::default));
         let details = crate::agent::reply::check(&reply(text.clone()), &rules).unwrap().details;
         assert_eq!(serde_json::from_str::<Value>(&details).unwrap(), json!({"type": "stack", "direction": "vertical", "children": [
             {"type": "card", "title": "Report", "fields": {"Total": "12"}}, {"type": "text", "text": "Noted"}]}));
