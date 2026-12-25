@@ -27,6 +27,7 @@ pub struct FakeAssistant {
     strict: bool,
     /// Else {"say": "You said: ..."}.
     pub reply: Mutex<Option<String>>,
+    pub deltas: Mutex<Vec<String>>,
     /// What the dot showed while it worked.
     pub tasks: Mutex<Vec<Option<String>>>,
     /// The steps the panel showed after each thing it did.
@@ -67,6 +68,9 @@ impl Assistant for FakeAssistant {
             self.tasks.lock().unwrap().extend(shown());
             self.asked.lock().unwrap().push(text.into());
             self.ran_in.lock().unwrap().push(conversation.into());
+            for (i, text) in self.deltas.lock().unwrap().drain(..).enumerate() {
+                on_event(Event::Delta { start: i == 0, text });
+            }
             if self.holding.load(Ordering::SeqCst) {
                 let dropped = Dropped(&self.dropped);
                 self.hold.notified().await;

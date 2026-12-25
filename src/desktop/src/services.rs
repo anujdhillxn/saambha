@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::agent::{Answer, Assistant, EventHandler, Options};
+use crate::agent::{Answer, Assistant, Options};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
@@ -16,6 +16,9 @@ use crate::voice_input::whisper::Transcriber;
 use crate::watches::Watches;
 use conversations::handoff;
 use steps::StepTracker;
+
+/// Batch fast token bursts to avoid rebuilding chat widgets for every delta.
+const DRAFT_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
 
 pub struct Services {
     /// The agents main Saambha hands tasks to, and their tasks.
@@ -233,12 +236,11 @@ impl Services {
         if how.ui {
             self.status.set_task(&conversation, "Thinking");
         }
-        let on_event = |event| steps.on_event(event);
-        let answer = self.ask(&*assistant, &conversation, &asked, options, &on_event, &run).await;
+        let answer = self.ask(&*assistant, &conversation, &asked, options, &steps, &run).await;
         let reply = match answer {
             Answer::Error(why) => reply::error(&why),
             Answer::Agent(text) | Answer::Saambha(text) if options.raw => reply::plain(&text),
-            answer => self.checked(&*assistant, &conversation, answer, options, &on_event, &run).await,
+            answer => self.checked(&*assistant, &conversation, answer, options, &steps, &run).await,
         };
         let (steps, usage) = steps.taken();
         if let Some(exchange) = exchange {
@@ -303,21 +305,35 @@ impl Services {
 
     /// [agent]'s answer to [text] in [conversation] with [options], unless [run] is stopped first (which
     /// kills the agent's run).
-    async fn ask(&self, agent: &dyn Assistant, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>, run: &Run) -> Answer {
+    async fn ask(&self, agent: &dyn Assistant, conversation: &str, text: &str, options: &Options, steps: &StepTracker, run: &Run) -> Answer {
+        let on_event = |event| steps.on_event(event);
+        let mut stream = steps.stream.subscribe();
+        let render = async {
+            while stream.changed().await.is_ok() {
+                let text = stream.borrow_and_update().clone();
+                let draft = reply::draft(&text, &self.skills_dir.all(), &self.refs_dir);
+                self.status.draft(conversation, draft);
+                tokio::time::sleep(DRAFT_REFRESH_INTERVAL).await;
+            }
+        };
         let answer = tokio::select! {
-            answer = agent.ask_with(conversation, text, options, on_event) => answer,
+            answer = agent.ask_with(conversation, text, options, &on_event) => answer,
+            () = render => unreachable!("the tracker holds the sender"),
             () = run.stop.notified() => {
                 log::info!("Stopped by the user");
                 Answer::Saambha("Stopped.".into())
             }
         };
+        if !matches!(answer, Answer::Agent(_)) {
+            self.status.draft(conversation, None);
+        }
         log::info!("RESPONSE: {answer:?}");
         answer
     }
 
     /// The reply [answer] is. One that isn't valid goes back to the agent (in [conversation]) with what's
     /// wrong, up to reply_tries times.
-    async fn checked(&self, agent: &dyn Assistant, conversation: &str, mut answer: Answer, options: &Options, on_event: EventHandler<'_>, run: &Run) -> Reply {
+    async fn checked(&self, agent: &dyn Assistant, conversation: &str, mut answer: Answer, options: &Options, steps: &StepTracker, run: &Run) -> Reply {
         let mut tries = self.reply_tries;
         loop {
             let text = match answer {
@@ -329,6 +345,7 @@ impl Services {
                 Ok(reply) => return reply,
                 Err(why) => why,
             };
+            self.status.draft(conversation, None);
             if tries == 0 {
                 log::warn!("Rejecting invalid reply after all retries: {why}");
                 return reply::plain("I couldn't display the agent's reply.");
@@ -337,7 +354,7 @@ impl Services {
             log::warn!("The reply isn't valid, asking again: {why}");
             let again = format!("[typed] [Saambha] Your last reply couldn't be shown: {why}. Send it again as only the JSON \
                                  document the system prompt describes, nothing before or after it.");
-            answer = self.ask(agent, conversation, &again, options, on_event, run).await;
+            answer = self.ask(agent, conversation, &again, options, steps, run).await;
         }
     }
 
@@ -551,6 +568,26 @@ mod tests {
         command.await.unwrap();
         assert_eq!(w.services.history.entries()[0].reply, "You said: [typed] play music");
         assert!(w.services.status.activity().working.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rejected_draft_clears_before_the_retry_and_never_reaches_history() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        *w.assistant.deltas.lock().unwrap() = vec![r#"{"say":"par"#.into(), "tial".into()];
+        *w.assistant.reply.lock().unwrap() = Some("invalid".into());
+        let services = w.services.clone();
+        let command = tokio::spawn(async move { services.run_command("hi", false, Source::Typed).await });
+        fakes::soon(|| w.services.status.activity().drafts.contains_key("conv-1")).await;
+        assert_eq!(w.services.status.activity().drafts["conv-1"].text(), "partial");
+        assert!(w.services.history.entries()[0].reply.is_empty());
+        w.assistant.hold.notify_one();
+        fakes::soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
+        assert!(w.services.status.activity().drafts.is_empty());
+        *w.assistant.reply.lock().unwrap() = Some(r#"{"say":"final"}"#.into());
+        w.assistant.hold.notify_one();
+        assert_eq!(command.await.unwrap().summary, "final");
+        assert_eq!(w.services.history.entries()[0].reply, "final");
     }
 
     #[tokio::test]

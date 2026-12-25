@@ -175,7 +175,10 @@ impl Agy {
                         on_event(Event::ToolUse(tool_step(tool["name"].as_str().unwrap_or("tool"), &tool["parameters"])));
                     }
                     Some("agent_response") => {
-                        said.push_str(update["text_delta"].as_str().unwrap_or_default());
+                        if let Some(text) = update["text_delta"].as_str().filter(|s| !s.is_empty()) {
+                            on_event(Event::Delta { start: said.is_empty(), text: text.into() });
+                            said.push_str(text);
+                        }
                         if update["state"] == "DONE" {
                             let words = std::mem::take(&mut said);
                             if !words.trim().is_empty() {
@@ -396,8 +399,8 @@ mod tests {
         let (reply, events) = ask(&agy(&fakes), "play music").await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: play music"}"#.into()));
-        assert_eq!(&events[..2], [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: play music"}"#.into())]);
-        let Event::Usage(got) = &events[2] else { panic!("expected Usage, got {events:?}") };
+        assert_eq!(&events[..3], [Event::ToolUse("skill spotify".into()), Event::Delta { start: true, text: r#"{"say":"You said: play music"}"#.into() }, Event::Text(r#"{"say":"You said: play music"}"#.into())]);
+        let Event::Usage(got) = &events[3] else { panic!("expected Usage, got {events:?}") };
         assert!(got.seconds < 2.0, "expected this run's elapsed time, not agy's cumulative duration_seconds (2.5): {got:?}");
         assert_eq!(Usage { seconds: 0.0, ..got.clone() },
             Usage { seconds: 0.0, turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, ..Usage::default() });
@@ -411,6 +414,7 @@ mod tests {
         let (reply, events) = ask(&agy(&fakes), "move the sound").await;
 
         assert_eq!(reply, Answer::Agent("Switched it".into()));
+        assert!(events.contains(&Event::Delta { start: false, text: "sink to 91.\n".into() }));
         assert!(events.contains(&Event::Text("I will set the default sink to 91.".into())));
         assert!(events.contains(&Event::ToolUse("bash: pactl set-default-sink 91".into())));
     }

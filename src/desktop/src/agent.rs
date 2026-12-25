@@ -30,6 +30,7 @@ use sessions::Sessions;
 /// What the agent is doing as it works.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    Delta { start: bool, text: String },
     /// Something it says, on the way or as its reply.
     Text(String),
     /// A step it takes, a tool it runs, as [step] tells it.

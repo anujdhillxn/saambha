@@ -94,7 +94,7 @@ impl Services {
         self.status.set_task(&conversation, "Working");
         let steps = StepTracker::new(self.status.clone(), &conversation);
         let said = match self.team.assistant(&conversation) {
-            Ok(agent) => match self.ask(&*agent, &conversation, &text, &Options::default(), &|event| steps.on_event(event), &run).await {
+            Ok(agent) => match self.ask(&*agent, &conversation, &text, &Options::default(), &steps, &run).await {
                 Answer::Agent(text) | Answer::Saambha(text) => text,
                 Answer::Error(why) => reply::error(&why).summary,
             },

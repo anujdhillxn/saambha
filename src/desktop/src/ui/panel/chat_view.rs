@@ -19,6 +19,8 @@ const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTO
 pub(super) struct ChatView {
     pub server: Server,
     pub chat: gtk::Box,
+    draft: gtk::Box,
+    showing: RefCell<Option<std::sync::Arc<crate::agent::reply::Component>>>,
     pub working: gtk::Box,
     pub working_on: RefCell<Vec<Step>>,
     pub watching: gtk::Box,
@@ -130,7 +132,9 @@ impl Component<Rc<ChatView>> for Chat {
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
+        let draft = gtk::Box::builder().visible(false).build();
         chat.append(&working);
+        chat.append(&draft);
         chat.append(&watching);
         // Return free pages only once GTK has disposed of the old tree.
         #[cfg(target_env = "gnu")]
@@ -139,7 +143,7 @@ impl Component<Rc<ChatView>> for Chat {
         });
         let root = Column::new(&chat);
         let content = Rc::new(ChatView {
-            server: self.server, chat, working, watching, working_on: Default::default(), watching_on: Default::default(),
+            server: self.server, chat, draft, showing: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
             scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), scope,
         });
         ChatView::connect(&content);
@@ -414,6 +418,21 @@ impl ChatView {
         if !self.sticking() {
             self.scroll_to(&adjustment, value.max(0.0));
         }
+    }
+
+    pub(super) fn show_draft(&self, draft: Option<std::sync::Arc<crate::agent::reply::Component>>) {
+        use crate::ui::blocks;
+        if *self.showing.borrow() == draft {
+            return;
+        }
+        clear(&self.draft);
+        if let Some(component) = &draft {
+            let inert = blocks::Actions { done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}) };
+            self.draft.append(&blocks::widget(component, &Rc::new(inert)));
+            self.draft.set_sensitive(false);
+        }
+        self.draft.set_visible(draft.is_some());
+        *self.showing.borrow_mut() = draft;
     }
 
     /// The widget [row] of [session] shows as, if any.

@@ -23,9 +23,8 @@ impl Services {
         self.tasks.record(name, &conversation);
         let run = self.runs.start_with(&conversation, false, true, stop);
         self.status.set_task(&conversation, &format!("Running task {name}"));
-        let on_event = |event| steps.on_event(event);
-        let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &on_event, &run).await;
-        let reply = self.checked(&*agent, &conversation, answer, &Options::default(), &on_event, &run).await;
+        let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &steps, &run).await;
+        let reply = self.checked(&*agent, &conversation, answer, &Options::default(), &steps, &run).await;
         let (steps, usage) = steps.taken();
         self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
         self.harnesses.ran_with(&conversation, &picks);

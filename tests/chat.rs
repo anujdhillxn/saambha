@@ -762,3 +762,6 @@ async fn claude_compaction(automatic: bool) {
     assert!(with_next.len() == 1 && with_next[0]["session"] == session && compacted(with_next[0]),
         "CHAT-4: {sent}, restarted, sent {next:?} above the threshold; expected it sent once, to {session}, compacted by then; got {calls:?}");
 }
+
+#[path = "chat/draft.rs"]
+mod draft;
