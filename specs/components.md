@@ -45,3 +45,25 @@ How the chat draws the components of a reply (see the system prompt's component 
   its saved snapshot in history. If the file is deleted, unreadable, or contains invalid JSON, the widget
   keeps showing its last valid snapshot without breaking the message. Live `ref`s work in both nested
   `"reply": {...}` and flat `"reply": [...]` replies.
+- **COMP-7** An `input` component (`{"type": "input", "id": "<optional>", "value": "<optional>", "placeholder": "<optional>", "action": "<optional>", "inputs": ["<id>", ...]}`)
+  renders a single-line text entry initialized to `value` (empty when omitted) with optional `placeholder`
+  text; pressing Enter invokes its `action` when set. A `button` component (`{"type": "button", "label": "<non-empty>", "action": "<registered action>", "inputs": ["<id>", ...], "tone": "<optional: neutral|good|warn|bad>"}`)
+  renders a clickable button with `label`; an empty `label` or empty `action` is rejected as an invalid
+  reply. Both `input` and `button` are valid at top level and nested inside `stack`, `grid`, `card`, and
+  `list`, in both nested and flat `"reply"` forms, and appear in live drafts (CHAT-33) once `input` is
+  present or `button` has its `label`.
+- **COMP-8** Any interactive component (`input`, `check`, `card` with `check`, `choices`) may carry an
+  `"id"` (in flat `"reply": [...]` form, a node's existing `"id"` serves as its state ID). Its current value
+  (string for `input`, boolean for `check`, selected string or list of strings for `choices`) is kept in
+  that message's state while shown. Display text in the same message (`text` on `text`, `badge`, or `check`;
+  `title`, `subtitle`, or `body` on `card`; `caption` on `image`) may reference a state ID as `$<id>` or
+  `${<id>}` (where `<id>` matches an interactive component's `id` in that message). Whenever an interactive
+  component's value changes, every display widget referencing its ID updates in place immediately.
+  Unmatched `$<name>` tokens remain literal.
+- **COMP-9** `button`, `input` (on Enter), `check`, and `card` (with `check`) accept `"action": "<name>"`
+  and optional `"inputs": ["<id>", ...]` naming interactive component IDs in the same message. A reply
+  referencing an unregistered `"action"` name is rejected as invalid. When triggered, the registered action
+  receives a JSON object with `"action"` (the action name), `"inputs"` (an object mapping each requested
+  `id` to its current value in that message's state, or all state values when `"inputs"` is omitted), and
+  `"source"` (the triggering component's JSON, with `"done"` reflecting the current checked state for
+  checks and cards).
