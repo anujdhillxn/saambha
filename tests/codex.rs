@@ -47,37 +47,24 @@ fn threads(home: &Path) -> Vec<String> {
     std::fs::read_to_string(home.join("codex_threads")).unwrap_or_default().lines().map(String::from).collect()
 }
 
-/// Whether [args] carry on thread [thread]: name it, wherever among them.
-fn carries(args: &[String], thread: &str) -> bool {
-    args.iter().any(|a| a.contains(thread))
-}
-
-/// Whether [args] carry on any thread the fake gave.
-fn carries_any(args: &[String]) -> bool {
-    args.iter().any(|a| a.contains("thread-"))
-}
-
 /// Whether [args] name [model] (as an argument of its own, or a setting's value).
 fn names_model(args: &[String], model: &str) -> bool {
     args.iter().any(|a| a == model || a.ends_with(&format!("={model}")) || a.ends_with(&format!("=\"{model}\"")))
 }
 
-/// Whether [args] give the reasoning effort [effort] (in whatever form the CLI takes it).
-fn names_effort(args: &[String], effort: &str) -> bool {
-    args.iter().enumerate().any(|(at, a)| {
-        let value = |v: &str| v == effort || v == format!("\"{effort}\"");
-        a.contains("effort") && (a.rsplit('=').next().is_some_and(value) || args.get(at + 1).is_some_and(|n| value(n)))
-    })
-}
-
 /// What's wrong with the run [call] of [model] (at [effort], if given) for [text], if anything (CHAT-18, AGENT-9).
 fn wrong_run(call: &Value, model: &str, effort: Option<&str>, text: &str) -> Option<String> {
-    let args = args(call);
-    if !names_model(&args, model) {
-        return Some(format!("not run with model {model}"));
+    let request = &call["request"];
+    let turn = &request["turn"];
+    if turn["model"].as_str().or(request["thread"]["model"].as_str()) != Some(model) {
+        return Some(format!("not run with model {model}; RPC {request}"));
     }
-    if let Some(e) = effort && !names_effort(&args, e) {
-        return Some(format!("not run with reasoning effort {e}"));
+    // A turn override takes precedence over thread settings and app-server defaults.
+    let selected = turn["effort"].as_str()
+        .or(request["thread"]["effort"].as_str())
+        .or(request["configEffort"].as_str());
+    if let Some(e) = effort && selected != Some(e) {
+        return Some(format!("not run with reasoning effort {e}; RPC {request}"));
     }
     let given = call["input"].as_str().unwrap_or("");
     (!given.contains(text)).then(|| format!("not given the message {text:?} (its prompt was {given:?})"))

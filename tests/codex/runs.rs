@@ -14,9 +14,12 @@ async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() 
     app.click_dot().await;
     app.click("New conversation").await;
 
-    let text = open_picker(&app, "claude · ", "codex").await;
-    let (models_offered, _) = offered(&text);
-    assert_eq!(models_offered, ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"], "CHAT-18, CHAT-29: {given}; picked codex in the chat's picker; expected models from codex app-server; it offers: {text:?}");
+    open_picker(&app, "claude · ", "codex").await;
+    // The picker can expose transient slider values while updating its accessible text.
+    let expected = ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"];
+    assert!(eventually(async || app.on_screen().await.iter().any(|s|
+        s.starts_with("codex · ") && s.contains(" Effort") && offered(s).0 == expected
+    )).await, "CHAT-18, CHAT-29: {given}; picked codex in the chat's picker; expected models {expected:?} from codex app-server; saw {:?}", app.on_screen().await);
     app.click(&second).await;
     let efforts_offered = efforts(&app).await;
     assert_eq!(efforts_offered, EFFORTS, "CHAT-18: {given}; picked codex in the chat's picker and moved its Effort slider through each step; expected efforts {EFFORTS:?} (as the picker's description names them); got {efforts_offered:?}");
@@ -27,9 +30,9 @@ async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() 
     assert!(eventually(async || !runs(home).is_empty()).await,
         "CHAT-18: {when}; codex never ran (in CODEX_HOME {}); log: {}", home.display(), app.file("saambha.log"));
     let call = &runs(home)[0];
-    let ran = args(call);
-    assert_eq!(wrong_run(call, &second, Some(effort), &typed), None, "CHAT-18: {when}; expected SAAMBHA_CODEX_BIN run with model {second} and effort {effort}, given the message; args: {ran:?}");
-    assert!(!carries_any(&ran), "CHAT-18: {when}, the conversation's first message; expected a new session, not one carried on; args: {ran:?}");
+    let ran = &call["request"];
+    assert_eq!(wrong_run(call, &second, Some(effort), &typed), None, "CHAT-18: {when}; expected SAAMBHA_CODEX_BIN run with model {second} and effort {effort}, given the message; RPC: {ran:?}");
+    assert!(call["request"]["thread"]["threadId"].is_null(), "CHAT-18: {when}, the conversation's first message; expected a new session, not one carried on; RPC: {ran:?}");
     assert!(replied(&app, &typed).await, "CHAT-18: {when}; expected the final agent_message as the reply (\"You said: …{typed}\"); on screen: {:?}", app.on_screen().await);
 
     let harnesses = default_harnesses(&app).await;
@@ -107,9 +110,9 @@ async fn codex_runs_in_its_own_home_and_resumes_its_thread() {
     assert!(eventually(async || runs(codex_home).len() > thread).await, "CHAT-18: {when}, then {second:?}; codex didn't run again");
     let call = runs(codex_home)[thread].clone();
     check_contract(&call, &prompt, &format!("{when}, then {second:?}"));
-    let ran = args(&call);
-    assert!(carries(&ran, &session), "CHAT-18: {when}, codex replied in session {session}, then typed {second:?}; expected the follow-up to continue session {session}; args: {ran:?}");
-    assert_eq!(wrong_run(&call, "gpt-6-luna", None, &second), None, "CHAT-18: the follow-up {second:?}; args: {ran:?}");
+    let ran = &call["request"];
+    assert!(call["request"]["thread"]["threadId"] == session && call["thread"] == session, "CHAT-18: {when}, codex replied in session {session}, then typed {second:?}; expected the follow-up to continue session {session}; RPC: {ran:?}");
+    assert_eq!(wrong_run(&call, "gpt-6-luna", None, &second), None, "CHAT-18: the follow-up {second:?}; RPC: {ran:?}");
     assert!(replied(&app, &second).await, "CHAT-18: the follow-up {second:?}; expected its reply; on screen: {:?}", app.on_screen().await);
 
     // Resume fails: a fresh session.
@@ -117,7 +120,7 @@ async fn codex_runs_in_its_own_home_and_resumes_its_thread() {
     let before = runs(codex_home).len();
     let third = format!("{} {}", word(), word());
     app.type_in_chat(&third).await;
-    let fresh = async || runs(codex_home)[before..].iter().any(|c| !carries(&args(c), &session));
+    let fresh = async || runs(codex_home)[before..].iter().any(|c| c["request"]["thread"]["threadId"].is_null() && c["thread"] != session);
     assert!(eventually(fresh).await, "CHAT-18: typed {third:?} with resuming session {session} failing; expected a retry in a new session (not naming {session}); runs: {:?}", &runs(codex_home)[before..]);
     assert!(replied(&app, &third).await, "CHAT-18: typed {third:?}, resume failed and it retried fresh; expected its reply; on screen: {:?}", app.on_screen().await);
 }
