@@ -225,6 +225,7 @@ window.overlay {
 }
 /* A reply's components (see blocks.rs). */
 .ui { animation: rise 250ms ease-out; }
+.draft .ui { animation: none; }
 .ui-card {
   padding: var(--space-m) var(--row-inset);
   border: var(--hairline) solid @border;

@@ -250,3 +250,44 @@ pub(super) fn thinking_indicator_shows_while_working_without_active_step(world: 
     show(&world.busy);
     report(problems)
 }
+
+pub(super) fn live_draft_stays_visible(world: &World) -> Result<(), String> {
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
+    let result = check_draft_updates(world);
+    world.panel.update_status(&world.busy);
+    world._window.set_visible(false);
+    result
+}
+
+fn check_draft_updates(world: &World) -> Result<(), String> {
+    use saambha::agent::reply::Component;
+
+    let mut activity = world.busy.clone();
+    for text in ["Streaming", "Streaming a reply"] {
+        activity.drafts.insert("current".into(), Component::Text { text: text.into() }.into());
+        world.panel.update_status(&activity);
+        let draft = find(&world.card, "draft").ok_or("missing .draft")?.downcast::<gtk::Box>().unwrap();
+        if draft.orientation() != gtk::Orientation::Vertical || !draft.is_sensitive() || !draft.is_mapped() {
+            return Err("draft isn't vertical, sensitive and mapped".into());
+        }
+        let label = draft.first_child().unwrap().downcast::<gtk::Label>().unwrap();
+        wait_for(|| label.width() > 0 && label.height() > 0, "draft layout");
+        if label.text() != text || !label.is_mapped() {
+            return Err(format!("draft didn't show {text}"));
+        }
+
+        let live = crate::painted_alpha(&label);
+        // Render the same reply text outside the draft, without the entry animation.
+        let chat = draft.parent().unwrap().downcast::<gtk::Box>().unwrap();
+        let reference = gtk::Label::builder().label(text).css_classes(["ui-text"]).xalign(0.0).build();
+        chat.append(&reference);
+        wait_for(|| reference.width() > 0 && reference.height() > 0, "reference reply layout");
+        let full = crate::painted_alpha(&reference);
+        chat.remove(&reference);
+        if full == 0 || live < full {
+            return Err(format!("draft text alpha {live}, reference {full}: {text}"));
+        }
+    }
+    Ok(())
+}

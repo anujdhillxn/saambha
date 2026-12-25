@@ -132,7 +132,7 @@ impl Component<Rc<ChatView>> for Chat {
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
-        let draft = gtk::Box::builder().visible(false).build();
+        let draft = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["draft"]).visible(false).build();
         chat.append(&working);
         chat.append(&draft);
         chat.append(&watching);
@@ -429,7 +429,6 @@ impl ChatView {
         if let Some(component) = &draft {
             let inert = blocks::Actions { done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}) };
             self.draft.append(&blocks::widget(component, &Rc::new(inert)));
-            self.draft.set_sensitive(false);
         }
         self.draft.set_visible(draft.is_some());
         *self.showing.borrow_mut() = draft;

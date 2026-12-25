@@ -18,3 +18,20 @@ fn main() -> std::process::ExitCode {
     }
     ui::run()
 }
+
+// A restarted CSS fade still maps the label. Sample its first laid-out frame.
+fn painted_alpha(label: &gtk::Label) -> u8 {
+    use gtk::prelude::*;
+
+    let snapshot = gtk::Snapshot::new();
+    label.parent().unwrap().snapshot_child(label, &snapshot);
+    let Some(node) = snapshot.to_node() else { return 0 };
+    let bounds = node.bounds();
+    let mut pixels = gtk::cairo::ImageSurface::create(gtk::cairo::Format::A8, bounds.width().ceil() as i32, bounds.height().ceil() as i32).unwrap();
+    {
+        let context = gtk::cairo::Context::new(&pixels).unwrap();
+        context.translate(-f64::from(bounds.x()), -f64::from(bounds.y()));
+        node.draw(&context);
+    }
+    pixels.data().unwrap().iter().copied().max().unwrap_or_default()
+}
