@@ -106,7 +106,7 @@ pub(super) fn a_new_reply_after_many_steps_scrolls_to_the_end(world: &World) -> 
         working: vec![Work {
             conversation: "current".into(),
             task: "Working".into(),
-            steps: (0..60).map(|i| Step { what: format!("bash: step {i}"), done: i < 59 }).collect(),
+            steps: (0..60).map(|i| Step { note: false, what: format!("bash: step {i}"), done: i < 59 }).collect(),
         }],
         ..Activity::default()
     };

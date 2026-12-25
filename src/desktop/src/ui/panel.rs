@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn needs_view_refresh_skips_mid_run_tool_step_updates() {
-        let step = |what: &str, done: bool| crate::status::Step { what: what.into(), done };
+        let step = |what: &str, done: bool| crate::status::Step { note: false, what: what.into(), done };
         let work = |conversation: &str, task: &str, steps: Vec<crate::status::Step>| Work {
             conversation: conversation.into(),
             task: task.into(),
