@@ -60,7 +60,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 29] = [
+    let checks: [(&str, Check); 30] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -74,6 +74,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("live_draft_stays_visible", live_draft_stays_visible),
+        ("long_intermediate_notes_wrap_inside_the_conversation", long_intermediate_notes_wrap_inside_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
         ("thinking_indicator_shows_while_working_without_active_step", thinking_indicator_shows_while_working_without_active_step),
         ("running_conversations_are_marked_on_the_right", running_conversations_are_marked_on_the_right),

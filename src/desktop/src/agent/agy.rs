@@ -182,7 +182,8 @@ impl Agy {
                         if update["state"] == "DONE" {
                             let words = std::mem::take(&mut said);
                             if !words.trim().is_empty() {
-                                on_event(Event::Text(words.trim().to_string()));
+                                reply = words.trim().to_string();
+                                on_event(Event::Text(reply.clone()));
                             }
                         }
                     }
@@ -193,7 +194,10 @@ impl Agy {
                 let result = &event["result"];
                 if result["status"] == "SUCCESS" {
                     succeeded = true;
-                    reply = result["response"].as_str().unwrap_or_default().trim().to_string();
+                    // The result can concatenate intermediate prose with the final JSON.
+                    if reply.is_empty() {
+                        reply = result["response"].as_str().unwrap_or_default().trim().to_string();
+                    }
                     if let Some(id) = result["conversation_id"].as_str().filter(|_| !options.ephemeral) {
                         self.base.sessions.set(conversation, id);
                     }
@@ -407,13 +411,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn what_it_says_on_the_way_and_the_commands_it_runs_are_shown() {
+    async fn intermediate_prose_and_tools_are_shown_but_only_the_final_json_is_returned() {
         let fakes = Fakes::default();
         fakes.set_mode("agy", "narrate");
 
         let (reply, events) = ask(&agy(&fakes), "move the sound").await;
 
-        assert_eq!(reply, Answer::Agent("Switched it".into()));
+        assert_eq!(reply, Answer::Agent(json!({"say": "Switched it"}).to_string()));
         assert!(events.contains(&Event::Delta { start: false, text: "sink to 91.\n".into() }));
         assert!(events.contains(&Event::Text("I will set the default sink to 91.".into())));
         assert!(events.contains(&Event::ToolUse("bash: pactl set-default-sink 91".into())));
