@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Fake `codex exec --json`: reads the prompt on stdin (`-`) and replies "You said: <prompt>" as JSONL events,
-# as the real CLI would: a thread, a command it runs, a commentary message, the final answer and the usage.
-#
+# Fake Codex app-server.
 # Runs in the agent's workspace, where it logs each call to codex_calls.jsonl (with its CODEX_HOME) and
 # reads codex_mode:
 #   hang         never answers
 #   fail         fails every time, as when not logged in
-#   fail-resume  when asked to `exec resume`, fails as the real CLI does when the thread is gone
+#   fail-resume  when asked to `thread/resume`, fails as the real CLI does when the thread is gone
 #   compact-fail      the compacting turn fails
 #   compact-no-usage  the compacting turn reports no new token usage
 #   compact-input     the compacting turn reports its input (900), not only its total
@@ -42,6 +40,28 @@ if [ "${1:-}" = app-server ]; then
                     continue
                 fi
                 jq -nc --argjson id "$id" --arg t "$thread" '{id: $id, result: {thread: {id: ($t + "-fork")}}}' ;;
+            thread/start)
+                jq -nc --argjson id "$id" --arg t "thread-$(wc -l < codex_calls.jsonl)" '{id:$id,result:{thread:{id:$t}}}' ;;
+            turn/start)
+                [ "$mode" = hang ] && exec sleep 300
+                jq -nc --argjson id "$id" '{id:$id,result:{turn:{id:"current"}}}'
+                if [ -f codex_turn_rollout ]; then
+                    find "$CODEX_HOME/sessions" -name "*-$thread.jsonl" -exec sh -c 'cat codex_turn_rollout >> "$1"' _ {} \;
+                fi
+                jq -c --arg mode "$mode" --slurpfile reply <(cat codex_reply 2>/dev/null || true) --slurpfile usage <(cat codex_usage 2>/dev/null || true) '
+                    .params as $p |
+                    def emit($method; $data): {method:$method,params:({threadId:$p.threadId,turnId:"current"} + $data)};
+                    ($reply[0] // {say: ("You said: " + $p.input[0].text)} | tojson) as $text |
+                    if $mode == "fail" then emit("turn/completed";{turn:{id:"current",status:"failed",error:{message:"Not logged in: run codex login"}}})
+                    else
+                    emit("item/started","item/completed";{item:{id:"cmd",type:"commandExecution",command:"ls skills"}}),
+                    emit("item/completed";{item:{type:"agentMessage",phase:"commentary",text:"Looking at the skills."}}),
+                    emit("item/agentMessage/delta";{itemId:"answer",delta:$text}),
+                    emit("item/completed";{item:{type:"agentMessage",phase:"final_answer",text:$text}}),
+                    emit("thread/tokenUsage/updated";{turnId:"old",tokenUsage:{last:{inputTokens:123},modelContextWindow:1234}}),
+                    emit("thread/tokenUsage/updated";{tokenUsage:({total:($usage[0] // {inputTokens:3010,cachedInputTokens:3000,cacheWriteInputTokens:5,outputTokens:20})} + if $mode == "last-request" then {last:{inputTokens:700},modelContextWindow:2000} else {} end)}),
+                    emit("turn/completed";{turn:{id:"current",status:"completed"}})
+                    end' <<< "$line" ;;
             thread/resume)
                 if [ "$mode" = fail-resume ]; then
                     jq -nc --argjson id "$id" --arg t "$thread" '{id: $id, error: {code: -32600, message: ("no rollout found for thread id " + $t)}}'
@@ -70,52 +90,3 @@ if [ "${1:-}" = app-server ]; then
     done
     exit 0
 fi
-input=$(mktemp)
-trap 'rm -f "$input"' EXIT
-cat > "$input"
-jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --arg home "${CODEX_HOME:-}" --rawfile input "$input" \
-    '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, codex_home: $home, input: $input}' --args -- "$@" >> codex_calls.jsonl
-
-if [ "$mode" = hang ]; then
-    rm -f "$input"
-    exec sleep 300
-fi
-
-args=("$@")
-thread=""
-if [ "${args[1]:-}" = resume ]; then
-    thread=${args[${#args[@]} - 2]} # the thread, before the `-` for stdin
-fi
-
-if [ "$mode" = fail ]; then
-    echo '{"type": "error", "message": "Not logged in: run codex login"}'
-    echo '{"type": "turn.failed", "error": {"message": "Not logged in: run codex login"}}'
-    exit 1
-fi
-if [ -n "$thread" ] && [ "$mode" = fail-resume ]; then
-    echo "Error: no rollout found for thread id $thread" >&2
-    exit 1
-fi
-[ -n "$thread" ] || thread="thread-$(wc -l < codex_calls.jsonl | tr -d ' ')"
-
-reply=$(mktemp)
-trap 'rm -f "$input" "$reply"' EXIT
-if [ -f codex_reply ]; then
-    jq -c 'tojson' codex_reply > "$reply"
-else
-    jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson' > "$reply" # a reply as the system prompt asks: JSON
-fi
-jq -nc --arg t "$thread" '{type: "thread.started", thread_id: $t}'
-echo '{"type": "turn.started"}'
-echo '{"type": "item.started", "item": {"id": "item_0", "type": "command_execution", "command": "ls skills", "status": "in_progress"}}'
-echo '{"type": "item.completed", "item": {"id": "item_0", "type": "command_execution", "command": "ls skills", "exit_code": 0, "status": "completed"}}'
-echo '{"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "Looking at the skills.", "phase": "commentary"}}'
-jq -nc --slurpfile r "$reply" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: $r[0], phase: "final_answer"}}'
-if [ -f codex_turn_rollout ]; then
-    find "$CODEX_HOME/sessions" -name "*-$thread.jsonl" -exec sh -c 'cat codex_turn_rollout >> "$1"' _ {} \;
-fi
-if [ -f codex_usage ]; then
-    jq -c '{type: "turn.completed", usage: .}' codex_usage
-    exit 0
-fi
-echo '{"type": "turn.completed", "usage": {"input_tokens": 3010, "cached_input_tokens": 3000, "cache_write_input_tokens": 5, "output_tokens": 20}}'

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::agent::reply::Document;
 
-pub(super) fn schema() -> String {
+pub(super) fn schema() -> Value {
     let mut schema = json!(schemars::schema_for!(Document));
     // Refs are resolved before deserializing a Document.
     schema["$defs"]["Component"]["oneOf"].as_array_mut().unwrap().push(json!({
@@ -12,41 +12,47 @@ pub(super) fn schema() -> String {
         "properties": {"type": {"type": "string", "const": "ref"}, "path": {"type": "string"}}
     }));
     strict(&mut schema);
-    schema.to_string()
+    schema
 }
 
 fn strict(schema: &mut Value) {
-    match schema {
-        Value::Object(object) => {
-            for key in ["$schema", "default", "format", "description"] {
-                object.remove(key);
-            }
-            if let Some(variants) = object.remove("oneOf") {
-                object.insert("anyOf".into(), variants);
-            }
-            if object.get("type").and_then(Value::as_str) == Some("object") {
-                if let Some(properties) = object.get("properties").and_then(Value::as_object) {
-                    let keys = properties.keys().collect::<Vec<_>>();
-                    object.insert("required".into(), json!(keys));
-                    object.insert("additionalProperties".into(), json!(false));
-                } else {
-                    // The only maps are card and fields components' string fields.
-                    *schema = json!({"type": "array", "items": {"type": "object",
-                        "properties": {"name": {"type": "string"}, "value": {"type": "string"}}}});
-                    strict(schema);
-                    return;
+    let mut pending = vec![schema];
+    while let Some(schema) = pending.pop() {
+        match schema {
+            Value::Object(object) => {
+                for key in ["$schema", "default", "format", "description"] {
+                    object.remove(key);
                 }
+                if let Some(variants) = object.remove("oneOf") {
+                    object.insert("anyOf".into(), variants);
+                }
+                if object.get("type").and_then(Value::as_str) == Some("object") {
+                    if let Some(properties) = object.get("properties").and_then(Value::as_object) {
+                        let keys = properties.keys().collect::<Vec<_>>();
+                        object.insert("required".into(), json!(keys));
+                        object.insert("additionalProperties".into(), json!(false));
+                    } else {
+                        // The only maps are card and fields components' string fields.
+                        object.clear();
+                        object.insert("type".into(), json!("array"));
+                        object.insert("items".into(), json!({"type":"object", "properties": {
+                            "name":{"type":"string"}, "value":{"type":"string"}
+                        }}));
+                    }
+                }
+                pending.extend(object.values_mut());
             }
-            object.values_mut().for_each(strict);
+            Value::Array(items) => pending.extend(items),
+            _ => {}
         }
-        Value::Array(items) => items.iter_mut().for_each(strict),
-        _ => {}
     }
 }
 
 /// Restore the fields maps before the usual validation, including in nested cards.
 pub(super) fn reply(text: String) -> String {
-    fn restore(value: &mut Value) {
+    let Ok(mut doc) = serde_json::from_str::<Value>(&text) else { return text };
+    let mut pending = vec![&mut doc];
+    while let Some(value) = pending.pop() {
         match value {
             Value::Object(object) => {
                 if let Some(Value::Array(fields)) = object.get("fields") {
@@ -55,15 +61,12 @@ pub(super) fn reply(text: String) -> String {
                         object.insert("fields".into(), Value::Object(map));
                     }
                 }
-                object.values_mut().for_each(restore);
+                pending.extend(object.values_mut());
             }
-            Value::Array(items) => items.iter_mut().for_each(restore),
+            Value::Array(items) => pending.extend(items),
             _ => {}
         }
     }
-
-    let Ok(mut doc) = serde_json::from_str(&text) else { return text };
-    restore(&mut doc);
     doc.to_string()
 }
 
@@ -73,7 +76,7 @@ mod tests {
 
     #[test]
     fn constrains_the_reply_and_its_nested_components() {
-        let schema: Value = serde_json::from_str(&schema()).unwrap();
+        let schema = schema();
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], json!(["branch", "next", "reply", "say"]));
         assert_eq!(schema["properties"]["reply"]["anyOf"][0]["$ref"], "#/$defs/Component");

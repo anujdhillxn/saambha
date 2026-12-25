@@ -63,7 +63,7 @@ async fn reply(s: &Settings, p: &Picks) -> Result<String, String> {
     if p.harness == "builtin" {
         let chat = OpenAiChat::new(&s.ollama_url);
         let message = json!({"role":"user", "content":PROMPT});
-        let result = chat.complete(&p.model, &p.effort, &[message], &[]).await
+        let result = chat.complete(&p.model, &p.effort, &[message], &[], &|_| {}).await
             .map_err(|_| "Check that Ollama is running and the model is installed.")?;
         return Ok(result.message["content"].as_str().unwrap_or_default().to_owned());
     }

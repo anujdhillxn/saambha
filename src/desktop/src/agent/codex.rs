@@ -1,11 +1,8 @@
-//! The Codex CLI harness: `codex exec --json` in the workspace, with a CODEX_HOME of its own.
+//! The Codex CLI harness: `codex app-server` in the workspace, with a CODEX_HOME of its own.
 //!
 //! Codex reads its skills, login and settings from CODEX_HOME, so Saambha gives it its
 //! own: before each command it writes there the system prompt and each skill's SKILL.md (copies,
-//! so a removed skill goes too), and links the user's login (auth.json) into it. It's told to ignore the
-//! user's config.toml, so none of their own setup (MCP servers, profiles) comes along.
-//!
-//! Forking and compaction use `codex app-server` in the same home and workspace.
+//! so a removed skill goes too), and links the user's login (auth.json) into it.
 
 pub(crate) mod app_server;
 mod schema;
@@ -16,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, TIMEOUT_REPLY, Usage, step};
 use crate::agent::preferences::Picks;
 use app_server::AppServer;
 
@@ -58,7 +55,6 @@ impl Codex {
         }
         if self.structured_reply {
             prompt.push_str(SCHEMA_INSTRUCTIONS);
-            write(&self.home.join("reply.json"), &schema::schema())?;
         }
         write(&self.home.join("system-prompt.md"), &prompt)?;
         if let Some(dirs) = &self.base.skills_dir {
@@ -83,14 +79,11 @@ impl Codex {
     /// Runs [text] in [conversation], in its thread of it.
     async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
         let picks = self.base.picks_for(conversation, options);
-        if let Err(why) = self.prepare() {
-            log::error!("Can't set up Codex's home: {why}");
-            return Answer::Error(why);
-        }
         let thread = self.base.sessions.get(conversation);
         let picks = &picks;
         self.base.resume_or_start(thread, |thread| async move {
-            self.run(conversation, text, thread.as_deref(), picks, on_event).await
+            tokio::time::timeout(self.base.timeout, self.run(conversation, text, thread.as_deref(), picks, on_event)).await
+                .unwrap_or_else(|_| Ok(Answer::Error(TIMEOUT_REPLY.into())))
         }).await
     }
 
@@ -99,57 +92,51 @@ impl Codex {
     async fn run(&self, conversation: &str, text: &str, thread: Option<&str>, picks: &Picks, on_event: EventHandler<'_>) -> Result<Answer, String> {
         let Picks { model, effort, .. } = picks.clone();
         let effort = if effort == "off" { "low".to_string() } else { effort }; // Codex can't turn it off
-        let mut cmd: Vec<String> = vec![self.binary.clone(), "exec".into()];
-        if thread.is_some() {
-            cmd.push("resume".into());
-        }
-        cmd.extend([
-            "--json",
-            "--skip-git-repo-check",
-            "--ignore-user-config",
-            "--dangerously-bypass-approvals-and-sandbox", // nobody is there to ask; an agent's own sandbox holds it
-            "-c", &self.instructions(),
-            "-m", &model,
-            "-c", &format!("model_reasoning_effort={effort}"),
-        ].map(String::from));
-        if self.structured_reply {
-            cmd.extend(["-c".into(), "project_doc_max_bytes=0".into(), "--output-schema".into(), self.home.join("reply.json").display().to_string()]);
-        }
-        if let Some(thread) = thread {
-            log::info!("Resuming thread {thread}");
-            cmd.push(thread.into());
-        }
-        cmd.push("-".into()); // the prompt is on its stdin: an argument can only be so long
-
-        let (mut reply, mut said, mut error, mut used, mut succeeded) = (None::<String>, None::<String>, None::<String>, None::<usize>, false);
-        let mut shown = HashSet::new();
         let before = thread.and_then(|thread| self.rollout(thread))
             .and_then(|path| Some((path.clone(), std::fs::metadata(path).ok()?.len())));
         let sessions = &self.base.sessions;
         let previous = thread.and_then(|id| sessions.totals(conversation, id)).or_else(|| {
-            // Read the rollout before exec appends this turn’s totals.
+            // Read the rollout before Codex appends this turn’s totals.
             super::transcript::latest(&before.as_ref()?.0, |line| {
                 let event: Value = serde_json::from_str(line).ok()?;
                 totals(&event["payload"]["info"]["total_token_usage"])
             })
         }).unwrap_or_default();
         let started = std::time::Instant::now();
-        let home = self.home.to_string_lossy().into_owned();
-        let run = self.base.run(&cmd, conversation, text, &[("CODEX_HOME", &home)], &mut |event: &Value| {
-            let item = &event["item"];
-            match (event["type"].as_str(), item["type"].as_str()) {
-                (Some("thread.started"), _) => {
-                    if let Some(id) = event["thread_id"].as_str() {
-                        self.base.sessions.set(conversation, id);
+        let mut server = self.app_server(conversation).await?;
+        let method = if thread.is_some() { "thread/resume" } else { "thread/start" };
+        let result = server.request(method, self.thread_params(thread, &model)).await?;
+        let id = result["thread"]["id"].as_str().filter(|s| !s.is_empty()).ok_or("Codex returned no thread")?;
+        sessions.set(conversation, id);
+        let mut params = json!({
+            "threadId": id, "input": [{"type":"text", "text":text}], "model":model, "effort":effort,
+            "cwd":self.base.workspace, "approvalPolicy":"never", "sandboxPolicy":{"type":"dangerFullAccess"}
+        });
+        if self.structured_reply {
+            params["outputSchema"] = schema::schema();
+        }
+        let result = server.request("turn/start", params).await?;
+        let turn = result["turn"]["id"].as_str().ok_or("Codex returned no turn")?;
+        let mut shown = HashSet::new();
+        let mut streaming = None;
+        let (mut reply, mut said, mut cumulative, mut size, mut window) = (None, None, None, None, None);
+        loop {
+            let (method, p) = server.turn_notification(id, turn).await?;
+            let item = &p["item"];
+            match (method.as_str(), item["type"].as_str()) {
+                ("item/agentMessage/delta", _) => {
+                    if let Some(text) = p["delta"].as_str().filter(|s| !s.is_empty()) {
+                        let start = streaming.as_ref() != Some(&p["itemId"]);
+                        streaming = Some(p["itemId"].clone());
+                        on_event(Event::Delta { start, text: text.into() });
                     }
                 }
-                (Some("item.started" | "item.completed"), Some("command_execution")) => {
-                    // each command once, as it starts (or finishes, if its start wasn't told)
+                ("item/started" | "item/completed", Some("commandExecution")) => {
                     if shown.insert(item["id"].as_str().unwrap_or_default().to_string()) {
                         on_event(Event::ToolUse(step("bash", &json!({"command": item["command"]}))));
                     }
                 }
-                (Some("item.completed"), Some("agent_message")) => {
+                ("item/completed", Some("agentMessage")) => {
                     let words = item["text"].as_str().unwrap_or_default().trim().to_string();
                     if item["phase"] == "final_answer" {
                         reply = Some(words);
@@ -158,35 +145,36 @@ impl Codex {
                         said = Some(words);
                     }
                 }
-                (Some("turn.completed"), _) => {
-                    succeeded = true;
-                    if let Some(total) = totals(&event["usage"]) {
-                        let id = sessions.get(conversation);
-                        if let Some(id) = &id {
-                            sessions.save_totals(conversation, id, &total);
-                        }
-                        let baseline = (thread == id.as_deref()).then_some(&previous);
-                        let usage = turn_usage(total, baseline, started.elapsed().as_secs_f64());
-                        used = Some((usage.input_tokens + usage.cache_read_tokens) as usize);
-                        on_event(Event::Usage(usage));
-                    }
+                ("thread/tokenUsage/updated", _) => {
+                    let usage = &p["tokenUsage"];
+                    cumulative = totals(&usage["total"]).or(cumulative);
+                    size = usage["last"]["inputTokens"].as_u64().filter(|&n| n > 0).or(size);
+                    window = usage["modelContextWindow"].as_u64().filter(|&n| n > 0).or(window);
                 }
-                (Some("turn.failed"), _) => error = event["error"]["message"].as_str().map(String::from),
-                (Some("error"), _) => error = error.take().or(event["message"].as_str().map(String::from)),
+                ("turn/completed", _) => {
+                    if p["turn"]["status"] != "completed" {
+                        return Err(p["turn"]["error"]["message"].as_str().unwrap_or("Codex turn failed").into());
+                    }
+                    break;
+                }
                 _ => {}
             }
-        }).await;
-        if run.timed_out {
-            return Ok(Answer::Error(TIMEOUT_REPLY.into()));
         }
-        if succeeded && run.code == Some(0) {
-            if let Some(used) = used && let Some(thread) = self.base.sessions.get(conversation) {
-                self.base.sessions.save_context(conversation, self.turn_context(&thread, before.as_ref(), used, &model));
-            }
-            let text = reply.or(said).unwrap_or_default();
-            return Ok(Answer::Agent(if self.structured_reply { schema::reply(text) } else { text }));
+        let mut combined = 0;
+        if let Some(total) = cumulative {
+            sessions.save_totals(conversation, id, &total);
+            let usage = turn_usage(total, (thread == Some(id)).then_some(&previous), started.elapsed().as_secs_f64());
+            combined = (usage.input_tokens + usage.cache_read_tokens) as usize;
+            on_event(Event::Usage(usage));
         }
-        Err(error.unwrap_or_else(|| why_it_failed("codex", &run))) // e.g. not logged in
+        if size.is_some() || combined > 0 {
+            let mut context = self.turn_context(id, before.as_ref(), combined, &model);
+            if let Some(n) = size { context.used = n as usize; }
+            if let Some(n) = window { context.window = n as usize; }
+            sessions.save_context(conversation, context);
+        }
+        let text = reply.or(said).unwrap_or_default();
+        Ok(Answer::Agent(if self.structured_reply { schema::reply(text) } else { text }))
     }
 
     async fn app_server(&self, conversation: &str) -> Result<AppServer, String> {
@@ -200,14 +188,15 @@ impl Codex {
         AppServer::start(child).await
     }
 
-    fn thread_params(&self, thread: &str, model: &str) -> Value {
-        json!({
-            "threadId": thread,
+    fn thread_params(&self, thread: Option<&str>, model: &str) -> Value {
+        let mut params = json!({
             "model": model,
             "cwd": self.base.workspace,
             "approvalPolicy": "never",
-            "sandbox": "danger-full-access", // as exec runs: an agent's own sandbox holds it
-        })
+            "sandbox": "danger-full-access", // an agent's own sandbox holds it
+        });
+        if let Some(id) = thread { params["threadId"] = json!(id); }
+        params
     }
 
     async fn fork_thread(&self, from: &str, to: &str) -> Result<(), String> {
@@ -215,7 +204,7 @@ impl Codex {
         let thread = sessions.get(from).ok_or("there's no thread to fork")?;
         let model = (self.base.picks)(from).model;
         let mut server = self.app_server(to).await?;
-        let result = server.request("thread/fork", self.thread_params(&thread, &model)).await?;
+        let result = server.request("thread/fork", self.thread_params(Some(&thread), &model)).await?;
         let fork = result["thread"]["id"].as_str().filter(|id| !id.is_empty() && *id != thread)
             .ok_or("Codex didn't return a new thread")?;
         sessions.fork(from, &thread, to, fork)?;
@@ -230,7 +219,7 @@ impl Codex {
     async fn compact_thread(&self, conversation: &str, thread: &str, model: &str) -> Result<(), String> {
         let mut server = self.app_server(conversation).await?;
         log::info!("Compacting thread {thread}");
-        server.request("thread/resume", self.thread_params(thread, model)).await?;
+        server.request("thread/resume", self.thread_params(Some(thread), model)).await?;
         server.request("thread/compact/start", json!({"threadId": thread})).await?;
         // Resuming replays earlier turns' usage: only the compacting turn's counts.
         let (mut turn, mut context, mut cumulative) = (None::<String>, None, None);
@@ -281,7 +270,7 @@ impl Codex {
     }
 
     /// The context [thread]'s current turn left, which used [combined] input tokens in all: its last
-    /// request's input, which only the rollout reports, read from past [before] (where the rollout ended
+    /// request's input, read from past [before] (where the rollout ended
     /// before the turn), so an earlier turn's is never taken for it; else, [combined], however far past
     /// the window.
     fn turn_context(&self, thread: &str, before: Option<&(PathBuf, u64)>, combined: usize, model: &str) -> Context {
@@ -357,7 +346,7 @@ fn last_request_size(last: &Value) -> Option<usize> {
     positive("inputTokens").or_else(|| positive("totalTokens")).map(|n| n as usize)
 }
 
-/// Codex counts cached input in both fields. Exec and rollouts use snake case, app-server uses camel case.
+/// Codex counts cached input in both fields. Rollouts use snake case, app-server uses camel case.
 fn totals(usage: &Value) -> Option<Usage> {
     let tokens = |name: &str, camel: &str| usage[name].as_u64().or_else(|| usage[camel].as_u64());
     Some(Usage {
@@ -421,14 +410,14 @@ mod tests {
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: play music"}"#.into()));
         assert_eq!(&events[..2], [Event::ToolUse("bash: ls skills".into()), Event::Text("Looking at the skills.".into())]);
-        let [_, _, Event::Usage(got)] = &events[..] else { panic!("expected one step, commentary and usage: {events:?}") };
+        let [_, _, Event::Delta { start: true, .. }, Event::Usage(got)] = &events[..] else { panic!("expected one step, commentary and usage: {events:?}") };
         assert_eq!(Usage { seconds: 0.0, ..got.clone() },
             Usage { turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 5, ..Usage::default() });
     }
 
     // CHAT-18
     #[tokio::test]
-    async fn runs_exec_with_the_model_effort_and_none_of_the_users_config_the_prompt_on_stdin() {
+    async fn runs_app_server_with_the_model_effort_and_none_of_the_users_config_the_prompt_on_stdin() {
         let fakes = Fakes::default();
         let text = "x".repeat(330_000); // past the longest argument a program can be given
 
@@ -436,10 +425,17 @@ mod tests {
 
         assert_eq!(reply, Answer::Agent(json!({"say": format!("You said: {text}")}).to_string()));
         let [call] = fakes.calls("codex").try_into().unwrap();
-        assert_eq!(call.args, ["exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--dangerously-bypass-approvals-and-sandbox",
-                               "-c", &format!("model_instructions_file={}/system-prompt.md", call.codex_home),
-                               "-m", "gpt-test", "-c", "model_reasoning_effort=low", "-c", "project_doc_max_bytes=0",
-                               "--output-schema", &format!("{}/reply.json", call.codex_home), "-"]); // its least, for "off"
+        let messages = rpc(&fakes);
+        let thread = &messages[2]["params"];
+        assert_eq!(thread["approvalPolicy"], "never");
+        assert_eq!(thread["sandbox"], "danger-full-access");
+        let turn = &messages[3]["params"];
+        assert_eq!(turn["approvalPolicy"], "never");
+        assert_eq!(turn["sandboxPolicy"], json!({"type": "dangerFullAccess"}));
+        assert_eq!(turn["model"], "gpt-test");
+        assert_eq!(turn["effort"], "low");
+        assert_eq!(turn["outputSchema"], schema::schema());
+        assert_eq!(turn["input"][0]["text"], text);
         assert_eq!((call.cwd, call.conversation.as_str()), (fakes.workspace.clone(), "c1"));
         assert_eq!(PathBuf::from(&call.codex_home), fakes.dir.path().join("codex-home"));
     }
@@ -488,7 +484,7 @@ mod tests {
 
         ask(&codex, "c1", "hi").await;
 
-        assert!(!fakes.calls("codex")[0].args.iter().any(|arg| arg == "--output-schema"));
+        assert!(rpc(&fakes)[3]["params"].get("outputSchema").is_none());
         assert!(!codex.home.join("skills").exists() && !codex.home.join("auth.json").exists());
     }
 
@@ -506,11 +502,11 @@ mod tests {
         let calls = fakes.calls("codex");
         for call in &calls {
             assert!(call.args.contains(&codex.instructions()));
-            assert_eq!(std::fs::read_to_string(call.after("--output-schema")).unwrap(), schema::schema());
         }
-        assert_eq!(&calls[1].args[..2], ["exec", "resume"]);
-        assert_eq!(&calls[1].args[calls[1].args.len() - 2..], ["thread-1", "-"]);
-        assert!(!calls[2].args.contains(&"resume".to_string()));
+        let messages = rpc(&fakes);
+        assert_eq!(messages[6]["method"], "thread/resume");
+        assert_eq!(messages[6]["params"]["threadId"], "thread-1");
+        assert_eq!(messages[10]["method"], "thread/start");
         assert_eq!((codex.base.sessions.get("c1").as_deref(), codex.base.sessions.get("c2").as_deref()), (Some("thread-1"), Some("thread-3")));
     }
 
@@ -573,6 +569,14 @@ mod tests {
     }
 
     // CHAT-3
+    #[tokio::test]
+    async fn server_reports_the_last_request_without_a_rollout() {
+        let fakes = Fakes::default();
+        fakes.set_mode("codex", "last-request");
+        ask(&codex(&fakes), "c1", "hi").await;
+        assert_eq!(codex(&fakes).context("c1"), Some(Context { used: 700, window: 2000 }));
+    }
+
     #[tokio::test]
     async fn context_is_the_turns_last_request_even_when_its_combined_input_exceeds_the_window() {
         let fakes = Fakes::default();
@@ -650,7 +654,7 @@ mod tests {
         assert_eq!(call.args, ["app-server", "-c", &codex.instructions(), "-c", "project_doc_max_bytes=0"]);
         assert_eq!((call.cwd, call.conversation.as_str()), (fakes.workspace.clone(), "c1"));
         assert_eq!(PathBuf::from(&call.codex_home), codex.home);
-        let rpc = rpc(&fakes);
+        let rpc = &rpc(&fakes)[4..];
         let methods: Vec<_> = rpc.iter().map(|m| m["method"].as_str().unwrap()).collect();
         assert_eq!(methods, ["initialize", "initialized", "thread/resume", "thread/compact/start"]);
         assert_eq!((&rpc[2]["params"]["threadId"], &rpc[2]["params"]["model"]), (&json!("thread-1"), &json!("gpt-test")));
@@ -719,16 +723,15 @@ mod tests {
         agent.branch("c1", "c2").await.unwrap();
 
         let messages = rpc(&fakes);
-        assert_eq!(messages[2]["method"], "thread/fork");
-        assert_eq!(messages[2]["params"]["threadId"], "thread-1");
+        assert_eq!(messages[6]["method"], "thread/fork");
+        assert_eq!(messages[6]["params"]["threadId"], "thread-1");
         assert_eq!(agent.context("c2"), agent.context("c1"));
         let restarted = codex(&fakes);
         std::fs::write(fakes.workspace.join("codex_usage"), r#"{"input_tokens":3060,"cached_input_tokens":3040,"output_tokens":27,"cache_write_input_tokens":9}"#).unwrap();
         for (conversation, expected) in [("c2", "thread-1-fork"), ("c1", "thread-1")] {
             let (_, events) = ask(&restarted, conversation, "next").await;
 
-            let call = fakes.calls("codex").pop().unwrap();
-            assert_eq!(&call.args[call.args.len() - 2..], [expected, "-"]);
+            assert_eq!(rpc(&fakes).last().unwrap()["params"]["threadId"], expected);
             let Some(Event::Usage(used)) = events.last() else { panic!("{events:?}") };
             assert_eq!(Usage { seconds: 0.0, ..used.clone() },
                 Usage { turns: 1, input_tokens: 10, output_tokens: 7, cache_read_tokens: 40, cache_write_tokens: 4, ..Usage::default() });

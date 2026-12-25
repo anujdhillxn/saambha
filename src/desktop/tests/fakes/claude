@@ -77,6 +77,7 @@ jq -nc --arg s "$session" --rawfile p "$input" --slurpfile r "$reply" --argjson 
     {type:"cost-state", sessionId:$s, totalCostUSD:$price}' >> "$transcripts/$session.jsonl"
 echo '{"type": "system", "subtype": "init"}'
 echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "spotify"}}]}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"{"}}}'
 jq -nc --slurpfile r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r[0]}]}}'
 jq -nc --slurpfile r "$reply" --arg s "$session" --argjson price "$price" '{type: "result", result: $r[0], session_id: $s, total_cost_usd: $price, duration_ms: 2500, num_turns: 2,
   usage: {input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3000, cache_creation_input_tokens: 400}}'

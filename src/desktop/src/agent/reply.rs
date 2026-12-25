@@ -276,6 +276,11 @@ fn readable(root: Value, places: &[&Path]) -> Option<Value> {
         match visit {
             Visit::Enter(mut value) => {
                 if value["type"] == "ref" && resolve(&mut value, places, true).is_err() { continue; }
+                if let Some(Value::Array(fields)) = value.get("fields") {
+                    value["fields"] = Value::Object(fields.iter().filter_map(|pair| {
+                        Some((pair["name"].as_str()?.to_owned(), pair.get("value")?.clone()))
+                    }).collect());
+                }
                 let field = match value["type"].as_str() {
                     Some("list") => "items",
                     Some("card" | "grid" | "stack") => "children",
@@ -614,6 +619,12 @@ impl Component {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_keeps_codex_fields_before_an_incomplete_pair() {
+        let Some(Component::Fields { fields }) = preview(r#"{"reply":{"type":"fields","fields":[{"name":"A","value":"B"},{"name":"C"#) else { panic!() };
+        assert_eq!(fields["A"], "B");
+    }
 
     fn preview(text: &str) -> Option<Component> {
         draft(text, &[], Path::new("/nonexistent"))
