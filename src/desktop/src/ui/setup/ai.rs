@@ -106,11 +106,9 @@ impl Wizard {
             let agent = services.harnesses.get(name).expect("installed harness");
             (services.harnesses.models_of(agent).await, agent.efforts, agent.model.clone())
         });
-        scope.abort_on_end(&task);
         let weak = Rc::downgrade(self);
         let checks = scope.clone();
-        scope.spawn(async move {
-            let Ok((mut models, efforts, initial)) = task.await else { return };
+        Self::on_page(scope, task, move |(mut models, efforts, initial)| {
             let Some(wizard) = weak.upgrade() else { return };
             let p = wizard.pick(name).unwrap_or_else(|| {
                 let p = Picks { harness: name.into(), model: initial, effort: efforts[0].into() };
@@ -154,11 +152,9 @@ impl Wizard {
                     let job = wizard.server.runtime.spawn(async move {
                         if sign_in { probe::sign_in(&s, name).await } else { probe::check(&s, &p).await }
                     });
-                    scope.abort_on_end(&job);
                     let weak = Rc::downgrade(&wizard);
                     let target = button.downgrade();
-                    scope.spawn(async move {
-                        let Ok(result) = job.await else { return };
+                    Self::on_page(&scope, job, move |result| {
                         let (Some(wizard), Some(button)) = (weak.upgrade(), target.upgrade()) else { return };
                         fields.set_sensitive(true);
                         actions.set_sensitive(true);

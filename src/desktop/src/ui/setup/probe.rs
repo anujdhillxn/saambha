@@ -21,34 +21,30 @@ fn binary<'a>(s: &'a Settings, name: &str) -> Option<&'a str> {
     }
 }
 
-/// Runs [cmd] where [name] runs, once it has, as agy's login can depend on the folder.
-fn in_its_folder<'a>(cmd: &'a mut Command, s: &Settings, name: &str) -> &'a mut Command {
-    if name == "agy" && s.agy_workspace.is_dir() { cmd.current_dir(&s.agy_workspace) } else { cmd }
+async fn login(s: &Settings, name: &str, interactive: bool) -> Option<i32> {
+    let mut cmd = Command::new(binary(s, name)?);
+    // agy's login can depend on the folder.
+    if name == "agy" && s.agy_workspace.is_dir() { cmd.current_dir(&s.agy_workspace); }
+    let args: &[&str] = match (name, interactive) {
+        ("claude", true) => &["auth", "login"],
+        ("claude", false) => &["auth", "status"],
+        (_, true) => &["login"],
+        ("agy", false) => &["login", "--status"],
+        (_, false) => &["login", "status"],
+    };
+    if interactive { cmd.env("BROWSER", "google-chrome"); }
+    let job = cmd.args(args).kill_on_drop(true).output();
+    tokio::time::timeout(Duration::from_secs(s.agent_timeout), job).await.ok()?.ok()?.status.code()
 }
 
 pub(in crate::ui) async fn signed_in(s: &Settings, name: &str) -> Option<bool> {
-    let args: &[&str] = match name {
-        "claude" => &["auth", "status"],
-        "codex" => &["login", "status"],
-        "agy" => &["login", "--status"],
-        _ => return None,
-    };
-    let mut cmd = Command::new(binary(s, name)?);
-    let job = in_its_folder(&mut cmd, s, name).args(args).kill_on_drop(true).output();
-    let status = tokio::time::timeout(Duration::from_secs(s.agent_timeout), job).await.ok()?.ok()?.status;
-    match status.code() { Some(0) => Some(true), Some(1) => Some(false), _ => None }
+    match login(s, name, false).await { Some(0) => Some(true), Some(1) => Some(false), _ => None }
 }
 
 pub(in crate::ui) async fn sign_in(s: &Settings, name: &str) -> Result<(), String> {
-    let args: &[&str] = match name {
-        "claude" => &["auth", "login"],
-        "codex" | "agy" => &["login"],
-        _ => return Err("Local models do not require sign-in.".into()),
-    };
-    let mut cmd = Command::new(binary(s, name).expect("hosted harness"));
-    let result = in_its_folder(&mut cmd, s, name).args(args).env("BROWSER", "google-chrome").kill_on_drop(true).output();
-    match tokio::time::timeout(Duration::from_secs(s.agent_timeout), result).await {
-        Ok(Ok(out)) if out.status.success() => Ok(()),
+    if binary(s, name).is_none() { return Err("Local models do not require sign-in.".into()); }
+    match login(s, name, true).await {
+        Some(0) => Ok(()),
         _ => Err("Sign-in didn’t finish. Retry or test an existing login.".into()),
     }
 }
@@ -122,6 +118,7 @@ mod tests {
             let p = Picks { harness: harness.into(), model: "example".into(), effort: "low".into() };
             check(&s, &p).await.unwrap();
         }
+        assert_eq!(signed_in(&s, "builtin").await, None);
         assert!(sign_in(&s, "builtin").await.is_err());
     }
 

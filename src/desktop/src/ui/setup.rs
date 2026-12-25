@@ -20,11 +20,23 @@ use crate::ui::{component::{Component, Place, Scope}, saved::Saved, server::Serv
 enum Page { Welcome, Ai, Voice, Desktop, Skills, Review }
 
 impl Page {
-    const ORDER: [Page; 6] = [Page::Welcome, Page::Ai, Page::Voice, Page::Desktop, Page::Skills, Page::Review];
+    fn heading(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Welcome => ("Welcome to Saambha", "Set up Saambha"),
+            Self::Ai => ("Connect your AI", "Continue"),
+            Self::Voice => ("Try voice chat", "Skip voice"),
+            Self::Desktop => ("Desktop preferences", "Continue"),
+            Self::Skills => ("Your skills", "Continue"),
+            Self::Review => ("Review your setup", "Finish"),
+        }
+    }
 
     fn step(self, by: isize) -> Page {
-        let at = Self::ORDER.iter().position(|p| *p == self).unwrap();
-        Self::ORDER[at.saturating_add_signed(by).min(Self::ORDER.len() - 1)]
+        let mut pages = std::iter::once(Self::Welcome)
+            .chain(TABS.map(|(page, _)| page))
+            .chain([Self::Review]);
+        let at = pages.clone().position(|page| page == self).unwrap();
+        pages.nth(at.saturating_add_signed(by)).unwrap_or(Self::Review)
     }
 }
 
@@ -196,9 +208,8 @@ impl Wizard {
         self.error.set_text("");
         self.back.set_label(if page == Page::Welcome { "Quit" } else { "Back" });
         self.next.set_sensitive(true);
-        self.next.set_label(match page {
-            Page::Welcome => "Set up Saambha", Page::Voice => "Skip voice", Page::Review => "Finish", _ => "Continue"
-        });
+        let (title, next) = page.heading();
+        self.next.set_label(next);
         self.steps.set_visible(page != Page::Welcome);
         while let Some(child) = self.steps.first_child() { self.steps.remove(&child); }
         if self.steps.get_visible() {
@@ -211,11 +222,7 @@ impl Wizard {
                 self.steps.append(&tab);
             }
         }
-        self.title.set_text(match page {
-            Page::Welcome => "Welcome to Saambha", Page::Ai => "Connect your AI",
-            Page::Voice => "Try voice chat", Page::Desktop => "Desktop preferences", Page::Skills => "Your skills",
-            Page::Review => "Review your setup",
-        });
+        self.title.set_text(title);
         self.body.show(self);
     }
 }
@@ -285,6 +292,13 @@ impl Wizard {
         Ok(())
     }
 
+    fn on_page<T: 'static>(scope: &Scope, job: tokio::task::JoinHandle<T>, done: impl FnOnce(T) + 'static) {
+        scope.abort_on_end(&job);
+        scope.spawn(async move {
+            if let Ok(result) = job.await { done(result); }
+        });
+    }
+
     fn voice(self: &Rc<Self>, body: &gtk::Box, scope: Rc<Scope>) {
         body.append(&label("Voice is optional. You can always type your messages."));
         let s = &self.server.settings;
@@ -325,13 +339,10 @@ impl Wizard {
                 if !result.is_ok_and(|o| o.status.success()) { return Err("Check microphone access and SoX.".into()); }
                 services.transcriber.transcribe(&wav).await
             });
-            scope.abort_on_end(&job);
             let button = button.clone();
-            scope.spawn(async move {
-                if let Ok(result) = job.await {
-                    button.set_sensitive(true);
-                    status.set_text(&result.unwrap_or_else(|e| e));
-                }
+            Self::on_page(&scope, job, move |result| {
+                button.set_sensitive(true);
+                status.set_text(&result.unwrap_or_else(|e| e));
             });
         }));
         for button in [mic, speaker] {
@@ -486,11 +497,15 @@ mod tests {
     #[test]
     fn the_tabs_are_the_steps_in_order_and_review_comes_last() {
         let mut page = Page::Welcome;
-        for (tab, _) in TABS {
+        for tab in [Page::Ai, Page::Voice, Page::Desktop, Page::Skills] {
+            assert!(tab.step(-1) == page);
             page = page.step(1);
             assert!(page == tab);
         }
         assert!(page.step(1) == Page::Review);
+        assert!(Page::Welcome.step(-1) == Page::Welcome);
+        assert!(Page::Review.step(1) == Page::Review);
+        assert_eq!(Page::Voice.heading().1, "Skip voice");
         assert!(Page::Review.step(-1) == Page::Skills);
     }
 
