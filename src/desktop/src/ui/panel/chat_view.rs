@@ -1,4 +1,4 @@
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -10,7 +10,7 @@ use crate::ui::theme;
 
 use super::listing::task_title;
 use super::widgets::{bubble, clear, taken};
-use super::window::Window;
+use super::window::{Edge, Window};
 use super::{CHAT_BATCH, Component, Panel, Scope, Server, Shown, Step, Watching};
 
 /// The most exchanges the chat holds at a time.
@@ -25,17 +25,97 @@ pub(super) struct ChatView {
     pub watching_on: RefCell<Vec<Watching>>,
     pub window: Rc<RefCell<Window>>,
     scroller: gtk::ScrolledWindow,
-    pub stick: Rc<Cell<bool>>,
-    anchor: Cell<Option<f64>>,
-    loading: Cell<bool>,
-    reading: RefCell<Option<tokio::task::AbortHandle>>,
+    paging: Rc<RefCell<Paging>>,
     scope: Rc<Scope>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Position {
+    #[default]
+    End,
+    Free,
+    FromEnd(f64),
+}
+
+#[derive(Default)]
+enum Load {
+    #[default]
+    Idle,
+    Queued(Edge),
+    Reading { edge: Edge, wanted: Edge, abort: tokio::task::AbortHandle },
+}
+
+#[derive(Default)]
+struct Paging {
+    position: Position,
+    load: Load,
+}
+
+impl Paging {
+    /// One deferred callback or read at a time. The latest edge wins.
+    fn request(&mut self, edge: Edge) -> bool {
+        match &mut self.load {
+            Load::Idle => {
+                self.load = Load::Queued(edge);
+                true
+            }
+            Load::Queued(wanted) | Load::Reading { wanted, .. } => {
+                *wanted = edge;
+                false
+            }
+        }
+    }
+
+    fn wanted(&self) -> Option<Edge> {
+        match self.load {
+            Load::Idle => None,
+            Load::Queued(edge) | Load::Reading { wanted: edge, .. } => Some(edge),
+        }
+    }
+
+    fn queued(&mut self) -> Edge {
+        let Load::Queued(edge) = std::mem::take(&mut self.load) else { unreachable!() };
+        edge
+    }
+
+    fn reading(&mut self, edge: Edge, abort: tokio::task::AbortHandle) {
+        self.load = Load::Reading { edge, wanted: edge, abort };
+    }
+
+    fn finish(&mut self) -> Option<Edge> {
+        let Load::Reading { edge, wanted, .. } = std::mem::take(&mut self.load) else { unreachable!() };
+        (edge != wanted).then_some(wanted)
+    }
+
+    fn moved(&mut self, latest: bool) {
+        if !matches!(self.position, Position::FromEnd(_)) {
+            self.position = if latest { Position::End } else { Position::Free };
+        }
+    }
+
+    fn preserve(&self, distance: f64, removed: f64) -> Position {
+        match self.position {
+            Position::End => Position::End,
+            Position::Free => Position::FromEnd(distance - removed),
+            Position::FromEnd(old) => Position::FromEnd(old - removed),
+        }
+    }
+
+    fn resized(&mut self, upper: f64, end: f64) -> Option<f64> {
+        match self.position {
+            Position::End => Some(end),
+            Position::Free => None,
+            Position::FromEnd(distance) => {
+                self.position = Position::Free;
+                Some(upper - distance)
+            }
+        }
+    }
 }
 
 impl Drop for ChatView {
     fn drop(&mut self) {
-        // Cancel even a read still queued on the blocking pool. An executing SQLite call runs out.
-        if let Some(read) = self.reading.take() { read.abort(); }
+        if let Load::Reading { abort, .. } = &self.paging.borrow().load { abort.abort(); }
     }
 }
 
@@ -60,8 +140,7 @@ impl Component<Rc<ChatView>> for Chat {
         let root = Column::new(&chat);
         let content = Rc::new(ChatView {
             server: self.server, chat, working, watching, working_on: Default::default(), watching_on: Default::default(),
-            scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), stick: Rc::new(Cell::new(true)),
-            anchor: Cell::default(), loading: Cell::default(), reading: RefCell::default(), scope,
+            scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), scope,
         });
         ChatView::connect(&content);
         (root.upcast(), content)
@@ -103,10 +182,11 @@ impl Panel {
             };
             let adjustment = self.scroller.vadjustment();
             let from_end = adjustment.upper() - adjustment.value();
-            let stick = chat.stick.get();
+            let position = chat.paging.borrow().preserve(from_end, 0.0);
+            let wanted = chat.paging.borrow().wanted();
             let chat = self.reset_chat(Window::new(session, page, rows), run_task, from);
-            chat.stick.set(stick);
-            if !stick { chat.anchor.set(Some(from_end)); }
+            chat.restore(position);
+            if let Some(edge) = wanted { chat.request(edge); }
             return;
         }
         self.reset_chat(Window::new(session, page, rows), run_task, None);
@@ -162,31 +242,34 @@ impl ChatView {
         // The rows before those shown, once scrolled up to, or while what's shown doesn't fill the chat;
         // and those after, once scrolled down to, if they were let go.
         chat.scope.listen(&chat.scroller, chat.scroller.connect_edge_reached(glib::clone!(#[weak] chat, move |_, edge| match edge {
-            gtk::PositionType::Top => chat.show_older(),
-            gtk::PositionType::Bottom => chat.show_newer(),
+            gtk::PositionType::Top => chat.request(Edge::Older),
+            gtk::PositionType::Bottom => chat.request(Edge::Newer),
             _ => {}
         })));
         let adjustment = chat.scroller.vadjustment();
         chat.scope.listen(&adjustment, adjustment.connect_changed(glib::clone!(#[weak] chat, move |adjustment| {
             if adjustment.upper() <= adjustment.page_size() {
-                chat.show_older();
+                chat.request(Edge::Older);
             }
         })));
         // As the chat grows, its end stays in view if it was, and otherwise what's in view stays.
         chat.scope.listen(&adjustment, adjustment.connect_upper_notify(glib::clone!(#[weak] chat, move |adjustment| {
-            if chat.stick.get() {
-                chat.scroll_to(adjustment, end(adjustment));
-            } else if let Some(from_end) = chat.anchor.take() {
-                chat.scroll_to(adjustment, adjustment.upper() - from_end);
-            }
+            let target = chat.paging.borrow_mut().resized(adjustment.upper(), end(adjustment));
+            if let Some(value) = target { chat.scroll_to(adjustment, value); }
         })));
         chat.scope.listen(&adjustment, adjustment.connect_page_size_notify(glib::clone!(#[weak] chat, move |adjustment| {
-            if chat.stick.get() {
+            if chat.sticking() {
                 chat.scroll_to(adjustment, end(adjustment));
             }
         })));
         chat.scope.listen(&adjustment, adjustment.connect_value_changed(glib::clone!(#[weak] chat, move |adjustment| {
-            chat.stick.set(adjustment.value() >= end(adjustment) - 1.0 && !chat.window.borrow().later);
+            let bottom = end(adjustment);
+            chat.paging.borrow_mut().moved(adjustment.value() >= bottom - 1.0 && !chat.window.borrow().later);
+            if bottom > 0.0 && adjustment.value() <= 0.0 {
+                chat.request(Edge::Older);
+            } else if bottom > 0.0 && adjustment.value() >= bottom {
+                chat.request(Edge::Newer);
+            }
         })));
     }
 
@@ -209,38 +292,54 @@ impl ChatView {
         self.window.borrow_mut().widgets.extend(widgets);
     }
 
-    /// Builds the rows before those the chat shows, a batch of them, keeping what's in view where it is.
-    /// Deferred off layout signals so GTK doesn't drop the resize queued inside size_allocate.
-    fn show_older(self: &Rc<Self>) {
-        let nothing = {
-            let window = self.window.borrow();
-            window.built == 0 && window.before().is_none()
-        };
-        if nothing || self.loading.replace(true) {
-            return;
-        }
-        self.scope.spawn(glib::clone!(#[weak(rename_to = chat)] self, async move {
-            chat.loading.set(false);
+    pub(super) fn sticking(&self) -> bool {
+        self.paging.borrow().position == Position::End
+    }
+
+    fn restore(self: &Rc<Self>, position: Position) {
+        self.paging.borrow_mut().position = position;
+        if !matches!(position, Position::FromEnd(_)) { return; }
+        // Replacing equally tall rows won't emit notify::upper. Settle after layout anyway.
+        let first = std::cell::Cell::new(true);
+        self.chat.add_tick_callback(glib::clone!(#[weak(rename_to = chat)] self, #[upgrade_or] glib::ControlFlow::Break, move |_, _| {
+            if first.replace(false) { return glib::ControlFlow::Continue; }
             let adjustment = chat.scroller.vadjustment();
-            let from_end = adjustment.upper() - adjustment.value();
-            if chat.build_older() && !chat.stick.get() {
-                chat.anchor.set(Some(from_end));
+            if chat.paging.borrow().position == position {
+                let target = chat.paging.borrow_mut().resized(adjustment.upper(), end(&adjustment));
+                if let Some(value) = target { chat.scroll_to(&adjustment, value); }
+            }
+            glib::ControlFlow::Break
+        }));
+    }
+
+    /// Defer mutations out of size_allocate so GTK keeps the resize request.
+    fn request(self: &Rc<Self>, edge: Edge) {
+        if !self.window.borrow().available(edge) || !self.paging.borrow_mut().request(edge) { return; }
+        self.scope.spawn(glib::clone!(#[weak(rename_to = chat)] self, async move {
+            let edge = chat.paging.borrow_mut().queued();
+            if edge == Edge::Older && chat.window.borrow().built > 0 {
+                chat.prepend(Vec::new());
+            } else {
+                chat.read(edge);
             }
         }));
     }
 
-    /// Builds the rows before those the chat shows, a batch of them: whether there were any held. With
-    /// none left, the page before is read, and they're built once it's there.
+    fn prepend(self: &Rc<Self>, gone: Vec<gtk::Widget>) {
+        let adjustment = self.scroller.vadjustment();
+        let position = self.paging.borrow().preserve(adjustment.upper() - adjustment.value(), height(&gone));
+        gone.iter().for_each(|widget| self.chat.remove(widget));
+        if self.build_older() { self.restore(position); }
+    }
+
     fn build_older(self: &Rc<Self>) -> bool {
-        let (session, batch, before) = {
+        let (session, batch) = {
             let window = self.window.borrow();
             let at = window.built.saturating_sub(CHAT_BATCH);
-            (window.session.clone(), window.rows[at..window.built].to_vec(), window.before())
+            (window.session.clone(), window.rows[at..window.built].to_vec())
         };
         if batch.is_empty() {
-            if let Some(before) = before {
-                self.read_older(session, before);
-            }
+            self.request(Edge::Older);
             return false;
         }
         let mut after: Option<gtk::Widget> = None;
@@ -259,66 +358,48 @@ impl ChatView {
         true
     }
 
-    /// Reads the page of [session]'s exchanges before the exchange [before], off the main loop, then
-    /// builds the rows before those the chat shows, letting go of the latest past what it keeps, unless
-    /// it moved on meanwhile.
-    fn read_older(self: &Rc<Self>, session: String, before: i64) {
-        if self.reading.borrow().is_some() { return; }
-        let read = self.server.older(&session, before);
-        self.reading.replace(Some(read.abort_handle()));
-        let chat = Rc::downgrade(self);
-        self.scope.spawn(async move {
-            let page = read.await.unwrap_or_default();
-            let Some(chat) = chat.upgrade() else { return };
-            chat.reading.take();
-            let gone = {
-                let mut window = chat.window.borrow_mut();
-                if window.before() != Some(before) {
-                    return;
-                }
-                let now = glib::DateTime::now_local().expect("the time now");
-                let rows = chat::tagged(&page.entries, page.earlier, &now);
-                window.prepend(page, rows);
-                window.trim_end(KEPT)
-            };
-            // what's in view stays the same distance from the end, less what's let go below it
-            let adjustment = chat.scroller.vadjustment();
-            let from_end = adjustment.upper() - adjustment.value() - height(&gone);
-            gone.iter().for_each(|widget| chat.chat.remove(widget));
-            if chat.build_older() && !chat.stick.get() {
-                chat.anchor.set(Some(from_end));
-            }
-        });
-    }
-
-    /// Reads the page of exchanges after those the chat holds, once scrolled down to them, off the main
-    /// loop, then builds their rows, letting go of the earliest past what it keeps.
-    fn show_newer(self: &Rc<Self>) {
-        let (session, after) = {
-            let window = self.window.borrow();
-            (window.session.clone(), window.after())
+    fn read(self: &Rc<Self>, edge: Edge) {
+        let window = self.window.borrow();
+        let Some(id) = window.cursor(edge) else { return };
+        let read = match edge {
+            Edge::Older => self.server.older(&window.session, id),
+            Edge::Newer => self.server.newer(&window.session, id),
         };
-        let Some(after) = after else { return };
-        if self.reading.borrow().is_some() { return; }
-        let read = self.server.newer(&session, after);
-        self.reading.replace(Some(read.abort_handle()));
+        self.paging.borrow_mut().reading(edge, read.abort_handle());
         let chat = Rc::downgrade(self);
         self.scope.spawn(async move {
-            let page = read.await.unwrap_or_default();
+            let page = read.await;
             let Some(chat) = chat.upgrade() else { return };
-            chat.reading.take();
-            let from = {
-                let mut window = chat.window.borrow_mut();
-                if window.after() != Some(after) {
-                    return;
+            let retry = chat.paging.borrow_mut().finish();
+            if let Some(wanted) = retry {
+                chat.request(wanted);
+                return;
+            }
+            let Ok(page) = page else { return };
+            let mut window = chat.window.borrow_mut();
+            if window.cursor(edge) != Some(id) {
+                drop(window);
+                chat.request(edge);
+                return;
+            }
+            let now = glib::DateTime::now_local().expect("the time now");
+            match edge {
+                Edge::Older => {
+                    let rows = chat::tagged(&page.entries, page.earlier, &now);
+                    window.prepend(page, rows);
+                    let gone = window.trim_end(KEPT);
+                    drop(window);
+                    chat.prepend(gone);
                 }
-                let now = glib::DateTime::now_local().expect("the time now");
-                let rows = chat::tagged(&page.entries, window.entries.last().map(|entry| entry.time), &now);
-                window.append(page, rows)
-            };
-            chat.build_at_end(from);
-            let gone = chat.window.borrow_mut().trim_start(KEPT);
-            chat.let_go_above(&gone);
+                Edge::Newer => {
+                    let rows = chat::tagged(&page.entries, window.entries.last().map(|entry| entry.time), &now);
+                    let from = window.append(page, rows);
+                    drop(window);
+                    chat.build_at_end(from);
+                    let gone = chat.window.borrow_mut().trim_start(KEPT);
+                    chat.let_go_above(&gone);
+                }
+            }
         });
     }
 
@@ -330,7 +411,7 @@ impl ChatView {
         let adjustment = self.scroller.vadjustment();
         let value = adjustment.value() - height(gone);
         gone.iter().for_each(|widget| self.chat.remove(widget));
-        if !self.stick.get() {
+        if !self.sticking() {
             self.scroll_to(&adjustment, value.max(0.0));
         }
     }
@@ -353,11 +434,11 @@ impl ChatView {
     /// submitting choices does too, then sends the answer as the user's command. What's shown changes
     /// with them, so the reply isn't drawn again for it.
     fn actions(&self, session: &str, exchange: i64) -> Rc<crate::ui::blocks::Actions> {
-        let (server, window, stick, session) = (self.server.clone(), Rc::downgrade(&self.window), self.stick.clone(), session.to_string());
+        let (server, window, paging, session) = (self.server.clone(), Rc::downgrade(&self.window), self.paging.clone(), session.to_string());
         let changed = Rc::new(move |details: String| {
             if let Some(window) = window.upgrade() { window.borrow_mut().change_details(exchange, &details); }
         });
-        let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, stick));
+        let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, paging));
         Rc::new(crate::ui::blocks::Actions {
             done: Box::new(move |path, ticked| {
                 let (server, session, changed) = &done;
@@ -366,10 +447,10 @@ impl ChatView {
                 }
             }),
             choose: Box::new(move |path, chosen| {
-                let (server, session, changed, stick) = &choose;
+                let (server, session, changed, paging) = &choose;
                 let Some((details, answer)) = server.choose(session, exchange, path, chosen) else { return };
                 changed(details);
-                stick.set(true);
+                paging.borrow_mut().position = Position::End;
                 let (server, session) = (server.clone(), session.clone());
                 glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
             }),
@@ -391,8 +472,7 @@ impl ChatView {
 
     /// Scrolls to the end and sticks there as the chat grows.
     pub(super) fn scroll_to_end(&self) {
-        self.anchor.set(None);
-        self.stick.set(true);
+        self.paging.borrow_mut().position = Position::End;
         let adjustment = self.scroller.vadjustment();
         adjustment.set_value(end(&adjustment));
     }
@@ -431,4 +511,43 @@ pub(super) fn rows(chat: &gtk::Box) -> Vec<(f64, f64)> {
         child = row.next_sibling();
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn coalesces_edge_signals_without_losing_a_reversal_during_a_read() {
+        let mut paging = Paging::default();
+        assert!(paging.request(Edge::Older));
+        assert!(!paging.request(Edge::Older));
+        assert!(!paging.request(Edge::Newer));
+        let edge = paging.queued();
+        assert_eq!(edge, Edge::Newer);
+        paging.reading(edge, tokio::spawn(async {}).abort_handle());
+        assert!(!paging.request(Edge::Older));
+        assert_eq!(paging.wanted(), Some(Edge::Older));
+        assert_eq!(paging.finish(), Some(Edge::Older));
+        assert!(paging.request(Edge::Older));
+        let edge = paging.queued();
+        paging.reading(edge, tokio::spawn(async {}).abort_handle());
+        assert!(!paging.request(Edge::Older));
+        assert_eq!(paging.finish(), None);
+        assert_eq!(paging.wanted(), None);
+    }
+
+    #[test]
+    fn refresh_and_layout_clamping_do_not_lose_a_pending_prepend() {
+        let mut paging = Paging::default();
+        assert_eq!(paging.resized(500., 300.), Some(300.));
+        paging.moved(false);
+        paging.position = paging.preserve(500., 100.);
+        paging.moved(true);
+        paging.position = paging.preserve(200., 0.);
+        assert_eq!(paging.resized(500., 300.), Some(100.));
+        assert_eq!(paging.resized(600., 400.), None);
+        paging.moved(true);
+        assert_eq!(paging.preserve(200., 0.), Position::End);
+    }
 }

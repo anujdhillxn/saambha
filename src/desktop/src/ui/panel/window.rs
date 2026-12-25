@@ -5,6 +5,9 @@ use crate::history::{Entry, Page};
 use crate::ui::chat::Row;
 use crate::ui::server::Span;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Edge { Older, Newer }
+
 #[derive(Default)]
 pub(super) struct Window {
     pub session: String,
@@ -32,14 +35,15 @@ impl Window {
         Some(Span { session: self.session.clone(), from: first.id, to: self.later.then_some(last.id) })
     }
 
-    /// The exchange the page before those held is read from, if there's one.
-    pub fn before(&self) -> Option<i64> {
-        self.earlier.and(self.entries.first()).map(|entry| entry.id)
+    pub fn available(&self, edge: Edge) -> bool {
+        (edge == Edge::Older && self.built > 0) || self.cursor(edge).is_some()
     }
 
-    /// The exchange the page after those held is read from, if there's one.
-    pub fn after(&self) -> Option<i64> {
-        self.entries.last().filter(|_| self.later).map(|entry| entry.id)
+    pub fn cursor(&self, edge: Edge) -> Option<i64> {
+        match edge {
+            Edge::Older => self.earlier.and(self.entries.first()),
+            Edge::Newer => self.entries.last().filter(|_| self.later),
+        }.map(|entry| entry.id)
     }
 
     /// [page], read again from the first exchange held, as [rows]: where its rows past those held start,
@@ -139,6 +143,15 @@ mod tests {
         window
     }
 
+    #[test]
+    fn unbuilt_rows_are_available_even_without_a_previous_page() {
+        let held = window(1..=3, None, false, 2);
+        assert_eq!(held.cursor(Edge::Older), None);
+        assert!(held.available(Edge::Older));
+        assert!(!held.available(Edge::Newer));
+        assert!(!window(1..=3, None, false, 6).available(Edge::Older));
+    }
+
     fn ids(window: &Window) -> Vec<i64> {
         window.entries.iter().map(|e| e.id).collect()
     }
@@ -152,7 +165,7 @@ mod tests {
         window.trim_end(4);
 
         assert_eq!(ids(&window), [1, 2, 3, 4]);
-        assert_eq!((window.before(), window.after()), (None, Some(4)));
+        assert_eq!((window.cursor(Edge::Older), window.cursor(Edge::Newer)), (None, Some(4)));
         assert_eq!((window.rows.len(), window.built, window.widgets.len()), (8, 6, 2));
         assert_eq!(window.span(), Some(Span { session: "s".into(), from: 1, to: Some(4) }));
     }
@@ -167,7 +180,7 @@ mod tests {
         window.trim_start(4);
 
         assert_eq!(ids(&window), [3, 4, 5, 6]);
-        assert_eq!((window.before(), window.after(), window.earlier), (Some(3), None, Some(120.0)));
+        assert_eq!((window.cursor(Edge::Older), window.cursor(Edge::Newer), window.earlier), (Some(3), None, Some(120.0)));
         assert_eq!((window.rows.len(), window.built, window.widgets.len()), (8, 0, 8));
         assert_eq!(window.span(), Some(Span { session: "s".into(), from: 3, to: None }));
     }

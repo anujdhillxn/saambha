@@ -297,7 +297,7 @@ async fn a_long_conversation_opens_at_its_latest_and_scrolls_up_through_all_of_i
         "time": start_at + (i / 4) as u64, "said": format!("{} {}", word(), word()),
         "reply": format!("Logged {marker} {} {i:03}.", word()), "session": session,
     })).collect();
-    let replies: Vec<String> = history.iter().map(|e| e["reply"].as_str().unwrap().to_string()).collect();
+    let mut replies: Vec<String> = history.iter().map(|e| e["reply"].as_str().unwrap().to_string()).collect();
     let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &history).await;
     show_chat(&app).await;
     let what = format!("opened a conversation of {N} exchanges, every 4 with the same timestamp");
@@ -305,33 +305,48 @@ async fn a_long_conversation_opens_at_its_latest_and_scrolls_up_through_all_of_i
         "HIST-4: {what}; expected its latest reply {:?} on screen; on screen: {:?}", replies[N - 1], app.on_screen().await);
 
     let prefix = format!("Logged {marker} ");
-    let mut seen = [false; N];
-    let look = async |seen: &mut [bool; N], did: &str| -> Vec<usize> {
-        let now = shown(&app, &replies).await;
-        assert!(now.windows(2).all(|w| w[0] < w[1]), "HIST-4: {what}, {did}; expected its replies shown once each in insertion order; shown (by position in the conversation): {now:?}");
-        for &i in &now { seen[i] = true; }
-        now
-    };
-    // A long history may load in pages, older ones at the top, and may let go of newer ones meanwhile: up to
-    // the start, a page at a time, then back down to the end.
-    let mut before = look(&mut seen, "as opened").await;
-    for (did, to) in [("scrolled up", 0.0), ("scrolled back down", 1.0)] {
-        loop {
-            let done = if to == 0.0 { seen[0] && before.first() == Some(&0) } else { before.last() == Some(&(N - 1)) && seen.iter().all(|&s| s) };
-            if done { break; }
-            let at: Value = serde_json::from_str(&String::from_utf8_lossy(&desktop(app.pid(), &["scroll", &prefix]).await.stdout)).unwrap_or_default();
-            let (now_at, max, page) = (at["at"].as_f64().unwrap_or(0.0), at["max"].as_f64().unwrap_or(0.0), at["page"].as_f64().unwrap_or(1.0));
-            let step = if to == 0.0 { now_at - page * 0.8 } else { now_at + page * 0.8 };
-            let fraction = (step / (max - page).max(1.0)).clamp(0.0, 1.0);
-            desktop(app.pid(), &["scroll", &prefix, &fraction.to_string()]).await;
-            let moved = eventually(async || shown(&app, &replies).await != before).await;
-            if !moved { break; } // nothing further that way
-            before = look(&mut seen, did).await;
+    let traverse = async |phase: &str, replies: &[String]| {
+        let mut seen = vec![false; replies.len()];
+        let what = format!("{what}, {phase}");
+        let look = async |seen: &mut [bool], did: &str| -> Vec<usize> {
+            let now = shown(&app, replies).await;
+            assert!(!now.is_empty() && now.windows(2).all(|w| w[0] + 1 == w[1]), "HIST-4: {what}, {did}; expected its replies shown once each without gaps in insertion order; shown (by position in the conversation): {now:?}");
+            for &i in &now { seen[i] = true; }
+            now
+        };
+        // A long history may load in pages, older ones at the top, and may let go of newer ones meanwhile: up to
+        // the start, a page at a time, then back down to the end.
+        let mut before = look(&mut seen, "as opened").await;
+        for (did, to) in [("scrolled up", 0.0), ("scrolled back down", 1.0)] {
+            for _ in 0..2 * N {
+                let done = if to == 0.0 { seen[0] && before.first() == Some(&0) } else { before.last() == Some(&(replies.len() - 1)) && seen.iter().all(|&s| s) };
+                if done { break; }
+                // SHOWING can include offscreen rows. Moving one viewport within a loaded
+                // batch needn't change those names. Scroll to the batch edge instead.
+                let out = desktop(app.pid(), &["scroll", &prefix, &to.to_string()]).await;
+                assert!(out.status.success(), "HIST-4: {what}, {did}; expected to set the scrollbar to {to}; got {out:?}");
+                let started = std::time::Instant::now();
+                loop {
+                    let next = look(&mut seen, did).await;
+                    if next != before {
+                        before = next;
+                        break;
+                    }
+                    assert!(started.elapsed() < Duration::from_secs(10),
+                        "HIST-4: {what}, {did} once to the edge; expected another page within 10s; still showing {before:?}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            let missing: Vec<usize> = (0..replies.len()).filter(|&i| !seen[i]).collect();
+            let edge = if to == 0.0 { 0 } else { replies.len() - 1 };
+            assert!(missing.is_empty() && before.contains(&edge),
+                "HIST-4: {what}, {did}; expected to reach reply {edge} without skipping exchanges; last shown {before:?}, never saw {missing:?} (0-based)");
         }
-    }
-    let missing: Vec<usize> = (0..N).filter(|&i| !seen[i]).collect();
-    assert!(missing.is_empty(), "HIST-4: {what} and scrolled up to its start; expected every exchange shown along the way; never saw exchanges {missing:?} (0-based)");
+    };
+    traverse("as opened", &replies).await;
 
+    let fresh = format!("{prefix}{} new.", word());
+    app.write("agent/claude_reply", &json!({"say": fresh}).to_string());
     let typed = format!("{} {}", word(), word());
     app.type_in_chat(&typed).await;
     assert!(eventually(async || app.history().len() == N + 1).await, "HIST-4: {what} and typed {typed:?}; expected one exchange added; history: {} exchanges", app.history().len());
@@ -339,6 +354,10 @@ async fn a_long_conversation_opens_at_its_latest_and_scrolls_up_through_all_of_i
     check_kept("HIST-4", &format!("{what} and typed {typed:?}"), &history, &after[..N]);
     assert!(after[N]["session"] == json!(session) && after[N].to_string().contains(&typed),
         "HIST-4: {what} and typed {typed:?}; expected it added to that conversation; got {}", after[N]);
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&fresh))).await,
+        "HIST-4: {what} and typed {typed:?}; expected refreshed chat with {fresh:?}; saw {:?}", app.on_screen().await);
+    replies.push(fresh);
+    traverse("after the new reply refreshed the chat", &replies).await;
 }
 
 /// [pid] and its descendants.
