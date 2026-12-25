@@ -36,9 +36,6 @@ pub struct Desktop {
     app: gtk::Application,
     server: Server,
     saved: Saved<Point>,
-    /// Whether to open the panel once the stage knows its screen and the dot is placed: it was asked
-    /// for before then (Saambha was started on a conversation).
-    open_once_placed: std::cell::Cell<bool>,
     dot_window: gtk::Window,
     dot: DotView,
     stage: gtk::Window,
@@ -50,6 +47,8 @@ pub struct Desktop {
     release: RefCell<Option<glib::SourceId>>,
     window: Rc<ChatWindow>,
     state: RefCell<Stage>,
+    settling: RefCell<Option<glib::SourceId>>,
+    output: RefCell<overlay::Output>,
 }
 
 struct Stage {
@@ -57,17 +56,101 @@ struct Stage {
     at: Rect, // the dot's box
     press: Option<Press>,
     drag_from: Option<Rect>, // where the dot was when the drag started
-    settling: Option<glib::SourceId>,
-    open: bool,
-    /// Whether the chat is in its window, not the card.
-    windowed: bool,
+    chat: Chat,
+    open_once_placed: bool,
     status: Activity,
-    output: overlay::Output,
 }
 
 /// The pointer's button, down on the dot, and how far it's been dragged.
 struct Press {
     moved: Option<(f64, f64)>,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Chat { Hidden, Card, Window }
+
+enum Release { Click, Cancel, Drop(Point) }
+
+impl Stage {
+    fn new(open_once_placed: bool) -> Self {
+        Self {
+            screen: Size { width: 0, height: 0 },
+            at: Rect { x: 0, y: 0, width: dot::BOX, height: dot::BOX },
+            press: None, drag_from: None, chat: Chat::Hidden, open_once_placed,
+            status: Activity::default(),
+        }
+    }
+
+    fn request_open(&mut self) -> Chat {
+        if self.chat == Chat::Window { return Chat::Window; }
+        if self.screen.width == 0 {
+            self.open_once_placed = true;
+            return Chat::Hidden;
+        }
+        Chat::Card
+    }
+
+    // Layout callbacks must not see an open card until the panel is attached and placed.
+    fn card_placed(&mut self) {
+        self.chat = Chat::Card;
+    }
+
+    fn close(&mut self) -> bool {
+        if self.chat != Chat::Card { return false; }
+        self.chat = Chat::Hidden;
+        true
+    }
+
+    fn pop_out(&mut self) -> Activity {
+        self.chat = Chat::Window;
+        self.status.clone()
+    }
+
+    fn back_to_card(&mut self) -> bool {
+        if self.chat != Chat::Window { return false; }
+        self.chat = Chat::Hidden;
+        true
+    }
+
+    fn resize(&mut self, screen: Size, saved: impl FnOnce() -> Option<Point>) -> Option<(f64, f64)> {
+        self.screen = screen;
+        let movement = self.press.as_ref().and_then(|press| press.moved);
+        if movement.is_none() {
+            self.at = layout::place_dot(screen, saved(), dot::BOX, EDGE, 0);
+        }
+        movement
+    }
+
+    fn press(&mut self) { self.press = Some(Press { moved: None }); }
+
+    fn drag(&mut self, dx: f64, dy: f64) -> Option<bool> {
+        let press = self.press.as_mut()?;
+        let first = press.moved.is_none();
+        if first {
+            if dx.hypot(dy) < DRAG_FROM { return None; }
+            self.drag_from = Some(self.at);
+        }
+        press.moved = Some((dx, dy));
+        Some(first)
+    }
+
+    fn dragged_to(&self, dx: f64, dy: f64) -> Rect {
+        let from = self.drag_from.unwrap_or(self.at);
+        let moved = Rect { x: from.x + dx.round() as i32, y: from.y + dy.round() as i32, ..from };
+        layout::keep_on(self.screen, moved, 0)
+    }
+
+    fn release(&mut self, end: Option<(f64, f64)>) -> Option<Release> {
+        let press = self.press.take()?;
+        // GTK may report a final offset beyond the last update, or cancel without one.
+        let Some((dx, dy)) = end.or(press.moved) else { return Some(Release::Cancel); };
+        if press.moved.is_none() && dx.hypot(dy) < DRAG_FROM {
+            return Some(Release::Click);
+        }
+        self.at = self.dragged_to(dx, dy);
+        self.drag_from = None;
+        Some(Release::Drop(Point { x: self.at.x, y: self.at.y }))
+    }
 }
 
 impl Desktop {
@@ -95,7 +178,6 @@ impl Desktop {
                 app: app.clone(),
                 server,
                 saved,
-                open_once_placed: std::cell::Cell::new(open),
                 dot_window,
                 dot,
                 stage,
@@ -106,17 +188,9 @@ impl Desktop {
                 panel_state: Rc::default(),
                 release: RefCell::default(),
                 window,
-                state: RefCell::new(Stage {
-                    screen: Size { width: 0, height: 0 },
-                    at: Rect { x: 0, y: 0, width: dot::BOX, height: dot::BOX },
-                    press: None,
-                    drag_from: None,
-                    settling: None,
-                    open: false,
-                    windowed: false,
-                    status: Activity::default(),
-                    output: overlay::Output::default(),
-                }),
+                settling: RefCell::default(),
+                output: RefCell::default(),
+                state: RefCell::new(Stage::new(open)),
             }
         });
         desktop.wire_dot();
@@ -142,42 +216,18 @@ impl Desktop {
                 gesture.set_state(gtk::EventSequenceState::Denied);
                 return;
             }
-            d.state.borrow_mut().press = Some(Press { moved: None });
+            d.state.borrow_mut().press();
             d.dot.set_pressed(true);
             d.dot.widget().set_cursor_from_name(Some("grabbing"));
         }));
         drag.connect_drag_update(glib::clone!(#[weak(rename_to = d)] self, move |_, dx, dy| {
-            let first = {
-                let mut state = d.state.borrow_mut();
-                let Some(press) = state.press.as_mut() else { return };
-                if press.moved.is_none() && dx.hypot(dy) < DRAG_FROM {
-                    return;
-                }
-                press.moved.replace((dx, dy)).is_none()
-            };
+            let Some(first) = d.state.borrow_mut().drag(dx, dy) else { return };
             d.dragged_by(dx, dy, first);
         }));
         drag.connect_drag_end(glib::clone!(#[weak(rename_to = d)] self, move |_, dx, dy| {
-            let Some(press) = d.state.borrow_mut().press.take() else { return };
-            d.dot.set_pressed(false);
-            d.hover(d.dot.hovered());
-            // Where it's let go, which can be further than the last move GTK passed on.
-            if press.moved.is_some() || dx.hypot(dy) >= DRAG_FROM {
-                d.dropped(dx, dy);
-            } else if d.dot.look().speaking {
-                d.server.services.speaker.stop();
-            } else {
-                d.toggle_panel();
-            }
+            d.release_dot(Some((dx, dy)));
         }));
-        drag.connect_cancel(glib::clone!(#[weak(rename_to = d)] self, move |_, _| {
-            let Some(press) = d.state.borrow_mut().press.take() else { return };
-            d.dot.set_pressed(false);
-            d.hover(d.dot.hovered());
-            if let Some((dx, dy)) = press.moved {
-                d.dropped(dx, dy);
-            }
-        }));
+        drag.connect_cancel(glib::clone!(#[weak(rename_to = d)] self, move |_, _| d.release_dot(None)));
         area.add_controller(drag);
     }
 
@@ -199,7 +249,7 @@ impl Desktop {
     }
 
     fn screen_changed(self: &Rc<Self>) {
-        let Some((monitor, area)) = self.state.borrow_mut().output.changed(&self.stage) else { return };
+        let Some((monitor, area)) = self.output.borrow_mut().changed(&self.stage) else { return };
         if layer_shell::is_supported() {
             layer_shell::set_monitor(&self.stage, &monitor);
             layer_shell::set_monitor(&self.dot_window, &monitor);
@@ -230,7 +280,7 @@ impl Desktop {
         }));
 
         overlay::keyboard_on_click(&self.stage, glib::clone!(#[weak(rename_to = d)] self, #[upgrade_or] None, move || {
-            d.state.borrow().open.then(|| d.panel().widget().clone())
+            (d.state.borrow().chat == Chat::Card).then(|| d.panel().widget().clone())
         }));
 
         let keys = gtk::EventControllerKey::new();
@@ -269,7 +319,7 @@ impl Desktop {
         let shown = {
             let mut state = self.state.borrow_mut();
             state.status = status.clone();
-            state.open || state.windowed
+            state.chat != Chat::Hidden
         };
         if shown {
             self.panel().update_status(&status);
@@ -277,43 +327,38 @@ impl Desktop {
     }
 
     fn resized(self: &Rc<Self>, screen: Size) {
-        let movement = {
-            let mut state = self.state.borrow_mut();
-            state.screen = screen;
-            state.press.as_ref().and_then(|press| press.moved)
-        };
+        let movement = self.state.borrow_mut().resize(screen, || self.saved.load());
         if let Some((dx, dy)) = movement {
             self.dragged_by(dx, dy, false);
         } else {
-            self.place_dot_window(layout::place_dot(screen, self.saved.load(), dot::BOX, EDGE, 0));
+            self.place_dot_window();
             self.panel_resized();
         }
-        if self.open_once_placed.take() {
+        if std::mem::take(&mut self.state.borrow_mut().open_once_placed) {
             self.open_panel();
         }
     }
 
     fn put_away_stage(&self) {
         let state = self.state.borrow();
-        if state.open || state.drag_from.is_some() || state.settling.is_some() || !self.stage.is_visible() {
+        if state.chat == Chat::Card || state.drag_from.is_some() || self.settling.borrow().is_some() || !self.stage.is_visible() {
             return;
         }
         drop(state);
         overlay::put_away(&self.stage, self.dot.widget());
     }
 
-    fn place_dot_window(&self, rect: Rect) {
-        let screen = {
-            let mut state = self.state.borrow_mut();
-            state.at = rect;
-            state.screen
+    fn place_dot_window(&self) {
+        let (screen, rect) = {
+            let state = self.state.borrow();
+            (state.screen, state.at)
         };
         if !self.dot_window.is_realized() {
             WidgetExt::realize(&self.dot_window);
         }
         let margins = [rect.x, rect.y, screen.width - rect.x - rect.width, screen.height - rect.y - rect.height];
         overlay::place_dot(&self.dot_window, &self.stage, margins);
-        self.dot_window.set_visible(!self.state.borrow().windowed);
+        self.dot_window.set_visible(self.state.borrow().chat != Chat::Window);
     }
 
     /// Puts the card beside the dot at the panel's size: as it opens, and when its size changes.
@@ -327,7 +372,7 @@ impl Desktop {
     }
 
     fn panel_resized(&self) {
-        if self.state.borrow().open {
+        if self.state.borrow().chat == Chat::Card {
             self.place_card();
         }
     }
@@ -371,47 +416,32 @@ impl Desktop {
     }
 
     fn toggle_panel(self: &Rc<Self>) {
-        if self.state.borrow().open { self.close_panel() } else { self.open_panel() }
+        if self.state.borrow().chat == Chat::Card { self.close_panel() } else { self.open_panel() }
     }
 
     /// Opens the card, or, while the chat is in its window, brings that forward.
     fn open_panel(self: &Rc<Self>) {
-        if self.state.borrow().windowed {
-            self.window.raise();
-            let status = self.state.borrow().status.clone();
-            self.panel().show(Some(&status));
-            self.panel().take_keyboard();
-            return;
+        let target = self.state.borrow_mut().request_open();
+        match target {
+            Chat::Hidden => return,
+            Chat::Window => self.window.raise(),
+            Chat::Card => {
+                self.stage.set_visible(true);
+                self.place_dot_window();
+                self.prepare();
+                self.place_card();
+                self.state.borrow_mut().card_placed();
+                self.panel().widget().set_visible(true);
+                overlay::set_keyboard(&self.stage, true);
+            }
         }
-        if self.state.borrow().screen.width == 0 {
-            self.open_once_placed.set(true);
-            return;
-        }
-        self.stage.set_visible(true);
-        // Again, in case the window manager has moved the stage since the dot was placed.
-        let at = self.state.borrow().at;
-        self.place_dot_window(at);
-        self.prepare();
-        self.place_card();
-        let status = {
-            let mut state = self.state.borrow_mut();
-            state.open = true;
-            state.status.clone()
-        };
-        self.panel().widget().set_visible(true);
-        overlay::set_keyboard(&self.stage, true);
+        let status = self.state.borrow().status.clone();
         self.panel().show(Some(&status));
         self.panel().take_keyboard();
     }
 
     fn close_panel(self: &Rc<Self>) {
-        {
-            let mut state = self.state.borrow_mut();
-            if !state.open {
-                return;
-            }
-            state.open = false;
-        }
+        if !self.state.borrow_mut().close() { return; }
         // Otherwise the unmapped stage can retain the focused editor and its panel.
         GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
         self.panel().widget().set_visible(false);
@@ -428,18 +458,13 @@ impl Desktop {
 
     /// The chat's Pop out button, which reads Back to the card in the window.
     fn pop(self: &Rc<Self>) {
-        if self.state.borrow().windowed { self.back_to_card(true) } else { self.pop_out() }
+        if self.state.borrow().chat == Chat::Window { self.back_to_card(true) } else { self.pop_out() }
     }
 
     /// Moves the chat from the card, open or not, into its window, and puts the dot away.
     fn pop_out(self: &Rc<Self>) {
         self.prepare();
-        let status = {
-            let mut state = self.state.borrow_mut();
-            state.windowed = true;
-            state.open = false;
-            state.status.clone()
-        };
+        let status = self.state.borrow_mut().pop_out();
         if self.stage.is_realized() {
             GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
             overlay::release_input(&self.stage);
@@ -460,7 +485,7 @@ impl Desktop {
 
     /// Moves the chat from its window back into the card, [open] or hidden, and the dot back where it was.
     fn back_to_card(self: &Rc<Self>, open: bool) {
-        if !std::mem::replace(&mut self.state.borrow_mut().windowed, false) {
+        if !self.state.borrow_mut().back_to_card() {
             return;
         }
         let panel = self.panel();
@@ -473,8 +498,7 @@ impl Desktop {
         };
         if open { panel.keep_scroll(move_back); } else { move_back(); }
         if self.state.borrow().screen.width > 0 {
-            let at = self.state.borrow().at;
-            self.place_dot_window(at);
+            self.place_dot_window();
         }
         if open {
             self.open_panel();
@@ -483,21 +507,22 @@ impl Desktop {
         }
     }
 
-    fn dragged_to(&self, dx: f64, dy: f64) -> Rect {
-        let state = self.state.borrow();
-        let from = state.drag_from.unwrap_or(state.at);
-        let moved = Rect { x: from.x + dx.round() as i32, y: from.y + dy.round() as i32, ..from };
-        layout::keep_on(state.screen, moved, 0)
+    fn release_dot(self: &Rc<Self>, end: Option<(f64, f64)>) {
+        let Some(action) = self.state.borrow_mut().release(end) else { return };
+        self.dot.set_pressed(false);
+        self.hover(self.dot.hovered());
+        match action {
+            Release::Drop(point) => self.dropped(point),
+            Release::Click if self.dot.look().speaking => { self.server.services.speaker.stop(); }
+            Release::Click => self.toggle_panel(),
+            Release::Cancel => {}
+        }
     }
 
     fn dragged_by(self: &Rc<Self>, dx: f64, dy: f64, first: bool) {
         if first {
-            {
-                let mut state = self.state.borrow_mut();
-                state.drag_from = Some(state.at);
-                if let Some(settling) = state.settling.take() {
-                    settling.remove();
-                }
+            if let Some(settling) = self.settling.take() {
+                settling.remove();
             }
             self.close_panel();
             self.dragged.widget().set_visible(true);
@@ -512,26 +537,74 @@ impl Desktop {
                 }
             ));
         }
-        let rect = self.dragged_to(dx, dy);
+        let rect = self.state.borrow().dragged_to(dx, dy);
         self.dragged.set_look(self.dot.look());
         self.fixed.move_(self.dragged.widget(), f64::from(rect.x), f64::from(rect.y));
         self.dragged.set_away(false);
     }
 
-    fn dropped(self: &Rc<Self>, dx: f64, dy: f64) {
-        let rect = self.dragged_to(dx, dy);
-        self.place_dot_window(rect);
-        self.saved.save(&Point { x: rect.x, y: rect.y });
+    fn dropped(self: &Rc<Self>, point: Point) {
+        self.place_dot_window();
+        self.saved.save(&point);
         self.dot.set_away(false);
         let settling = glib::timeout_add_local_once(SETTLE, glib::clone!(#[weak(rename_to = d)] self, move || {
-            d.state.borrow_mut().settling = None;
+            d.settling.take();
             d.dragged.set_away(true);
             // Its old position must not set a minimum size for the next mapping.
             d.dragged.widget().set_visible(false);
             d.put_away_stage();
         }));
-        let mut state = self.state.borrow_mut();
-        state.drag_from = None;
-        state.settling = Some(settling);
+        self.settling.replace(Some(settling));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_waits_for_placement_and_respects_the_window() {
+        let mut stage = Stage::new(false);
+        assert_eq!(stage.request_open(), Chat::Hidden);
+        assert!(stage.open_once_placed);
+        stage.resize(Size { width: 800, height: 600 }, || None);
+        assert_eq!(stage.request_open(), Chat::Card);
+        stage.card_placed();
+        assert!(stage.close());
+        assert!(!stage.close());
+        stage.pop_out();
+        assert_eq!(stage.request_open(), Chat::Window);
+        assert!(!stage.close());
+        assert!(stage.back_to_card());
+        assert_eq!(stage.chat, Chat::Hidden);
+        assert!(!stage.back_to_card());
+        assert_eq!(stage.request_open(), Chat::Card);
+    }
+
+    #[test]
+    fn drag_keeps_its_origin_across_resize_and_clamps_the_final_offset() {
+        let mut stage = Stage::new(false);
+        stage.resize(Size { width: 800, height: 600 }, || Some(Point { x: 100, y: 100 }));
+        stage.press();
+        assert_eq!(stage.drag(1., 1.), None);
+        assert_eq!(stage.drag(DRAG_FROM, 0.), Some(true));
+        assert_eq!(stage.drag(1., 0.), Some(false));
+        assert_eq!(stage.resize(Size { width: 400, height: 300 }, || unreachable!()), Some((1., 0.)));
+        assert!(matches!(stage.release(Some((900., -10.))), Some(Release::Drop(Point { x, y: 90 })) if x == 400 - dot::BOX));
+        assert!(stage.drag_from.is_none());
+        assert!(stage.release(None).is_none());
+    }
+
+    #[test]
+    fn cancel_only_drops_an_existing_drag() {
+        let mut stage = Stage::new(false);
+        stage.resize(Size { width: 800, height: 600 }, || Some(Point { x: 100, y: 200 }));
+        stage.press();
+        assert!(matches!(stage.release(None), Some(Release::Cancel)));
+        stage.press();
+        assert!(matches!(stage.release(Some((1., 1.))), Some(Release::Click)));
+        stage.press();
+        stage.drag(-10., 10.);
+        assert!(matches!(stage.release(None), Some(Release::Drop(Point { x: 90, y: 210 }))));
     }
 }
