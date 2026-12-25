@@ -238,3 +238,10 @@
   `"reply"` appears. Once the final reply passes validation, it replaces the draft; if validation fails and
   Saambha asks the agent again, or if the run fails or stops (CHAT-5), or fails validation after retries
   (CHAT-25), the draft clears. History and speech use only the final validated reply.
+- **CHAT-34** While a command runs in any harness (`agy`, `claude`, `codex`, or `builtin`), plain-text notes
+  the agent emits before or between tool steps appear in the running conversation's live activity alongside
+  the tool steps (CHAT-5), in the order they arrive, and switch with the conversation. In `agy`, a
+  plain-text intermediate note streams live as its text arrives once its opening is plain prose rather than
+  a JSON reply or markdown fence. JSON reply documents and fenced JSON blocks do not appear as intermediate
+  notes (CHAT-33 handles live reply drafts). Intermediate notes clear when the reply arrives or the run
+  stops, and are neither spoken nor saved as chat messages.
