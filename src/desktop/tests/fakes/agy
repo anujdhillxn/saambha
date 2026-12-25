@@ -91,17 +91,19 @@ if [ -f AGENTS.md ]; then
 else
     jq -c '"You said: " + .message.content' "$input" > "$reply"
 fi
+prefix=""
 if [ "$mode" = narrate ]; then
     step 1 ACTIVE agent_response '{"text_delta": "I will set the default "}'
     step 1 DONE agent_response '{"text_delta": "sink to 91.\n"}'
     step 2 ACTIVE tool '{"tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "pactl set-default-sink 91"}}}'
     step 2 DONE tool '{"tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "pactl set-default-sink 91"}, "output": ""}}'
-    jq -nc '"Switched it"' > "$reply"
+    prefix="I will set the default sink to 91."
+    jq -nc '{say: "Switched it"} | tojson' > "$reply"
 else
     step 1 ACTIVE tool '{"tool_name": "read_file", "tool_info": {"name": "read_file", "parameters": {"Path": "/skills/spotify/SKILL.md"}}}'
     step 1 DONE tool '{"tool_name": "read_file", "tool_info": {"name": "read_file", "parameters": {"Path": "/skills/spotify/SKILL.md"}}}'
 fi
 jq -nc --arg c "$conversation" --slurpfile r "$reply" '{event: "step_update", step_update: {conversation_id: $c, step_index: 3, state: "DONE",
   step_type: "agent_response", text_delta: $r[0], usage: {input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000}}}'
-jq -nc --arg c "$conversation" --slurpfile r "$reply" '{event: "result", result: {conversation_id: $c, status: "SUCCESS", response: ($r[0] + "\n"),
+jq -nc --arg prefix "$prefix" --arg c "$conversation" --slurpfile r "$reply" '{event: "result", result: {conversation_id: $c, status: "SUCCESS", response: ($prefix + $r[0] + "\n"),
   duration_seconds: 2.5, num_turns: 1, usage: {input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000}}}'

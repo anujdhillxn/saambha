@@ -291,3 +291,33 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// CHAT-34: A live note wraps without widening the conversation.
+pub(super) fn long_intermediate_notes_wrap_inside_the_conversation(world: &World) -> Result<(), String> {
+    let width = main_side(world).width();
+    let what = "I'm checking the output of the command. ".repeat(20);
+    world.panel.show(Some(&Activity {
+        working: vec![Work {
+            conversation: "current".into(),
+            task: "Thinking".into(),
+            steps: vec![Step { note: true, what: what.clone(), done: true }],
+        }],
+        ..Activity::default()
+    }));
+    wait_for(|| world.panel.settled(), "live note to show");
+    show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+
+    let label = all(&world.card, "steps").iter()
+        .flat_map(shown_children)
+        .filter_map(|row| row.downcast::<gtk::Label>().ok())
+        .find(|label| label.label().as_str() == what)
+        .ok_or("missing live note")?;
+    let note = bounds(&label, &main_widget(world));
+    let lines = label.layout().line_count();
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    if note.x() < -EPSILON || note.x() + note.width() > width + EPSILON || lines < 2 {
+        return Err(format!("live note at {note:?} didn't wrap within conversation width {width}"));
+    }
+    Ok(())
+}

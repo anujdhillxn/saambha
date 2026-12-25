@@ -8,7 +8,7 @@ use crate::ui::theme;
 
 use super::{Panel, Scope, Server, Shown};
 use super::listing::{Mark, working_rows};
-use super::widgets::{clear, step, watch_row, working_or_stop};
+use super::widgets::{clear, fitted, step, watch_row, working_or_stop};
 
 /// What the sidebar shows, picked on the rail left of it.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -92,7 +92,8 @@ impl super::ChatView {
         clear(&self.working);
         for taken in &rows {
             if taken.note {
-                self.working.append(&gtk::Label::builder().label(&taken.what).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build());
+                self.working.append(&fitted(gtk::Label::builder().label(&taken.what).xalign(0.0).hexpand(true)
+                    .wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build()));
             } else {
                 self.working.append(&step(&taken.what, taken.done));
             }
