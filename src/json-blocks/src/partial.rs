@@ -1,7 +1,7 @@
 //! Components still being written: a JSON prefix closed at its last usable value, and what can be shown of
 //! the components in it.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::component::Component;
 use crate::refs::{Rules, resolve};
@@ -129,7 +129,7 @@ pub fn draft(components: Value, unfinished: bool, rules: &Rules) -> Option<Compo
         if resolve(&mut node.value, rules).is_err() { node.value = Value::Null; }
     }
     let component: Component = serde_json::from_value(tree.build(readable)?).ok()?;
-    component.validate(rules).ok()?;
+    component.validate_but_actions(rules).ok()?;
     Some(component)
 }
 
@@ -151,11 +151,13 @@ fn readable(node: &Node, mut value: Value) -> Option<Value> {
         Some("grid" | "stack") => empty("children"),
         _ => false,
     };
-    let waiting = node.id.is_some() && !node.filled && empty("children");
+    // An input or a labelled button is whole enough to show as it's declared.
+    let whole = matches!(value["type"].as_str(), Some("input" | "button"));
+    let waiting = node.is_stub() && !node.filled && !whole && empty("children");
     if !waiting && !bare && (value.is_string() || prepare_component(&mut value)) {
         return Some(value);
     }
-    node.id.is_some().then(|| serde_json::json!({"type": "skeleton"}))
+    node.is_stub().then(|| serde_json::json!({"type": "skeleton"}))
 }
 
 fn prepare_component(value: &mut Value) -> bool {
@@ -163,12 +165,20 @@ fn prepare_component(value: &mut Value) -> bool {
     let labelled = |key: &str| object.get(key).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
     match object.get("type").and_then(Value::as_str) {
         Some("text" | "badge" | "check") if !labelled("text") => return false,
+        Some("button") if !labelled("label") => return false,
         Some("check") => {
             object.entry("done").or_insert(false.into());
             object.remove("on_done");
+            without_action(object);
         }
         Some("card") if !labelled("title") => return false,
+        Some("input") => without_action(object),
+        Some("button") => {
+            without_action(object);
+            object.insert("action".into(), "".into());
+        }
         Some("stack" | "grid" | "card") => {
+            without_action(object);
             if let Some(check) = object.get_mut("check").and_then(Value::as_object_mut) {
                 check.remove("on_done");
             }
@@ -186,16 +196,20 @@ fn prepare_component(value: &mut Value) -> bool {
                 last.resize(width, Value::String(String::new()));
             }
         }
-        Some("badge") => {
-            if !matches!(object.get("tone").and_then(Value::as_str), Some("neutral" | "good" | "warn" | "bad")) {
-                object.remove("tone");
-            }
-        }
         Some("fields") => return object.get("fields").and_then(Value::as_object).is_some_and(|f| !f.is_empty()),
-        Some("text" | "image" | "choices" | "list" | "ref") => {}
+        Some("text" | "badge" | "image" | "choices" | "list" | "ref") => {}
         _ => return false,
     }
+    if object.get("tone").is_some_and(|tone| !matches!(tone.as_str(), Some("neutral" | "good" | "warn" | "bad"))) {
+        object.remove("tone");
+    }
     true
+}
+
+/// Takes out what [component], still being written, would trigger.
+fn without_action(component: &mut Map<String, Value>) {
+    component.remove("action");
+    component.remove("inputs");
 }
 
 #[cfg(test)]
@@ -237,6 +251,27 @@ mod tests {
         }
         let Some(Component::Stack { children, .. }) = preview(&format!("{start}{{\"type\":\"image\",\"src\":\"photo\"}}")) else { panic!() };
         assert_eq!(children.len(), 2);
+    }
+
+    // COMP-7
+    #[test]
+    fn inputs_and_labelled_buttons_show_as_theyre_written() {
+        let input = |id: Option<&str>, value: Option<&str>, placeholder: Option<&str>| Component::Input {
+            id: id.map(String::from), value: value.map(String::from), placeholder: placeholder.map(String::from), action: None, inputs: None };
+        assert_eq!(preview(r#"{"reply":{"type":"input"#), None);
+        assert_eq!(preview(r#"{"reply":{"type":"input","#), Some(input(None, None, None)));
+        assert_eq!(preview(r#"{"reply":{"type":"input","value":"A","placeholder":"Na"#), Some(input(None, Some("A"), Some("Na"))));
+        assert_eq!(preview(r#"{"reply":{"type":"input","id":"n","action":"jobs.ma"#), Some(input(Some("n"), None, None)));
+        assert_eq!(preview(r#"{"reply":{"type":"button","action":"jobs.mark","#), None);
+        for rest in ["", r#"o","tone":"go"#, r#"o","action":"jobs.ma"#, r#"o","action":"jobs.mark","inputs":["n"#] {
+            let Some(Component::Button { label, action, tone, .. }) = preview(&format!(r#"{{"reply":{{"type":"button","label":"G{rest}"#)) else { panic!("{rest}") };
+            assert_eq!((label.trim_end_matches('o'), action.as_str(), tone), ("G", "", None));
+        }
+        for checked in [r#"{"type":"check","text":"x","#, r#"{"type":"card","title":"x","check":{"done":false},"id":"c","#, r#"{"type":"card","title":"x","id":"c","#] {
+            assert!(preview(&format!(r#"{{"reply":{checked}"action":"jobs.ma"#)).is_some(), "{checked}");
+        }
+        let flat = preview(r#"{"reply": [{"children": [{"id": "n", "type": "input"}, {"id": "b", "type": "button"}, {"id": "g", "type": "button", "label": "Go"}"#).unwrap();
+        assert_eq!(kinds(&flat), ["input", "skeleton", "button"]);
     }
 
     #[test]

@@ -48,13 +48,11 @@ pub(super) fn a_live_ref_follows_its_file_while_shown(world: &World) -> Result<(
     };
     std::fs::write(&file, text("one")).unwrap();
     let reply = json!({"reply": [{"children": [{"type": "text", "text": "Beside it"}, {"id": "r", "type": "ref"}]}, {"id": "r", "path": file, "live": true}]});
-    let details = reply::check(&reply.to_string(), &reply::rules(&[], &folder))?.details;
+    let details = reply::check(&reply.to_string(), &reply::rules(&[], &folder, std::sync::Arc::new(json_blocks::ActionRegistry::default)))?.details;
 
     let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
-    db.execute("INSERT INTO exchanges(conversation_id, asked_at, said, details)
-                SELECT id, last_at + 1, 'Follow it', ?1 FROM conversations WHERE session = 'current'", [&details]).unwrap();
-    let id = db.last_insert_rowid();
+    let id = replied(&db, &details);
     let kept = || -> String {
         let details: String = db.query_row("SELECT details FROM exchanges WHERE id = ?1", [id], |row| row.get(0)).unwrap();
         json_blocks::saved::as_text(&details)
@@ -108,6 +106,99 @@ pub(super) fn a_live_ref_follows_its_file_while_shown(world: &World) -> Result<(
     settle(world);
     show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
     report(problems)
+}
+
+/// COMP-7, COMP-8, COMP-9: what inputs, checks and choices hold shows in the message's text as it changes,
+/// and goes to the skills' actions they and buttons trigger.
+pub(super) fn what_is_typed_and_ticked_shows_and_reaches_actions(world: &World) -> Result<(), String> {
+    let skill = world._dir.path().join("skills/jobs");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  mark: [sh, mark.sh]\n---\n").unwrap();
+    std::fs::write(skill.join("mark.sh"), "cat > next; mv next given\n").unwrap();
+    let skills = std::collections::BTreeMap::from([("jobs".into(), skill.clone())]);
+    let actions = std::sync::Arc::new(move || saambha::skill_actions::registry(&skills, Duration::from_secs(5)));
+    let reply = json!({"reply": [
+        {"children": [
+            {"type": "text", "text": "Hi **$name**, ${ok} $card $board $5"},
+            {"type": "stack", "direction": "horizontal", "children": [
+                {"id": "name", "type": "input", "value": "Ada", "placeholder": "Your name", "action": "jobs.mark", "inputs": ["name"]},
+                {"type": "button", "label": "Send it, with a label long enough that it has to wrap somewhere", "action": "jobs.mark", "tone": "good"}]},
+            {"id": "cards", "type": "grid"},
+            {"id": "ok", "type": "check", "done": false, "text": "Ok, $name", "action": "jobs.mark", "inputs": []},
+            {"id": "board", "type": "choices", "options": ["Google", "Meta"]},
+            {"type": "badge", "text": "$name!"}]},
+        {"id": "cards", "children": [
+            {"id": "card", "type": "card", "title": "For $name", "subtitle": "$name's", "body": "`$name`", "check": {"done": false}, "action": "jobs.mark", "inputs": ["card"],
+             "children": [{"type": "input", "placeholder": "In a card"}]},
+            {"type": "button", "label": "Go", "action": "jobs.mark"}]}]});
+    let details = reply::check(&reply.to_string(), &reply::rules(&[], &skill, actions))?.details;
+    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let id = replied(&db, &details);
+    world.panel.show(None);
+    settle(world);
+    show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    let shown = all(&world.card, "ui").pop().ok_or("the reply isn't drawn")?;
+    let mut problems = Vec::new();
+    walk(&shown, &world.card, &mut problems);
+
+    let texts = |class: &str| all(&shown, class).into_iter().filter_map(|w| w.downcast::<gtk::Label>().ok()).map(|l| l.text().to_string()).collect::<Vec<_>>();
+    let mut expect = |when: &str, name: &str, rest: &str| {
+        for (class, expected) in [("ui-text", vec![format!("Hi {name}, {rest} $5"), name.to_string(), format!("Ok, {name}")]), ("ui-title", vec![format!("For {name}")]),
+                                  ("ui-subtitle", vec![format!("{name}'s")]), ("ui-badge", vec![format!("{name}!")])] {
+            if texts(class) != expected {
+                problems.push(format!("{when}: {class} shows {:?}, not {expected:?}", texts(class)));
+            }
+        }
+    };
+    let given = || -> serde_json::Value {
+        let file = skill.join("given");
+        wait_for(|| file.exists(), "the action's script to run");
+        let given = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        given
+    };
+    let entry = all(&shown, "ui-input")[0].clone().downcast::<gtk::Entry>().unwrap();
+    let ticks = |i: usize| all(&shown, "ui-done")[i].clone().downcast::<gtk::CheckButton>().unwrap();
+    let mut runs = Vec::new();
+    expect("at first", "Ada", "false false ");
+    entry.set_text("*Grace* <b> $ok");
+    expect("once typed", "*Grace* <b> $ok", "false false ");
+    entry.set_text("Grace");
+    entry.emit_activate();
+    runs.push(("Enter", given(), json!({"name": "Grace"}), "input", None));
+    ticks(1).set_active(true);
+    runs.push(("ticking a check", given(), json!({}), "check", Some("/done")));
+    ticks(0).set_active(true);
+    runs.push(("ticking a card", given(), json!({"card": true}), "card", Some("/check/done")));
+    let option = first_of::<gtk::CheckButton>(&all(&shown, "ui-choices")[0]).unwrap();
+    option.set_active(true);
+    expect("once ticked and picked", "Grace", "true true Google");
+    all(&shown, "ui-button")[0].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+    runs.push(("the button", given(), json!({"name": "Grace", "ok": true, "card": true, "board": "Google"}), "button", None));
+    for (what, given, inputs, source, done) in runs {
+        if given["action"] != "jobs.mark" || given["inputs"] != inputs || given["source"]["type"] != source
+            || done.is_some_and(|done| given["source"].pointer(done) != Some(&true.into())) {
+            problems.push(format!("{what} gave the action {given}"));
+        }
+    }
+
+    // An action whose skill has gone does nothing.
+    std::fs::remove_dir_all(&skill).unwrap();
+    entry.emit_activate();
+
+    db.execute("DELETE FROM exchanges WHERE id = ?1", [id]).unwrap();
+    world.panel.show(Some(&world.busy));
+    settle(world);
+    show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    report(problems)
+}
+
+/// Adds an exchange whose reply is [details] to the conversation shown: its id.
+fn replied(db: &rusqlite::Connection, details: &str) -> i64 {
+    db.execute("INSERT INTO exchanges(conversation_id, asked_at, said, details)
+                SELECT id, last_at + 1, 'Show it', ?1 FROM conversations WHERE session = 'current'", [details]).unwrap();
+    db.last_insert_rowid()
 }
 
 /// Runs the main loop for longer than a change to a file takes to be told of and read.

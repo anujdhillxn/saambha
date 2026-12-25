@@ -432,7 +432,7 @@ impl ChatView {
         }
         clear(&self.draft);
         if let Some(component) = &draft {
-            let inert = Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}), live: None };
+            let inert = Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}), act: Box::new(|_, _| {}), live: None };
             self.draft.append(&json_blocks::draw(&component.component, &Rc::new(inert)));
         }
         self.draft.set_visible(draft.is_some());
@@ -454,7 +454,7 @@ impl ChatView {
     }
 
     /// What using the reply [exchange] in [session] does: ticking a check changes it in the history, and
-    /// submitting choices does too, then sends the answer as the user's command. What a live ref's file
+    /// submitting choices does too, then sends the answer as the user's command; an action runs. What a live ref's file
     /// comes to hold while it's drawn does too. What's shown changes with them, so the reply isn't drawn
     /// again for it.
     fn host(&self, session: &str, exchange: i64) -> Rc<Host> {
@@ -462,6 +462,7 @@ impl ChatView {
         let changed = Rc::new(move |details: String| {
             if let Some(window) = window.upgrade() { window.borrow_mut().change_details(exchange, &details); }
         });
+        let act = server.clone();
         let live = (server.clone(), session.clone(), changed.clone());
         let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, paging));
         Rc::new(Host {
@@ -480,6 +481,7 @@ impl ChatView {
                 let (server, session) = (server.clone(), session.clone());
                 glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
             }),
+            act: Box::new(move |action, given| act.act(action, given)),
             live: Some(Rc::new(LiveRefs {
                 rules: { let server = live.0.clone(); Box::new(move || server.reply_rules()) },
                 refreshed: Box::new(move |path, held| {

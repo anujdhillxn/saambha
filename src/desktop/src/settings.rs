@@ -242,7 +242,7 @@ settings! {
     /// The share of the model's context a conversation may fill: past it, it's compacted before the next
     /// command (the builtin harness compacts mid-command too).
     auto_compact: f64 = |_, _| 0.75,
-    /// Seconds a card's on_done (run when it's ticked) may take.
+    /// Seconds a card's on_done (run when it's ticked), or a skill's action, may take.
     on_done_timeout: u64 = |_, _| 30,
     /// The builtin harness's Ollama model, unloaded during heavy tasks.
     builtin_model: String = |_, _| "gemma4:e4b".to_string(),

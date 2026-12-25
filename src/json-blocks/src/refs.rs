@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::actions::Registered;
 use crate::component::Component;
 use crate::tree::Tree;
 
@@ -19,6 +20,8 @@ pub struct Rules {
     pub ref_dirs: Vec<PathBuf>,
     /// For a check's "on_done".
     pub on_done: OnDoneRule,
+    /// The only ones a component's "action" can name.
+    pub actions: Registered,
 }
 
 /// [components], the "[field]" of what was written, as one nested component's JSON with its refs resolved:

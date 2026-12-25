@@ -60,7 +60,8 @@ impl Agent {
         let start = Instant::now();
         // A reply that doesn't keep to the format is taken as text, and shows as such in what's checked.
         let mut reply = match self.harness.ask(&self.conversation, text, &|_| {}).await {
-            Answer::Agent(raw) => replies::check(&raw, &replies::rules(&["/nonexistent".into()], std::path::Path::new("/nonexistent"))).unwrap_or_else(|_| plain(&raw)),
+            Answer::Agent(raw) => replies::check(&raw, &replies::rules(&["/nonexistent".into()], std::path::Path::new("/nonexistent"),
+                std::sync::Arc::new(json_blocks::ActionRegistry::default))).unwrap_or_else(|_| plain(&raw)),
             Answer::Saambha(text) => plain(&text),
             Answer::Error(why) => replies::error(&why),
         };

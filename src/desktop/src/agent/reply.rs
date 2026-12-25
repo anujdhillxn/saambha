@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use json_blocks::{Component, Rules, partial, saved};
+use json_blocks::{Component, Registered, Rules, partial, saved};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,11 +44,11 @@ pub struct Document {
 const MAX_NEXT_CHARS: usize = 200;
 
 /// What a reply's components can point to: refs' files in one of [skills] (the skills folders) or [refs], and
-/// scripts in one of [skills] as an on_done.
-pub fn rules(skills: &[PathBuf], refs: &Path) -> Rules {
+/// scripts in one of [skills] as an on_done; and the [actions] they can trigger.
+pub fn rules(skills: &[PathBuf], refs: &Path, actions: Registered) -> Rules {
     let ref_dirs = skills.iter().cloned().chain([refs.to_path_buf()]).collect();
     let skills = skills.to_vec();
-    Rules { ref_dirs, on_done: Arc::new(move |command| hook(command, &skills).map(|_| ())) }
+    Rules { ref_dirs, on_done: Arc::new(move |command| hook(command, &skills).map(|_| ())), actions }
 }
 
 /// What the chat can show of the reply so far.
@@ -124,10 +124,12 @@ fn unfenced(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use json_blocks::ActionRegistry;
+
     use super::*;
 
     fn preview(text: &str) -> Option<Component> {
-        draft(text, &rules(&[], Path::new("/nonexistent")))
+        draft(text, &rules(&[], Path::new("/nonexistent"), Arc::new(ActionRegistry::default)))
     }
 
     #[test]
@@ -141,7 +143,7 @@ mod tests {
     }
 
     fn check_(text: &str) -> Result<Reply, String> {
-        check(text, &rules(&["/nonexistent".into()], Path::new("/nonexistent")))
+        check(text, &rules(&["/nonexistent".into()], Path::new("/nonexistent"), Arc::new(ActionRegistry::default)))
     }
 
     #[test]
@@ -152,7 +154,7 @@ mod tests {
         let script = skills.path().join("mark.py").display().to_string();
         let dirs = [builtin.path().to_path_buf(), skills.path().to_path_buf()];
         assert_eq!(hook(&["sh".into(), script.clone()], &dirs).unwrap().1, skills.path());
-        let rules = rules(&dirs, skills.path());
+        let rules = rules(&dirs, skills.path(), Arc::new(ActionRegistry::default));
         let card = |on_done: serde_json::Value| format!(r#"{{"reply": {{"type": "card", "title": "A", "check": {{"done": false, "on_done": {on_done}}}}}}}"#);
 
         assert!(check(&card(serde_json::json!(["python3", script])), &rules).is_ok());
@@ -167,7 +169,7 @@ mod tests {
     fn a_ref_is_to_a_file_in_a_skills_folder_or_the_refs_folder() {
         let folders = [(); 3].map(|()| tempfile::tempdir().unwrap());
         let [refs, skills, outside] = &folders;
-        let rules = rules(&[skills.path().into()], refs.path());
+        let rules = rules(&[skills.path().into()], refs.path(), Arc::new(ActionRegistry::default));
         for (folder, allowed) in [(refs, true), (skills, true), (outside, false)] {
             let file = folder.path().join("note.json");
             std::fs::write(&file, r#"{"type": "text", "text": "Hi"}"#).unwrap();

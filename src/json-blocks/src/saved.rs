@@ -40,7 +40,7 @@ pub fn set_done(json: &str, path: &[usize], done: bool) -> Option<String> {
 /// they're there, not answered yet, and [chosen] is an answer to them.
 pub fn choose(json: &str, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
     changed_at(json, path, |at| match at.shown() {
-        Component::Choices { text, multiple, options, chosen: was } if was.is_empty() && !chosen.is_empty()
+        Component::Choices { text, multiple, options, chosen: was, .. } if was.is_empty() && !chosen.is_empty()
             && (*multiple || chosen.len() == 1) && chosen.iter().all(|c| options.contains(c)) => {
             *was = chosen.to_vec();
             Some(answer(text, chosen))
@@ -135,7 +135,7 @@ mod tests {
         let json = testing::kept(r#"{"type": "grid", "children": [{"type": "card", "title": "DRW", "tags": ["quant"]}]}"#, &testing::rules(&[])).unwrap();
         assert_eq!(from_json(&json), Some(Component::Grid { columns: 2, children: vec![Component::Card {
             title: "DRW".into(), check: None, subtitle: String::new(), link: String::new(), fields: BTreeMap::new(), tags: vec!["quant".into()],
-            body: String::new(), children: Vec::new() }] }));
+            body: String::new(), id: None, action: None, inputs: None, children: Vec::new() }] }));
     }
 
     #[test]

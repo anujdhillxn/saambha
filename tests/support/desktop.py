@@ -158,8 +158,14 @@ def click_box(pid, root, name):
     for i in range(root.get_child_count()):
         window = root.get_child_at_index(i)
         for node in showing(window):
-            if node.get_role_name() != "check box" or node.get_name() != name:
+            if node.get_role_name() != "check box":
                 continue
+            if node.get_name() != name:
+                # Reply checks may have their text in a sibling label.
+                parent = node.get_parent()
+                if node.get_name() or not any(parent.get_child_at_index(j).get_name() == name
+                                              for j in range(parent.get_child_count())):
+                    continue
             box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
             size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
             at = x_window(pid, size.width, size.height)
@@ -412,6 +418,8 @@ def main(pid, command, *args):
     if command in ("type", "field", "field-bounds"):
         for node in everything(root):
             if node.get_role_name() == "text" and node.get_editable_text_iface() is not None:
+                if len(args) > 1 and Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)) != args[1]:
+                    continue
                 if command == "field-bounds":
                     box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
                     print(json.dumps([box.x, box.y, box.width, box.height]))
@@ -591,6 +599,8 @@ def main(pid, command, *args):
     if command == "focus-field":
         for node in everything(root):
             if node.get_role_name() == "text" and node.get_editable_text_iface() is not None:
+                if args and Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)) != args[0]:
+                    continue
                 try:
                     if node.get_component_iface().grab_focus():
                         return 0
