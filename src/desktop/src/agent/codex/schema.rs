@@ -6,13 +6,44 @@ use crate::agent::reply::Document;
 
 pub(super) fn schema() -> Value {
     let mut schema = json!(schemars::schema_for!(Document));
-    // Refs are resolved before deserializing a Document.
-    schema["$defs"]["Component"]["oneOf"].as_array_mut().unwrap().push(json!({
+    // Refs are resolved, and flat replies made nested, before deserializing a Document.
+    let components = schema["$defs"]["Component"]["oneOf"].as_array_mut().unwrap();
+    components.push(json!({
         "type": "object",
-        "properties": {"type": {"type": "string", "const": "ref"}, "path": {"type": "string"}}
+        "properties": {"type": {"type": "string", "const": "ref"}, "path": {"type": "string"}, "live": nullable(json!({"type": "boolean"}))}
     }));
+    // A stub has some of its component's fields, and so has the entry that fills it.
+    let mut stubs = components.clone();
+    for stub in &mut stubs {
+        let properties = stub["properties"].as_object_mut().unwrap();
+        if let Some(children) = properties.get_mut("children") {
+            children["items"] = json!({"anyOf": [{"$ref": "#/$defs/Component"}, {"$ref": "#/$defs/Stub"}]});
+        }
+        for (_, property) in properties.iter_mut().filter(|(name, _)| *name != "type") {
+            *property = nullable(property.take());
+        }
+        properties.insert("id".into(), json!({"type": "string"}));
+    }
+    let mut entries = stubs.clone();
+    for entry in &mut entries {
+        for name in ["id", "type"] {
+            entry["properties"][name] = nullable(entry["properties"][name].take());
+        }
+    }
+    schema["$defs"]["Stub"] = json!({"anyOf": stubs});
+    schema["$defs"]["Entry"] = json!({"anyOf": entries});
+    schema["properties"]["reply"]["anyOf"].as_array_mut().unwrap().push(json!({"type": "array", "items": {"$ref": "#/$defs/Entry"}}));
     strict(&mut schema);
     schema
+}
+
+/// [property], or null where the agent leaves it out: a strict schema has no optional ones.
+fn nullable(mut property: Value) -> Value {
+    let nothing = json!({"type": "null"});
+    match property.get_mut("anyOf").and_then(Value::as_array_mut) {
+        Some(variants) if variants.contains(&nothing) => property,
+        _ => json!({"anyOf": [property, nothing]}),
+    }
 }
 
 fn strict(schema: &mut Value) {
@@ -91,6 +122,53 @@ mod tests {
             }
         }
         assert_eq!(kinds, ["text", "check", "card", "grid", "stack", "table", "list", "fields", "choices", "badge", "image", "ref"]);
+        assert!(takes_null(&variants[11]["properties"]["live"]));
+        assert!(!takes_null(&variants[11]["properties"]["path"]));
+    }
+
+    fn takes_null(property: &Value) -> bool {
+        property["anyOf"].as_array().is_some_and(|variants| variants.contains(&json!({"type": "null"})))
+    }
+
+    #[test]
+    fn a_flat_replys_entries_and_stubs_can_leave_fields_out() {
+        let schema = schema();
+        assert_eq!(schema["properties"]["reply"]["anyOf"].as_array().unwrap().last().unwrap(), &json!({"type": "array", "items": {"$ref": "#/$defs/Entry"}}));
+        for (kind, needed) in [("Entry", &[][..]), ("Stub", &["id", "type"])] {
+            let variants = schema["$defs"][kind]["anyOf"].as_array().unwrap();
+            assert_eq!(variants.len(), 12);
+            for variant in variants {
+                let properties = variant["properties"].as_object().unwrap();
+                assert_eq!(variant["additionalProperties"], false);
+                assert_eq!(variant["required"].as_array().unwrap().len(), properties.len());
+                assert!(properties.contains_key("id"));
+                for (name, property) in properties {
+                    assert_eq!(takes_null(property), !needed.contains(&name.as_str()), "{kind} {name}");
+                }
+                if let Some(children) = properties.get("children") {
+                    assert_eq!(children["anyOf"][0]["items"]["anyOf"], json!([{"$ref": "#/$defs/Component"}, {"$ref": "#/$defs/Stub"}]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_flat_reply_leaves_out_as_null_is_left_out() {
+        let refs = tempfile::tempdir().unwrap();
+        let file = refs.path().join("note.json");
+        std::fs::write(&file, r#"{"type": "text", "text": "Noted"}"#).unwrap();
+        let text = json!({"say": "", "next": "", "branch": "", "reply": [
+            {"id": null, "type": null, "direction": null, "children": [
+                {"id": "c", "type": "card", "title": "Report", "subtitle": null, "link": null, "body": null, "check": null, "tags": null, "fields": null, "children": null},
+                {"type": "ref", "path": file, "live": null}]},
+            {"id": "c", "type": null, "title": null, "subtitle": null, "link": null, "body": null, "check": null, "tags": null,
+             "fields": [{"name": "Total", "value": "12"}], "children": null},
+        ]}).to_string();
+        let details = crate::agent::reply::check(&reply(text.clone()), &[], refs.path()).unwrap().details;
+        assert_eq!(serde_json::from_str::<Value>(&details).unwrap(), json!({"type": "stack", "direction": "vertical", "children": [
+            {"type": "card", "title": "Report", "fields": {"Total": "12"}}, {"type": "text", "text": "Noted"}]}));
+        let draft = crate::agent::reply::draft(&text, &[], refs.path()).unwrap();
+        assert_eq!(json!(draft).to_string(), details.parse::<Value>().unwrap().to_string());
     }
 
     #[test]

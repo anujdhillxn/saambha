@@ -20,7 +20,7 @@ use app_server::AppServer;
 /// The context window of a model models_cache.json doesn't list.
 const DEFAULT_WINDOW: usize = 272_000;
 
-const SCHEMA_INSTRUCTIONS: &str = "\n\nFor the strict output schema, use empty strings and arrays for omitted values, null for an absent reply or card check, and name/value pairs for fields. Files used by ref keep the original format.";
+const SCHEMA_INSTRUCTIONS: &str = "\n\nFor the strict output schema, use null for omitted values where it's allowed, else empty strings and arrays, and name/value pairs for fields. In a flat reply, null in an entry that fills a stub keeps what the stub has. Files used by ref keep the original format.";
 
 pub struct Codex {
     pub base: Harness,

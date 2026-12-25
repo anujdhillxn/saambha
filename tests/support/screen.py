@@ -135,6 +135,43 @@ def text_box(shot, x0, y0, x1, y1, bg):
 def main(pid, command, png, *columns):
     if pid == "file":
         return analyse(Shot(command, saved=True), int(png), int(columns[0]))
+    if command == "slot":
+        from desktop import x_window
+        root = app(int(pid))
+        if not root:
+            return 2
+        for i in range(root.get_child_count()):
+            window = root.get_child_at_index(i)
+            labels = {n.get_name(): n.get_extents(Atspi.CoordType.WINDOW)
+                      for n in nodes(window) if n.get_name() in columns}
+            if all(c in labels for c in columns):
+                break
+        else:
+            return 2
+        size = window.get_extents(Atspi.CoordType.SCREEN)
+        at = x_window(int(pid), size.width, size.height)
+        if not at:
+            return 2
+        first, last = (labels[c] for c in columns)
+        left = at[0] + first.x
+        top = at[1] + first.y + first.height
+        shot = Shot(png)
+        # Require a solid patch one line-height wide and a quarter line tall, so neither a hairline nor isolated speckles count as a skeleton.
+        min_width = first.height
+        min_height = max(3, first.height // 4)
+        min_contrast = 8  # summed RGB difference, as for COMP-1 backgrounds
+        xs = range(max(left, 0), min(left + first.width, shot.w))
+        background = [shot.px(x, top) for x in xs]
+        heights = [0] * len(xs)
+        for y in range(top + 1, at[1] + last.y - 1):
+            width = 0
+            for i, x in enumerate(xs):
+                visible = diff(shot.px(x, y), background[i]) > min_contrast
+                heights[i] = heights[i] + 1 if visible else 0
+                width = width + 1 if heights[i] >= min_height else 0
+                if width >= min_width:
+                    return 0
+        return 2
     assert command == "table"
     root = app(int(pid))
     size = table_size(root, columns) if root else None
