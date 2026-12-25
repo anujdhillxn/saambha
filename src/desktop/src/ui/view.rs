@@ -113,7 +113,7 @@ pub fn run_preview(reply: &str, details: &str) -> String {
     let raw = if !reply.is_empty() {
         reply.to_string()
     } else if !details.is_empty() {
-        let text = crate::agent::reply::as_text(details);
+        let text = json_blocks::saved::as_text(details);
         if text.is_empty() { details.to_string() } else { text }
     } else {
         return String::new();

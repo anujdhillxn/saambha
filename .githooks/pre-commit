@@ -6,7 +6,10 @@ cd "$(git rev-parse --show-toplevel)"
 PATH="$HOME/.cargo/bin:$PATH"
 staged=$(git diff --cached --name-only --diff-filter=ACMRD)
 
-if grep -qE '^(src/desktop|agent)/' <<<"$staged"; then
+if grep -qE '^src/json-blocks/' <<<"$staged"; then
+    (cd src/json-blocks && cargo clippy --quiet --all-targets -- -D warnings && cargo test --quiet)
+fi
+if grep -qE '^(src/desktop|src/json-blocks|agent)/' <<<"$staged"; then
     (cd src/desktop && cargo clippy --quiet --all-targets -- -D warnings && cargo test --quiet --lib)
 fi
 if grep -qE '^tests/' <<<"$staged"; then

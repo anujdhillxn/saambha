@@ -1,6 +1,6 @@
-//! Tooltips for widgets the chat builds many of at once. Setting a widget's tooltip text takes most of
-//! a millisecond, as GTK checks then whether the pointer's over it, so a conversation's steps and
-//! checks would take that each to open; these give theirs only when the pointer comes to them.
+//! Tooltips for widgets built many at once. Setting a widget's tooltip text takes most of a millisecond,
+//! as GTK checks then whether the pointer's over it, so a long chat's would take that each to open;
+//! these give theirs only when the pointer comes to them.
 
 use gtk::prelude::*;
 

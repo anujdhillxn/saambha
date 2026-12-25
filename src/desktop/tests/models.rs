@@ -26,7 +26,8 @@ use saambha::agent::Assistant;
 use saambha::agent::sessions;
 use saambha::compose;
 use saambha::agent::Answer;
-use saambha::agent::reply::{self as replies, as_text, plain};
+use json_blocks::saved::as_text;
+use saambha::agent::reply::{self as replies, plain};
 use saambha::settings::Settings;
 use serde_json::Value;
 
@@ -59,7 +60,7 @@ impl Agent {
         let start = Instant::now();
         // A reply that doesn't keep to the format is taken as text, and shows as such in what's checked.
         let mut reply = match self.harness.ask(&self.conversation, text, &|_| {}).await {
-            Answer::Agent(raw) => replies::check(&raw, &["/nonexistent".into()], std::path::Path::new("/nonexistent")).unwrap_or_else(|_| plain(&raw)),
+            Answer::Agent(raw) => replies::check(&raw, &replies::rules(&["/nonexistent".into()], std::path::Path::new("/nonexistent"))).unwrap_or_else(|_| plain(&raw)),
             Answer::Saambha(text) => plain(&text),
             Answer::Error(why) => replies::error(&why),
         };

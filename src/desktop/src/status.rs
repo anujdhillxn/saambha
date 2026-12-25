@@ -2,7 +2,7 @@
 
 use tokio::sync::watch;
 use std::sync::{Arc, OnceLock};
-use crate::agent::reply::Component;
+use json_blocks::Component;
 
 /// All snapshots of one stream share its outcome, even if the watch receiver
 /// skips the last update or an explicit clear before done.
@@ -175,7 +175,7 @@ impl Status {
         });
     }
 
-    pub fn draft(&self, conversation: &str, draft: Option<crate::agent::reply::Component>) {
+    pub fn draft(&self, conversation: &str, draft: Option<Component>) {
         self.activity.send_if_modified(|a| {
             if a.work_in(conversation).is_none() || a.drafts.get(conversation).map(|d| d.component.as_ref()) == draft.as_ref() {
                 return false;

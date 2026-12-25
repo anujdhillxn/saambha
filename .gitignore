@@ -4,5 +4,6 @@ saambha.log*
 devices.json
 agent/.claude/skills
 src/desktop/target/
+src/json-blocks/target/
 tests/target/
 __pycache__/

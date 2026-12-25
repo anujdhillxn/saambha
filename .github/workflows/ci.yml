@@ -58,8 +58,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
+            src/json-blocks
             src/desktop
             tests
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src/json-blocks
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: src/desktop
       - run: cargo clippy --all-targets -- -D warnings
@@ -78,7 +81,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src/desktop
+          workspaces: |
+            src/json-blocks
+            src/desktop
+      - run: cargo test
+        working-directory: src/json-blocks
       - run: xvfb-run -a cargo test # a display for tests/ui.rs
         working-directory: src/desktop
 

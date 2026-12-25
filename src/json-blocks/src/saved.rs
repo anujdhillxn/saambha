@@ -1,0 +1,168 @@
+//! A component as the host keeps it, in JSON, and what using it changes there.
+
+use crate::component::Component;
+use crate::refs::Held;
+use crate::tree::TOO_DEEP;
+
+/// The component [json] holds, if any.
+pub fn from_json(json: &str) -> Option<Component> {
+    serde_json::from_str(json).ok()
+}
+
+/// Plain text for clients that cannot draw the components in [json].
+pub fn as_text(json: &str) -> String {
+    from_json(json).map(|c| c.text()).unwrap_or_default()
+}
+
+/// [component] as the JSON to keep, unless it nests too deep to be read back.
+pub fn to_json(component: &Component) -> Result<String, String> {
+    let json = serde_json::to_string(component).expect("a component as JSON");
+    if from_json(&json).is_none() { Err(TOO_DEEP.into()) } else { Ok(json) }
+}
+
+/// The component at [path] in [json] that can be ticked (a check, or a card with one), if there is one.
+pub fn tickable_at(json: &str, path: &[usize]) -> Option<Component> {
+    let mut root = from_json(json)?;
+    let at = root.at(path)?.shown();
+    at.checkbox().is_some().then(|| at.clone())
+}
+
+/// [json] with the check, or card with one, at [path] ticked [done], if there's one there. A path is the
+/// index of each child on the way down: of a grid's, stack's or card's children, or a list's items.
+pub fn set_done(json: &str, path: &[usize], done: bool) -> Option<String> {
+    changed_at(json, path, |at| {
+        at.shown().checkbox_mut()?.done = done;
+        Some(())
+    }).map(|(json, ())| json)
+}
+
+/// [json] with the choices at [path] answered [chosen], and the answer to send (see answer), if
+/// they're there, not answered yet, and [chosen] is an answer to them.
+pub fn choose(json: &str, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
+    changed_at(json, path, |at| match at.shown() {
+        Component::Choices { text, multiple, options, chosen: was } if was.is_empty() && !chosen.is_empty()
+            && (*multiple || chosen.len() == 1) && chosen.iter().all(|c| options.contains(c)) => {
+            *was = chosen.to_vec();
+            Some(answer(text, chosen))
+        }
+        _ => None,
+    })
+}
+
+/// What answering the choices asking [text] with [chosen] says, as the user's words: the option
+/// itself, or, for more than one, the question and them.
+fn answer(text: &str, chosen: &[String]) -> String {
+    match chosen {
+        [one] => one.clone(),
+        _ if text.trim().is_empty() => chosen.join(", "),
+        _ => format!("{} {}", text.trim(), chosen.join(", ")),
+    }
+}
+
+/// [json] with the component at [path] changed by [change], and what [change] said, if it's there
+/// and [change] did.
+fn changed_at<T>(json: &str, path: &[usize], change: impl FnOnce(&mut Component) -> Option<T>) -> Option<(String, T)> {
+    let mut root = from_json(json)?;
+    let said = change(root.at(path)?)?;
+    Some((serde_json::to_string(&root).expect("a component as JSON"), said))
+}
+
+/// [json] with the live ref at [path] holding [held], and the component to show for it, if that's
+/// another than before. None if there's nothing to keep.
+pub fn refresh(json: &str, path: &[usize], held: Held) -> Option<(String, Option<Component>)> {
+    let refreshed = changed_at(json, path, |at| {
+        let Component::Ref { modified, snapshot, .. } = at else { return None };
+        let changed = **snapshot != held.component;
+        if !changed && *modified == held.modified { return None; }
+        *modified = held.modified;
+        **snapshot = held.component;
+        Some(changed.then(|| (**snapshot).clone()))
+    })?;
+    from_json(&refreshed.0).is_some().then_some(refreshed)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::testing;
+
+    #[test]
+    fn what_can_be_ticked_at_a_path() {
+        let details = r#"{"type":"stack","children":[{"type":"check","done":false,"text":"x"},{"type":"grid","children":[
+            {"type":"card","title":"A"},{"type":"card","title":"B","check":{"done":false}}]}]}"#;
+
+        assert!(matches!(tickable_at(details, &[1, 1]), Some(Component::Card { title, .. }) if title == "B"));
+        assert!(matches!(tickable_at(details, &[0]), Some(Component::Check(_))));
+        assert_eq!(tickable_at(details, &[1, 0]), None);
+    }
+
+    #[test]
+    fn choices_are_answered_once_with_their_options() {
+        let details = r#"{"type": "stack", "children": [{"type": "text", "text": "Hi"}, {"type": "choices", "text": "Which boards?", "multiple": true, "options": ["Google", "Meta", "Citadel"]}]}"#;
+        let picks = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let (answered, said) = choose(details, &[1], &picks(&["Google", "Meta"])).unwrap();
+
+        assert_eq!(said, "Which boards? Google, Meta");
+        assert!(matches!(tickable(&answered, 1), Component::Choices { chosen, .. } if chosen == picks(&["Google", "Meta"])));
+        assert_eq!(choose(&answered, &[1], &picks(&["Citadel"])), None); // already answered
+        assert_eq!(choose(details, &[1], &picks(&["Amazon"])), None);
+        assert_eq!(choose(details, &[1], &[]), None);
+        assert_eq!(choose(details, &[0], &picks(&["Google"])), None);
+        let single = r#"{"type": "choices", "options": ["IMAP", "OAuth"]}"#;
+        assert_eq!(choose(single, &[], &picks(&["IMAP", "OAuth"])), None);
+        assert!(choose(single, &[], &picks(&["IMAP"])).is_some());
+    }
+
+    fn tickable(details: &str, i: usize) -> Component {
+        match from_json(details).unwrap() {
+            Component::Stack { mut children, .. } => children.swap_remove(i),
+            other => other,
+        }
+    }
+
+    #[test]
+    fn an_answer_is_the_option_or_the_question_and_the_options() {
+        assert_eq!(answer("Which way?", &["IMAP with an app password".into()]), "IMAP with an app password");
+        assert_eq!(answer("Which boards should I add?", &["Google".into(), "Meta".into()]), "Which boards should I add? Google, Meta");
+        assert_eq!(answer("", &["Google".into(), "Meta".into()]), "Google, Meta");
+    }
+
+    #[test]
+    fn a_component_is_kept_as_its_json() {
+        let json = testing::kept(r#"{"type": "grid", "children": [{"type": "card", "title": "DRW", "tags": ["quant"]}]}"#, &testing::rules(&[])).unwrap();
+        assert_eq!(from_json(&json), Some(Component::Grid { columns: 2, children: vec![Component::Card {
+            title: "DRW".into(), check: None, subtitle: String::new(), link: String::new(), fields: BTreeMap::new(), tags: vec!["quant".into()],
+            body: String::new(), children: Vec::new() }] }));
+    }
+
+    #[test]
+    fn a_flat_list_that_couldnt_be_read_back_is_refused() {
+        let chain = |n: usize| {
+            let entries: String = (1..n).map(|i| format!(r#", {{"id": "{i}", "children": [{{"id": "{}", "type": "stack"}}]}}"#, i + 1)).collect();
+            testing::kept(&format!(r#"[{{"children": [{{"id": "1", "type": "stack"}}]}}{entries}, {{"id": "{n}", "children": []}}]"#), &testing::rules(&[]))
+        };
+        assert!(from_json(&chain(40).unwrap()).is_some());
+        assert_eq!(chain(63).unwrap_err(), TOO_DEEP);
+    }
+
+    #[test]
+    fn a_check_is_ticked_in_the_json_itself() {
+        let details = r#"{"type":"grid","children":[{"type":"card","title":"A"},{"type":"card","title":"B","check":{"done":false}},{"type":"check","done":false}]}"#;
+
+        assert_eq!(set_done(details, &[1], true).as_deref(), Some(concat!(r#"{"type":"grid","columns":2,"children":[{"type":"card","title":"A"},"#,
+                   r#"{"type":"card","title":"B","check":{"done":true}},{"type":"check","done":false}]}"#)));
+        assert!(set_done(details, &[2], true).unwrap().ends_with(r#"{"type":"check","done":true}]}"#));
+        assert_eq!(set_done(details, &[0], true), None); // not tickable
+        assert_eq!(set_done(details, &[5], true), None);
+    }
+
+    #[test]
+    fn as_text_joins_stacked_text_and_table_rows() {
+        let details = r#"{"type": "stack", "children": [{"type": "text", "text": "Picks:"}, {"type": "table", "columns": ["Role", "Where"], "rows": [["SWE", "London"]]}]}"#;
+
+        assert_eq!(as_text(details), "Picks:\nRole | Where\nSWE | London");
+    }
+}

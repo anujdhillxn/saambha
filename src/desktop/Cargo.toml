@@ -10,8 +10,8 @@ gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_12"] }
 gdk4-x11 = { version = "=0.11.5", features = ["xlib"] }  # the windows' hints to X11 window managers
 hyper = { version = "=1.12.0", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.21", features = ["service", "tokio"] }
+json-blocks = { path = "../json-blocks" }  # a reply's components: read, checked and drawn
 libc = "=0.2.191"
-pulldown-cmark = { version = "=0.13.6", default-features = false }  # the agent's replies, in markdown, for the chat
 log = { version = "=0.4.35", features = ["std"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }  # Ollama, over plain HTTP, and MCP servers, over HTTP(S)
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

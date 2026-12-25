@@ -70,7 +70,7 @@ impl Services {
         let Some(parent) = self.subtasks.parent(&conversation) else { return };
         log::info!("SUBTASK in {conversation} for {parent}: {text:?}");
         let reply = self.run_in(&conversation, &text, false, Source::Subtask, &How::desktop()).await;
-        let said = [reply.summary, reply::as_text(&reply.details)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let said = [reply.summary, json_blocks::saved::as_text(&reply.details)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         let message = format!("[The subtask replied in its conversation {conversation}]\n\n{said}");
         self.run_in(&parent, &message, false, Source::Saambha, &How::desktop()).await;
     }

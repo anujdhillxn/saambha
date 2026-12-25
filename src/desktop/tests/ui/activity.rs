@@ -262,7 +262,7 @@ pub(super) fn live_draft_stays_visible(world: &World) -> Result<(), String> {
 }
 
 fn check_draft_updates(world: &World) -> Result<(), String> {
-    use saambha::agent::reply::Component;
+    use json_blocks::Component;
 
     let status = saambha::status::Status::new();
     let show = |text: &str| -> Result<gtk::Box, String> {

@@ -311,7 +311,7 @@ impl Services {
         let render = async {
             while stream.changed().await.is_ok() {
                 let text = stream.borrow_and_update().clone();
-                let draft = reply::draft(&text, &self.skills_dir.all(), &self.refs_dir);
+                let draft = reply::draft(&text, &self.reply_rules());
                 self.status.draft(conversation, draft);
                 tokio::time::sleep(DRAFT_REFRESH_INTERVAL).await;
             }
@@ -331,6 +331,11 @@ impl Services {
         answer
     }
 
+    /// What a reply's components can point to, with the skills folders as they are now.
+    pub fn reply_rules(&self) -> json_blocks::Rules {
+        reply::rules(&self.skills_dir.all(), &self.refs_dir)
+    }
+
     /// The reply [answer] is. One that isn't valid goes back to the agent (in [conversation]) with what's
     /// wrong, up to reply_tries times.
     async fn checked(&self, agent: &dyn Assistant, conversation: &str, mut answer: Answer, options: &Options, steps: &StepTracker, run: &Run) -> Reply {
@@ -341,7 +346,7 @@ impl Services {
                 Answer::Saambha(text) => return reply::plain(&text),
                 Answer::Agent(text) => text,
             };
-            let why = match reply::check(&text, &self.skills_dir.all(), &self.refs_dir) {
+            let why = match reply::check(&text, &self.reply_rules()) {
                 Ok(reply) => return reply,
                 Err(why) => why,
             };
@@ -360,7 +365,7 @@ impl Services {
 
     /// Runs the on_done of [ticked]'s check, if it has one: [ticked] (a check, or the card holding it, as
     /// JSON with "done" as it is now) goes to the script on its input.
-    pub async fn ticked(&self, ticked: reply::Component) {
+    pub async fn ticked(&self, ticked: json_blocks::Component) {
         let Some(check) = ticked.checkbox() else { return };
         if check.on_done.is_empty() {
             return;
@@ -456,8 +461,8 @@ mod tests {
         std::fs::create_dir_all(&skills).unwrap();
         let (script, out) = (skills.join("mark.sh"), skills.join("ticked.json"));
         std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();
-        let check = crate::agent::reply::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], text: String::new() };
-        let card = crate::agent::reply::Component::Card { title: "A".into(), check: Some(check),
+        let check = json_blocks::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], text: String::new() };
+        let card = json_blocks::Component::Card { title: "A".into(), check: Some(check),
             subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(), children: Vec::new() };
 
         w.services.ticked(card).await;

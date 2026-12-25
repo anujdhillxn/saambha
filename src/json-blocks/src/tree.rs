@@ -1,4 +1,4 @@
-//! The components of a reply as the agent wrote them, nested or as a flat list (see Tree::new), taken
+//! Components as they were written, nested or as a flat list (see Tree::new), taken
 //! apart into nodes that point to their children. A node always comes before its children, so the nodes
 //! are walked, and put back together from the last to the first, without recursion: a flat list can nest
 //! deeper than the stack would take.
@@ -7,20 +7,21 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use super::Component;
+use crate::component::Component;
+use crate::partial::atomic;
 
-/// The most levels of components: past what a reply's JSON can nest to be read back.
+/// The most levels of components: past what their JSON can nest to be read back.
 const MAX_LEVELS: usize = 64;
 /// Where a component's children are.
 const CHILDREN: [&str; 2] = ["children", "items"];
 
-pub(super) struct Tree {
+pub(crate) struct Tree {
     pub nodes: Vec<Node>,
-    /// The nodes declared by id, and the root if it has one. None: a nested reply, which has no ids.
+    /// The nodes declared by id, and the root if it has one. None: one nested component, which has no ids.
     ids: Option<HashMap<String, usize>>,
 }
 
-pub(super) struct Node {
+pub(crate) struct Node {
     /// The component without its children.
     pub value: Value,
     /// The nodes of its children, by the field they're in.
@@ -32,46 +33,47 @@ pub(super) struct Node {
 }
 
 impl Tree {
-    /// [reply], one component, or a list of them: the first is the root (a stack unless it says), whose
-    /// children, and theirs, can be stubs with an id that the later entries fill. [unfinished] is
-    /// whether the last entry is still being written.
-    pub fn new(reply: Value, unfinished: bool) -> Result<Tree, String> {
-        let Value::Array(entries) = reply else {
-            let mut tree = Tree { nodes: vec![Node::new(without_nulls(reply), None, 1)], ids: None };
+    /// [components], one, or a list of them: the first is the root (a stack unless it says), whose
+    /// children, and theirs, can be stubs with an id that the later entries fill. [field] is where they
+    /// were written, to say what's wrong with it; [unfinished] is whether the last entry is still being
+    /// written.
+    pub fn new(components: Value, field: &str, unfinished: bool) -> Result<Tree, String> {
+        let Value::Array(entries) = components else {
+            let mut tree = Tree { nodes: vec![Node::new(without_nulls(components), None, 1)], ids: None };
             tree.expand(0, unfinished)?;
             return Ok(tree);
         };
-        let last = entries.len().checked_sub(1).ok_or("\"reply\" is an empty list")?;
+        let last = entries.len().checked_sub(1).ok_or_else(|| format!("{field:?} is an empty list"))?;
         let mut entries = entries.into_iter().enumerate();
-        let mut root = object(entries.next().expect("not empty").1, 0)?;
+        let mut root = object(entries.next().expect("not empty").1, 0, field)?;
         root.entry("type").or_insert("stack".into());
-        let id = root.remove("id").map(|id| text(&id).ok_or("the \"id\" of entry 0 of \"reply\" isn't text")).transpose()?;
+        let id = root.remove("id").map(|id| text(&id).ok_or_else(|| format!("the \"id\" of entry 0 of {field:?} isn't text"))).transpose()?;
         let ids = id.into_iter().map(|id| (id, 0)).collect();
         let mut tree = Tree { nodes: vec![Node::new(root.into(), None, 1)], ids: Some(ids) };
         tree.expand(0, unfinished && last == 0)?;
         for (i, entry) in entries {
-            tree.fill(object(entry, i)?, i, unfinished && last == i)?;
+            tree.fill(object(entry, i, field)?, i, field, unfinished && last == i)?;
         }
         Ok(tree)
     }
 
-    /// Merges [fill], entry [i], into the stub it's for.
-    fn fill(&mut self, mut fill: Map<String, Value>, i: usize, unfinished: bool) -> Result<(), String> {
+    /// Merges [fill], entry [i] of [field], into the stub it's for.
+    fn fill(&mut self, mut fill: Map<String, Value>, i: usize, field: &str, unfinished: bool) -> Result<(), String> {
         let id = match fill.remove("id") {
             None if unfinished => return Ok(()),
-            id => id.as_ref().and_then(text).ok_or_else(|| format!("entry {i} of \"reply\" has no \"id\" of the stub it fills"))?,
+            id => id.as_ref().and_then(text).ok_or_else(|| format!("entry {i} of {field:?} has no \"id\" of the stub it fills"))?,
         };
         let at = self.ids.as_ref().and_then(|ids| ids.get(&id)).copied().filter(|&at| at != 0)
-            .ok_or_else(|| format!("entry {i} of \"reply\" fills {id:?}, which no earlier entry's \"children\" declares"))?;
+            .ok_or_else(|| format!("entry {i} of {field:?} fills {id:?}, which no earlier entry's \"children\" declares"))?;
         let node = &mut self.nodes[at];
         let kind = &node.value["type"];
         if let Some(changed) = fill.get("type").filter(|given| *given != kind) {
-            return Err(format!("entry {i} of \"reply\" changes the type of {id:?} from {kind} to {changed}"));
+            return Err(format!("entry {i} of {field:?} changes the type of {id:?} from {kind} to {changed}"));
         }
-        if unfinished && kind.as_str().is_some_and(super::atomic) {
+        if unfinished && kind.as_str().is_some_and(atomic) {
             return Ok(());
         }
-        node.children.retain(|(field, _)| !fill.contains_key(*field));
+        node.children.retain(|(held_in, _)| !fill.contains_key(*held_in));
         node.value.as_object_mut().expect("a stub is an object").extend(fill);
         node.filled = true;
         self.expand(at, unfinished)
@@ -81,7 +83,7 @@ impl Tree {
     fn expand(&mut self, first: usize, unfinished: bool) -> Result<(), String> {
         let mut pending = vec![first];
         while let Some(at) = pending.pop() {
-            // Saambha's own, for a draft.
+            // Only a draft's.
             if self.nodes[at].value["type"] == "skeleton" {
                 return Err("unknown variant `skeleton`".into());
             }
@@ -150,7 +152,7 @@ impl Tree {
     }
 }
 
-pub(super) const TOO_DEEP: &str = "its components are nested too deeply";
+pub(crate) const TOO_DEEP: &str = "its components are nested too deeply";
 
 impl Node {
     fn new(value: Value, id: Option<String>, level: usize) -> Node {
@@ -158,7 +160,7 @@ impl Node {
     }
 }
 
-/// [component] without its null fields: how Codex, whose schema makes it write every field, leaves one out.
+/// [component] without its null fields: how an agent whose output schema makes it write every field leaves one out.
 fn without_nulls(mut component: Value) -> Value {
     if let Some(fields) = component.as_object_mut() {
         fields.retain(|_, field| !field.is_null());
@@ -166,10 +168,10 @@ fn without_nulls(mut component: Value) -> Value {
     component
 }
 
-fn object(entry: Value, i: usize) -> Result<Map<String, Value>, String> {
+fn object(entry: Value, i: usize, field: &str) -> Result<Map<String, Value>, String> {
     match without_nulls(entry) {
         Value::Object(object) => Ok(object),
-        _ => Err(format!("entry {i} of \"reply\" isn't an object")),
+        _ => Err(format!("entry {i} of {field:?} isn't an object")),
     }
 }
 
@@ -183,8 +185,8 @@ mod tests {
 
     use super::*;
 
-    fn built(reply: Value) -> Result<Value, String> {
-        let tree = Tree::new(reply, false)?;
+    fn built(components: Value) -> Result<Value, String> {
+        let tree = Tree::new(components, "reply", false)?;
         tree.check_filled()?;
         Ok(tree.build(|_, value| Some(value)).unwrap())
     }
@@ -209,7 +211,7 @@ mod tests {
     #[test]
     fn a_flat_list_that_doesnt_add_up_is_refused() {
         let root = json!({"id": "root", "children": [{"id": "a", "type": "stack"}]});
-        for (reply, why) in [
+        for (components, why) in [
             (json!([]), "empty list"),
             (json!(["a"]), "entry 0 of \"reply\" isn't an object"),
             (json!([root, {"type": "text", "text": "x"}]), "no \"id\""),
@@ -224,8 +226,8 @@ mod tests {
             (json!([root]), "\"a\" is never filled: missing field `children`"),
             (json!([{"type": "skeleton"}]), "unknown variant `skeleton`"),
         ] {
-            let refused = built(reply.clone()).expect_err(&reply.to_string());
-            assert!(refused.contains(why), "{reply}: {refused}");
+            let refused = built(components.clone()).expect_err(&components.to_string());
+            assert!(refused.contains(why), "{components}: {refused}");
         }
     }
 

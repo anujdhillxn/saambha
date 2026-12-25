@@ -938,6 +938,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "json-blocks"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "log",
+ "pulldown-cmark",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1333,9 +1346,9 @@ dependencies = [
  "gtk4",
  "hyper",
  "hyper-util",
+ "json-blocks",
  "libc",
  "log",
- "pulldown-cmark",
  "reqwest",
  "rusqlite",
  "rustls",

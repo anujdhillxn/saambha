@@ -1,4 +1,4 @@
-//! The agent's replies, in markdown, as Pango markup for the chat's labels, parsed by pulldown-cmark:
+//! Markdown as Pango markup for labels, parsed by pulldown-cmark:
 //! headings, bold, italics, strikethrough, code, links, lists, quotes and (one row a line) tables.
 
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};

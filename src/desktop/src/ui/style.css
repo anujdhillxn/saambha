@@ -223,48 +223,6 @@ window.overlay {
   font-size: var(--text-body);
   color: @text_muted;
 }
-/* A reply's components (see blocks.rs). */
-.ui-card {
-  padding: var(--space-m) var(--row-inset);
-  border: var(--hairline) solid @border;
-  border-radius: var(--radius-field);
-  background-color: @control;
-}
-.ui-title { font-weight: 600; }
-.ui-card.done, .ui-check.done { opacity: 0.5; } /* marked done */
-.ui-choices .dimmed { opacity: 0.5; } /* not chosen */
-.ui-card.done .ui-title, .ui-check.done .ui-text { text-decoration: line-through; }
-.ui-subtitle, .ui-name, .ui-heading { font-size: var(--text-small); color: @text_muted; }
-.ui-heading { font-weight: 600; }
-.ui-table {
-  border: var(--hairline) solid @border;
-  border-radius: var(--radius-field);
-}
-.ui-table .ui-heading, .ui-table .ui-cell {
-  padding: var(--space-s) var(--space-m);
-  border-right: var(--hairline) solid @border;
-  border-bottom: var(--hairline) solid @border;
-}
-.ui-table .ui-heading { background-color: @control; }
-.ui-table .last-column { border-right: none; }
-.ui-table .last-row { border-bottom: none; }
-.ui-image {
-  border: var(--hairline) solid @border;
-  border-radius: var(--radius-field);
-}
-.ui-image-missing { padding: var(--space-m) var(--space-m); color: @text_muted; }
-.ui-caption { font-size: var(--text-small); color: @text_muted; }
-.ui-skeleton { border-radius: var(--radius-field); background-color: @control; }
-.ui-bullet { color: @text_muted; }
-.ui-badge {
-  padding: var(--space-xxs) var(--space-s);
-  border-radius: var(--radius-control);
-  font-size: var(--text-tiny);
-  background-color: @control_hover;
-}
-.ui-badge.good { background-color: alpha(@ready, 0.2); }
-.ui-badge.warn { background-color: alpha(@asking, 0.2); }
-.ui-badge.bad { background-color: alpha(@stop, 0.2); }
 .steps {
   padding: var(--field-y) var(--field-x);
   border: var(--hairline) solid @border;

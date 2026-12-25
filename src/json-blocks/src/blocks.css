@@ -1,0 +1,43 @@
+/* The components, by the names draw.rs gives them. The colours and lengths come from the host's theme
+   (theme.rs). */
+.ui-card {
+  padding: var(--space-m) var(--card-inset);
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-card);
+  background-color: var(--surface);
+}
+.ui-title { font-weight: 600; }
+.ui-card.done, .ui-check.done { opacity: 0.5; } /* marked done */
+.ui-choices .dimmed { opacity: 0.5; } /* not chosen */
+.ui-card.done .ui-title, .ui-check.done .ui-text { text-decoration: line-through; }
+.ui-subtitle, .ui-name, .ui-heading { font-size: var(--text-small); color: var(--muted); }
+.ui-heading { font-weight: 600; }
+.ui-table {
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-card);
+}
+.ui-table .ui-heading, .ui-table .ui-cell {
+  padding: var(--space-s) var(--space-m);
+  border-right: var(--hairline) solid var(--border);
+  border-bottom: var(--hairline) solid var(--border);
+}
+.ui-table .ui-heading { background-color: var(--surface); }
+.ui-table .last-column { border-right: none; }
+.ui-table .last-row { border-bottom: none; }
+.ui-image {
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-card);
+}
+.ui-image-missing { padding: var(--space-m) var(--space-m); color: var(--muted); }
+.ui-caption { font-size: var(--text-small); color: var(--muted); }
+.ui-skeleton { border-radius: var(--radius-card); background-color: var(--surface); }
+.ui-bullet { color: var(--muted); }
+.ui-badge {
+  padding: var(--space-xxs) var(--space-s);
+  border-radius: var(--radius-badge);
+  font-size: var(--text-tiny);
+  background-color: var(--badge);
+}
+.ui-badge.good { background-color: alpha(var(--good), 0.2); }
+.ui-badge.warn { background-color: alpha(var(--warn), 0.2); }
+.ui-badge.bad { background-color: alpha(var(--bad), 0.2); }

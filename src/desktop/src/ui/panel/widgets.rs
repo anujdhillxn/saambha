@@ -6,12 +6,12 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{glib, pango};
+use json_blocks::{markdown, tooltip};
 
 use crate::agent::Usage;
 use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::theme;
-use crate::ui::tooltip;
 use crate::ui::working;
 
 /// A bubble's widest, roughly, in characters.
@@ -270,7 +270,7 @@ pub(super) fn watch_row(command: &str, stop: impl Fn() + 'static) -> gtk::Box {
 
 /// A message: the agent's reply in markdown, what was said as written.
 pub(super) fn bubble(kind: &str, text: &str) -> gtk::Label {
-    let (label, markup) = if kind == "said" { (text.to_string(), false) } else { (crate::ui::markdown::to_pango(text), true) };
+    let (label, markup) = if kind == "said" { (text.to_string(), false) } else { (markdown::to_pango(text), true) };
     gtk::Label::builder()
         .label(label)
         .use_markup(markup)

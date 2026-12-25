@@ -1,6 +1,5 @@
-//! The standard components of a reply (see agent::reply) as widgets in the chat. Text in them is
-//! markdown, drawn as the chat draws replies. Labels wrap to the width they're given rather than ask for
-//! their text's, so a reply never widens the panel.
+//! The components as widgets. Text in them is markdown. Labels wrap to the width they're given rather than
+//! ask for their text's, so a component never widens the view it's in.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,12 +8,14 @@ use std::rc::Rc;
 use gtk::{glib, pango};
 use gtk::prelude::*;
 
-use crate::agent::reply::{Check, Component, Direction, Item, Tone};
-use crate::ui::{markdown, theme, tooltip};
+use crate::component::{Check, Component, Direction, Item, Tone};
+use crate::live::{self, LiveRefs};
+use crate::theme::{Spacing, Theme};
+use crate::{markdown, tooltip};
 
-/// A check was ticked: its path in the reply (see reply::set_done) and whether it's done now.
+/// A check was ticked: its path among the components drawn (see saved::set_done) and whether it's done now.
 pub type OnDone = Box<dyn Fn(&[usize], bool)>;
-/// Choices were submitted: their path in the reply and the options chosen.
+/// Choices were submitted: their path among the components drawn (see saved::choose) and the options chosen.
 pub type OnChoose = Box<dyn Fn(&[usize], &[String])>;
 
 /// A label's widest, in characters: so it's as wide as it's given, wrapping, rather than as its text.
@@ -22,43 +23,33 @@ const WRAPS: i32 = 1;
 /// The longest an image's URL may take to download before it's shown as not loaded.
 const DOWNLOAD_SECONDS: &str = "30";
 
-/// A live ref is drawn in the box.
-pub type OnLive = Box<dyn Fn(&gtk::Box, Live)>;
-
-/// What a reply's components do when they're used.
-pub struct Actions {
+/// What components are drawn for: how they look, and what they do when they're used.
+pub struct Host {
+    pub theme: Theme,
     pub done: OnDone,
     pub choose: OnChoose,
-    pub live: OnLive,
+    /// Follows the files of live refs while they're drawn. None: they stay as they are.
+    pub live: Option<Rc<LiveRefs>>,
 }
 
-/// A live ref, to follow while it's drawn (see reply::Component::Ref).
-pub struct Live {
-    /// Where it is in its reply.
-    pub path: Vec<usize>,
-    pub file: String,
-    pub modified: u64,
-    /// Draws what its file holds now in place of what it did.
-    pub show: Box<dyn Fn(&Component)>,
-}
-
-/// [component] as a widget, as wide as the chat.
-pub fn widget(component: &Component, actions: &Rc<Actions>) -> gtk::Widget {
-    let root = build(component, &[], actions);
+/// [component] as a widget, as wide as it's given.
+pub fn draw(component: &Component, host: &Rc<Host>) -> gtk::Widget {
+    let root = build(component, &[], host);
     root.add_css_class("ui");
     root.set_halign(gtk::Align::Fill);
     root.set_hexpand(true);
     root
 }
 
-/// [component], at [path] in its reply.
-fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::Widget {
-    let child = |i: usize, c: &Component| build(c, &[path, &[i]].concat(), actions);
+/// [component], at [path] among those drawn.
+fn build(component: &Component, path: &[usize], host: &Rc<Host>) -> gtk::Widget {
+    let space = &host.theme.spacing;
+    let child = |i: usize, c: &Component| build(c, &[path, &[i]].concat(), host);
     match component {
         Component::Text { text } => text_label(text, "ui-text").upcast(),
         Component::Check(check) => {
-            let row = gtk::Box::builder().spacing(theme::SPACE_S).css_classes(["ui-check"]).build();
-            row.append(&done_box(check, &row, path, actions));
+            let row = gtk::Box::builder().spacing(space.s).css_classes(["ui-check"]).build();
+            row.append(&done_box(check, &row, path, host));
             if !check.text.is_empty() {
                 let text = text_label(&check.text, "ui-text");
                 text.set_hexpand(true);
@@ -67,32 +58,32 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             row.upcast()
         }
         Component::Card { title, check, subtitle, link, fields: f, tags, body, children, .. } => {
-            let card = column(theme::SPACE_XS);
+            let card = column(space.xs);
             card.add_css_class("ui-card");
             let heading = if link.is_empty() {
                 glib_escape(title)
             } else {
                 format!("<a href=\"{}\">{}</a>", glib_escape(link), glib_escape(title))
             };
-            let top = gtk::Box::builder().spacing(theme::SPACE_S).build();
+            let top = gtk::Box::builder().spacing(space.s).build();
             top.append(&label(&heading, "ui-title"));
             if let Some(check) = check {
-                top.append(&done_box(check, &card, path, actions));
+                top.append(&done_box(check, &card, path, host));
             }
             card.append(&top);
             if !subtitle.is_empty() {
                 card.append(&label(&glib_escape(subtitle), "ui-subtitle"));
             }
             if !tags.is_empty() {
-                let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(theme::SPACE_XS as u32)
-                    .row_spacing(theme::SPACE_XS as u32).max_children_per_line(8).build();
+                let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(space.xs as u32)
+                    .row_spacing(space.xs as u32).max_children_per_line(8).build();
                 for tag in tags {
                     row.append(&badge(tag, &Tone::Neutral));
                 }
                 card.append(&row);
             }
             if !f.is_empty() {
-                card.append(&fields(f));
+                card.append(&fields(f, space));
             }
             if !body.is_empty() {
                 card.append(&text_label(body, "ui-text"));
@@ -103,7 +94,7 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             card.upcast()
         }
         Component::Grid { columns, children } => {
-            let grid = gtk::Grid::builder().column_homogeneous(true).column_spacing(theme::SPACE_S).row_spacing(theme::SPACE_S).hexpand(true).build();
+            let grid = gtk::Grid::builder().column_homogeneous(true).column_spacing(space.s).row_spacing(space.s).hexpand(true).build();
             let columns = (*columns).max(1) as i32;
             for (i, c) in children.iter().enumerate() {
                 let widget = child(i, c);
@@ -116,7 +107,7 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             let horizontal = *direction == Direction::Horizontal;
             let stack = gtk::Box::builder()
                 .orientation(if horizontal { gtk::Orientation::Horizontal } else { gtk::Orientation::Vertical })
-                .spacing(theme::SPACE_S).homogeneous(horizontal).build();
+                .spacing(space.s).homogeneous(horizontal).build();
             for (i, c) in children.iter().enumerate() {
                 stack.append(&child(i, c));
             }
@@ -142,9 +133,9 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             table.upcast()
         }
         Component::List { items } => {
-            let list = column(theme::SPACE_XS);
+            let list = column(space.xs);
             for (i, item) in items.iter().enumerate() {
-                let row = gtk::Box::builder().spacing(theme::SPACE_S).build();
+                let row = gtk::Box::builder().spacing(space.s).build();
                 row.append(&gtk::Label::builder().label("•").valign(gtk::Align::Start).css_classes(["ui-bullet"]).build());
                 let content = match item {
                     Item::Text(text) => text_label(text, "ui-text").upcast(),
@@ -156,28 +147,30 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             }
             list.upcast()
         }
-        Component::Fields { fields: f } => fields(f).upcast(),
-        Component::Choices { text, multiple, options, chosen } => choices(text, *multiple, options, chosen, path, actions).upcast(),
+        Component::Fields { fields: f } => fields(f, space).upcast(),
+        Component::Choices { text, multiple, options, chosen } => choices(text, *multiple, options, chosen, path, host).upcast(),
         Component::Badge { text, tone } => {
             let badge = badge(text, tone);
             badge.set_halign(gtk::Align::Start);
             badge.upcast()
         }
-        Component::Image { src, alt, caption } => image(src, alt, caption).upcast(),
+        Component::Image { src, alt, caption } => image(src, alt, caption, &host.theme).upcast(),
         Component::Ref { path: file, modified, snapshot, .. } => {
             let place = column(0);
-            place.append(&build(snapshot, path, actions));
-            let show = glib::clone!(#[weak] place, #[strong] actions, #[to_owned] path, move |component: &Component| {
-                while let Some(old) = place.first_child() {
-                    place.remove(&old);
-                }
-                place.append(&build(component, &path, &actions));
-            });
-            (actions.live)(&place, Live { path: path.to_vec(), file: file.clone(), modified: *modified, show: Box::new(show) });
+            place.append(&build(snapshot, path, host));
+            if let Some(live) = &host.live {
+                let show = glib::clone!(#[weak] place, #[strong] host, #[to_owned] path, move |component: &Component| {
+                    while let Some(old) = place.first_child() {
+                        place.remove(&old);
+                    }
+                    place.append(&build(component, &path, &host));
+                });
+                live::follow(&place, live.clone(), path.to_vec(), file.clone(), *modified, show);
+            }
             place.upcast()
         }
         Component::Skeleton => {
-            let skeleton = gtk::Box::builder().accessible_role(gtk::AccessibleRole::Img).height_request(theme::SKELETON_HEIGHT)
+            let skeleton = gtk::Box::builder().accessible_role(gtk::AccessibleRole::Img).height_request(host.theme.skeleton_height)
                 .hexpand(true).css_classes(["ui-skeleton"]).build();
             skeleton.update_property(&[gtk::accessible::Property::Label("Loading")]);
             skeleton.upcast()
@@ -203,14 +196,15 @@ fn source(src: &str) -> Source {
     }
 }
 
-/// The picture at [src], as wide as it's given and no taller than theme::IMAGE_TALLEST, in an outline;
+/// The picture at [src], as wide as it's given and no taller than [theme]'s images, in an outline;
 /// a URL's loads in the background. Clicked, it opens in the viewer or browser. If it can't be loaded,
 /// [alt] (or why not) shows in its place.
-fn image(src: &str, alt: &str, caption: &str) -> gtk::Box {
-    let column = column(theme::SPACE_XS);
+fn image(src: &str, alt: &str, caption: &str, theme: &Theme) -> gtk::Box {
+    let space = &theme.spacing;
+    let column = column(space.xs);
     // Not a Scrollable, and never scrolled: the window only caps the picture's height, which it then fits.
     let frame = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::External)
-        .propagate_natural_height(true).max_content_height(theme::IMAGE_TALLEST).hexpand(true).css_classes(["ui-image"]).build();
+        .propagate_natural_height(true).max_content_height(theme.image_tallest).hexpand(true).css_classes(["ui-image"]).build();
     column.append(&frame);
     if !caption.is_empty() {
         column.append(&label(&glib_escape(caption), "ui-caption"));
@@ -233,7 +227,7 @@ fn image(src: &str, alt: &str, caption: &str) -> gtk::Box {
         Source::File(path) => show(gtk::gdk::Texture::from_filename(&path).map_err(|e| format!("{}: {e}", path.display()))),
         Source::Url(url) => {
             frame.set_child(Some(&gtk::Spinner::builder().spinning(true).halign(gtk::Align::Center)
-                .margin_top(theme::SPACE_L).margin_bottom(theme::SPACE_L).build()));
+                .margin_top(space.l).margin_bottom(space.l).build()));
             gtk::glib::spawn_future_local(async move { show(download(&url).await) });
         }
     }
@@ -276,8 +270,8 @@ fn picture(texture: &gtk::gdk::Texture, alt: &str, source: Source) -> gtk::Pictu
 
 /// [options] to pick one of (or any of, if [multiple]) under the question [text], and a button that
 /// submits them; once [chosen], they show what was, the rest dimmed, and can't be picked again.
-fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], path: &[usize], actions: &Rc<Actions>) -> gtk::Box {
-    let column = column(theme::SPACE_XS);
+fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], path: &[usize], host: &Rc<Host>) -> gtk::Box {
+    let column = column(host.theme.spacing.xs);
     column.add_css_class("ui-choices");
     if !text.is_empty() {
         column.append(&text_label(text, "ui-text"));
@@ -308,7 +302,7 @@ fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], pa
             submit.set_sensitive(choices.iter().filter_map(|b| b.upgrade()).any(|b| b.is_active()));
         }));
     }
-    let (options, path, actions) = (options.to_vec(), path.to_vec(), actions.clone());
+    let (options, path, host) = (options.to_vec(), path.to_vec(), host.clone());
     submit.connect_clicked(move |submit| {
         let picked: Vec<String> = buttons.iter().zip(&options).filter(|(b, _)| b.is_active()).map(|(_, o)| o.clone()).collect();
         for button in &buttons {
@@ -318,23 +312,23 @@ fn choices(text: &str, multiple: bool, options: &[String], chosen: &[String], pa
             }
         }
         submit.set_visible(false);
-        (actions.choose)(&path, &picked);
+        (host.choose)(&path, &picked);
     });
     column.append(&submit);
     column
 }
 
 /// The box that ticks [check], at [path], done, and dims [what] (the check, or its card) while it is.
-fn done_box(check: &Check, what: &gtk::Box, path: &[usize], actions: &Rc<Actions>) -> gtk::CheckButton {
+fn done_box(check: &Check, what: &gtk::Box, path: &[usize], host: &Rc<Host>) -> gtk::CheckButton {
     let button = gtk::CheckButton::builder().active(check.done).valign(gtk::Align::Start).css_classes(["ui-done"]).build();
     tooltip::set(&button, "Done");
     if check.done {
         what.add_css_class("done");
     }
-    let (path, actions) = (path.to_vec(), actions.clone());
+    let (path, host) = (path.to_vec(), host.clone());
     button.connect_toggled(glib::clone!(#[weak] what, move |button| {
         if button.is_active() { what.add_css_class("done") } else { what.remove_css_class("done") }
-        (actions.done)(&path, button.is_active());
+        (host.done)(&path, button.is_active());
     }));
     button
 }
@@ -344,8 +338,8 @@ fn column(spacing: i32) -> gtk::Box {
 }
 
 /// Names on the left, their values (markdown) on the right.
-fn fields(fields: &BTreeMap<String, String>) -> gtk::Grid {
-    let grid = gtk::Grid::builder().column_spacing(theme::SPACE_M).row_spacing(theme::SPACE_XXS).css_classes(["ui-fields"]).build();
+fn fields(fields: &BTreeMap<String, String>, space: &Spacing) -> gtk::Grid {
+    let grid = gtk::Grid::builder().column_spacing(space.m).row_spacing(space.xxs).css_classes(["ui-fields"]).build();
     for (y, (name, value)) in fields.iter().enumerate() {
         let name = gtk::Label::builder().label(name).css_classes(["ui-name"]).xalign(0.0).valign(gtk::Align::Start).build();
         grid.attach(&name, 0, y as i32, 1, 1);

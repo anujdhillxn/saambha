@@ -8,12 +8,10 @@ pub const RENDERER_ENV: [(&str, &str); 3] = [
     ("GDK_DISABLE", "gl"),
 ];
 
-pub mod blocks;
 pub mod chat;
 pub mod chat_window;
 pub mod column;
 mod component;
-pub mod markdown;
 pub mod desktop;
 pub mod dot;
 pub mod icon;
@@ -29,7 +27,6 @@ pub mod server;
 pub mod setup;
 
 pub mod theme;
-pub mod tooltip;
 pub mod view;
 pub mod working;
 pub mod x11;
