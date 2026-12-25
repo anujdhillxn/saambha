@@ -26,10 +26,10 @@ impl Services {
         let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &steps, &run).await;
         let reply = self.checked(&*agent, &conversation, answer, &Options::default(), &steps, &run).await;
         let (steps, usage) = steps.taken();
-        self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
+        let saved = self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
         self.harnesses.ran_with(&conversation, &picks);
         drop(run);
-        self.status.done(&conversation);
+        self.status.finish(&conversation, saved);
         Ok(reply)
     }
 }

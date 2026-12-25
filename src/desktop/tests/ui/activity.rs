@@ -256,6 +256,7 @@ pub(super) fn live_draft_stays_visible(world: &World) -> Result<(), String> {
     wait_for(|| world._window.is_mapped(), "window to map");
     let result = check_draft_updates(world);
     world.panel.update_status(&world.busy);
+    wait_for(|| world.panel.settled(), "history restored after streaming");
     world._window.set_visible(false);
     result
 }
@@ -263,10 +264,10 @@ pub(super) fn live_draft_stays_visible(world: &World) -> Result<(), String> {
 fn check_draft_updates(world: &World) -> Result<(), String> {
     use saambha::agent::reply::Component;
 
-    let mut activity = world.busy.clone();
-    for text in ["Streaming", "Streaming a reply"] {
-        activity.drafts.insert("current".into(), Component::Text { text: text.into() }.into());
-        world.panel.update_status(&activity);
+    let status = saambha::status::Status::new();
+    let show = |text: &str| -> Result<gtk::Box, String> {
+        status.draft("current", Some(Component::Text { text: text.into() }));
+        world.panel.update_status(&status.activity());
         let draft = find(&world.card, "draft").ok_or("missing .draft")?.downcast::<gtk::Box>().unwrap();
         if draft.orientation() != gtk::Orientation::Vertical || !draft.is_sensitive() || !draft.is_mapped() {
             return Err("draft isn't vertical, sensitive and mapped".into());
@@ -288,6 +289,49 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
         if full == 0 || live < full {
             return Err(format!("draft text alpha {live}, reference {full}: {text}"));
         }
+        Ok(draft)
+    };
+
+    status.set_task("current", "Thinking");
+    let interrupted = show("Interrupted run")?;
+    status.draft("current", None);
+    // Only deliver the coalesced snapshot, after saving the error or stop message.
+    status.finish("current", true);
+    world.panel.update_status(&status.activity());
+    if interrupted.is_mapped() {
+        return Err("draft remained after failure or stop".into());
+    }
+
+    status.set_task("current", "Thinking");
+    let rejected = show("Invalid reply")?;
+    status.draft("current", None);
+    world.panel.update_status(&status.activity());
+    if rejected.is_mapped() {
+        return Err("draft remained during validation retry".into());
+    }
+
+    show("Streaming")?;
+    let draft = show("Streaming a reply")?;
+    let live = draft.first_child().unwrap().downcast::<gtk::Label>().unwrap();
+    let full = crate::painted_alpha(&live);
+    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    let details = json!({"type": "text", "text": live.text().as_str()}).to_string();
+    db.execute("INSERT INTO exchanges(conversation_id, asked_at, said, details)
+                SELECT id, last_at + 1, 'Stream a reply', ?1 FROM conversations WHERE session = 'current'", [details]).unwrap();
+    let id = db.last_insert_rowid();
+    status.finish("current", true);
+    world.panel.update_status(&status.activity());
+    let held = live.is_mapped() && crate::painted_alpha(&live) == full;
+    wait_for(|| world.panel.settled(), "saved reply");
+    let swapped = !live.is_mapped();
+    let saved = all(&world.card, "ui-text").into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Label>().ok())
+        .find(|label| label.text() == live.text() && label != &live);
+    db.execute("DELETE FROM exchanges WHERE id = ?1", [id]).unwrap();
+    let saved = saved.ok_or("missing saved reply")?;
+    wait_for(|| saved.width() > 0 && saved.height() > 0, "saved reply layout");
+    if !held || !swapped || !saved.is_mapped() || crate::painted_alpha(&saved) != full {
+        return Err("draft didn't swap directly to a fully opaque saved reply".into());
     }
     Ok(())
 }

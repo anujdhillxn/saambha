@@ -129,7 +129,7 @@ impl ChatHistory {
 
     /// Keeps [reply] to the exchange [id] in [conversation], and the [steps] and [usage] it took. One
     /// whose conversation was deleted meanwhile isn't kept.
-    pub fn answered(&self, conversation: &str, id: i64, reply: &Reply, steps: Vec<String>, usage: Option<Usage>) {
+    pub fn answered(&self, conversation: &str, id: i64, reply: &Reply, steps: Vec<String>, usage: Option<Usage>) -> bool {
         let steps = serde_json::to_string(&steps).expect("steps as JSON");
         let usage = usage.map(|usage| serde_json::to_string(&usage).expect("usage as JSON"));
         let kept = self.write(|tx| {
@@ -143,10 +143,11 @@ impl ChatHistory {
             Ok(changed == 1)
         });
         match kept {
-            Ok(true) => {}
+            Ok(true) => return true,
             Ok(false) => log::warn!("Not keeping the reply in the history: what it answers isn't there"),
             Err(e) => log::error!("Can't keep the reply in the chat history: {e}"),
         }
+        false
     }
 
     /// Whether [conversation] has anything in the history.
@@ -424,8 +425,8 @@ mod tests {
         let other = history.asked("louder", false, "c2");
         assert_eq!(history.entries()[0], Entry { id: asked, ..Entry::exchange(1000.0, "play music", "", "", "c1") });
 
-        history.answered("c1", asked, &reply("Playing", "More."), vec!["skill spotify".into()], None);
-        history.answered("c1", other, &reply("Not this one", ""), Vec::new(), None);
+        assert!(history.answered("c1", asked, &reply("Playing", "More."), vec!["skill spotify".into()], None));
+        assert!(!history.answered("c1", other, &reply("Not this one", ""), Vec::new(), None));
 
         assert_eq!(history.entries()[0], Entry { id: asked, steps: vec!["skill spotify".into()], ..Entry::exchange(1000.0, "play music", "Playing", "More.", "c1") });
         assert_eq!(history.entries()[1], Entry { id: other, ..Entry::exchange(1060.0, "louder", "", "", "c2") });

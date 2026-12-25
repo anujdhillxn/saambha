@@ -1,6 +1,22 @@
 //! What Saambha is doing, for the dot and its chat panel to show. The dot is told of each change rather than asking.
 
 use tokio::sync::watch;
+use std::sync::{Arc, OnceLock};
+use crate::agent::reply::Component;
+
+/// All snapshots of one stream share its outcome, even if the watch receiver
+/// skips the last update or an explicit clear before done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub component: Arc<Component>,
+    saved: Arc<OnceLock<()>>,
+}
+
+impl Draft {
+    pub fn saved(&self) -> bool {
+        self.saved.get().is_some()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -44,7 +60,7 @@ pub struct Activity {
     pub listening: bool,
     /// The commands the agent is working on, each in its conversation, oldest first.
     pub working: Vec<Work>,
-    pub drafts: std::collections::HashMap<String, std::sync::Arc<crate::agent::reply::Component>>,
+    pub drafts: std::collections::HashMap<String, Draft>,
     pub speaking: bool,
     /// The conversations with a run going on, a command's or a task's.
     pub running: Vec<String>,
@@ -161,11 +177,12 @@ impl Status {
 
     pub fn draft(&self, conversation: &str, draft: Option<crate::agent::reply::Component>) {
         self.activity.send_if_modified(|a| {
-            if a.work_in(conversation).is_none() || a.drafts.get(conversation).map(AsRef::as_ref) == draft.as_ref() {
+            if a.work_in(conversation).is_none() || a.drafts.get(conversation).map(|d| d.component.as_ref()) == draft.as_ref() {
                 return false;
             }
             if let Some(component) = draft {
-                a.drafts.insert(conversation.into(), component.into());
+                let saved = a.drafts.get(conversation).map(|d| d.saved.clone()).unwrap_or_default();
+                a.drafts.insert(conversation.into(), Draft { component: component.into(), saved });
             } else {
                 a.drafts.remove(conversation);
             }
@@ -176,8 +193,14 @@ impl Status {
     /// The agent is done with a command in [conversation]. If another run is still queued in
     /// [conversation], resets its work to Thinking rather than clearing it.
     pub fn done(&self, conversation: &str) {
+        self.finish(conversation, false);
+    }
+
+    pub fn finish(&self, conversation: &str, saved: bool) {
         self.activity.send_modify(|a| {
-            a.drafts.remove(conversation);
+            if let Some(draft) = a.drafts.remove(conversation) && saved {
+                draft.saved.set(()).unwrap();
+            }
             if a.running.iter().any(|c| c == conversation) {
                 match a.working.iter_mut().find(|work| work.conversation == conversation) {
                     Some(work) => {
@@ -209,6 +232,27 @@ impl Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_snapshots_of_the_saved_stream_wait_for_history() {
+        let status = Status::new();
+        let stream = |text: &str| {
+            status.set_task("c", "Thinking");
+            status.draft("c", Some(Component::Text { text: text.into() }));
+            status.activity().drafts["c"].clone()
+        };
+        let rejected = stream("invalid");
+        status.draft("c", None);
+        let partial = stream("partial");
+        let latest = stream("complete");
+        status.finish("c", true);
+        assert!(!rejected.saved());
+        assert!(partial.saved() && latest.saved());
+
+        let unsaved = stream("write failed");
+        status.finish("c", false);
+        assert!(!unsaved.saved());
+    }
 
     #[test]
     fn idle_its_ready() {
