@@ -83,9 +83,9 @@ pub(super) fn row_mark(server: &Server, mark: Mark, sessions: Vec<String>) -> Op
 
 impl super::ChatView {
     /// Lists live activity under the command: tool steps as the agent takes them, plus a working indicator
-    /// row for the current task (e.g. "Thinking" or "Compacting") when no tool step is active.
+    /// row for the current task (e.g. "Thinking" or "Compacting") when neither a tool nor a draft is active.
     pub(super) fn show_working(&self, work: Option<&Work>) {
-        let rows = working_rows(work);
+        let rows = working_rows(work, self.draft.get_visible());
         if *self.working_on.borrow() == rows {
             return;
         }

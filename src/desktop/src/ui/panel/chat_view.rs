@@ -19,7 +19,7 @@ const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTO
 pub(super) struct ChatView {
     pub server: Server,
     pub chat: gtk::Box,
-    draft: gtk::Box,
+    pub draft: gtk::Box,
     showing: RefCell<Option<crate::status::Draft>>,
     pub working: gtk::Box,
     pub working_on: RefCell<Vec<Step>>,
