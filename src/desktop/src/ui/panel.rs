@@ -307,7 +307,9 @@ impl Panel {
         // Only update live activity synchronously for the conversation already rendered in [chat];
         // when switching conversations, show_view swaps messages and activity together.
         if self.rendered.borrow().as_ref() == Some(&current) {
-            self.show_activity(current.as_deref());
+            self.show_activity(current.as_deref(), false);
+        } else if let Some(chat) = self.content() {
+            chat.show_draft(None);
         }
         self.refresh(Panel::show_view);
     }
@@ -320,7 +322,7 @@ impl Panel {
         self.apply_status(status);
         let current = self.server.services.open.shown();
         self.composer.shows(current.clone());
-        self.show_activity(current.as_deref());
+        self.show_activity(current.as_deref(), false);
         if self.refreshes.get() == 0 || needs_view_refresh(&prev, status, prev_current.as_deref(), current.as_deref()) {
             self.refresh(Panel::show_view);
         }
@@ -332,13 +334,17 @@ impl Panel {
     }
 
     /// What goes on in [current]: its steps, and Stop and Pause.
-    fn show_activity(&self, current: Option<&str>) {
+    fn show_activity(&self, current: Option<&str>, history_loaded: bool) {
         let activity = self.activity.borrow().clone();
         // Each conversation is its own: only the one the command runs in shows its steps and Stop.
         let here = current.and_then(|current| activity.work_in(current));
         if let Some(chat) = self.content() {
             chat.show_working(here);
-            chat.show_draft(current.and_then(|id| activity.drafts.get(id)).cloned());
+            let same = self.rendered.borrow().as_ref().is_some_and(|id| id.as_deref() == current);
+            let draft = current.filter(|_| same).and_then(|id| activity.drafts.get(id));
+            if !same || history_loaded || draft.is_some() || !chat.draft_saved() {
+                chat.show_draft(draft.cloned());
+            }
             let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
             chat.show_watching(&watching);
         }
@@ -399,7 +405,7 @@ impl Panel {
         } else {
             self.show_chat(conversation.map(|c| c.page).unwrap_or_default(), rows, run_task);
         }
-        self.show_activity(current.as_deref());
+        self.show_activity(current.as_deref(), true);
     }
 }
 
@@ -409,6 +415,7 @@ impl Panel {
 fn needs_view_refresh(prev: &Activity, next: &Activity, prev_current: Option<&str>, current: Option<&str>) -> bool {
     if prev_current != current
         || prev.running != next.running
+        || prev.drafts.iter().any(|(id, draft)| draft.saved() && !next.drafts.contains_key(id))
         || prev.watching != next.watching
         || prev.titled != next.titled
     {

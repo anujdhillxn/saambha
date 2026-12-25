@@ -20,7 +20,7 @@ pub(super) struct ChatView {
     pub server: Server,
     pub chat: gtk::Box,
     draft: gtk::Box,
-    showing: RefCell<Option<std::sync::Arc<crate::agent::reply::Component>>>,
+    showing: RefCell<Option<crate::status::Draft>>,
     pub working: gtk::Box,
     pub working_on: RefCell<Vec<Step>>,
     pub watching: gtk::Box,
@@ -420,15 +420,20 @@ impl ChatView {
         }
     }
 
-    pub(super) fn show_draft(&self, draft: Option<std::sync::Arc<crate::agent::reply::Component>>) {
+    pub(super) fn draft_saved(&self) -> bool {
+        self.showing.borrow().as_ref().is_some_and(crate::status::Draft::saved)
+    }
+
+    pub(super) fn show_draft(&self, draft: Option<crate::status::Draft>) {
         use crate::ui::blocks;
         if *self.showing.borrow() == draft {
+            *self.showing.borrow_mut() = draft;
             return;
         }
         clear(&self.draft);
         if let Some(component) = &draft {
             let inert = blocks::Actions { done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}) };
-            self.draft.append(&blocks::widget(component, &Rc::new(inert)));
+            self.draft.append(&blocks::widget(&component.component, &Rc::new(inert)));
         }
         self.draft.set_visible(draft.is_some());
         *self.showing.borrow_mut() = draft;

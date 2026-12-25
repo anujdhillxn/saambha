@@ -243,13 +243,13 @@ impl Services {
             answer => self.checked(&*assistant, &conversation, answer, options, &steps, &run).await,
         };
         let (steps, usage) = steps.taken();
-        if let Some(exchange) = exchange {
+        let saved = if let Some(exchange) = exchange {
             // Kept before the panel is told the command is done, so it shows the reply.
-            self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
-        }
+            self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await
+        } else { false };
         drop(run);
         if how.ui {
-            self.status.done(&conversation);
+            self.status.finish(&conversation, saved && !options.raw);
         }
         if speak && !reply.summary.is_empty() {
             self.speaker.speak(&reply.summary);
@@ -279,7 +279,7 @@ impl Services {
     }
 
     /// Keeps [reply] to the [exchange] in [conversation], and the [steps] and [usage] it took.
-    async fn answer_in(self: &Arc<Self>, conversation: &str, exchange: i64, reply: Reply, steps: Vec<String>, usage: Option<crate::agent::Usage>) {
+    async fn answer_in(self: &Arc<Self>, conversation: &str, exchange: i64, reply: Reply, steps: Vec<String>, usage: Option<crate::agent::Usage>) -> bool {
         let conversation = conversation.to_string();
         self.in_history(move |history| history.answered(&conversation, exchange, &reply, steps, usage)).await
     }
@@ -579,7 +579,7 @@ mod tests {
         let services = w.services.clone();
         let command = tokio::spawn(async move { services.run_command("hi", false, Source::Typed).await });
         fakes::soon(|| w.services.status.activity().drafts.contains_key("conv-1")).await;
-        assert_eq!(w.services.status.activity().drafts["conv-1"].text(), "partial");
+        assert_eq!(w.services.status.activity().drafts["conv-1"].component.text(), "partial");
         assert!(w.services.history.entries()[0].reply.is_empty());
         w.assistant.hold.notify_one();
         fakes::soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
