@@ -105,7 +105,7 @@ impl super::ChatView {
         clear(&self.watching);
         for watch in watches {
             let (server, id) = (self.server.clone(), watch.id);
-            self.watching.append(&watch_row(&watch.command, move || server.stop_watch(id)));
+            self.watching.append(&watch_row(&watch.command, move || server.services.stop_watch(id)));
         }
         self.watching.set_visible(!watches.is_empty());
         *self.watching_on.borrow_mut() = watches.to_vec();

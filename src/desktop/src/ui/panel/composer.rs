@@ -92,7 +92,7 @@ impl Component<Rc<Composer>> for Footer {
         });
         let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
-        let mark = Rc::new(std::cell::Cell::new(server.auto_compact()));
+        let mark = Rc::new(std::cell::Cell::new(server.services.auto_compact.get()));
         let context = gtk::Button::builder().child(&context_bar(fill.clone(), mark.clone())).css_classes(["context"])
             .valign(gtk::Align::Center).visible(false).build();
         context.update_property(&[gtk::accessible::Property::Label("Context")]);
@@ -134,12 +134,12 @@ impl Component<Rc<Composer>> for Footer {
         let dragged = drag_mark(&bar, composer.mark.clone(), glib::clone!(#[weak] composer, move |to| {
             composer.mark.set(to);
             composer.show_context();
-        }), glib::clone!(#[weak] composer, move |to| composer.server.set_auto_compact(to)));
+        }), glib::clone!(#[weak] composer, move |to| composer.server.services.auto_compact.set(to)));
         composer.context.connect_clicked(glib::clone!(#[weak] composer, move |_| if !dragged.get() {
             composer.server.compact();
         }));
-        composer.stop.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.server.stop(composer.server.open_conversation().as_deref())));
-        composer.pause.connect_toggled(glib::clone!(#[weak] composer, move |pause| composer.server.pause_speaking(pause.is_active())));
+        composer.stop.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.server.stop(composer.server.services.open.shown().as_deref())));
+        composer.pause.connect_toggled(glib::clone!(#[weak] composer, move |pause| composer.server.services.speaker.pause(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
         let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         paste.connect_key_pressed(glib::clone!(#[weak] composer, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, modifiers| {
@@ -329,7 +329,7 @@ impl Composer {
     /// Names the harness, model and effort the next command runs with on the button, which offers
     /// them to switch unless an agent's task is shown: that runs as its AGENT.md says.
     fn show_running(&self) {
-        let ((harness, _), model, (effort, _)) = (self.server.harness(), self.server.model(), self.server.effort());
+        let ((harness, _), model, (effort, _)) = (self.server.harness(), self.server.services.shown_picks().model, self.server.effort());
         let (label, tip) = running(self.worker.borrow().as_ref(), &harness, &model, &effort);
         self.model_name.set_label(&label);
         self.model.set_tooltip_text(Some(&tip));
@@ -345,14 +345,14 @@ impl Composer {
     /// efforts, each under its heading; with nothing to switch, the harness and model are only named.
     /// The popup stays open on a switch, so several can be made in a row.
     fn show_choices(self: &Rc<Self>, models: Vec<String>) {
-        let ((harness, harnesses), model, (effort, efforts)) = (self.server.harness(), self.server.model(), self.server.effort());
+        let ((harness, harnesses), model, (effort, efforts)) = (self.server.harness(), self.server.services.shown_picks().model, self.server.effort());
         self.switchable.set(harnesses.len() > 1 || !models.is_empty() || efforts.len() > 1);
         self.show_running();
         clear(&self.models);
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         self.models.append(&heading("Harness"));
         let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
-            composer.server.switch_harness(name);
+            composer.server.services.switch_harness(name);
             composer.refresh_choices();
         }));
         self.models.append(&segments);
@@ -363,7 +363,7 @@ impl Composer {
             glib::spawn_future_local(async move {
                 server.switch_model(&model).await;
                 let Some(composer) = composer.upgrade() else { return };
-                if composer.server.model() == model {
+                if composer.server.services.shown_picks().model == model {
                     composer.show_running();
                 } else {
                     composer.refresh_choices();
@@ -379,7 +379,7 @@ impl Composer {
             // Keep the slider in place while dragging. Only the button's label follows.
             let slider = effort_slider(efforts, &effort, glib::clone!(#[weak(rename_to = composer)] self, move |picked| {
                 if picked != composer.server.effort().0 {
-                    composer.server.switch_effort(picked);
+                    composer.server.services.switch_effort(picked);
                     composer.show_running();
                 }
             }));

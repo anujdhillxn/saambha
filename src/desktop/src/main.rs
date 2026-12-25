@@ -167,7 +167,7 @@ fn main() -> glib::ExitCode {
         if !saambha::ui::setup::first_run(&server) {
             return glib::ExitCode::SUCCESS;
         }
-        server.new_conversation();
+        services.new_conversation();
     }
     runtime.block_on(compose::start(&settings, services)).unwrap_or_else(|e| {
         log::error!("{e}");

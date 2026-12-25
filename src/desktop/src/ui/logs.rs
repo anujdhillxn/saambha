@@ -46,7 +46,7 @@ pub fn open(app: &gtk::Application, server: &Server) {
         let mut offset = None;
         loop {
             let Some(view) = view.upgrade() else { break }; // the window's closed
-            let (text, end) = server.log(offset);
+            let (text, end) = server.services.log.read(offset);
             offset = Some(end);
             append(&view, &text);
             drop(view);

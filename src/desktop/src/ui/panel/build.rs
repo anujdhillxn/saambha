@@ -126,7 +126,7 @@ impl Panel {
         logs_button.connect_clicked(move |_| logs());
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
             panel.state.viewing.replace(None);
-            panel.server.new_conversation();
+            panel.server.services.new_conversation();
             panel.show(None);
             panel.focus();
         }));

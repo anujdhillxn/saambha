@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::ui::server::TaskListing;
+use crate::ui::view::TaskListing;
 
 use super::*;
 use super::faded::Faded;
