@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::status::{Activity, Step, Work};
-use crate::ui::server::{Listing, TaskListing};
+use crate::ui::view::{Listing, TaskListing};
 
 /// A task as listed in the sidebar.
 #[derive(PartialEq)]
@@ -192,7 +192,7 @@ pub(super) fn working_rows(work: Option<&Work>) -> Vec<Step> {
 mod tests {
     use super::*;
     use crate::status::Watching;
-    use crate::ui::server::SubtaskRun;
+    use crate::ui::view::SubtaskRun;
 
     fn news(subtasks: &[&str]) -> TaskListing {
         let task = crate::tasks::Task { name: "news".into(), on: Some(true), runs: vec!["news-1".into()], running: false, about: Default::default() };

@@ -13,7 +13,8 @@ use crate::status::{Activity, Step, Watching};
 use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::{Server, TaskRun, View};
+use crate::ui::server::Server;
+use crate::ui::view::{TaskRun, View};
 use crate::ui::theme;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
@@ -174,7 +175,7 @@ impl Panel {
         let was_open = self.composer.current().as_deref() == Some(session.as_str());
         if was_open {
             self.state.viewing.replace(None);
-            self.server.new_conversation();
+            self.server.services.new_conversation();
         }
         self.conversations.hide(&session);
         self.show(None);
@@ -301,7 +302,7 @@ impl Panel {
         if let Some(status) = status {
             self.apply_status(status);
         }
-        let current = self.server.open_conversation();
+        let current = self.server.services.open.shown();
         self.composer.shows(current.clone());
         // Only update live activity synchronously for the conversation already rendered in [chat];
         // when switching conversations, show_view swaps messages and activity together.
@@ -317,7 +318,7 @@ impl Panel {
         let prev = self.activity.borrow().clone();
         let prev_current = self.composer.current();
         self.apply_status(status);
-        let current = self.server.open_conversation();
+        let current = self.server.services.open.shown();
         self.composer.shows(current.clone());
         self.show_activity(current.as_deref());
         if self.refreshes.get() == 0 || needs_view_refresh(&prev, status, prev_current.as_deref(), current.as_deref()) {

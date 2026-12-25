@@ -30,5 +30,6 @@ pub mod setup;
 
 pub mod theme;
 pub mod tooltip;
+pub mod view;
 pub mod working;
 pub mod x11;

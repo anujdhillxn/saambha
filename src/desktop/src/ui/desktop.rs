@@ -165,7 +165,7 @@ impl Desktop {
             if press.moved.is_some() || dx.hypot(dy) >= DRAG_FROM {
                 d.dropped(dx, dy);
             } else if d.dot.look().speaking {
-                d.server.stop_speaking();
+                d.server.services.speaker.stop();
             } else {
                 d.toggle_panel();
             }
@@ -246,7 +246,7 @@ impl Desktop {
 
     fn watch_status(self: &Rc<Self>) {
         let me = Rc::downgrade(self);
-        let mut changes = self.server.status();
+        let mut changes = self.server.services.status.subscribe();
         glib::spawn_future_local(async move {
             loop {
                 let activity = changes.borrow_and_update().clone();

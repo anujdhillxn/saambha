@@ -178,7 +178,7 @@ impl Defaults {
     fn show_segments(self: &Rc<Self>) {
         let current = self.server.services.harnesses.defaults().harness;
         let picker = harness_segments(&self.server.services.harnesses.all(), &current, glib::clone!(#[weak(rename_to = this)] self, move |name| {
-            this.server.set_default_harness(name);
+            this.server.services.harnesses.set_default_harness(name);
             this.model_and_effort();
             this.show_why();
         }));
@@ -282,7 +282,7 @@ impl Defaults {
             let list = model_list(models, &current.model, glib::clone!(#[strong] server, move |model| server.set_default_model(model)));
             fields.append(&list);
             fields.append(&label("Effort", "setting-name"));
-            let effort = effort_slider(efforts, &current.effort, move |value| server.set_default_effort(value));
+            let effort = effort_slider(efforts, &current.effort, move |value| server.services.harnesses.set_default_effort(value));
             effort.update_property(&[gtk::accessible::Property::Label("Effort")]);
             fields.append(&effort);
         })));

@@ -7,7 +7,7 @@ use gtk::{glib, pango};
 
 use crate::agents::team::Worker;
 use crate::ui::chat;
-use crate::ui::server::{SubtaskRun, TaskRun};
+use crate::ui::view::{SubtaskRun, TaskRun};
 use crate::ui::theme;
 
 use super::sidebar::accordion_toggle;
@@ -18,7 +18,7 @@ impl Panel {
     pub(super) fn open_task(self: &Rc<Self>, name: &str) {
         self.tasks.mark_seen(name);
         self.state.viewing.replace(Some(name.to_string()));
-        self.server.new_conversation();
+        self.server.services.new_conversation();
         self.show(None);
     }
 

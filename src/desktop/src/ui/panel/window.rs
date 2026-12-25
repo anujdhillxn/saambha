@@ -3,7 +3,7 @@
 
 use crate::history::{Entry, Page};
 use crate::ui::chat::Row;
-use crate::ui::server::Span;
+use crate::ui::view::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Edge { Older, Newer }

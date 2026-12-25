@@ -1,4 +1,4 @@
-use crate::ui::server::Listing;
+use crate::ui::view::Listing;
 
 use super::*;
 use super::faded::Faded;
@@ -63,7 +63,7 @@ impl Conversations {
         let mut pinned = self.pinned.borrow_mut();
         if pinned.remove(session) { self.ui.pins.save(&pinned); }
         drop(pinned);
-        self.ui.server.delete_conversation(session);
+        self.ui.server.services.delete_conversation(session);
     }
 
     pub(super) fn toggle_pin(&self, session: &str) {
