@@ -1,15 +1,20 @@
 //! The agent's reply: one JSON document, {"say": "...", "reply": <component>, "next": "..."}. "say" is spoken
-//! aloud (spoken requests only); "reply" is drawn in the chat from the standard components below; "next"
-//! is what the user would likely send next, offered in the empty command field; "branch", a message to
-//! carry on with in a copy of the conversation, which then opens (see Services::branch). Markdown is only ever
-//! the text of a component, never the reply itself. Any component can be a ref to a JSON file a script
-//! wrote (see resolve). A reply that isn't valid is sent back to the agent with what's wrong (see check).
+//! aloud (spoken requests only); "reply" is drawn in the chat from the standard components below, nested or
+//! as a flat list (see tree); "next" is what the user would likely send next, offered in the empty command
+//! field; "branch", a message to carry on with in a copy of the conversation, which then opens (see
+//! Services::branch). Markdown is only ever the text of a component, never the reply itself. Any component
+//! can be a ref to a JSON file a script wrote (see resolve), followed as it changes if it's live. A reply
+//! that isn't valid is sent back to the agent with what's wrong (see check).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use tree::Tree;
+
+mod tree;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
@@ -110,6 +115,13 @@ pub enum Component {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         caption: String,
     },
+    /// What the file at [path] holds, followed while it's shown (see refresh): [snapshot] is what it last
+    /// validly held, when it was last [modified] (see modified). The agent writes only the path and "live".
+    #[schemars(skip)]
+    Ref { path: String, live: bool, modified: u64, snapshot: Box<Component> },
+    /// In a draft, the place of a component still to come.
+    #[schemars(skip)]
+    Skeleton,
 }
 
 /// Something to tick done: ticking it changes [done] in the reply itself, as the history keeps it (see
@@ -155,8 +167,8 @@ const MAX_COLUMNS: u32 = 4;
 const MAX_NEXT_CHARS: usize = 200;
 
 /// Close a JSON prefix at its last usable value, leaving depth checks to the
-/// same deserializer that reads the final reply.
-fn prefix(text: &str) -> Option<Value> {
+/// same deserializer that reads the final reply. With it, whether the last entry of a flat reply is cut short.
+fn prefix(text: &str) -> Option<(Value, bool)> {
     #[derive(Clone, Copy, PartialEq)]
     enum Position { Document, Component, Children, Data }
 
@@ -177,13 +189,14 @@ fn prefix(text: &str) -> Option<Value> {
     while let Some(parent) = stack.last_mut() {
         input = input.trim_start();
         let Some(&token) = input.as_bytes().first() else { break };
-        let type_value = parent.position == Position::Component && field.as_deref() == Some("type");
+        // Cut short, these would name something else.
+        let whole = parent.position == Position::Component && matches!(field.as_deref(), Some("type" | "id"));
         match token {
             b'{' | b'[' => {
                 key = token == b'{';
                 let position = match (parent.position, field.as_deref(), token) {
                     (Position::Document, Some("reply"), b'{') | (Position::Children, _, b'{') => Position::Component,
-                    (Position::Component, Some("children" | "items"), b'[') => Position::Children,
+                    (Position::Document, Some("reply"), b'[') | (Position::Component, Some("children" | "items"), b'[') => Position::Children,
                     _ => Position::Data,
                 };
                 stack.push(Frame { position, close: if key { '}' } else { ']' }, before: end, atomic: false });
@@ -213,14 +226,14 @@ fn prefix(text: &str) -> Option<Value> {
                             field = Some(name);
                             continue;
                         }
-                        if type_value {
-                            parent.atomic = matches!(value.as_str(), Some("image" | "choices" | "ref"));
+                        if whole && field.as_deref() == Some("type") {
+                            parent.atomic = value.as_str().is_some_and(atomic);
                         }
                         end = text.len() - input.len();
                         field = None;
                         continue;
                     }
-                    Err(error) if !key && !type_value && token == b'"' && error.is_eof() => {
+                    Err(error) if !key && !whole && token == b'"' && error.is_eof() => {
                         // At most a surrogate pair (two unicode escapes) can be pending.
                         let start = text.len() - input.len();
                         for _ in 0..3 {
@@ -249,14 +262,23 @@ fn prefix(text: &str) -> Option<Value> {
     let mut json = text[..end].to_owned();
     if quote { json.push('"'); }
     json.extend(stack.iter().rev().map(|frame| frame.close));
-    serde_json::from_str(&json).ok()
+    let unfinished = stack.len() > 2 && stack[1].close == ']';
+    Some((serde_json::from_str(&json).ok()?, unfinished))
+}
+
+/// Whether a component of type [kind] shows only once it's whole.
+fn atomic(kind: &str) -> bool {
+    matches!(kind, "image" | "choices" | "ref")
 }
 
 pub(crate) fn draft(text: &str, skills: &[PathBuf], refs: &Path) -> Option<Component> {
-    let mut document = prefix(unfenced(text.trim()))?;
+    let (mut document, unfinished) = prefix(unfenced(text.trim()))?;
     if let Some(reply) = document.get_mut("reply").filter(|r| !r.is_null()) {
-        let places: Vec<_> = skills.iter().map(PathBuf::as_path).chain([refs]).collect();
-        let component: Component = serde_json::from_value(readable(reply.take(), &places)?).ok()?;
+        let mut tree = Tree::new(reply.take(), unfinished).ok()?;
+        for node in &mut tree.nodes {
+            if resolve(&mut node.value, skills, refs).is_err() { node.value = Value::Null; }
+        }
+        let component: Component = serde_json::from_value(tree.build(readable)?).ok()?;
         component.check(skills).ok()?;
         return Some(component);
     }
@@ -264,45 +286,28 @@ pub(crate) fn draft(text: &str, skills: &[PathBuf], refs: &Path) -> Option<Compo
     (!say.trim().is_empty()).then(|| Component::Text { text: say.into() })
 }
 
-/// Finish each container after its children so empty groups disappear too.
-fn readable(root: Value, places: &[&Path]) -> Option<Value> {
-    enum Visit {
-        Enter(Value),
-        Finish(Value, &'static str, usize),
+/// [value], the component of [node] with its children, as a draft shows it: if there's enough of it to
+/// show, or as a skeleton if it's a stub waiting for its fill.
+fn readable(node: &tree::Node, mut value: Value) -> Option<Value> {
+    if let Some(Value::Array(fields)) = value.get("fields") {
+        value["fields"] = Value::Object(fields.iter().filter_map(|pair| {
+            Some((pair["name"].as_str()?.to_owned(), pair.get("value")?.clone()))
+        }).collect());
     }
-    let mut pending = vec![Visit::Enter(root)];
-    let mut ready = Vec::new();
-    while let Some(visit) = pending.pop() {
-        match visit {
-            Visit::Enter(mut value) => {
-                if value["type"] == "ref" && resolve(&mut value, places, true).is_err() { continue; }
-                if let Some(Value::Array(fields)) = value.get("fields") {
-                    value["fields"] = Value::Object(fields.iter().filter_map(|pair| {
-                        Some((pair["name"].as_str()?.to_owned(), pair.get("value")?.clone()))
-                    }).collect());
-                }
-                let field = match value["type"].as_str() {
-                    Some("list") => "items",
-                    Some("card" | "grid" | "stack") => "children",
-                    _ => {
-                        if value.is_string() || prepare_component(&mut value) { ready.push(value); }
-                        continue;
-                    }
-                };
-                let children = value.get_mut(field).and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
-                pending.push(Visit::Finish(value, field, ready.len()));
-                pending.extend(children.into_iter().rev().map(Visit::Enter));
-            }
-            Visit::Finish(mut value, field, start) => {
-                let mut children = ready.split_off(start);
-                if field == "children" { children.retain(|child| !child.is_string()); }
-                if children.is_empty() && value["type"] != "card" { continue; }
-                value[field] = Value::Array(children);
-                if prepare_component(&mut value) { ready.push(value); }
-            }
-        }
+    if let Some(children) = value.get_mut("children").and_then(Value::as_array_mut) {
+        children.retain(|child| !child.is_string());
     }
-    ready.pop()
+    let empty = |field: &str| value.get(field).and_then(Value::as_array).is_none_or(Vec::is_empty);
+    let bare = match value["type"].as_str() {
+        Some("list") => empty("items"),
+        Some("grid" | "stack") => empty("children"),
+        _ => false,
+    };
+    let waiting = node.id.is_some() && !node.filled && empty("children");
+    if !waiting && !bare && (value.is_string() || prepare_component(&mut value)) {
+        return Some(value);
+    }
+    node.id.is_some().then(|| serde_json::json!({"type": "skeleton"}))
 }
 
 fn prepare_component(value: &mut Value) -> bool {
@@ -339,7 +344,7 @@ fn prepare_component(value: &mut Value) -> bool {
             }
         }
         Some("fields") => return object.get("fields").and_then(Value::as_object).is_some_and(|f| !f.is_empty()),
-        Some("text" | "image" | "choices" | "list") => {}
+        Some("text" | "image" | "choices" | "list" | "ref") => {}
         _ => return false,
     }
     true
@@ -354,9 +359,11 @@ fn two() -> u32 {
 pub fn check(text: &str, skills: &[PathBuf], refs: &Path) -> Result<Reply, String> {
     let json = unfenced(text.trim());
     let mut document: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("it isn't a valid reply: {e}"))?;
-    if let Some(reply) = document.get_mut("reply") {
-        let places: Vec<&Path> = skills.iter().map(PathBuf::as_path).chain([refs]).collect();
-        resolve(reply, &places, true)?;
+    if let Some(reply) = document.get_mut("reply").filter(|reply| !reply.is_null()) {
+        let mut tree = Tree::new(reply.take(), false)?;
+        tree.nodes.iter_mut().try_for_each(|node| resolve(&mut node.value, skills, refs))?;
+        tree.check_filled()?;
+        *reply = tree.build(|_, value| Some(value)).expect("nothing is left out");
     }
     let document: Document = serde_json::from_value(document).map_err(|e| format!("it isn't a valid reply: {e}"))?;
     if document.say.is_empty() && document.reply.is_none() {
@@ -369,6 +376,9 @@ pub fn check(text: &str, skills: &[PathBuf], refs: &Path) -> Result<Reply, Strin
         reply.check(skills)?;
     }
     let details = document.reply.as_ref().map(|reply| serde_json::to_string(reply).expect("a component as JSON")).unwrap_or_default();
+    if document.reply.is_some() && component(&details).is_none() {
+        return Err(tree::TOO_DEEP.into()); // for the history to read back
+    }
     Ok(Reply { summary: document.say, details, next: document.next.trim().to_string(), branch: document.branch.trim().to_string(), error: None })
 }
 
@@ -417,27 +427,16 @@ pub fn hook(on_done: &[String], skills: &[PathBuf]) -> Result<(Vec<String>, Path
 
 /// The component at [path] in [details] that can be ticked (a check, or a card with one), if there is one.
 pub fn tickable_at(details: &str, path: &[usize]) -> Option<Component> {
-    let mut at = component(details)?;
-    for &i in path {
-        at = match at {
-            Component::Grid { mut children, .. } | Component::Stack { mut children, .. } | Component::Card { mut children, .. } => {
-                (i < children.len()).then(|| children.swap_remove(i))?
-            }
-            Component::List { mut items } => match (i < items.len()).then(|| items.swap_remove(i))? {
-                Item::Component(c) => c,
-                Item::Text(_) => return None,
-            },
-            _ => return None,
-        };
-    }
-    at.checkbox().is_some().then_some(at)
+    let mut root = component(details)?;
+    let at = root.at(path)?.shown();
+    at.checkbox().is_some().then(|| at.clone())
 }
 
 /// [details] with the check, or card with one, at [path] ticked [done], if there's one there. A path is the
 /// index of each child on the way down: of a grid's, stack's or card's children, or a list's items.
 pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
     changed_at(details, path, |at| {
-        at.checkbox_mut()?.done = done;
+        at.shown().checkbox_mut()?.done = done;
         Some(())
     }).map(|(details, ())| details)
 }
@@ -445,7 +444,7 @@ pub fn set_done(details: &str, path: &[usize], done: bool) -> Option<String> {
 /// [details] with the choices at [path] answered [chosen], and the answer to send (see answer), if
 /// they're there, not answered yet, and [chosen] is an answer to them.
 pub fn choose(details: &str, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
-    changed_at(details, path, |at| match at {
+    changed_at(details, path, |at| match at.shown() {
         Component::Choices { text, multiple, options, chosen: was } if was.is_empty() && !chosen.is_empty()
             && (*multiple || chosen.len() == 1) && chosen.iter().all(|c| options.contains(c)) => {
             *was = chosen.to_vec();
@@ -469,48 +468,82 @@ pub fn answer(text: &str, chosen: &[String]) -> String {
 /// and [change] did.
 fn changed_at<T>(details: &str, path: &[usize], change: impl FnOnce(&mut Component) -> Option<T>) -> Option<(String, T)> {
     let mut root = component(details)?;
-    let mut at = &mut root;
-    for &i in path {
-        at = match at {
-            Component::Grid { children, .. } | Component::Stack { children, .. } | Component::Card { children, .. } => children.get_mut(i)?,
-            Component::List { items } => match items.get_mut(i)? {
-                Item::Component(c) => c,
-                Item::Text(_) => return None,
-            },
-            _ => return None,
-        };
-    }
-    let said = change(at)?;
+    let said = change(root.at(path)?)?;
     Some((serde_json::to_string(&root).expect("a component as JSON"), said))
 }
 
-/// [value] with each {"type": "ref", "path": "<file>"} in it replaced by the component in that file, so a
-/// script can write a long reply and the agent only point to it. The file must be in one of [places], and
-/// is read now: the reply keeps what it held. A file can't hold refs itself ([outer] is false inside one).
-fn resolve(value: &mut serde_json::Value, places: &[&Path], outer: bool) -> Result<(), String> {
-    match value {
-        serde_json::Value::Object(object) if object.get("type").and_then(|t| t.as_str()) == Some("ref") => {
-            let path = object.get("path").and_then(|p| p.as_str()).ok_or("a ref has no \"path\"")?;
-            if !outer {
-                return Err(format!("{path} is a ref inside a ref's file: write the component itself there"));
-            }
-            if object.len() != 2 {
-                return Err(format!("a ref (to {path}) has only \"type\" and \"path\""));
-            }
-            let file = std::fs::canonicalize(path).ok().filter(|file| file.is_file()
-                && places.iter().filter_map(|place| std::fs::canonicalize(place).ok()).any(|place| file.starts_with(place)));
-            let Some(file) = file else {
-                let places = places.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" or ");
-                return Err(format!("a ref's path {path} isn't a file in {places}"));
-            };
-            let text = std::fs::read_to_string(&file).map_err(|e| format!("a ref's file {path} can't be read: {e}"))?;
-            *value = serde_json::from_str(&text).map_err(|e| format!("a ref's file {path} isn't JSON: {e}"))?;
-            resolve(value, places, false)
-        }
-        serde_json::Value::Object(object) => object.values_mut().try_for_each(|v| resolve(v, places, outer)),
-        serde_json::Value::Array(items) => items.iter_mut().try_for_each(|v| resolve(v, places, outer)),
-        _ => Ok(()),
+/// Replaces [value], if it's a {"type": "ref", "path": "<file>"}, with the component in that file, so a
+/// script can write a long reply and the agent only point to it: the reply keeps what it held. With
+/// "live": true, it's a Component::Ref of it.
+fn resolve(value: &mut Value, skills: &[PathBuf], refs: &Path) -> Result<(), String> {
+    let Some(object) = value.as_object().filter(|object| object.get("type").is_some_and(|kind| kind == "ref")) else { return Ok(()) };
+    let path = object.get("path").and_then(Value::as_str).ok_or("a ref has no \"path\"")?;
+    if object.keys().any(|key| !["type", "path", "live"].contains(&key.as_str())) {
+        return Err(format!("a ref (to {path}) has only \"type\", \"path\" and \"live\""));
     }
+    let live = object.get("live").map_or(Some(false), Value::as_bool).ok_or_else(|| format!("\"live\" of a ref (to {path}) is true or false"))?;
+    let held = read(path, skills, refs)?;
+    let component = match live {
+        true => Component::Ref { path: path.into(), live, modified: held.modified, snapshot: Box::new(held.component) },
+        false => held.component,
+    };
+    *value = serde_json::to_value(component).expect("a component as JSON");
+    Ok(())
+}
+
+/// What a ref's file holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    component: Component,
+    modified: u64,
+}
+
+/// What the file at [path], a ref's, holds now: one component, with no refs itself. The file must be in one
+/// of [skills] or [refs].
+pub fn read(path: &str, skills: &[PathBuf], refs: &Path) -> Result<Held, String> {
+    let places = || skills.iter().map(PathBuf::as_path).chain([refs]);
+    let file = std::fs::canonicalize(path).ok().filter(|file| file.is_file()
+        && places().filter_map(|place| std::fs::canonicalize(place).ok()).any(|place| file.starts_with(place)));
+    let Some(file) = file else {
+        let places = places().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" or ");
+        return Err(format!("a ref's path {path} isn't a file in {places}"));
+    };
+    let wrong = |e: &dyn std::fmt::Display| format!("a ref's file {path} isn't a valid component: {e}");
+    // Before it's read, so a change meanwhile shows as one.
+    let modified = modified(path).unwrap_or_default();
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("a ref's file {path} can't be read: {e}"))?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| format!("a ref's file {path} isn't JSON: {e}"))?;
+    if !value.is_object() {
+        return Err(wrong(&"it holds one component, an object"));
+    }
+    let tree = Tree::new(value, false).map_err(|e| wrong(&e))?;
+    if tree.nodes.iter().any(|node| node.value["type"] == "ref") {
+        return Err(format!("{path} has a ref inside a ref's file: write the component itself there"));
+    }
+    let value = tree.build(|_, value| Some(value)).expect("nothing is left out");
+    let component: Component = serde_json::from_value(value).map_err(|e| wrong(&e))?;
+    component.check(skills).map_err(|e| wrong(&e))?;
+    Ok(Held { component, modified })
+}
+
+/// When the file at [path] was last changed, in milliseconds, if it's there.
+pub fn modified(path: &str) -> Option<u64> {
+    let since = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_millis() as u64)
+}
+
+/// [details] with the live ref at [path] holding [held], and the component to show for it, if that's
+/// another than before. None if there's nothing to keep.
+pub fn refresh(details: &str, path: &[usize], held: Held) -> Option<(String, Option<Component>)> {
+    let refreshed = changed_at(details, path, |at| {
+        let Component::Ref { modified, snapshot, .. } = at else { return None };
+        let changed = **snapshot != held.component;
+        if !changed && *modified == held.modified { return None; }
+        *modified = held.modified;
+        **snapshot = held.component;
+        Some(changed.then(|| (**snapshot).clone()))
+    })?;
+    component(&refreshed.0).is_some().then_some(refreshed)
 }
 
 fn unfenced(text: &str) -> &str {
@@ -571,6 +604,26 @@ impl Component {
         }
     }
 
+    /// The component at [path] in it: a live ref's children are its snapshot's.
+    fn at(&mut self, path: &[usize]) -> Option<&mut Component> {
+        path.iter().try_fold(self, |at, &i| match at.shown() {
+            Component::Grid { children, .. } | Component::Stack { children, .. } | Component::Card { children, .. } => children.get_mut(i),
+            Component::List { items } => match items.get_mut(i)? {
+                Item::Component(c) => Some(c),
+                Item::Text(_) => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// What's drawn for it: its snapshot, if it's a live ref.
+    fn shown(&mut self) -> &mut Component {
+        match self {
+            Component::Ref { snapshot, .. } => snapshot,
+            other => other,
+        }
+    }
+
     /// Its check, if it can be ticked.
     pub fn checkbox(&self) -> Option<&Check> {
         match self {
@@ -611,6 +664,8 @@ impl Component {
             Component::Choices { text, options, chosen, .. } => std::iter::once(text.clone()).filter(|t| !t.is_empty())
                 .chain(options.iter().enumerate().map(|(i, o)| format!("{}. {o}{}", i + 1, if chosen.contains(o) { " (chosen)" } else { "" })))
                 .collect(),
+            Component::Ref { snapshot, .. } => vec![snapshot.text()],
+            Component::Skeleton => Vec::new(),
         };
         parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
     }
@@ -755,6 +810,101 @@ mod tests {
         assert!(check(format!(r#"{{"type": "ref", "path": "{broken}"}}"#)).unwrap_err().contains("isn't JSON"));
         let bad = file(&refs, "bad.json", r#"{"type": "carousel"}"#);
         assert!(check(format!(r#"{{"type": "ref", "path": "{bad}"}}"#)).unwrap_err().contains("unknown variant `carousel`"));
+    }
+
+    /// A folder for refs, with [json] in its live.json, whose path is the second.
+    fn live(json: &str) -> (tempfile::TempDir, String) {
+        let refs = tempfile::tempdir().unwrap();
+        let path = refs.path().join("live.json");
+        std::fs::write(&path, json).unwrap();
+        (refs, path.display().to_string())
+    }
+
+    #[test]
+    fn a_live_ref_keeps_its_path_and_follows_its_file() {
+        let (refs, path) = live(r#"{"type": "stack", "children": [{"type": "check", "done": false, "text": "one"}]}"#);
+        for reply in [format!(r#"{{"type": "stack", "children": [{{"type": "ref", "path": "{path}", "live": true}}]}}"#),
+                      format!(r#"[{{"children": [{{"id": "r", "type": "ref"}}]}}, {{"id": "r", "path": "{path}", "live": true}}]"#)] {
+            std::fs::write(&path, r#"{"type": "stack", "children": [{"type": "check", "done": false, "text": "one"}]}"#).unwrap();
+            let details = check(&format!(r#"{{"reply": {reply}}}"#), &[], refs.path()).unwrap().details;
+            let kept: Value = serde_json::from_str(&details).unwrap();
+            assert_eq!((&kept["children"][0]["path"], &kept["children"][0]["live"]), (&Value::from(path.as_str()), &Value::from(true)));
+            assert_eq!(as_text(&details), "[ ] one");
+
+            let ticked = set_done(&details, &[0, 0], true).unwrap();
+            assert_eq!(as_text(&ticked), "[x] one");
+            assert!(matches!(tickable_at(&ticked, &[0, 0]), Some(Component::Check(_))));
+
+            std::fs::write(&path, r#"{"type": "text", "text": "two"}"#).unwrap();
+            let held = read(&path, &[], refs.path()).unwrap();
+            assert_eq!(refresh(&details, &[], held.clone()), None, "not a live ref");
+            let (now, shown) = refresh(&details, &[0], held.clone()).unwrap();
+            assert_eq!((as_text(&now).as_str(), shown), ("two", Some(Component::Text { text: "two".into() })));
+            assert_eq!(refresh(&now, &[0], held.clone()), None);
+            let touched = Held { modified: held.modified + 1, ..held };
+            assert_eq!(refresh(&now, &[0], touched).unwrap().1, None, "nothing new to draw");
+        }
+    }
+
+    #[test]
+    fn a_refs_file_holds_one_valid_component() {
+        let (refs, path) = live("");
+        for json in ["{", r#"{"type": "text"}"#, r#"[{"type": "text", "text": "x"}]"#, r#"{"type": "grid", "columns": 9, "children": []}"#,
+                     r#"{"type": "skeleton"}"#, &format!(r#"{{"type": "list", "items": [{{"type": "ref", "path": "{path}"}}]}}"#)] {
+            std::fs::write(&path, json).unwrap();
+            assert!(read(&path, &[], refs.path()).is_err(), "{json}");
+        }
+        std::fs::write(&path, r#"{"type": "fields", "fields": {"type": "ref"}}"#).unwrap();
+        assert!(read(&path, &[], refs.path()).is_ok(), "a field's name is only data");
+        for extra in [r#""live": "yes""#, r#""snapshot": {"type": "text", "text": "x"}"#] {
+            assert!(check(&format!(r#"{{"reply": {{"type": "ref", "path": "{path}", {extra}}}}}"#), &[], refs.path()).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_flat_reply_is_kept_as_the_nested_one() {
+        let nested = check_(r#"{"reply": {"type": "stack", "children": [{"type": "grid", "columns": 2, "children": [{"type": "card", "title": "A", "body": "one"}]}]}}"#);
+        let flat = check_(r#"{"reply": [{"children": [{"id": "g", "type": "grid", "columns": 2}]}, {"id": "g", "children": [{"id": "a", "type": "card", "title": "A"}]}, {"id": "a", "body": "one"}]}"#);
+        assert_eq!(flat, nested);
+        assert!(check_(r#"{"reply": []}"#).unwrap_err().contains("empty"));
+        assert!(check_(r#"{"reply": {"type": "stack", "children": [{"id": "a", "type": "text", "text": "x"}]}}"#).is_err(), "ids are a flat reply's");
+        assert!(check_(r#"{"say": "Hi", "reply": null}"#).is_ok());
+    }
+
+    #[test]
+    fn a_flat_reply_the_history_couldnt_read_back_is_refused() {
+        let chain = |n: usize| {
+            let entries: String = (1..n).map(|i| format!(r#", {{"id": "{i}", "children": [{{"id": "{}", "type": "stack"}}]}}"#, i + 1)).collect();
+            check_(&format!(r#"{{"reply": [{{"children": [{{"id": "1", "type": "stack"}}]}}{entries}, {{"id": "{n}", "children": []}}]}}"#))
+        };
+        assert!(component(&chain(40).unwrap().details).is_some());
+        assert_eq!(chain(63).unwrap_err(), tree::TOO_DEEP);
+    }
+
+    fn kinds(component: &Component) -> Vec<String> {
+        let value = serde_json::to_value(component).unwrap();
+        value["children"].as_array().unwrap().iter().map(|child| child["type"].as_str().unwrap().into()).collect()
+    }
+
+    #[test]
+    fn a_draft_shows_skeletons_till_their_fills_come() {
+        let start = r#"{"reply": [{"type": "grid", "children": [{"id": "a1", "type": "card", "title": "One"}, {"id": "a10", "type": "text"}, {"id": "i", "type": "image"}"#;
+        for (rest, expected) in [
+            ("", ["skeleton", "skeleton", "skeleton"]),
+            ("]}, ", ["skeleton", "skeleton", "skeleton"]),
+            (r#"]}, {"id": "a1"#, ["skeleton", "skeleton", "skeleton"]), // maybe a10
+            (r#"]}, {"text": "whose", "#, ["skeleton", "skeleton", "skeleton"]),
+            (r#"]}, {"id": "a10", "text": "Hel"#, ["skeleton", "text", "skeleton"]),
+            (r#"]}, {"id": "a1", "body": "He"#, ["card", "skeleton", "skeleton"]),
+            (r#"]}, {"id": "i", "src": "/pho"#, ["skeleton", "skeleton", "skeleton"]),
+            (r#"]}, {"id": "i", "src": "/photo.png"}"#, ["skeleton", "skeleton", "image"]),
+        ] {
+            assert_eq!(kinds(&preview(&format!("{start}{rest}")).unwrap()), expected, "{rest}");
+        }
+        let nested = preview(r#"{"reply": [{"children": [{"id": "g", "type": "grid"}, {"type": "text", "text": "in"}]}, {"id": "g", "children": [{"id": "x", "type": "table"}"#).unwrap();
+        assert_eq!(kinds(&nested), ["grid", "text"]);
+        assert_eq!(preview(r#"{"reply": [{"id": "", "type": "text", "text": "Hel"#), Some(Component::Text { text: "Hel".into() }));
+        assert_eq!(preview(r#"{"say": "Hi", "reply": ["#), None);
     }
 
     #[test]

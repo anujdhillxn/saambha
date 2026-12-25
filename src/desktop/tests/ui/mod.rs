@@ -8,6 +8,8 @@ mod activity;
 use activity::*;
 mod chat;
 use chat::*;
+mod components;
+use components::*;
 mod widgets;
 use widgets::*;
 mod conversations;
@@ -60,7 +62,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 30] = [
+    let checks: [(&str, Check); 32] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -74,6 +76,8 @@ pub(super) fn run() -> std::process::ExitCode {
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("live_draft_stays_visible", live_draft_stays_visible),
+        ("stubs_show_as_skeletons_till_filled", stubs_show_as_skeletons_till_filled),
+        ("a_live_ref_follows_its_file_while_shown", a_live_ref_follows_its_file_while_shown),
         ("long_intermediate_notes_wrap_inside_the_conversation", long_intermediate_notes_wrap_inside_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
         ("thinking_indicator_shows_while_working_without_active_step", thinking_indicator_shows_while_working_without_active_step),

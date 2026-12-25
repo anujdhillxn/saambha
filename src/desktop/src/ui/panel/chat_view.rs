@@ -1,9 +1,11 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gtk::glib;
+use gtk::{gio, glib};
 use gtk::prelude::*;
 
+use crate::agent::reply::{self, Component as Reply};
 use crate::history::Page;
+use crate::ui::blocks::Live;
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::theme;
@@ -432,7 +434,7 @@ impl ChatView {
         }
         clear(&self.draft);
         if let Some(component) = &draft {
-            let inert = blocks::Actions { done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}) };
+            let inert = blocks::Actions { done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}), live: Box::new(|_, _| {}) };
             self.draft.append(&blocks::widget(&component.component, &Rc::new(inert)));
         }
         self.draft.set_visible(draft.is_some());
@@ -447,20 +449,22 @@ impl ChatView {
             Row::Steps(steps, usage) => taken(&steps, usage.as_ref()).upcast(),
             Row::Reply(text) => bubble("reply", &text).upcast(),
             Row::Details(text, exchange) => {
-                let component = crate::agent::reply::component(&text)?;
+                let component = reply::component(&text)?;
                 crate::ui::blocks::widget(&component, &self.actions(session, exchange))
             }
         })
     }
 
     /// What using the reply [exchange] in [session] does: ticking a check changes it in the history, and
-    /// submitting choices does too, then sends the answer as the user's command. What's shown changes
-    /// with them, so the reply isn't drawn again for it.
+    /// submitting choices does too, then sends the answer as the user's command. What a live ref's file
+    /// comes to hold while it's drawn does too. What's shown changes with them, so the reply isn't drawn
+    /// again for it.
     fn actions(&self, session: &str, exchange: i64) -> Rc<crate::ui::blocks::Actions> {
         let (server, window, paging, session) = (self.server.clone(), Rc::downgrade(&self.window), self.paging.clone(), session.to_string());
         let changed = Rc::new(move |details: String| {
             if let Some(window) = window.upgrade() { window.borrow_mut().change_details(exchange, &details); }
         });
+        let live = (server.clone(), session.clone(), changed.clone());
         let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, paging));
         Rc::new(crate::ui::blocks::Actions {
             done: Box::new(move |path, ticked| {
@@ -476,6 +480,17 @@ impl ChatView {
                 paging.borrow_mut().position = Position::End;
                 let (server, session) = (server.clone(), session.clone());
                 glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
+            }),
+            live: Box::new(move |place, followed| {
+                let (server, session, changed) = live.clone();
+                follow(place, followed, move |path, file| {
+                    let (server, session, changed) = (server.clone(), session.clone(), changed.clone());
+                    async move {
+                        let (details, component) = server.refresh(&session, exchange, &path, &file).await?;
+                        changed(details);
+                        component
+                    }
+                });
             }),
         })
     }
@@ -499,6 +514,34 @@ impl ChatView {
         let adjustment = self.scroller.vadjustment();
         adjustment.set_value(end(&adjustment));
     }
+}
+
+/// Draws what [live]'s file holds, as [read] gives it (None: nothing new), each time it changes, till
+/// [place], where it's drawn, is gone. Changes while it's being read are read once, after.
+fn follow<R: Future<Output = Option<Reply>>>(place: &gtk::Box, live: Live, read: impl Fn(Vec<usize>, String) -> R + 'static) {
+    // Told of a file renamed onto it too, as it's its folder that's watched.
+    let monitor = gio::File::for_path(&live.file).monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE);
+    let monitor = match monitor {
+        Ok(monitor) => monitor,
+        Err(e) => return log::warn!("Can't follow {}: {e}", live.file),
+    };
+    let changed = Rc::new(tokio::sync::Notify::new());
+    monitor.connect_changed(glib::clone!(#[strong] changed, move |_, _, _, _| changed.notify_one()));
+    if reply::modified(&live.file).is_some_and(|modified| modified != live.modified) {
+        changed.notify_one(); // while it wasn't drawn
+    }
+    let reading = glib::spawn_future_local(async move {
+        loop {
+            changed.notified().await;
+            if let Some(component) = read(live.path.clone(), live.file.clone()).await {
+                (live.show)(&component);
+            }
+        }
+    });
+    place.connect_destroy(move |_| {
+        monitor.cancel();
+        reading.abort();
+    });
 }
 
 /// How much of the chat [widgets], rows next to each other in it, take up, with the spacing between

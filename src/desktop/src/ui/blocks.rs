@@ -22,10 +22,24 @@ const WRAPS: i32 = 1;
 /// The longest an image's URL may take to download before it's shown as not loaded.
 const DOWNLOAD_SECONDS: &str = "30";
 
+/// A live ref is drawn in the box.
+pub type OnLive = Box<dyn Fn(&gtk::Box, Live)>;
+
 /// What a reply's components do when they're used.
 pub struct Actions {
     pub done: OnDone,
     pub choose: OnChoose,
+    pub live: OnLive,
+}
+
+/// A live ref, to follow while it's drawn (see reply::Component::Ref).
+pub struct Live {
+    /// Where it is in its reply.
+    pub path: Vec<usize>,
+    pub file: String,
+    pub modified: u64,
+    /// Draws what its file holds now in place of what it did.
+    pub show: Box<dyn Fn(&Component)>,
 }
 
 /// [component] as a widget, as wide as the chat.
@@ -150,6 +164,24 @@ fn build(component: &Component, path: &[usize], actions: &Rc<Actions>) -> gtk::W
             badge.upcast()
         }
         Component::Image { src, alt, caption } => image(src, alt, caption).upcast(),
+        Component::Ref { path: file, modified, snapshot, .. } => {
+            let place = column(0);
+            place.append(&build(snapshot, path, actions));
+            let show = glib::clone!(#[weak] place, #[strong] actions, #[to_owned] path, move |component: &Component| {
+                while let Some(old) = place.first_child() {
+                    place.remove(&old);
+                }
+                place.append(&build(component, &path, &actions));
+            });
+            (actions.live)(&place, Live { path: path.to_vec(), file: file.clone(), modified: *modified, show: Box::new(show) });
+            place.upcast()
+        }
+        Component::Skeleton => {
+            let skeleton = gtk::Box::builder().accessible_role(gtk::AccessibleRole::Img).height_request(theme::SKELETON_HEIGHT)
+                .hexpand(true).css_classes(["ui-skeleton"]).build();
+            skeleton.update_property(&[gtk::accessible::Property::Label("Loading")]);
+            skeleton.upcast()
+        }
     }
 }
 

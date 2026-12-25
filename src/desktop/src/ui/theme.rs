@@ -159,6 +159,9 @@ pub const CONVERSATION_WIDEST: i32 = 900;
 /// The tallest a reply's image is drawn, so a tall one doesn't fill the chat.
 pub const IMAGE_TALLEST: i32 = 320;
 
+/// The place of a reply's component still to come: a small card's height.
+pub const SKELETON_HEIGHT: i32 = 48;
+
 pub const RADIUS_CARD: i32 = 18;
 pub const RADIUS_BUBBLE: i32 = 16;
 pub const RADIUS_FIELD: i32 = 12;

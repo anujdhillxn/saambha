@@ -254,6 +254,7 @@ window.overlay {
 }
 .ui-image-missing { padding: var(--space-m) var(--space-m); color: @text_muted; }
 .ui-caption { font-size: var(--text-small); color: @text_muted; }
+.ui-skeleton { border-radius: var(--radius-field); background-color: @control; }
 .ui-bullet { color: @text_muted; }
 .ui-badge {
   padding: var(--space-xxs) var(--space-s);
