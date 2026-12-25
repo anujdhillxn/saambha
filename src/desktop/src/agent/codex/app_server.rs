@@ -59,6 +59,16 @@ impl AppServer {
         }
     }
 
+    /// Resuming can replay notifications from earlier turns.
+    pub async fn turn_notification(&mut self, thread: &str, turn: &str) -> Result<(String, Value), String> {
+        loop {
+            let (method, params) = self.notification().await?;
+            if params["threadId"] == thread && (params["turnId"] == turn || params["turn"]["id"] == turn) {
+                return Ok((method, params));
+            }
+        }
+    }
+
     async fn send(&mut self, message: Value) -> Result<(), String> {
         let line = format!("{message}\n");
         self.stdin.write_all(line.as_bytes()).await.map_err(|e| format!("can't write to codex app-server: {e}"))

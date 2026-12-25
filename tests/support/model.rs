@@ -23,6 +23,8 @@ pub enum Answer {
 /// One scripted answer to a request that offers the model tools (see [Model::script]).
 #[derive(Clone, Debug)]
 pub enum Step {
+    /// One SSE completion, released one choice at a time by the test.
+    Stream(Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>>),
     /// Calls the offered tool whose name contains this text, with these arguments.
     Call(String, Value),
     /// Answers with this text.
@@ -82,6 +84,13 @@ impl Model {
     /// Has Ollama report [context] for the model [name] (nothing, unless set: `POST /api/show` answers 404).
     pub fn context(&self, name: &str, context: Context) {
         self.state.lock().unwrap().contexts.insert(name.to_string(), context);
+    }
+
+    /// Queue a gated SSE completion for the next request offering tools. Drop sender to finish.
+    pub fn stream(&self) -> tokio::sync::mpsc::UnboundedSender<Value> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.state.lock().unwrap().script.push_back(Step::Stream(Arc::new(tokio::sync::Mutex::new(rx))));
+        tx
     }
 
     /// Answers the next requests that offer the model tools (a non-empty `tools`) with these steps, in turn.
@@ -154,6 +163,16 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
             (s.answer.clone(), s.prompt_tokens, s.tags.clone(), step, s.contexts.clone())
         };
         let answer = match step {
+            Some(Step::Stream(rx)) => {
+                if stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.is_err() { return; }
+                let mut rx = rx.lock().await;
+                while let Some(choice) = rx.recv().await {
+                    let data = json!({"object":"chat.completion.chunk","model":body["model"],"choices":[choice]});
+                    if stream.write_all(format!("data: {data}\n\n").as_bytes()).await.is_err() { return; }
+                }
+                let _ = stream.write_all(b"data: [DONE]\n\n").await;
+                return;
+            }
             Some(Step::Say(text)) => Answer::Text(text),
             Some(Step::Call(part, args)) => {
                 let name = body["tools"].as_array().into_iter().flatten()

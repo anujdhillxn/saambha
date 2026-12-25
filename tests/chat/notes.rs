@@ -12,7 +12,7 @@ async fn step(app: &App, run: usize, index: usize, number: usize, state: &str, b
     event(app, run, index, &json!({"event":"step_update","step_update":update}).to_string()).await;
 }
 
-async fn activity(app: &App, sent: &str, ordered: &[&str], absent: &[&str]) {
+pub(super) async fn activity(app: &App, sent: &str, ordered: &[&str], absent: &[&str]) {
     assert!(eventually(async || {
         let screen = app.on_screen().await.join("\n");
         let mut rest = screen.as_str();
@@ -20,8 +20,8 @@ async fn activity(app: &App, sent: &str, ordered: &[&str], absent: &[&str]) {
             let Some((_, tail)) = rest.split_once(item) else { return false };
             rest = tail;
         }
-        absent.iter().chain(["```","\"say\"", "\"reply\"", "\"type\""].iter()).all(|s| !screen.contains(s))
-    }).await, "CHAT-34: {sent}; expected {ordered:?} in order without {absent:?}, raw JSON or fences; saw {:?}", app.on_screen().await);
+        absent.iter().chain(["```","\"say\"", "\"reply\"", "\"type\"", "\"fields\""].iter()).all(|s| !screen.contains(s))
+    }).await, "CHAT-33, CHAT-34: {sent}; expected {ordered:?} in order without {absent:?}, raw JSON or fences; saw {:?}", app.on_screen().await);
 }
 
 /// CHAT-34, CHAT-33, CHAT-5

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# The tests' own fake Codex CLI: takes the prompt on stdin when an argument is `-` (as `codex exec` does),
-# else as its last argument, and prints the JSON-lines events the real CLI does, its reply (an
-# agent_message) "You said: <prompt>" as the JSON reply document the system prompt asks for. Any argument
-# that is a thread id it gave (thread-<16 hex>) resumes that thread, wherever it is among the arguments.
+# Fake Codex app-server. A turn/start supplies the prompt and thread id.
+# Replies "You said: <prompt>" as a streamed JSON reply document.
 #
 # Logs each call (its args, prompt, CODEX_HOME, and the text of every file in $CODEX_HOME, links followed)
 # to codex_calls.jsonl both in its working directory and in $CODEX_HOME. Reads, from $CODEX_HOME:
@@ -21,7 +19,7 @@
 #
 # `codex app-server`: the JSON-RPC server Codex 0.177.4 has, its messages as its public schema
 # (codex app-server generate-json-schema) gives them, one JSON object per line on stdin/stdout. It answers
-# initialize, thread/resume, thread/fork and thread/compact/start (any other request gets an empty result), and on a
+# initialize, thread/start, thread/resume, turn/start, thread/fork and thread/compact/start (any other request gets an empty result), and on a
 # compaction streams the compacting turn: turn/started, its contextCompaction item, thread/tokenUsage/updated
 # and turn/completed. For the tests it records, not the wire, but what it did, one JSON line per event in
 # $CODEX_HOME/codex_compactions.jsonl: {event: "started"|"refused"|"finished"|"exited" (the server ended, its
@@ -40,13 +38,12 @@
 # forked thread's, the original left as it is; recorded as {event: "forked", thread: <from>, outcome: <new>}.
 #
 # Every thread keeps its rollout ($CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl): each turn
-# appends its user message, any command it ran, and its answer, as response_items. An argument naming a
-# thread with a rollout (whatever its id) resumes it too. Each call's log line also holds `thread` (the
+# appends its user message, any command it ran, and its answer, as response_items.
+# Each call's log line also holds `thread` (the
 # thread it ran in), `history` (the text of that thread's rollout before the turn, "" for a new thread),
 # `instructions` (the text it was given as its model instructions in place of its built-in ones:
 # `-c model_instructions_file=<path>`, `-c experimental_instructions_file=<path>` or `-c base_instructions=<text>`,
-# in its arguments or $CODEX_HOME/config.toml; null if none) and `output_schema` (the text of the file
-# `--output-schema <path>` names; null if none).
+# in its arguments or $CODEX_HOME/config.toml; null if none) and `output_schema` (the JSON from turn/start outputSchema; null if none).
 # Reads, also from $CODEX_HOME:
 #   codex_reply       a reply JSON document to answer with instead, once (it's removed when used)
 #   codex_cumulative  if there, turn.completed reports the thread's usage summed over all its turns so far
@@ -54,8 +51,115 @@
 set -euo pipefail
 home=${CODEX_HOME:-}
 mode=$(cat "$home/codex_mode" 2>/dev/null || true)
-input=$(mktemp)
-trap 'rm -f "$input"' EXIT
+# A successful login probe; only app-server handles messages.
+if [[ "$*" == "login status" ]]; then exit 0; fi
+rollout_of() { ls "$home"/sessions/*/*/*/rollout-*-"$1".jsonl 2>/dev/null | head -1 || true; }
+prompt() { jq -jr '[.params.input[].text] | join("")' <<<"$msg"; }
+run_turn() (
+files=$( [ -n "$home" ] && cd "$home" 2>/dev/null && find -L . -type f ! -name 'codex_*' ! -name go ! -path './sessions/*' -exec sh -c 'printf "== %s\n%s\n" "$1" "$(cat "$1")"' _ {} \; 2>/dev/null || true)
+# Its instructions and reply schema, as the real CLI takes them.
+instructions="" has_instructions="" config_effort=""
+setting() { # key=value: app-server configuration
+    local k=${1%%=*} v=${1#*=}
+    k=$(tr -d ' ' <<<"$k"); v=$(sed -e 's/^ *//' -e 's/ *$//' <<<"$v")
+    [[ "$v" =~ ^\".*\"$ ]] && v=$(jq -r . <<<"$v" 2>/dev/null || echo "${v:1:${#v}-2}")
+    [[ "$v" =~ ^\'.*\'$ ]] && v=${v:1:${#v}-2}
+    case "$k" in
+        model_instructions_file|experimental_instructions_file) instructions=$(cat "$v" 2>/dev/null || true); has_instructions=1 ;;
+        model_reasoning_effort) config_effort=$v ;;
+        base_instructions) instructions=$v; has_instructions=1 ;;
+    esac
+}
+if [ -n "$home" ] && [ -f "$home/config.toml" ]; then
+    while IFS= read -r l; do [[ "$l" == *=* ]] && setting "$l"; done < <(grep -E '^ *(model_instructions_file|experimental_instructions_file|base_instructions|model_reasoning_effort) *=' "$home/config.toml" || true)
+fi
+for ((i = 0; i < ${#args[@]}; i++)); do
+    a=${args[i]}
+    case "$a" in
+        -c|--config) setting "${args[i + 1]:-}" ;;
+        --config=*) setting "${a#--config=}" ;;
+    esac
+done
+thread=$rpc_thread
+base=$(jq -r '.baseInstructions // .config.base_instructions // empty' <<<"$params")
+if [ -n "$base" ]; then instructions=$base; has_instructions=1; fi
+schema=$(jq -c '.params.outputSchema // empty' <<<"$msg")
+has_schema=$schema
+history=""
+[ -n "$resume" ] && [ -n "$home" ] && history=$(cat "$(rollout_of "$resume")" 2>/dev/null || true)
+line=$(jq -nc --argjson request "$request" --arg effort "$config_effort" --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input <(prompt) \
+    --arg codex_home "$home" --arg files "$files" --arg thread "$thread" --arg history "$history" \
+    --arg instructions "$instructions" --arg hi "$has_instructions" --arg schema "$schema" --arg hs "$has_schema" \
+    '{request:($request + {configEffort:$effort}),args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input, codex_home: $codex_home, files: $files,
+      thread: $thread, history: $history, instructions: (if $hi == "" then null else $instructions end),
+      output_schema: (if $hs == "" then null else $schema end)}' --args -- "$@")
+echo "$line" >> codex_calls.jsonl
+[ -n "$home" ] && [ "$home" != "$PWD" ] && echo "$line" >> "$home/codex_calls.jsonl" 2>/dev/null || true
+
+read -r used cached out < <(cat "$home/codex_usage" 2>/dev/null || echo "10000 4000 300"; echo) || true
+[ -n "$home" ] && echo "$thread" >> "$home/codex_threads" 2>/dev/null || true
+jq -nc --arg t "$thread" '{type: "thread.started", thread_id: $t}'
+echo '{"type": "turn.started"}'
+word=$(prompt | grep -o 'run:[a-z0-9]*' | head -1 | cut -d: -f2 || true)
+if [ -n "$word" ]; then
+    jq -nc --arg c "echo $word" '{type: "item.started", item: {id: "item_0", type: "command_execution", command: $c, aggregated_output: "", exit_code: null, status: "in_progress"}}'
+    if [ "$mode" = hold ]; then
+        for _ in $(seq 300); do [ -e "$home/go" ] && break; sleep 0.1; done
+    fi
+    jq -nc --arg c "echo $word" --arg o "$word" '{type: "item.completed", item: {id: "item_0", type: "command_execution", command: $c, aggregated_output: ($o + "\n"), exit_code: 0, status: "completed"}}'
+fi
+jq -nc '{type: "item.completed", item: {id: "item_1", type: "reasoning", text: "Replying."}}'
+if [ -n "$home" ] && [ -f "$home/codex_reply" ]; then
+    answer=$(jq -c . "$home/codex_reply"); rm -f "$home/codex_reply"
+else
+    answer=$(jq -nc --rawfile p <(prompt) '{say: ("You said: " + $p)}')
+fi
+jq -nc --arg a "$answer" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: $a}}'
+if [ -n "$home" ]; then # the turn, kept in the thread's rollout
+    day=$(date +%Y/%m/%d)
+    mkdir -p "$home/sessions/$day"
+    rollout=$(rollout_of "$thread")
+    if [ -z "$rollout" ]; then
+        rollout="$home/sessions/$day/rollout-$(date +%Y-%m-%dT%H-%M-%S)-$thread.jsonl"
+        jq -nc --arg t "$thread" --arg cwd "$PWD" '{timestamp: (now | todate), type: "session_meta", payload: {id: $t, cwd: $cwd, originator: "codex_app_server", cli_version: "0.177.4"}}' > "$rollout"
+    fi
+    jq -nc --rawfile p <(prompt) '{timestamp: (now | todate), type: "response_item", payload: {type: "message", role: "user", content: [{type: "input_text", text: $p}]}}' >> "$rollout"
+    if [ -n "$word" ]; then
+        jq -nc --arg c "echo $word" --arg o "$word" '{timestamp: (now | todate), type: "response_item", payload: {type: "local_shell_call", action: {type: "exec", command: ["bash", "-lc", $c]}, output: $o}}' >> "$rollout"
+    fi
+    jq -nc --arg a "$answer" '{timestamp: (now | todate), type: "response_item", payload: {type: "message", role: "assistant", content: [{type: "output_text", text: $a}]}}' >> "$rollout"
+fi
+if [ -f "$home/codex_requests" ]; then
+    # Earlier rollout events for a long turn, before the final token counts.
+    if [ -f "$home/codex_events" ]; then
+        cat "$home/codex_events" >> "$rollout"
+        printf "%s" "$rollout" > "$home/codex_rollout_path"
+    fi
+    window=$(cat "$home/codex_window" 2>/dev/null || echo 258400)
+    day=$(date +%Y/%m/%d)
+    mkdir -p "$home/sessions/$day"
+    rollout=$(rollout_of "$thread")
+    total=$(cat "$home/codex_total_$thread" 2>/dev/null || echo 0)
+    for req in $(cat "$home/codex_requests"); do
+        total=$((total + req))
+        jq -nc --argjson l "$req" --argjson tot "$total" --argjson w "$window" \
+            '{timestamp: (now | todate), type: "event_msg", payload: {type: "token_count", info: {
+                total_token_usage: {input_tokens: $tot, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: $tot},
+                last_token_usage: {input_tokens: $l, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: $l},
+                model_context_window: $w}, rate_limits: null}}' >> "$rollout"
+    done
+    jq -nc --argjson l "$req" --argjson w "$window" '{type:"reading",last:$l,window:$w}'
+    echo "$total" > "$home/codex_total_$thread"
+    used=$total; cached=0; out=0
+fi
+if [ -f "$home/codex_cumulative" ]; then
+    read -r ti tc to < <(cat "$home/codex_cum_$thread" 2>/dev/null || echo "0 0 0"; echo) || true
+    used=$((ti + used)); cached=$((tc + cached)); out=$((to + out))
+    echo "$used $cached $out" > "$home/codex_cum_$thread"
+fi
+jq -nc --argjson i "$used" --argjson c "$cached" --argjson o "$out" '{type: "turn.completed", usage: {input_tokens: $i, cached_input_tokens: $c, output_tokens: $o}}'
+)
+
 if [ "${1:-}" = app-server ]; then
     rpc() { echo "$1"; }
     models="[]"
@@ -77,16 +181,47 @@ if [ "${1:-}" = app-server ]; then
         initialize) rpc "$(jq -nc --argjson id "$id" '{id: $id, result: {userAgent: "codex_cli_rs/0.177.4", codexHome: $home, platformFamily: "unix", platformOs: "linux"}}' --arg home "$home")" ;;
         model/list)
             rpc "$(jq -nc --argjson id "$id" '{id: $id, result: {data: [{id: "gpt-6.3-astra"}, {id: "gpt-6-luna"}, {id: "gpt-5.6-luna"}]}}')" ;;
-        thread/resume)
-            t=$(jq -r '.params.threadId' <<<"$msg"); m=$(jq -r '.params.model // "gpt-5"' <<<"$msg")
+        thread/start|thread/resume)
+            params=$(jq -c .params <<<"$msg")
+            resume=$(jq -r '.threadId // empty' <<<"$params")
+            if [ "$method" = thread/start ]; then
+                t="thread-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+            elif [ "$mode" = fail-resume ]; then
+                rpc "$(jq -nc --argjson id "$id" '{id:$id,error:{code:-32600,message:"no rollout found for thread id"}}')"
+                continue
+            else
+                t=$resume
+            fi
+            m=$(jq -r '.params.model // "gpt-5"' <<<"$msg")
             rpc "$(jq -nc --argjson id "$id" --arg t "$t" --arg m "$m" --arg cwd "$PWD" '{id: $id, result: {thread: {id: $t, sessionId: $t, projectId: null, preview: "", ephemeral: false, modelProvider: "openai", createdAt: 0, updatedAt: 0, status: {type: "idle"}, path: null, cwd: $cwd, cliVersion: "0.177.4", source: "appServer", gitInfo: null, turns: []}, model: $m, modelProvider: "openai", cwd: $cwd, approvalPolicy: "never", approvalsReviewer: "user", sandbox: {type: "dangerFullAccess"}, reasoningEffort: null}}')"
-            if [ -f "$home/codex_resume_usage" ]; then
+            if [ -n "$resume" ] && [ -f "$home/codex_resume_usage" ]; then
                 read -r rl rw < "$home/codex_resume_usage" || true
                 rpc "$(jq -nc --arg t "$t" --argjson l "$rl" --argjson w "$rw" '{method: "thread/tokenUsage/updated", params: {threadId: $t, turnId: "turn-earlier", tokenUsage: {
                     total: {totalTokens: ($l * 3), inputTokens: ($l * 3), cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0},
                     last: {totalTokens: $l, inputTokens: $l, cachedInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0},
                     modelContextWindow: $w}}}')"
             fi ;;
+        turn/start)
+            rpc_thread=$(jq -r '.params.threadId' <<<"$msg")
+            request=$(jq -c --argjson p "$params" '
+                def selection: {model, effort:(.effort // .reasoningEffort // .config.model_reasoning_effort)};
+                {thread:($p | selection + {threadId}), turn:(.params | selection)}' <<<"$msg")
+            rpc "$(jq -nc --argjson id "$id" '{id:$id,result:{turn:{id:"current"}}}')"
+            # Translate the scripted turn to app-server notifications without buffering live steps.
+            run_turn "$@" | jq --unbuffered -nc --arg t "$rpc_thread" '
+                def emit($m;$data): {method:$m,params:({threadId:$t,turnId:"current"}+$data)};
+                foreach inputs as $e ({}; if $e.type=="reading" then
+                    {last:{inputTokens:$e.last,totalTokens:$e.last},modelContextWindow:$e.window} else . end;
+                    if $e.item.type=="command_execution" then
+                        emit(($e.type|sub("[.]";"/"));{item:($e.item+{type:"commandExecution"})})
+                    elif $e.item.type=="agent_message" then
+                        emit("item/agentMessage/delta";{itemId:$e.item.id,delta:$e.item.text}),
+                        emit("item/completed";{item:($e.item+{type:"agentMessage",phase:"final_answer"})})
+                    elif $e.type=="turn.completed" then
+                        emit("thread/tokenUsage/updated";{tokenUsage:(.+{total:($e.usage|{inputTokens:.input_tokens,cachedInputTokens:.cached_input_tokens,outputTokens:.output_tokens})})}),
+                        emit("turn/completed";{turn:{id:"current",status:"completed"}})
+                    else empty end)'
+            ;;
         thread/compact/start)
             t=$(jq -r '.params.threadId' <<<"$msg")
             cmode=$(cat "$home/codex_compact" 2>/dev/null || true)
@@ -142,118 +277,3 @@ if [ "${1:-}" = app-server ]; then
     done
     exit 0
 fi
-
-args=("$@")
-resume=""
-stdin=""
-rollout_of() { ls "$home"/sessions/*/*/*/rollout-*-"$1".jsonl 2>/dev/null | head -1 || true; }
-for a in "$@"; do
-    [ "$a" = - ] && stdin=1
-    [[ "$a" =~ ^thread-[0-9a-f]{16}$ ]] && resume=$a
-    [[ "$a" =~ ^[A-Za-z0-9_-]+$ ]] && [ -n "$home" ] && [ -n "$(rollout_of "$a")" ] && resume=$a
-done
-if [ -n "$stdin" ]; then cat > "$input"; else printf '%s' "${args[${#args[@]} - 1]:-}" > "$input"; fi
-files=$( [ -n "$home" ] && cd "$home" 2>/dev/null && find -L . -type f ! -name 'codex_*' ! -name go ! -path './sessions/*' -exec sh -c 'printf "== %s\n%s\n" "$1" "$(cat "$1")"' _ {} \; 2>/dev/null || true)
-# Its instructions and reply schema, as the real CLI takes them.
-instructions="" has_instructions="" schema="" has_schema=""
-setting() { # key=value: an instructions setting
-    local k=${1%%=*} v=${1#*=}
-    k=$(tr -d ' ' <<<"$k"); v=$(sed -e 's/^ *//' -e 's/ *$//' <<<"$v")
-    [[ "$v" =~ ^\".*\"$ ]] && v=$(jq -r . <<<"$v" 2>/dev/null || echo "${v:1:${#v}-2}")
-    [[ "$v" =~ ^\'.*\'$ ]] && v=${v:1:${#v}-2}
-    case "$k" in
-        model_instructions_file|experimental_instructions_file) instructions=$(cat "$v" 2>/dev/null || true); has_instructions=1 ;;
-        base_instructions) instructions=$v; has_instructions=1 ;;
-    esac
-}
-if [ -n "$home" ] && [ -f "$home/config.toml" ]; then
-    while IFS= read -r l; do [[ "$l" == *=* ]] && setting "$l"; done < <(grep -E '^ *(model_instructions_file|experimental_instructions_file|base_instructions) *=' "$home/config.toml" || true)
-fi
-for ((i = 0; i < ${#args[@]}; i++)); do
-    a=${args[i]}
-    case "$a" in
-        -c|--config) setting "${args[i + 1]:-}" ;;
-        --config=*) setting "${a#--config=}" ;;
-        --output-schema) schema=$(cat "${args[i + 1]:-}" 2>/dev/null || true); has_schema=1 ;;
-        --output-schema=*) schema=$(cat "${a#--output-schema=}" 2>/dev/null || true); has_schema=1 ;;
-    esac
-done
-thread=${resume:-thread-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')}
-history=""
-[ -n "$resume" ] && [ -n "$home" ] && history=$(cat "$(rollout_of "$resume")" 2>/dev/null || true)
-line=$(jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input "$input" \
-    --arg codex_home "$home" --arg files "$files" --arg thread "$thread" --arg history "$history" \
-    --arg instructions "$instructions" --arg hi "$has_instructions" --arg schema "$schema" --arg hs "$has_schema" \
-    '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input, codex_home: $codex_home, files: $files,
-      thread: $thread, history: $history, instructions: (if $hi == "" then null else $instructions end),
-      output_schema: (if $hs == "" then null else $schema end)}' --args -- "$@")
-echo "$line" >> codex_calls.jsonl
-[ -n "$home" ] && [ "$home" != "$PWD" ] && echo "$line" >> "$home/codex_calls.jsonl" 2>/dev/null || true
-
-if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
-    jq -nc --arg t "$resume" '{type: "error", message: ("thread not found: " + $t)}'
-    echo "Error: thread/resume failed: no rollout found for thread id $resume" >&2
-    exit 1
-fi
-
-read -r used cached out < <(cat "$home/codex_usage" 2>/dev/null || echo "10000 4000 300"; echo) || true
-[ -n "$home" ] && echo "$thread" >> "$home/codex_threads" 2>/dev/null || true
-jq -nc --arg t "$thread" '{type: "thread.started", thread_id: $t}'
-echo '{"type": "turn.started"}'
-word=$(grep -o 'run:[a-z0-9]*' "$input" | head -1 | cut -d: -f2 || true)
-if [ -n "$word" ]; then
-    jq -nc --arg c "echo $word" '{type: "item.started", item: {id: "item_0", type: "command_execution", command: $c, aggregated_output: "", exit_code: null, status: "in_progress"}}'
-    if [ "$mode" = hold ]; then
-        for _ in $(seq 300); do [ -e "$home/go" ] && break; sleep 0.1; done
-    fi
-    jq -nc --arg c "echo $word" --arg o "$word" '{type: "item.completed", item: {id: "item_0", type: "command_execution", command: $c, aggregated_output: ($o + "\n"), exit_code: 0, status: "completed"}}'
-fi
-jq -nc '{type: "item.completed", item: {id: "item_1", type: "reasoning", text: "Replying."}}'
-if [ -n "$home" ] && [ -f "$home/codex_reply" ]; then
-    answer=$(jq -c . "$home/codex_reply"); rm -f "$home/codex_reply"
-else
-    answer=$(jq -nc --rawfile p "$input" '{say: ("You said: " + $p)}')
-fi
-jq -nc --arg a "$answer" '{type: "item.completed", item: {id: "item_2", type: "agent_message", text: $a}}'
-if [ -n "$home" ]; then # the turn, kept in the thread's rollout
-    day=$(date +%Y/%m/%d)
-    mkdir -p "$home/sessions/$day"
-    rollout=$(rollout_of "$thread")
-    if [ -z "$rollout" ]; then
-        rollout="$home/sessions/$day/rollout-$(date +%Y-%m-%dT%H-%M-%S)-$thread.jsonl"
-        jq -nc --arg t "$thread" --arg cwd "$PWD" '{timestamp: (now | todate), type: "session_meta", payload: {id: $t, cwd: $cwd, originator: "codex_exec", cli_version: "0.177.4"}}' > "$rollout"
-    fi
-    jq -nc --rawfile p "$input" '{timestamp: (now | todate), type: "response_item", payload: {type: "message", role: "user", content: [{type: "input_text", text: $p}]}}' >> "$rollout"
-    if [ -n "$word" ]; then
-        jq -nc --arg c "echo $word" --arg o "$word" '{timestamp: (now | todate), type: "response_item", payload: {type: "local_shell_call", action: {type: "exec", command: ["bash", "-lc", $c]}, output: $o}}' >> "$rollout"
-    fi
-    jq -nc --arg a "$answer" '{timestamp: (now | todate), type: "response_item", payload: {type: "message", role: "assistant", content: [{type: "output_text", text: $a}]}}' >> "$rollout"
-fi
-if [ -f "$home/codex_requests" ]; then
-    # Earlier rollout events for a long turn, before the final token counts.
-    if [ -f "$home/codex_events" ]; then
-        cat "$home/codex_events" >> "$rollout"
-        printf "%s" "$rollout" > "$home/codex_rollout_path"
-    fi
-    window=$(cat "$home/codex_window" 2>/dev/null || echo 258400)
-    day=$(date +%Y/%m/%d)
-    mkdir -p "$home/sessions/$day"
-    rollout=$(rollout_of "$thread")
-    total=$(cat "$home/codex_total_$thread" 2>/dev/null || echo 0)
-    for req in $(cat "$home/codex_requests"); do
-        total=$((total + req))
-        jq -nc --argjson l "$req" --argjson tot "$total" --argjson w "$window" \
-            '{timestamp: (now | todate), type: "event_msg", payload: {type: "token_count", info: {
-                total_token_usage: {input_tokens: $tot, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: $tot},
-                last_token_usage: {input_tokens: $l, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: $l},
-                model_context_window: $w}, rate_limits: null}}' >> "$rollout"
-    done
-    echo "$total" > "$home/codex_total_$thread"
-    used=$total; cached=0; out=0
-fi
-if [ -f "$home/codex_cumulative" ]; then
-    read -r ti tc to < <(cat "$home/codex_cum_$thread" 2>/dev/null || echo "0 0 0"; echo) || true
-    used=$((ti + used)); cached=$((tc + cached)); out=$((to + out))
-    echo "$used $cached $out" > "$home/codex_cum_$thread"
-fi
-jq -nc --argjson i "$used" --argjson c "$cached" --argjson o "$out" '{type: "turn.completed", usage: {input_tokens: $i, cached_input_tokens: $c, output_tokens: $o}}'

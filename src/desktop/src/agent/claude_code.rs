@@ -74,7 +74,7 @@ impl ClaudeCode {
         allowed.extend(options.mcp_servers.keys().map(|name| format!("mcp__{name}")));
         let mut cmd: Vec<String> = [
             &self.binary, "-p", // the prompt is on its stdin: an argument can only be so long
-            "--output-format", "stream-json",
+            "--output-format", "stream-json", "--include-partial-messages",
             "--model", &model,
             "--effort", &effort,
             "--tools", &tools, // the only ones it has
@@ -120,7 +120,18 @@ impl ClaudeCode {
         let mut reply = String::new();
         let mut succeeded = false;
         let mut error = None;
+        let mut start = true;
         let run = self.base.run(&cmd, conversation, text, &[], &mut |event: &Value| match event["type"].as_str() {
+            Some("stream_event") => {
+                let part = &event["event"];
+                if part["type"] == "content_block_start" || part["type"] == "message_start" {
+                    start = true;
+                } else if part["delta"]["type"] == "text_delta"
+                    && let Some(text) = part["delta"]["text"].as_str().filter(|s| !s.is_empty()) {
+                    on_event(Event::Delta { start, text: text.into() });
+                    start = false;
+                }
+            }
             Some("assistant") => {
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
@@ -373,7 +384,7 @@ mod tests {
         let reply = claude(&fakes).ask("c1", "what time is it", &|e| events.lock().unwrap().push(e)).await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
-        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Text(r#"{"say":"You said: what time is it"}"#.into()),
+        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Delta { start: true, text: "{".into() }, Event::Text(r#"{"say":"You said: what time is it"}"#.into()),
             Event::Usage(Usage { cost_usd: 0.0123, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400 })]);
     }
 

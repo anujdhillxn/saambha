@@ -140,3 +140,4 @@ async fn draft_clears_on_retry_and_only_final_answer_is_saved_and_spoken(app: &A
 }
 
 mod notes;
+mod harnesses;

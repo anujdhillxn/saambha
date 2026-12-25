@@ -25,7 +25,7 @@ impl Titler {
                  no quotes, no full stop, nothing else.")}),
             json!({"role": "user", "content": command}),
         ];
-        let message = self.chat.complete(&self.model.get(), "off", &messages, &[]).await.map_err(|e| e.message)?.message;
+        let message = self.chat.complete(&self.model.get(), "off", &messages, &[], &|_| {}).await.map_err(|e| e.message)?.message;
         let title = message["content"].as_str().unwrap_or_default().trim();
         if title.is_empty() { Err("the model gave no title".into()) } else { Ok(title.into()) }
     }
@@ -49,7 +49,7 @@ pub mod tests {
     }
 
     impl Chat for FakeChat {
-        fn complete<'a>(&'a self, model: &'a str, _: &'a str, messages: &'a [Value], _: &'a [Value]) -> BoxFuture<'a, Result<Completion, ChatError>> {
+        fn complete<'a>(&'a self, model: &'a str, _: &'a str, messages: &'a [Value], _: &'a [Value], _: crate::agent::EventHandler<'a>) -> BoxFuture<'a, Result<Completion, ChatError>> {
             self.asked.lock().unwrap().push((model.into(), messages.to_vec()));
             let answer = self.answer.lock().unwrap().clone().unwrap_or(Err("no answer".into()));
             Box::pin(async move {
