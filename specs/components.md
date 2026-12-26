@@ -107,6 +107,8 @@ How the chat draws the components of a reply (see the system prompt's component 
   side. It is valid at top level and nested wherever a `table` is, in replies, live `ref`s and artifacts, where
   any of its values may come from data (COMP-10). It is rejected as invalid with no `series`, another `kind`, or
   a series whose `values` aren't as many as the `labels`. A `null` value is a gap.
+  Wherever a chart writes out a value, it is rounded to 6 significant digits, with no trailing zeros, though
+  its whole part is always given in full (`199.785316` as `199.785`, `1234567.8` as `1234568`).
 - **COMP-17** A chart is as wide as its container, at a fixed height, with the hairline border and corner radius
   of cards. It shows its `title` above it, a scale of round numbers with its `unit` at the side, and as many
   `labels` below as fit without overlapping, always with the first and last where there is room for both. Bars
