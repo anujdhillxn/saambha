@@ -125,10 +125,13 @@ mod tests {
         assert!(takes_null(&variants[13]["properties"]["live"]));
         assert!(!takes_null(&variants[13]["properties"]["path"]));
         // Empty, these would mean something else than left out.
-        for (kind, optional) in [(1, &["id", "action", "inputs"][..]), (2, &["id", "action", "inputs"]), (8, &["id"]), (9, &["id", "value", "placeholder", "action", "inputs"]), (10, &["inputs", "tone"])] {
+        for (kind, optional) in [(1, &["id", "action", "inputs"][..]), (2, &["id"]), (8, &["id"]), (9, &["id", "value", "placeholder", "action", "inputs"]), (10, &["inputs", "tone"])] {
             for name in optional {
                 assert!(takes_null(&variants[kind]["properties"][name]), "{} {name}", kinds[kind]);
             }
+        }
+        for name in ["id", "action", "inputs"] {
+            assert!(takes_null(&schema["$defs"]["Check"]["properties"][name]), "a card's check's {name}");
         }
     }
 

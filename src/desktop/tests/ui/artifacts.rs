@@ -156,8 +156,6 @@ pub(super) fn an_open_artifact_changes_in_place(shared: &World) -> Result<(), St
     let tick = ticks()[20].clone();
     tick.set_active(true);
     settle(&w);
-    let kept = || w.services.artifacts.get("a").unwrap();
-    assert_eq!((kept().version, &kept().body["children"][22]["check"]["done"]), (1, &json!(true)));
     let scroller = tick.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().unwrap();
     let adjustment = scroller.vadjustment();
     wait_for(|| adjustment.upper() > adjustment.page_size() && adjustment.page_size() > 0.0, "the artifact to be laid out");
@@ -199,6 +197,52 @@ pub(super) fn an_open_artifact_changes_in_place(shared: &World) -> Result<(), St
     section(&w, "Conversations");
     wait_for(|| gone.iter().all(|widget| widget.upgrade().is_none()), "the artifact closed to be released");
     w._window.set_visible(false);
+    Ok(())
+}
+
+/// ART-6
+pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), String> {
+    let w = artifacts_world();
+    let skill = w._dir.path().join("skills/jobs");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  mark: [sh, mark.sh]\n---\n").unwrap();
+    std::fs::write(skill.join("mark.sh"), "cat > next; mv next given\n").unwrap();
+    let body = json!({"type": "stack", "children": [
+        {"type": "card", "title": "One", "check": {"done": false, "action": "jobs.mark"}},
+        {"type": "check", "text": "Two", "done": true},
+        {"type": "choices", "text": "Which?", "options": ["Google", "Meta"]}]});
+    save(&w, "a", "Alpha", "", body.clone());
+    let kept = w.services.artifacts.get("a").unwrap();
+    open(&w, 0);
+    let ticks = || all(&shown(&w).unwrap(), "ui-done").into_iter().map(|tick| tick.downcast::<gtk::CheckButton>().unwrap()).collect::<Vec<_>>();
+    let ticked = || ticks().iter().map(|tick| tick.is_active()).collect::<Vec<_>>();
+    let submit = || find(&find(&shown(&w).unwrap(), "ui-choices").unwrap(), "primary").and_downcast::<gtk::Button>().unwrap();
+
+    ticks()[0].set_active(true);
+    ticks()[1].set_active(false);
+    let given = skill.join("given");
+    wait_for(|| given.exists(), "the card's action to run");
+    let given: serde_json::Value = serde_json::from_slice(&std::fs::read(&given).unwrap()).unwrap();
+    assert_eq!((&given["source"]["title"], &given["source"]["check"]["done"]), (&json!("One"), &json!(true)));
+    told(&w);
+    assert_eq!(ticked(), [true, false], "showing it again undid the ticks");
+
+    first_of::<gtk::CheckButton>(&find(&shown(&w).unwrap(), "ui-choices").unwrap()).unwrap().set_active(true);
+    submit().emit_clicked();
+    let sent = || w.services.history.page("current", None, 1).entries.iter().any(|entry| entry.said == "Google");
+    wait_for(sent, "the answer in the open conversation");
+    told(&w);
+    assert!(title(&w).as_deref() == Some("Alpha") && !submit().get_visible(), "the answer took the artifact off");
+    assert_eq!(ticked(), [true, false]);
+    assert_eq!(w.services.artifacts.get("a").unwrap(), kept);
+
+    save(&w, "a", "Alpha", "", body);
+    assert_eq!(ticked(), [false, true], "it was saved as it was");
+    ticks()[0].set_active(true);
+    section(&w, "Conversations");
+    section(&w, "Artifacts");
+    open(&w, 0);
+    assert_eq!(ticked(), [false, true], "it opened as it was used");
     Ok(())
 }
 

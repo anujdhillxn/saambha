@@ -7,7 +7,6 @@
 //! is sent back to the agent with what's wrong (see check).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use json_blocks::{Component, Registered, Rules, partial, saved};
 use serde::{Deserialize, Serialize};
@@ -46,11 +45,9 @@ pub struct Document {
 const MAX_NEXT_CHARS: usize = 200;
 
 /// What a reply's components can point to: refs' files in one of [skills] (the skills folders) or [refs_dir], and
-/// scripts in one of [skills] as an on_done; and the [actions] they can trigger.
+/// the [actions] they can trigger.
 pub fn rules(skills: &[PathBuf], refs_dir: &Path, actions: Registered) -> Rules {
-    let resolve = refs::resolver(refs::folders(skills, refs_dir));
-    let skills = skills.to_vec();
-    Rules { resolve, on_done: Arc::new(move |command| hook(command, &skills).map(|_| ())), actions }
+    Rules { resolve: refs::resolver(refs::folders(skills, refs_dir)), actions }
 }
 
 /// What the chat can show of the reply so far.
@@ -101,23 +98,6 @@ pub fn error(why: &str) -> Reply {
     Reply { summary, details: String::new(), next: String::new(), branch: String::new(), error: Some(why.to_string()) }
 }
 
-/// What a check's [on_done] runs, and the folder to run it in: a script in one of [skills] (the skills
-/// folders), or python3, sh or bash running one, with any arguments after; else why it can't, so an old
-/// reply can't run just anything.
-pub fn hook(on_done: &[String], skills: &[PathBuf]) -> Result<(Vec<String>, PathBuf), String> {
-    let script = match on_done.first().map(String::as_str) {
-        Some("python3" | "sh" | "bash") => on_done.get(1),
-        _ => on_done.first(),
-    };
-    let script = script.and_then(|script| std::fs::canonicalize(script).ok()).filter(|script| script.is_file());
-    let folder = script.and_then(|script| skills.iter().find(|dir| std::fs::canonicalize(dir).is_ok_and(|dir| script.starts_with(dir))));
-    let Some(folder) = folder else {
-        let skills = skills.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(" or ");
-        return Err(format!("an \"on_done\" {on_done:?} doesn't run a script in the skills folder ({skills})"));
-    };
-    Ok((on_done.to_vec(), folder.clone()))
-}
-
 fn unfenced(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("```") else { return text };
     let rest = rest.strip_prefix("json").unwrap_or(rest);
@@ -126,6 +106,8 @@ fn unfenced(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use json_blocks::ActionRegistry;
 
     use super::*;
@@ -146,25 +128,6 @@ mod tests {
 
     fn check_(text: &str) -> Result<Reply, String> {
         check(text, &rules(&["/nonexistent".into()], Path::new("/nonexistent"), Arc::new(ActionRegistry::default)))
-    }
-
-    #[test]
-    fn on_done_runs_only_a_script_in_a_skills_folder() {
-        let builtin = tempfile::tempdir().unwrap();
-        let skills = tempfile::tempdir().unwrap();
-        std::fs::write(skills.path().join("mark.py"), "").unwrap();
-        let script = skills.path().join("mark.py").display().to_string();
-        let dirs = [builtin.path().to_path_buf(), skills.path().to_path_buf()];
-        assert_eq!(hook(&["sh".into(), script.clone()], &dirs).unwrap().1, skills.path());
-        let rules = rules(&dirs, skills.path(), Arc::new(ActionRegistry::default));
-        let card = |on_done: serde_json::Value| format!(r#"{{"reply": {{"type": "card", "title": "A", "check": {{"done": false, "on_done": {on_done}}}}}}}"#);
-
-        assert!(check(&card(serde_json::json!(["python3", script])), &rules).is_ok());
-        assert!(check(&card(serde_json::json!([script, "--flag"])), &rules).is_ok());
-        assert!(check(&card(serde_json::json!(["rm", "-rf", "/"])), &rules).unwrap_err().contains("doesn't run a script in the skills folder"));
-        assert!(check(&card(serde_json::json!(["python3", "/etc/passwd"])), &rules).is_err());
-        let undone = format!(r#"{{"reply": {{"type": "check", "on_done": ["python3", "{script}"]}}}}"#);
-        assert!(check(&undone, &rules).unwrap_err().contains("missing field `done`"));
     }
 
     #[test]
@@ -217,6 +180,7 @@ mod tests {
         assert!(check_("Done, it's playing.").unwrap_err().contains("isn't a valid reply"));
         assert!(check_(r#"{"reply": {"type": "carousel"}}"#).unwrap_err().contains("unknown variant `carousel`"));
         assert!(check_(r#"{"reply": {"type": "card"}}"#).unwrap_err().contains("missing field `title`"));
+        assert!(check_(r#"{"reply": {"type": "check", "text": "x"}}"#).unwrap_err().contains("missing field `done`"));
         assert!(check_(r#"{"say": "Hi", "mood": "happy"}"#).unwrap_err().contains("unknown field `mood`"));
         assert_eq!(check_("{}").unwrap_err(), "it has neither \"say\" nor \"reply\"");
         assert_eq!(check_(r#"{"reply": {"type": "stack", "children": [{"type": "grid", "columns": 9, "children": []}]}}"#).unwrap_err(),

@@ -205,22 +205,6 @@ impl Artifacts {
         Ok(())
     }
 
-    /// Changes the body of the artifact [slug] in place with [change], as using it does, if [version] is its
-    /// latest: what [change] gives beside the body.
-    pub fn change<T>(&self, slug: &str, version: i64, change: impl FnOnce(&str) -> Option<(String, T)>) -> Option<T> {
-        self.db.write(|tx| {
-            let body: Option<String> = tx.query_row(
-                "SELECT v.body_json FROM artifacts a JOIN artifact_versions v ON v.slug = a.slug AND v.version = a.latest_version \
-                 WHERE a.slug = ?1 AND a.latest_version = ?2", params![slug, version], |row| row.get(0)).optional()?;
-            let Some((body, given)) = body.and_then(|body| change(&body)) else { return Ok(None) };
-            tx.execute("UPDATE artifact_versions SET body_json = ?1 WHERE slug = ?2 AND version = ?3", params![body, slug, version])?;
-            Ok(Some(given))
-        }).unwrap_or_else(|e| {
-            log::error!("Can't change the artifact {slug}: {e}");
-            None
-        })
-    }
-
     /// Deletes the artifact [slug] and its revisions, only if [version], if given, is its latest: whether it did.
     pub fn delete(&self, slug: &str, version: Option<i64>) -> Result<bool, String> {
         self.db.write(|tx| tx.execute("DELETE FROM artifacts WHERE slug = ?1 AND latest_version = coalesce(?2, latest_version)", params![slug, version]))
@@ -368,23 +352,6 @@ mod tests {
         let latest = kept.get("a").unwrap();
         assert_eq!((latest.title.as_str(), latest.body, latest.versions), ("First", text("one"), vec![3, 2]));
         assert!(!kept.restore("a", 1), "it's gone");
-    }
-
-    // ART-4
-    #[test]
-    fn using_an_artifact_changes_its_latest_revision_in_place() {
-        let dir = tempfile::tempdir().unwrap();
-        let kept = artifacts(&dir, 50);
-        for _ in 0..2 {
-            kept.save(&draft("a", "A", json!({"type": "check", "text": "x", "done": false})).unwrap()).unwrap();
-        }
-        let tick = |version| kept.change("a", version, |body| Some((saved::set_done(body, &[], true)?, ())));
-
-        assert_eq!((tick(1), tick(2)), (None, Some(())));
-
-        let latest = kept.get("a").unwrap();
-        assert_eq!((&latest.body["done"], latest.versions), (&json!(true), vec![2, 1]));
-        assert_eq!(kept.revision("a", 1).unwrap().body["done"], json!(false));
     }
 
     // ART-2, ART-3

@@ -81,7 +81,7 @@ fn within(mut command: Vec<String>, folder: &Path) -> Option<Vec<String>> {
     Some(command)
 }
 
-pub async fn run(what: &str, command: &[String], folder: &Path, input: &[u8], timeout: Duration) {
+async fn run(what: &str, command: &[String], folder: &Path, input: &[u8], timeout: Duration) {
     log::info!("{what}: running {command:?}");
     let run = async {
         let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder)
