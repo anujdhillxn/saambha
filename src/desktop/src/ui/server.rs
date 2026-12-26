@@ -1,15 +1,17 @@
 //! Saambha's server, in this process: what the dot and its panel show of it and ask of it. Commands
 //! run on the server's runtime; the UI's main loop awaits them.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
 
-use json_blocks::{Component, Held, Rules, saved};
+use json_blocks::{Slot, saved};
 use tokio::runtime::Handle;
 
 use crate::agent::preferences::Picks;
 use crate::agents::Agent;
 use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
+use crate::refs::Reply;
 use crate::services::Services;
 use crate::ui::view::{First, Span, Subtasks, View, gather};
 
@@ -18,11 +20,13 @@ pub struct Server {
     pub(super) services: Arc<Services>,
     pub(super) runtime: Handle,
     pub(super) settings: Arc<crate::settings::Settings>,
+    /// Those drawn or being kept, by their exchanges.
+    replies: Arc<Mutex<HashMap<i64, Weak<Reply>>>>,
 }
 
 impl Server {
     pub fn new(services: Arc<Services>, runtime: Handle, settings: &crate::settings::Settings) -> Server {
-        Server { services, runtime, settings: Arc::new(settings.clone()) }
+        Server { services, runtime, settings: Arc::new(settings.clone()), replies: Arc::default() }
     }
 
     /// What the panel shows, gathered on the server's runtime so the main loop goes on drawing: the
@@ -73,30 +77,33 @@ impl Server {
         }
     }
 
+    /// The reply [exchange], the same for as long as anything holds it, however often it's drawn.
+    pub fn reply(&self, exchange: i64) -> Arc<Reply> {
+        let mut replies = self.replies.lock().unwrap();
+        if let Some(reply) = replies.get(&exchange).and_then(Weak::upgrade) {
+            return reply;
+        }
+        replies.retain(|_, reply| reply.strong_count() > 0);
+        let reply = Arc::default();
+        replies.insert(exchange, Arc::downgrade(&reply));
+        reply
+    }
+
     /// Ticks the check (or card with one) at [path] in the reply [exchange] in [session] [done], in the history: the
     /// reply's details now. Then runs its on_done, if it has one, in the background.
     pub fn set_done(&self, session: &str, exchange: i64, path: &[usize], done: bool) -> Option<String> {
-        let mut now = None;
-        self.services.history.change_details(session, exchange, |details| {
-            now = saved::set_done(details, path, done);
-            now.clone()
-        });
-        if let Some(ticked) = now.as_deref().and_then(|details| saved::tickable_at(details, path)) {
+        let (now, ()) = change(&self.services, session, exchange, &self.reply(exchange), |details| Some((saved::set_done(details, path, done)?, ())))?;
+        if let Some(ticked) = saved::tickable_at(&now, path) {
             let services = self.services.clone();
             self.runtime.spawn(async move { services.ticked(ticked).await });
         }
-        now
+        Some(now)
     }
 
     /// Answers the choices at [path] in the reply [exchange] in [session] with [chosen], in the history:
     /// the reply's details now, and the answer to send as the user's command.
     pub fn choose(&self, session: &str, exchange: i64, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
-        let mut answered = None;
-        self.services.history.change_details(session, exchange, |details| {
-            answered = saved::choose(details, path, chosen);
-            answered.as_ref().map(|(details, _)| details.clone())
-        });
-        answered
+        change(&self.services, session, exchange, &self.reply(exchange), |details| saved::choose(details, path, chosen))
     }
 
     /// Runs the action [name], which a reply triggered, with what it's [given], in the background.
@@ -107,24 +114,22 @@ impl Server {
         }
     }
 
-    /// What a reply's components can point to now.
-    pub fn reply_rules(&self) -> Rules {
-        self.services.reply_rules()
+    /// What the file at [path], a live ref's, holds now, read on the server's runtime.
+    pub async fn read_ref(&self, path: &str) -> Result<Slot, String> {
+        let (services, path) = (self.services.clone(), path.to_string());
+        self.runtime.spawn_blocking(move || services.read_ref(&path)).await.expect("reading a ref's file")
     }
 
-    /// Keeps [held], what the file of the live ref at [path] in the reply [exchange] in [session] holds, in
-    /// the history: the reply's details now, and the component to draw for the ref, if it's another. None
-    /// if there's nothing new.
-    pub async fn refresh(&self, session: &str, exchange: i64, path: Vec<usize>, held: Held) -> Option<(String, Option<Component>)> {
-        let (services, session) = (self.services.clone(), session.to_string());
-        self.runtime.spawn_blocking(move || {
-            let mut refreshed = None;
-            let kept = services.history.change_details(&session, exchange, |details| {
-                refreshed = saved::refresh(details, &path, held);
-                refreshed.as_ref().map(|(details, _)| details.clone())
-            });
-            refreshed.filter(|_| kept)
-        }).await.ok()?
+    /// Keeps what's unsaved of the reply [exchange] in [session] in the history, once any such write under way
+    /// is done: the reply's details as last kept, by this or any later write.
+    pub async fn keep(&self, session: &str, exchange: i64) -> Option<String> {
+        let reply = self.reply(exchange);
+        let _one = reply.keeping.lock().await;
+        if reply.has_unsaved() {
+            let (services, session, reply) = (self.services.clone(), session.to_string(), reply.clone());
+            self.runtime.spawn_blocking(move || change(&services, &session, exchange, &reply, |_| None::<(String, ())>)).await.expect("keeping a reply");
+        }
+        reply.details()
     }
 
     /// Compacts the conversation the chat shows, in the background.
@@ -207,4 +212,21 @@ impl Server {
         let (services, conversation) = (self.services.clone(), conversation.to_string());
         self.runtime.spawn(async move { services.branch_off(&conversation).await.is_some() }).await.unwrap_or(false)
     }
+}
+
+/// Changes the details of [reply], the exchange [exchange] in [session], in the history, with what's unsaved of
+/// it put in first, which is kept even if [change] changes nothing: what [change] gives.
+fn change<T>(services: &Services, session: &str, exchange: i64, reply: &Reply, change: impl FnOnce(&str) -> Option<(String, T)>) -> Option<(String, T)> {
+    let (mut changed, mut written) = (None, None);
+    let kept = services.history.change_details(session, exchange, |details| {
+        let (write, refilled) = reply.write(details);
+        changed = change(refilled.as_deref().unwrap_or(details));
+        let now = changed.as_ref().map(|(details, _)| details.clone()).or(refilled);
+        written = now.clone().map(|now| (write, now));
+        now
+    });
+    if kept && let Some((write, details)) = written {
+        reply.kept(write, details);
+    }
+    changed
 }

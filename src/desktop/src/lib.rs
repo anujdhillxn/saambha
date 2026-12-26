@@ -13,6 +13,7 @@ pub mod http;
 pub mod listen;
 pub mod logs;
 pub mod open_conversation;
+pub mod refs;
 pub mod runs;
 pub mod server;
 pub mod services;

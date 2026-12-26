@@ -2,14 +2,17 @@ use std::{cell::RefCell, rc::Rc};
 
 use gtk::glib;
 use gtk::prelude::*;
-use json_blocks::{Host, LiveRefs, saved};
+use json_blocks::saved;
+use json_blocks_gtk::Host;
 
 use crate::history::Page;
+use crate::refs::Source;
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::theme;
 
 use super::listing::task_title;
+use super::live::{self, Keeper};
 use super::widgets::{bubble, clear, taken};
 use super::window::{Edge, Window};
 use super::{CHAT_BATCH, Component, Panel, Scope, Server, Shown, Step, Watching};
@@ -432,8 +435,8 @@ impl ChatView {
         }
         clear(&self.draft);
         if let Some(component) = &draft {
-            let inert = Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}), act: Box::new(|_, _| {}), live: None };
-            self.draft.append(&json_blocks::draw(&component.component, &Rc::new(inert)));
+            let inert = Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}), act: Box::new(|_, _| {}), slot: Box::new(|_, _| {}) };
+            self.draft.append(&json_blocks_gtk::draw(&component.component, &Rc::new(inert)));
         }
         self.draft.set_visible(draft.is_some());
         *self.showing.borrow_mut() = draft;
@@ -448,7 +451,7 @@ impl ChatView {
             Row::Reply(text) => bubble("reply", &text).upcast(),
             Row::Details(text, exchange) => {
                 let component = saved::from_json(&text)?;
-                json_blocks::draw(&component, &self.host(session, exchange))
+                json_blocks_gtk::draw(&component, &self.host(session, exchange))
             }
         })
     }
@@ -459,40 +462,22 @@ impl ChatView {
     /// again for it.
     fn host(&self, session: &str, exchange: i64) -> Rc<Host> {
         let (server, window, paging, session) = (self.server.clone(), Rc::downgrade(&self.window), self.paging.clone(), session.to_string());
-        let changed = Rc::new(move |details: String| {
+        let keeper = Keeper::new(server.clone(), &session, exchange, move |details| {
             if let Some(window) = window.upgrade() { window.borrow_mut().change_details(exchange, &details); }
         });
-        let act = server.clone();
-        let live = (server.clone(), session.clone(), changed.clone());
-        let (done, choose) = ((server.clone(), session.clone(), changed.clone()), (server, session, changed, paging));
         Rc::new(Host {
             theme: theme::blocks(),
-            done: Box::new(move |path, ticked| {
-                let (server, session, changed) = &done;
-                if let Some(details) = server.set_done(session, exchange, path, ticked) {
-                    changed(details);
-                }
-            }),
-            choose: Box::new(move |path, chosen| {
-                let (server, session, changed, paging) = &choose;
-                let Some((details, answer)) = server.choose(session, exchange, path, chosen) else { return };
-                changed(details);
+            done: Box::new(glib::clone!(#[strong] keeper, move |path, ticked| keeper.set_done(path, ticked))),
+            choose: Box::new(glib::clone!(#[strong] keeper, #[strong] server, move |path, chosen| {
+                let Some(answer) = keeper.choose(path, chosen) else { return };
                 paging.borrow_mut().position = Position::End;
                 let (server, session) = (server.clone(), session.clone());
                 glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
-            }),
-            act: Box::new(move |action, given| act.act(action, given)),
-            live: Some(Rc::new(LiveRefs {
-                rules: { let server = live.0.clone(); Box::new(move || server.reply_rules()) },
-                refreshed: Box::new(move |path, held| {
-                    let (server, session, changed) = live.clone();
-                    Box::pin(async move {
-                        let (details, component) = server.refresh(&session, exchange, path, held).await?;
-                        changed(details);
-                        component
-                    })
-                }),
             })),
+            act: Box::new(move |action, given| server.act(action, given)),
+            slot: Box::new(move |slot, handle| {
+                if let Some(source) = Source::of(slot) { live::follow(source, handle, keeper.clone()) }
+            }),
         })
     }
 

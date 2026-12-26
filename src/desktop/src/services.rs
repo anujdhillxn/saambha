@@ -11,6 +11,7 @@ use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::harnesses::{Harnesses, Overrides};
 use crate::agent::reply::{self, Reply};
+use crate::refs;
 use crate::runs::{Run, Runs};
 use crate::skill_actions;
 use crate::status::Status;
@@ -338,6 +339,11 @@ impl Services {
     pub fn reply_rules(&self) -> json_blocks::Rules {
         let (skills, timeout) = (self.skills_dir.clone(), self.on_done_timeout);
         reply::rules(&self.skills_dir.all(), &self.refs_dir, Arc::new(move || skill_actions::registry(&skills.skills(), timeout)))
+    }
+
+    /// What the file at [path], a live ref's, holds now.
+    pub fn read_ref(&self, path: &str) -> Result<json_blocks::Slot, String> {
+        refs::read(path, &refs::folders(&self.skills_dir.all(), &self.refs_dir), &self.reply_rules())
     }
 
     /// The actions of the skills as they are now.

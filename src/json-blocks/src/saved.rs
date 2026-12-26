@@ -1,7 +1,6 @@
 //! A component as the host keeps it, in JSON, and what using it changes there.
 
-use crate::component::Component;
-use crate::refs::Held;
+use crate::component::{Component, Slot};
 use crate::tree::TOO_DEEP;
 
 /// The component [json] holds, if any.
@@ -67,18 +66,16 @@ fn changed_at<T>(json: &str, path: &[usize], change: impl FnOnce(&mut Component)
     Some((serde_json::to_string(&root).expect("a component as JSON"), said))
 }
 
-/// [json] with the live ref at [path] holding [held], and the component to show for it, if that's
-/// another than before. None if there's nothing to keep.
-pub fn refresh(json: &str, path: &[usize], held: Held) -> Option<(String, Option<Component>)> {
-    let refreshed = changed_at(json, path, |at| {
-        let Component::Ref { modified, snapshot, .. } = at else { return None };
-        let changed = **snapshot != held.component;
-        if !changed && *modified == held.modified { return None; }
-        *modified = held.modified;
-        **snapshot = held.component;
-        Some(changed.then(|| (**snapshot).clone()))
+/// [json] with the slot at [path] holding [slot], if there's one there that's another.
+pub fn refill(json: &str, path: &[usize], slot: Slot) -> Option<String> {
+    let (refilled, ()) = changed_at(json, path, |at| match at {
+        Component::Slot(was) if *was != slot => {
+            *was = slot;
+            Some(())
+        }
+        _ => None,
     })?;
-    from_json(&refreshed.0).is_some().then_some(refreshed)
+    from_json(&refilled).is_some().then_some(refilled)
 }
 
 #[cfg(test)]
@@ -96,6 +93,30 @@ mod tests {
         assert!(matches!(tickable_at(details, &[1, 1]), Some(Component::Card { title, .. }) if title == "B"));
         assert!(matches!(tickable_at(details, &[0]), Some(Component::Check(_))));
         assert_eq!(tickable_at(details, &[1, 0]), None);
+    }
+
+    #[test]
+    fn a_slot_is_refilled_in_place() {
+        let details = testing::kept(r#"{"type": "stack", "children": [{"type": "ref", "to": "one"}, {"type": "text", "text": "beside"}]}"#).unwrap();
+
+        let refilled = refill(&details, &[0], testing::slot("two")).unwrap();
+
+        assert_eq!(as_text(&refilled), "two\nbeside");
+        assert_eq!(refill(&refilled, &[0], testing::slot("two")), None, "it holds that already");
+        for elsewhere in [&[][..], &[1], &[2]] {
+            assert_eq!(refill(&details, elsewhere, testing::slot("two")), None, "not a slot");
+        }
+    }
+
+    #[test]
+    fn what_a_slot_holds_is_ticked_at_the_slots_path() {
+        let slot = Slot { snapshot: Box::new(from_json(r#"{"type":"stack","children":[{"type":"check","done":false,"text":"one"}]}"#).unwrap()), ..testing::slot("") };
+        let details = to_json(&Component::Stack { direction: Default::default(), children: vec![Component::Slot(slot)] }).unwrap();
+
+        let ticked = set_done(&details, &[0, 0], true).unwrap();
+
+        assert_eq!(as_text(&ticked), "[x] one");
+        assert!(matches!(tickable_at(&ticked, &[0, 0]), Some(Component::Check(_))));
     }
 
     #[test]
@@ -132,7 +153,7 @@ mod tests {
 
     #[test]
     fn a_component_is_kept_as_its_json() {
-        let json = testing::kept(r#"{"type": "grid", "children": [{"type": "card", "title": "DRW", "tags": ["quant"]}]}"#, &testing::rules(&[])).unwrap();
+        let json = testing::kept(r#"{"type": "grid", "children": [{"type": "card", "title": "DRW", "tags": ["quant"]}]}"#).unwrap();
         assert_eq!(from_json(&json), Some(Component::Grid { columns: 2, children: vec![Component::Card {
             title: "DRW".into(), check: None, subtitle: String::new(), link: String::new(), fields: BTreeMap::new(), tags: vec!["quant".into()],
             body: String::new(), id: None, action: None, inputs: None, children: Vec::new() }] }));
@@ -142,7 +163,7 @@ mod tests {
     fn a_flat_list_that_couldnt_be_read_back_is_refused() {
         let chain = |n: usize| {
             let entries: String = (1..n).map(|i| format!(r#", {{"id": "{i}", "children": [{{"id": "{}", "type": "stack"}}]}}"#, i + 1)).collect();
-            testing::kept(&format!(r#"[{{"children": [{{"id": "1", "type": "stack"}}]}}{entries}, {{"id": "{n}", "children": []}}]"#), &testing::rules(&[]))
+            testing::kept(&format!(r#"[{{"children": [{{"id": "1", "type": "stack"}}]}}{entries}, {{"id": "{n}", "children": []}}]"#))
         };
         assert!(from_json(&chain(40).unwrap()).is_some());
         assert_eq!(chain(63).unwrap_err(), TOO_DEEP);
