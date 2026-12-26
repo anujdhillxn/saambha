@@ -20,9 +20,12 @@ type Fits = fn(Child, Child) -> bool;
 impl<'a> Child<'a> {
     fn kind(self) -> Key<'a> {
         let Child::Component(component) = self else { return (None, None, "") };
+        if let Component::Framed(framed) = component {
+            return Child::Component(&framed.component).kind();
+        }
         let id = match component {
             Component::Check(check) => check.id.as_deref(),
-            Component::Card { id, .. } | Component::Input { id, .. } | Component::Choices { id, .. } => id.as_deref(),
+            Component::Card { id, .. } | Component::Input { id, .. } | Component::Select { id, .. } | Component::Choices { id, .. } => id.as_deref(),
             _ => None,
         };
         let kind = match component {
@@ -37,6 +40,7 @@ impl<'a> Child<'a> {
         let (kind, id, _) = self.kind();
         let name = match self {
             Child::Text(text) => text,
+            Child::Component(Component::Framed(framed)) => return Child::Component(&framed.component).named(),
             Child::Component(Component::Text { text } | Component::Badge { text, .. }) => text,
             Child::Component(Component::Check(check)) => &check.text,
             Child::Component(Component::Card { title, .. }) => title,
@@ -50,12 +54,16 @@ impl<'a> Child<'a> {
     /// Whether what it's drawn as can show another of its kind; the others are drawn again whole.
     fn changes(self) -> bool {
         !matches!(self, Child::Component(Component::Table { .. } | Component::Fields { .. } | Component::Choices { .. }
-            | Component::Image { .. } | Component::Slot(_) | Component::Skeleton))
+            | Component::Image { .. } | Component::Slot(_) | Component::Skeleton | Component::Failed { .. }))
+    }
+
+    fn is_framed(self) -> bool {
+        matches!(self, Child::Component(Component::Framed(_)))
     }
 
     /// Whether what [self] is drawn as can come to show [new].
     pub fn becomes(self, new: Child) -> bool {
-        self == new || self.changes() && self.kind() == new.kind()
+        self == new || self.is_framed() == new.is_framed() && self.changes() && self.kind() == new.kind()
     }
 }
 
@@ -138,6 +146,16 @@ mod tests {
         assert_eq!(reused(json!([stack]), json!(["x", grid])), [None, Some(0)]);
         assert_eq!(reused(json!([grid]), json!([stack])), [Some(0)]);
         assert_eq!(reused(json!([stack, grid]), json!([grid, stack])), [Some(1), Some(0)]);
+    }
+
+    // ART-9
+    #[test]
+    fn a_framed_one_comes_to_show_a_framed_one_of_its_kind() {
+        let text = |text: &str| Component::Text { text: text.into() };
+        let framed = |component: Component| Component::Framed(json_blocks::Framed { component: Box::new(component), reloading: false, errors: Vec::new() });
+        let becomes = |was: &Component, new: &Component| Child::Component(was).becomes(Child::Component(new));
+        assert!(becomes(&framed(text("a")), &framed(text("b"))));
+        assert!(!becomes(&framed(text("a")), &text("a")) && !becomes(&framed(Component::Skeleton), &framed(text("a"))));
     }
 
     // COMP-6

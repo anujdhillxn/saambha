@@ -6,6 +6,7 @@ use crate::agent::Context;
 use crate::agents::team::Worker;
 use crate::artifacts::{Artifacts, Listed};
 use crate::history::{Page, Summary};
+use crate::sources::{self, Definitions};
 use crate::tasks::Task;
 
 /// A conversation as the sidebar lists it.
@@ -168,7 +169,8 @@ pub struct ArtifactPage {
     pub slug: String,
     pub title: String,
     pub subtitle: String,
-    pub body: json_blocks::Component,
+    pub body: json_blocks::Layout,
+    pub data: Definitions,
     pub version: i64,
     /// Those kept, the newest first.
     pub versions: Vec<i64>,
@@ -179,15 +181,13 @@ impl ArtifactPage {
     pub(super) fn of(artifacts: &Artifacts, opening: &Opening) -> Option<ArtifactPage> {
         let latest = artifacts.get(&opening.slug)?;
         let older = opening.version.filter(|version| *version != latest.version).and_then(|version| artifacts.revision(&opening.slug, version));
-        let (title, subtitle, body, version) = match older {
-            Some(older) => (older.title, older.subtitle, older.body, older.version),
-            None => (latest.title, latest.subtitle, latest.body, latest.version),
+        let (title, subtitle, body, data, version) = match older {
+            Some(older) => (older.title, older.subtitle, older.body, older.data, older.version),
+            None => (latest.title, latest.subtitle, latest.body, latest.data, latest.version),
         };
-        let Some(body) = json_blocks::saved::from_json(&body.to_string()) else {
-            log::warn!("Can't show the artifact {}: its body isn't a component", opening.slug);
-            return None;
-        };
-        Some(ArtifactPage { slug: latest.slug, title, subtitle, body, version, versions: latest.versions })
+        let body = json_blocks::Layout::new(json_blocks::saved::updated(body));
+        let data = sources::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", opening.slug)).ok()?;
+        Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions })
     }
 
     pub fn latest(&self) -> bool {

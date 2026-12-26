@@ -70,6 +70,8 @@ pub struct Activity {
     pub titled: u64,
     /// How many times the artifacts have changed, so the chat shows each change as it comes.
     pub artifacts: u64,
+    /// How many times each artifact's sources have been asked for again, by its slug.
+    pub refreshed: std::collections::HashMap<String, u64>,
     /// A new failure should show one toast even if activity changes again before the panel draws.
     pub branch_failures: u64,
 }
@@ -227,6 +229,11 @@ impl Status {
         self.activity.send_modify(|a| a.artifacts += 1);
     }
 
+    /// The artifact [slug]'s sources are to run again, if it's open.
+    pub fn refresh_artifact(&self, slug: &str) {
+        self.activity.send_modify(|a| *a.refreshed.entry(slug.into()).or_default() += 1);
+    }
+
     pub fn branch_failed(&self) {
         self.activity.send_modify(|a| a.branch_failures += 1);
     }
@@ -278,6 +285,7 @@ mod tests {
             watching: Vec::new(),
             titled: 0,
             artifacts: 0,
+            refreshed: Default::default(),
             branch_failures: 0,
         };
 

@@ -323,8 +323,9 @@ pub(super) fn a_slot_refilled_is_as_if_drawn_afresh(_: &World) -> Result<(), Str
         let host = json_blocks_gtk::Host {
             theme: theme::blocks(),
             done: Box::new(glib::clone!(#[strong] told, move |path, done| told.borrow_mut().push(format!("{path:?} {done}")))),
-            choose: Box::new(|_, _| {}),
-            act: Box::new(glib::clone!(#[strong] told, move |action, given| told.borrow_mut().push(format!("{action} {given}")))),
+            choose: Box::new(|_, _, _| {}),
+            changed: Box::new(|_, _| {}),
+            act: Box::new(glib::clone!(#[strong] told, move |action, given, _| told.borrow_mut().push(format!("{action} {given}")))),
             slot: Box::new(glib::clone!(#[strong] handle, move |_, drawn| { handle.replace(Some(drawn)); })),
         };
         let root = Component::Stack { direction: Default::default(), children: vec![Component::Text { text: "$ok $name".into() }, Component::Slot(slot(snapshot))] };
@@ -493,8 +494,8 @@ fn replied(db: &rusqlite::Connection, details: &str) -> i64 {
     db.last_insert_rowid()
 }
 
-/// Runs the main loop for longer than a change to a file takes to be told of and read.
-fn linger() {
+/// Runs the main loop for longer than a change to a file, or a pause in typing, takes to be told of and acted on.
+pub(super) fn linger() {
     let start = Instant::now();
     wait_for(|| start.elapsed() > Duration::from_millis(500), "half a second");
 }

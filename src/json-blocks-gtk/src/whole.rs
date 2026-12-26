@@ -150,7 +150,7 @@ pub fn choices(id: Option<&str>, text: &str, multiple: bool, options: &[String],
         button.connect_toggled(glib::clone!(#[weak] submit, #[strong] picked, #[strong] place, move |_| {
             let picked = picked();
             submit.set_sensitive(!picked.is_empty());
-            place.message().state.set(&place.path(), choice(multiple, &picked));
+            place.hold(choice(multiple, &picked), false);
         }));
     }
     submit.connect_clicked(glib::clone!(#[strong] place, move |submit| {
@@ -163,11 +163,36 @@ pub fn choices(id: Option<&str>, text: &str, multiple: bool, options: &[String],
         }
         submit.set_visible(false);
         let (message, path) = (place.message(), place.path());
-        message.state.choose(&path, &picked);
-        (message.host.choose)(&path, &picked);
+        let Some(answer) = message.state.choose(&path, &picked) else { return };
+        (message.host.choose)(&path, &picked, &answer);
+        message.changed(false);
     }));
     column.append(&submit);
     column
+}
+
+/// Options to pick one of, still to be given, as wide as the one picked, which is cut short if there's no room.
+pub fn select() -> gtk::DropDown {
+    let factory = |ellipsize: pango::EllipsizeMode| {
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(move |_, item| {
+            let label = gtk::Label::builder().xalign(0.0).ellipsize(ellipsize).build();
+            item.downcast_ref::<gtk::ListItem>().expect("a list item").set_child(Some(&label));
+        });
+        factory.connect_bind(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+            let option = item.item().and_downcast::<gtk::StringObject>().expect("an option");
+            item.child().and_downcast::<gtk::Label>().expect("its label").set_label(&option.string());
+        });
+        factory
+    };
+    gtk::DropDown::builder().factory(&factory(pango::EllipsizeMode::End)).list_factory(&factory(pango::EllipsizeMode::None))
+        .halign(gtk::Align::Start).valign(gtk::Align::Center).css_classes(["ui-select"]).build()
+}
+
+/// The option [select] has picked, blank if it has none.
+pub fn option(select: &gtk::DropDown) -> String {
+    select.selected_item().and_downcast::<gtk::StringObject>().map(|option| option.string().into()).unwrap_or_default()
 }
 
 /// [rows] of cells (markdown) under the [columns]' headings.

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::actions::Registered;
+use crate::component::Component;
 use crate::tree::Tree;
 
 /// Replaces a component's JSON, given without its children, if it's a {"type": "ref"}, with that of what
@@ -25,9 +26,14 @@ pub struct Rules {
 /// [components], the "[field]" of what was written, as one nested component's JSON with its refs resolved:
 /// one component, or a flat list of them (see Tree::new).
 pub fn assemble(components: Value, field: &str, rules: &Rules) -> Result<Value, String> {
+    assembled(components, field, rules, |stub| serde_json::from_value::<Component>(stub).map(|_| ()).map_err(|e| e.to_string()))
+}
+
+/// As assemble, of components that are [valid] on their own.
+pub(crate) fn assembled(components: Value, field: &str, rules: &Rules, valid: impl Fn(Value) -> Result<(), String>) -> Result<Value, String> {
     let mut tree = Tree::new(components, field, false)?;
     tree.nodes.iter_mut().try_for_each(|node| (rules.resolve)(&mut node.value, rules))?;
-    tree.check_filled()?;
+    tree.check_filled(valid)?;
     Ok(tree.build(|_, value| Some(value)).expect("nothing is left out"))
 }
 

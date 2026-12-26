@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gtk::{glib, pango};
 use gtk::prelude::*;
-use json_blocks::{Component, Direction, State, Tone};
+use json_blocks::{Component, Direction, State, Tone, Triggered};
 
 use crate::draw::{Message, SlotHandle};
 use crate::reuse::{Child, children, reuse};
@@ -43,9 +43,22 @@ impl Place {
 
     /// Triggers the action of the component here, if it has one.
     fn act(&self) {
-        if let Some((action, given)) = self.message.state.triggered(&self.path()) {
-            (self.message.host.act)(&action, given);
-        }
+        self.trigger(self.message.state.triggered(&self.path()));
+    }
+
+    fn trigger(&self, triggered: Option<Triggered>) {
+        let Some(Triggered { action, given, ticked }) = triggered else { return };
+        let message = Rc::downgrade(&self.message);
+        (self.message.host.act)(&action, given, Box::new(move |how| if let Some((message, ticked)) = message.upgrade().zip(ticked) {
+            message.state.acted(ticked, how);
+            message.changed(false);
+        }));
+    }
+
+    /// What the component here holds changes to [value], by [typing] or not.
+    pub fn hold(&self, value: serde_json::Value, typing: bool) {
+        self.message.state.set(&self.path(), value);
+        self.message.changed(typing);
     }
 }
 
@@ -65,6 +78,9 @@ enum Parts {
     Children(Vec<Node>),
     Input { entry: gtk::Entry, changed: glib::SignalHandlerId },
     Button(gtk::Button),
+    Select { options: gtk::DropDown, picked: glib::SignalHandlerId },
+    /// What's framed, and what's wrong with it.
+    Framed { shown: Box<Node>, errors: gtk::Label },
     /// None: it's drawn again whole.
     Whole,
 }
@@ -138,13 +154,46 @@ impl Node {
                 let starts = |value: &Option<String>| value.clone().unwrap_or_default();
                 if !matches!(was, Some(Component::Input { value: was, .. }) if starts(was) == starts(value)) {
                     let text = id.as_deref().and_then(|id| state.text(id)).unwrap_or_else(|| starts(value));
-                    quietly(entry, changed, || entry.set_text(&text));
+                    if entry.text() != text {
+                        quietly(entry, changed, || entry.set_text(&text));
+                    }
                 }
                 entry.set_placeholder_text(placeholder.as_deref());
                 match placeholder.as_deref() {
                     None | Some("") => entry.reset_property(gtk::AccessibleProperty::Label),
                     Some(placeholder) => entry.update_property(&[gtk::accessible::Property::Label(placeholder)]),
                 }
+            }
+            (Parts::Select { options: shown, picked }, Component::Select { id, options, value }) => {
+                let start = value.as_ref().or(options.first()).cloned().unwrap_or_default();
+                let now = match (id.as_deref().and_then(|id| state.text(id)), was) {
+                    (Some(held), _) => held,
+                    // Without an id, only the widget knows what's picked.
+                    (None, Some(Component::Select { value: was, .. })) if was == value => whole::option(shown),
+                    _ => start,
+                };
+                let same = matches!(was, Some(Component::Select { options: was, .. }) if was == options);
+                quietly(shown, picked, || {
+                    if !same {
+                        shown.set_model(Some(&gtk::StringList::new(&options.iter().map(String::as_str).collect::<Vec<_>>())));
+                    }
+                    shown.set_selected(options.iter().position(|option| *option == now).unwrap_or_default() as u32);
+                });
+                shown.set_sensitive(!options.is_empty());
+            }
+            (Parts::Framed { shown, errors }, Component::Framed(framed)) => {
+                let within = self.widget.downcast_ref::<gtk::Box>().expect("a frame");
+                if let Some(Component::Framed(was)) = was {
+                    if was.component != framed.component {
+                        shown.replace(Child::Component(&was.component), Child::Component(&framed.component), within);
+                    }
+                    within.reorder_child_after(errors, Some(&shown.outer));
+                }
+                // As tall as its place is, like the others beside it, but no reason for that to grow.
+                shown.outer.set_vexpand(true);
+                if framed.reloading { within.add_css_class("ui-reloading") } else { within.remove_css_class("ui-reloading") }
+                errors.set_label(&glib_escape(&framed.errors.join("\n")));
+                errors.set_visible(!framed.errors.is_empty());
             }
             (Parts::Button(button), Component::Button { label, tone, .. }) => {
                 button.set_label(label);
@@ -221,9 +270,14 @@ fn widgets(component: &Component, place: &Rc<Place>) -> (gtk::Widget, Parts) {
         Component::Choices { id, text, multiple, options, chosen } => whole(whole::choices(id.as_deref(), text, *multiple, options, chosen, place).upcast()),
         Component::Input { .. } => {
             let entry = gtk::Entry::builder().width_chars(WRAPS).hexpand(true).valign(gtk::Align::Center).css_classes(["ui-input"]).build();
-            let changed = entry.connect_changed(glib::clone!(#[strong] place, move |entry| place.message.state.set(&place.path(), entry.text().as_str().into())));
+            let changed = entry.connect_changed(glib::clone!(#[strong] place, move |entry| place.hold(entry.text().as_str().into(), true)));
             entry.connect_activate(glib::clone!(#[strong] place, move |_| place.act()));
             (entry.clone().upcast(), Parts::Input { entry, changed })
+        }
+        Component::Select { .. } => {
+            let options = whole::select();
+            let picked = options.connect_selected_notify(glib::clone!(#[strong] place, move |options| place.hold(whole::option(options).into(), false)));
+            (options.clone().upcast(), Parts::Select { options, picked })
         }
         Component::Button { label, .. } => {
             let button = gtk::Button::builder().label(label).halign(gtk::Align::Start).valign(gtk::Align::Center).css_classes(["ui-button"]).build();
@@ -248,6 +302,16 @@ fn widgets(component: &Component, place: &Rc<Place>) -> (gtk::Widget, Parts) {
             whole(within.upcast())
         }
         Component::Skeleton => whole(whole::skeleton(host.theme.skeleton_height).upcast()),
+        Component::Framed(framed) => {
+            let within = column(space.xs);
+            within.set_vexpand(false);
+            let shown = Node::new(Child::Component(&framed.component), place.clone());
+            let errors = whole::label("", "ui-error");
+            within.append(&shown.outer);
+            within.append(&errors);
+            (within.upcast(), Parts::Framed { shown: Box::new(shown), errors })
+        }
+        Component::Failed { why } => whole(whole::label(&glib_escape(why), "ui-error").upcast()),
     }
 }
 
@@ -367,9 +431,10 @@ impl Done {
             let done = button.is_active();
             dim(&what, done);
             let (message, path) = (&place.message, place.path());
-            message.state.tick(&path, done);
+            let triggered = message.state.tick(&path, done);
             (message.host.done)(&path, done);
-            place.act();
+            place.trigger(triggered);
+            message.changed(false);
         }));
         Done { button, toggled }
     }

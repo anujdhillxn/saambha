@@ -118,7 +118,7 @@ pub fn close(text: &str, holder: &str) -> Option<Closed> {
 
 /// Whether a component of type [kind] shows only once it's whole.
 pub(crate) fn atomic(kind: &str) -> bool {
-    matches!(kind, "image" | "choices" | "ref")
+    matches!(kind, "image" | "choices" | "select" | "ref")
 }
 
 /// What can be shown so far of [components], one or a flat list of them (see assemble), from an
@@ -195,7 +195,7 @@ fn prepare_component(value: &mut Value) -> bool {
             }
         }
         Some("fields") => return object.get("fields").and_then(Value::as_object).is_some_and(|f| !f.is_empty()),
-        Some("text" | "badge" | "image" | "choices" | "list" | "ref") => {}
+        Some("text" | "badge" | "image" | "choices" | "select" | "list" | "ref") => {}
         _ => return false,
     }
     if object.get("tone").is_some_and(|tone| !matches!(tone.as_str(), Some("neutral" | "good" | "warn" | "bad"))) {
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn a_type_field_is_data_even_when_it_names_an_atomic_component() {
-        for kind in ["image", "choices", "ref"] {
+        for kind in ["image", "choices", "select", "ref"] {
             let start = r#"{"reply":{"type":"fields","fields":{"name":"photo","type":""#;
             for suffix in ["", "\",\"note\":\"growing"] {
                 let Some(Component::Fields { fields }) = preview(&format!("{start}{kind}{suffix}")) else { panic!("{kind}") };
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn partial_children_preserve_readable_siblings() {
         let start = r#"{"reply":{"type":"stack","children":[{"type":"check","text":"one"},"#;
-        for tail in [r#"{"type":"grid""#, r#"{"type":"stack","children":["#, r#"{"type":"image","src":"photo""#, r#"{"type":"choices","options":["Yes"]"#, r#"{"type":"card""#, r#"{"type":"badge""#] {
+        for tail in [r#"{"type":"grid""#, r#"{"type":"stack","children":["#, r#"{"type":"image","src":"photo""#, r#"{"type":"choices","options":["Yes"]"#, r#"{"type":"select","options":["Yes"]"#, r#"{"type":"card""#, r#"{"type":"badge""#] {
             let Some(Component::Stack { children, .. }) = preview(&format!("{start}{tail}")) else { panic!("{tail}") };
             assert_eq!(children.len(), 1);
             assert!(matches!(children[0], Component::Check(_)));

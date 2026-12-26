@@ -9,7 +9,11 @@ fn board(note: &str) -> serde_json::Value {
 }
 
 fn save(w: &World, slug: &str, title: &str, subtitle: &str, body: serde_json::Value) {
-    w.services.save_artifact(&w.services.draft_artifact(slug, title, subtitle, body).unwrap()).unwrap();
+    save_with(w, slug, title, subtitle, body, json!({}));
+}
+
+fn save_with(w: &World, slug: &str, title: &str, subtitle: &str, body: serde_json::Value, data: serde_json::Value) {
+    w.services.save_artifact(&w.services.draft_artifact(slug, title, subtitle, body, data).unwrap()).unwrap();
     told(w);
 }
 
@@ -244,6 +248,162 @@ pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), S
     open(&w, 0);
     assert_eq!(ticked(), [false, true], "it opened as it was used");
     Ok(())
+}
+
+/// A skill whose "list" says what it's given in runs, then prints jobs.json, and whose "mark" copies next.json there;
+/// while there's a file "broken", both fail.
+fn jobs_skill(w: &World, jobs: serde_json::Value) -> std::path::PathBuf {
+    let skill = w._dir.path().join("skills/jobs");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  list: [sh, list.sh]\n  mark: [sh, mark.sh]\n---\n").unwrap();
+    std::fs::write(skill.join("list.sh"), "echo \"$(cat)\" >> runs\nif [ -e broken ]; then echo No network >&2; exit 1; fi\ncat jobs.json\n").unwrap();
+    std::fs::write(skill.join("mark.sh"), "cat > given\nif [ -e broken ]; then echo No network >&2; exit 1; fi\ncp next.json jobs.json\n").unwrap();
+    std::fs::write(skill.join("jobs.json"), jobs.to_string()).unwrap();
+    skill
+}
+
+fn runs(skill: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(skill.join("runs")).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+fn says(w: &World, text: &str) -> bool {
+    shown(w).is_some_and(|view| labels_in(&view).iter().any(|label| label.contains(text)))
+}
+
+fn dimmed(w: &World) -> bool {
+    !all(&shown(w).unwrap(), "ui-reloading").is_empty()
+}
+
+/// ART-8, ART-9, COMP-10, COMP-11, COMP-13
+pub(super) fn an_artifact_shows_its_data_as_it_comes(_: &World) -> Result<(), String> {
+    let w = artifacts_world();
+    let jobs = |titles: &[&str]| titles.iter().map(|title| json!({"title": title, "done": false})).collect::<serde_json::Value>();
+    let skill = jobs_skill(&w, jobs(&["Engineer", "Trader"]));
+    let body = json!({"type": "stack", "children": [
+        {"type": "stack", "direction": "horizontal", "children": [{"type": "input", "id": "q", "placeholder": "Search"},
+            {"type": "select", "id": "board", "options": ["Open", "Closed with a name long enough that it's cut short when the sidebar takes its room"]}]},
+        {"type": "text", "text": "$board of $of: $found.count"},
+        {"type": "grid", "id": "found", "each": "jobs", "search": "$q", "template": {"type": "card", "title": "$item.title", "body": "in $board"}, "empty": {"type": "text", "text": "None found"}},
+        {"type": "text", "text": "beside"}]});
+    let data = json!({"of": {"value": "$board"}, "jobs": {"source": "jobs.list", "with": {"board": "$board"}}, "typed": {"source": "jobs.list", "with": {"typed": "$q"}}});
+    save_with(&w, "a", "Alpha", "", body.clone(), data.clone());
+    list(&w).row_at_index(0).unwrap().emit_activate();
+    wait_for(|| shown(&w).is_some(), "the artifact to open");
+    assert!(says(&w, "beside") && !all(&shown(&w).unwrap(), "ui-skeleton").is_empty(), "it isn't shown as loading");
+    wait_for(|| says(&w, "Engineer") && says(&w, "Trader") && !dimmed(&w), "its data");
+    wait_for(|| runs(&skill).len() == 2, "both sources to run");
+    assert!(says(&w, "Open of $board: 2") && all(&shown(&w).unwrap(), "ui-skeleton").is_empty());
+    lay_out(&w);
+    let mut problems = Vec::new();
+    walk(&w.card, &w.card, &mut problems);
+
+    // Typing searches at once, and runs what's run with it once it rests.
+    w._window.present();
+    wait_for(|| w._window.is_mapped(), "window to map");
+    let field = first_of::<gtk::Entry>(&shown(&w).unwrap()).unwrap();
+    field.grab_focus();
+    for typed in ["e", "en", "eng"] {
+        field.set_text(typed);
+        field.set_position(-1);
+    }
+    assert!(says(&w, "Engineer") && !says(&w, "Trader") && says(&w, "Open of $board: 1"));
+    field.set_text("nobody");
+    field.set_position(3);
+    assert!(says(&w, "None found") && runs(&skill).len() == 2);
+    wait_for(|| runs(&skill).len() == 3, "the source run with what's typed");
+    assert_eq!(runs(&skill)[2], json!({"typed": "nobody"}));
+    field.set_text("");
+    wait_for(|| runs(&skill).len() == 4, "it to run again");
+    let select = find(&shown(&w).unwrap(), "ui-select").and_downcast::<gtk::DropDown>().unwrap();
+    std::fs::write(skill.join("jobs.json"), jobs(&["Trader", "Quant"]).to_string()).unwrap();
+    select.set_selected(1);
+    assert!(says(&w, "Closed") && dimmed(&w) && says(&w, "Engineer"), "what it last gave went, or isn't dimmed");
+    wait_for(|| says(&w, "Quant") && !dimmed(&w), "the other board's jobs");
+    assert!(!says(&w, "Engineer") && runs(&skill).len() == 5);
+
+    // What fails leaves what there was, till a refresh gets it.
+    field.set_text("qua");
+    field.set_position(2);
+    std::fs::write(skill.join("broken"), "").unwrap();
+    assert!(w.services.refresh_artifact("a"));
+    told(&w);
+    wait_for(|| says(&w, "load jobs: No network") && !dimmed(&w), "the error");
+    assert!(says(&w, "Quant"));
+    lay_out(&w);
+    walk(&w.card, &w.card, &mut problems);
+    std::fs::remove_file(skill.join("broken")).unwrap();
+    std::fs::write(skill.join("jobs.json"), "not JSON").unwrap();
+    w.services.refresh_artifact("a");
+    told(&w);
+    wait_for(|| says(&w, "what it printed"), "what it printed to be refused");
+    std::fs::write(skill.join("jobs.json"), jobs(&["Quant 2"]).to_string()).unwrap();
+    w.services.refresh_artifact("a");
+    told(&w);
+    wait_for(|| says(&w, "Quant 2") && !says(&w, "load jobs"), "its data again");
+    assert_eq!((field.text().as_str(), field.position(), select.selected()), ("qua", 2, 1));
+    assert!(field.has_focus() || field.focus_child().is_some(), "the focus went");
+
+    // Saved again, only what's new runs, and what's typed and picked stays.
+    wait_for(|| !dimmed(&w), "the runs to end");
+    linger();
+    let before = runs(&skill).len();
+    let more = json!({"of": {"value": "more"}, "jobs": data["jobs"], "typed": data["typed"], "new": {"source": "jobs.list", "with": {"new": 1}}});
+    save_with(&w, "a", "Alpha", "", body, more);
+    wait_for(|| runs(&skill).len() > before, "the new source to run");
+    linger();
+    assert_eq!(runs(&skill)[before..], [json!({"new": 1})]);
+    assert!(says(&w, "of more: 1") && field.text() == "qua" && select.selected() == 1);
+
+    // The chat opened again gets its data once, though a refresh came while it was closed.
+    let before = runs(&skill).len();
+    std::fs::write(skill.join("jobs.json"), jobs(&["Quant 3"]).to_string()).unwrap();
+    w.services.refresh_artifact("a");
+    w.panel.reopened();
+    assert!(says(&w, "Quant 2") && dimmed(&w), "what it last gave went, or isn't dimmed");
+    told(&w);
+    wait_for(|| says(&w, "Quant 3") && !dimmed(&w), "its data as the chat opens");
+    linger();
+    assert_eq!(runs(&skill).len(), before + 3);
+    assert!(field.text() == "qua" && select.selected() == 1);
+    w._window.set_visible(false);
+    report(problems)
+}
+
+/// ART-10
+pub(super) fn a_tick_stays_only_if_its_action_succeeds(_: &World) -> Result<(), String> {
+    let w = artifacts_world();
+    let jobs = |done: bool| json!([{"title": "Engineer", "done": done}, {"title": "Trader", "done": false}]);
+    let skill = jobs_skill(&w, jobs(false));
+    std::fs::write(skill.join("next.json"), jobs(true).to_string()).unwrap();
+    let body = json!({"type": "stack", "each": "jobs", "template": {"type": "card", "title": "$item.title", "check": {"done": "$item.done", "action": "jobs.mark"}}});
+    save_with(&w, "a", "Alpha", "", body, json!({"jobs": {"source": "jobs.list"}}));
+    open(&w, 0);
+    wait_for(|| says(&w, "Trader"), "its data");
+    let tick = |i: usize| all(&shown(&w).unwrap(), "ui-done")[i].clone().downcast::<gtk::CheckButton>().unwrap();
+
+    std::fs::write(skill.join("broken"), "").unwrap();
+    tick(0).set_active(true);
+    assert!(tick(0).is_active(), "it doesn't show at once");
+    wait_for(|| !tick(0).is_active(), "the tick to be undone");
+    assert!(says(&w, "work: No network") && runs(&skill).len() == 1);
+    lay_out(&w);
+    let mut problems = Vec::new();
+    walk(&w.card, &w.card, &mut problems);
+
+    std::fs::remove_file(skill.join("broken")).unwrap();
+    tick(0).set_active(true);
+    assert!(!says(&w, "work: "));
+    wait_for(|| {
+        assert!(tick(0).is_active(), "it came undone before its data came");
+        runs(&skill).len() == 2 && !dimmed(&w)
+    }, "its data again");
+    let given: serde_json::Value = serde_json::from_slice(&std::fs::read(skill.join("given")).unwrap()).unwrap();
+    assert_eq!(given["source"], json!({"type": "card", "title": "Engineer", "check": {"done": true, "action": "jobs.mark"}}));
+    // Its data doesn't say so.
+    tick(1).set_active(true);
+    wait_for(|| !tick(1).is_active(), "what its data says");
+    assert!(tick(0).is_active() && !says(&w, "work: "));
+    report(problems)
 }
 
 /// ART-4, ART-5

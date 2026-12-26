@@ -13,7 +13,11 @@ pub fn from_json(json: &str) -> Option<Component> {
 
 /// The component [json] holds, kept when a card's "action" and "inputs" were beside its "check".
 fn from_older(json: &str) -> Option<Component> {
-    let mut root: Value = serde_json::from_str(json).ok()?;
+    Component::deserialize(updated(serde_json::from_str(json).ok()?)).ok()
+}
+
+/// A component's JSON [root], however long it's been kept, as it's written today.
+pub fn updated(mut root: Value) -> Value {
     let mut pending = vec![&mut root];
     while let Some(value) = pending.pop() {
         match value {
@@ -30,7 +34,7 @@ fn from_older(json: &str) -> Option<Component> {
             _ => {}
         }
     }
-    Component::deserialize(root).ok()
+    root
 }
 
 /// Plain text for clients that cannot draw the components in [json].
@@ -68,7 +72,7 @@ pub fn choose(json: &str, path: &[usize], chosen: &[String]) -> Option<(String, 
 
 /// What answering the choices asking [text] with [chosen] says, as the user's words: the option
 /// itself, or, for more than one, the question and them.
-fn answer(text: &str, chosen: &[String]) -> String {
+pub(crate) fn answer(text: &str, chosen: &[String]) -> String {
     match chosen {
         [one] => one.clone(),
         _ if text.trim().is_empty() => chosen.join(", "),

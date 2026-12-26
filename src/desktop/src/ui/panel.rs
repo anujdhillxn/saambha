@@ -127,13 +127,20 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub(super) fn latest(&self) {
+    /// Has it show what's latest as the chat opens with it again, soon after it closed: the end of the
+    /// conversation, and the artifact's data (ART-8).
+    pub fn reopened(&self) {
         if let Some(chat) = self.content() {
             if chat.window.borrow().later {
                 self.shown.take();
                 chat.window.take();
             }
             chat.scroll_to_end();
+        }
+        if let Some(artifact) = self.artifact.borrow().as_deref() {
+            // This makes up for any refresh asked for while it was closed.
+            self.activity.borrow_mut().refreshed = self.server.services.status.activity().refreshed;
+            artifact.refresh(self.state.artifact.borrow().as_ref().map(|open| open.slug.as_str()));
         }
     }
 
@@ -304,7 +311,13 @@ impl Panel {
         if status.branch_failures > self.activity.borrow().branch_failures {
             self.show_toast("Couldn’t copy the session. No branch was created.", None, None);
         }
+        let open = self.state.artifact.borrow().as_ref().map(|open| open.slug.clone());
+        let refreshes = |activity: &Activity| open.as_ref().and_then(|slug| activity.refreshed.get(slug)).copied();
+        let refreshed = refreshes(status) != refreshes(&self.activity.borrow());
         *self.activity.borrow_mut() = status.clone();
+        if refreshed && let Some(artifact) = self.artifact.borrow().as_deref() {
+            artifact.refresh(open.as_deref());
+        }
         self.header.show_activity(status);
     }
 

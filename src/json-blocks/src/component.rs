@@ -7,8 +7,8 @@ use serde_json::{Map, Value};
 
 use crate::rules::Rules;
 
-/// A standard UI component. Those with children nest any others. The interactive ones (inputs, choices,
-/// checks and cards with one) hold a value the message's text can show by their [id] (see State); some
+/// A standard UI component. Those with children nest any others. The interactive ones (inputs, selects,
+/// choices, checks and cards with one) hold a value the message's text can show by their [id] (see State); some
 /// trigger an [action], given the values of [inputs], or of every id if it's None (see ActionRegistry).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -84,6 +84,14 @@ pub enum Component {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inputs: Option<Vec<String>>,
     },
+    /// [options] one of which is always picked: [value], or else the first.
+    Select {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
     /// A button that triggers its [action].
     Button {
         label: String,
@@ -115,6 +123,21 @@ pub enum Component {
     /// In a draft, the place of a component still to come.
     #[cfg_attr(feature = "schema", schemars(skip))]
     Skeleton,
+    /// A layout's component that shows how what it's made of is going (see Layout).
+    #[serde(skip)]
+    Framed(Framed),
+    /// In a layout, the place of a component its data doesn't make: [why].
+    #[serde(skip)]
+    Failed { why: String },
+}
+
+/// A component that can come to be dimmed, or have what went wrong beside it, without being drawn again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Framed {
+    pub component: Box<Component>,
+    /// Whether what it shows is being got again.
+    pub reloading: bool,
+    pub errors: Vec<String>,
 }
 
 /// A component the host can put another in place of, as it's kept (see saved::refill) and as it's drawn
@@ -189,23 +212,24 @@ impl Component {
     /// Whether it makes sense beyond its shape: what serde can't tell.
     pub fn validate(&self, rules: &Rules) -> Result<(), String> {
         self.validate_but_actions()?;
+        self.validate_ids()?;
         let mut actions = Vec::new();
-        let mut misplaced = None;
-        self.each(&mut |c| {
-            actions.extend(c.action());
-            if let Component::Card { title, check, id, .. } = c
-                && check.as_ref().map_or(id.is_some(), |check| check.id.is_some()) {
-                misplaced = Some(title);
-            }
-        });
-        if let Some(title) = misplaced {
-            return Err(format!("the \"id\" of the card {title:?} goes on the card itself, and only with a \"check\""));
-        }
+        self.each(&mut |c| actions.extend(c.action()));
         if actions.is_empty() {
             return Ok(());
         }
         let registry = (rules.actions)();
         actions.into_iter().try_for_each(|action| registry.check(action))
+    }
+
+    /// Whether the cards in it have their ids where they go.
+    pub(crate) fn validate_ids(&self) -> Result<(), String> {
+        let mut misplaced = None;
+        self.each(&mut |c| if let Component::Card { title, check, id, .. } = c
+            && check.as_ref().map_or(id.is_some(), |check| check.id.is_some()) {
+            misplaced = Some(title);
+        });
+        misplaced.map_or(Ok(()), |title| Err(format!("the \"id\" of the card {title:?} goes on the card itself, and only with a \"check\"")))
     }
 
     /// As validate, of a draft, whose actions are still being written.
@@ -236,6 +260,10 @@ impl Component {
                 }
                 Ok(())
             }
+            Component::Select { options, .. } if options.is_empty() => Err("a select has no options".into()),
+            Component::Select { options, value: Some(value), .. } if !options.contains(value) => {
+                Err(format!("the \"value\" of a select, {value:?}, isn't one of its options"))
+            }
             Component::List { items } => items.iter().try_for_each(|item| match item {
                 Item::Component(c) => c.validate_but_actions(),
                 Item::Text(_) => Ok(()),
@@ -253,6 +281,7 @@ impl Component {
             Component::Grid { children, .. } | Component::Stack { children, .. } | Component::Card { children, .. } => children.iter().for_each(|c| c.each(see)),
             Component::List { items } => items.iter().for_each(|item| if let Item::Component(c) = item { c.each(see) }),
             Component::Slot(slot) => slot.snapshot.each(see),
+            Component::Framed(framed) => framed.component.each(see),
             _ => {}
         }
     }
@@ -264,6 +293,7 @@ impl Component {
             Component::Check(check) => (&check.id, check.done.into()),
             Component::Card { id, check: Some(check), .. } => (id, check.done.into()),
             Component::Choices { id, multiple, chosen, .. } => (id, choice(*multiple, chosen)),
+            Component::Select { id, options, value } => (id, value.as_ref().or(options.first()).cloned().unwrap_or_default().into()),
             _ => return None,
         };
         Some((id.as_deref()?, value))
@@ -300,10 +330,11 @@ impl Component {
         })
     }
 
-    /// What's drawn for it: its snapshot, if it's a slot.
+    /// What's drawn for it: its snapshot, if it's a slot, or what's framed.
     pub(crate) fn shown(&mut self) -> &mut Component {
         match self {
             Component::Slot(slot) => &mut slot.snapshot,
+            Component::Framed(framed) => &mut framed.component,
             other => other,
         }
     }
@@ -344,7 +375,10 @@ impl Component {
             Component::Choices { text, options, chosen, .. } => std::iter::once(text.clone()).filter(|t| !t.is_empty())
                 .chain(options.iter().enumerate().map(|(i, o)| format!("{}. {o}{}", i + 1, if chosen.contains(o) { " (chosen)" } else { "" })))
                 .collect(),
+            Component::Select { options, value, .. } => value.as_ref().or(options.first()).cloned().into_iter().collect(),
             Component::Slot(slot) => vec![slot.snapshot.text()],
+            Component::Framed(framed) => std::iter::once(framed.component.text()).chain(framed.errors.iter().cloned()).collect(),
+            Component::Failed { why } => vec![why.clone()],
             Component::Skeleton => Vec::new(),
         };
         parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
@@ -377,6 +411,24 @@ mod tests {
         assert!(kept(r#"{"type": "choices", "options": ["A", "A"]}"#).unwrap_err().contains("\"A\" twice"));
         assert!(kept(r#"{"type": "choices", "options": ["A"], "chosen": ["A"]}"#).unwrap_err().contains("start with nothing chosen"));
         assert!(kept(r#"{"type": "choices", "text": "Which?", "options": ["A", "B"]}"#).is_ok());
+    }
+
+    // COMP-13
+    #[test]
+    fn a_select_needs_options_with_its_value_among_them() {
+        assert!(kept(r#"{"type": "select", "options": []}"#).unwrap_err().contains("no options"));
+        assert!(kept(r#"{"type": "select", "options": ["A"], "value": "B"}"#).unwrap_err().contains("\"B\", isn't one of its options"));
+        assert_eq!(as_text(&kept(r#"{"type": "select", "id": "s", "options": ["A", "B"], "value": "B"}"#).unwrap()), "B");
+        assert_eq!(as_text(&kept(r#"{"type": "select", "options": ["A", "B"]}"#).unwrap()), "A");
+    }
+
+    // COMP-14
+    #[test]
+    fn a_reply_has_nothing_of_a_layout() {
+        for rest in [r#""each": "a", "template": {"type": "text", "text": "x"}"#, r#""children": [], "search": "$q""#,
+                     r#""children": [], "empty": {"type": "text", "text": "x"}"#, r#""children": [], "when": "$q""#] {
+            assert!(everywhere(&format!(r#"{{"type": "stack", {rest}}}"#)).iter().all(|written| kept(written).is_err()), "{rest}");
+        }
     }
 
     /// [component] everywhere one can be.

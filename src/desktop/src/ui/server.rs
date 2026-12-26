@@ -106,12 +106,14 @@ impl Server {
         change(&self.services, session, exchange, &self.reply(exchange), |details| saved::choose(details, path, chosen))
     }
 
-    /// Runs the action [name], which a reply triggered, with what it's [given], in the background.
-    pub fn act(&self, name: &str, given: serde_json::Value) {
-        match self.services.actions().dispatch(name, given) {
-            Some(run) => { self.runtime.spawn(run); }
-            None => log::warn!("No skill has the action {name:?} any more"),
-        }
+    /// Runs the action [name] with what it's [given], in the background, whether or not what it prints, or why it
+    /// failed, is awaited.
+    pub fn act(&self, name: &str, given: serde_json::Value) -> impl Future<Output = Result<String, String>> + use<> {
+        let run = self.services.actions().dispatch(name, given).map(|run| self.runtime.spawn(run)).ok_or_else(|| {
+            log::warn!("No skill has the action {name:?} any more");
+            format!("no skill has the action {name}")
+        });
+        async move { run?.await.map_err(|e| e.to_string())? }
     }
 
     /// What the file at [path], a live ref's, holds now, read on the server's runtime.

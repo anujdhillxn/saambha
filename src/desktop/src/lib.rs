@@ -22,6 +22,7 @@ pub mod services;
 pub mod settings;
 pub mod shortcut;
 pub mod skill_actions;
+pub mod sources;
 pub mod status;
 pub mod subtasks;
 pub mod tasks;

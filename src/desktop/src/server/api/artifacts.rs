@@ -18,6 +18,7 @@ pub(super) struct ArtifactRequest {
     title: String,
     subtitle: Option<String>,
     body: Value,
+    data: Option<Value>,
 }
 
 /// What [work] comes to, off the runtime's one thread, as it reads and writes files.
@@ -47,11 +48,15 @@ pub(super) async fn revision(State(s): Shared, Id((slug, version)): Id<(String, 
 }
 
 pub(super) async fn put(State(s): Shared, Id(slug): Id<String>, request: Result<Json<ArtifactRequest>, JsonRejection>) -> Result<Json<Artifact>, Refusal> {
-    let ArtifactRequest { title, subtitle, body } = body(request)?;
+    let ArtifactRequest { title, subtitle, body, data } = body(request)?;
     blocking(s, move |s| {
-        let draft = s.draft_artifact(&slug, &title, &subtitle.unwrap_or_default(), body).map_err(|why| error(StatusCode::UNPROCESSABLE_ENTITY, &why))?;
+        let draft = s.draft_artifact(&slug, &title, &subtitle.unwrap_or_default(), body, data.unwrap_or_else(|| json!({}))).map_err(|why| error(StatusCode::UNPROCESSABLE_ENTITY, &why))?;
         s.save_artifact(&draft).map(Json).map_err(|why| failed(&why))
     }).await?
+}
+
+pub(super) async fn refresh(State(s): Shared, Id(slug): Id<String>) -> Result<Json<Value>, Refusal> {
+    if blocking(s, move |s| s.refresh_artifact(&slug)).await? { Ok(Json(json!({ "ok": true }))) } else { Err(unknown()) }
 }
 
 pub(super) async fn delete(State(s): Shared, Id(slug): Id<String>) -> Result<Json<Value>, Refusal> {
@@ -86,20 +91,34 @@ mod tests {
         let text = |text: &str| json!({"type": "text", "text": text});
 
         let (status, saved) = save(&w, "jobs", json!({"title": "Jobs", "subtitle": "Open", "body": text("one")})).await;
-        let first = json!({"slug": "jobs", "title": "Jobs", "subtitle": "Open", "body": text("one"), "version": 1, "updated_at": 1_000_000.0, "versions": [1]});
+        let first = json!({"slug": "jobs", "title": "Jobs", "subtitle": "Open", "body": text("one"), "data": {}, "version": 1, "updated_at": 1_000_000.0, "versions": [1]});
         assert_eq!((status, &saved), (StatusCode::OK, &first));
         assert_eq!(read(&w, "/artifacts/jobs").await, (StatusCode::OK, first));
         assert_eq!(save(&w, "jobs", json!({"title": "Jobs 2", "body": text("two")})).await.1["versions"], json!([2, 1]));
 
         assert_eq!(read(&w, "/artifacts").await.1, json!([{"slug": "jobs", "title": "Jobs 2", "subtitle": "", "version": 2, "updated_at": 1_000_000.0}]));
         assert_eq!(read(&w, "/artifacts/jobs/versions/1").await, (StatusCode::OK,
-            json!({"slug": "jobs", "title": "Jobs", "subtitle": "Open", "body": text("one"), "version": 1, "created_at": 1_000_000.0})));
+            json!({"slug": "jobs", "title": "Jobs", "subtitle": "Open", "body": text("one"), "data": {}, "version": 1, "created_at": 1_000_000.0})));
         assert_eq!(w.services.status.activity().artifacts, 2);
 
         let delete = || call(&w, Method::DELETE, "/artifacts/jobs", None, local());
         assert_eq!(delete().await, (StatusCode::OK, json!({"ok": true})));
         assert_eq!(delete().await.0, StatusCode::NOT_FOUND);
         assert_eq!(w.services.status.activity().artifacts, 3);
+    }
+
+    // ART-2, ART-7
+    #[tokio::test]
+    async fn an_artifact_has_its_data_and_is_refreshed() {
+        let w = world();
+        let data = json!({"a": {"value": {"b": 1}}});
+        let saved = save(&w, "jobs", json!({"title": "Jobs", "body": {"type": "text", "text": "$a.b"}, "data": data})).await.1;
+        assert_eq!((&saved["data"], &read(&w, "/artifacts/jobs/versions/1").await.1["data"]), (&data, &data));
+
+        let refresh = async |slug: &str| call(&w, Method::POST, &format!("/artifacts/{slug}/refresh"), None, local()).await;
+        assert_eq!(refresh("jobs").await, (StatusCode::OK, json!({"ok": true})));
+        assert_eq!(refresh("other").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(w.services.status.activity().refreshed, [("jobs".to_string(), 1)].into());
     }
 
     // ART-2
@@ -121,6 +140,8 @@ mod tests {
             ("Jobs", json!({"title": "Jobs", "body": body})), ("jobs", json!({"title": "", "body": body})), ("jobs", json!({"body": body})),
             ("jobs", json!({"title": "Jobs"})), ("jobs", json!({"title": "Jobs", "body": {"type": "ref", "path": "/a.json"}})),
             ("jobs", json!({"title": "Jobs", "body": {"type": "button", "label": "Go", "action": "jobs.mark"}})),
+            ("jobs", json!({"title": "Jobs", "body": body, "data": []})), ("jobs", json!({"title": "Jobs", "body": body, "data": {"a": {"source": "jobs.list"}}})),
+            ("jobs", json!({"title": "Jobs", "body": {"type": "text", "text": "$a"}, "data": {"b": {"value": 1}}})),
         ] {
             let (status, refused) = save(&w, slug, request.clone()).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{slug} {request}");

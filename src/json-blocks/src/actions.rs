@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-/// What an action does, for the host to run where it runs its work.
-pub type Run = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// What an action does, for the host to run where it runs its work: what it printed, or why it failed.
+pub type Run = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
 /// What an action does with what it's given: {"action": its name, "inputs": {id: value}, "source": the
 /// component that triggered it}.
 pub type Handler = Box<dyn Fn(Value) -> Run + Send + Sync>;
@@ -26,7 +26,8 @@ impl ActionRegistry {
         self.0.get(name).map(|handler| handler(given))
     }
 
-    pub(crate) fn check(&self, name: &str) -> Result<(), String> {
+    /// Whether there's an action [name], else what to say.
+    pub fn check(&self, name: &str) -> Result<(), String> {
         if self.0.contains_key(name) {
             return Ok(());
         }
@@ -49,7 +50,7 @@ mod tests {
         let mut registry = ActionRegistry::default();
         registry.register("jobs.mark".into(), {
             let given = given.clone();
-            Box::new(move |value| { given.lock().unwrap().push(value); Box::pin(async {}) })
+            Box::new(move |value| { given.lock().unwrap().push(value); Box::pin(async { Ok(String::new()) }) })
         });
 
         assert!(registry.dispatch("jobs.mark", json!({"inputs": {}})).is_some());
