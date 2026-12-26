@@ -16,7 +16,7 @@ use gtk::{gdk, gio, glib};
 
 use saambha::artifacts::Asked;
 use saambha::logs::{self, Logger};
-use saambha::settings::{self, Settings};
+use saambha::settings::{self, Args, Settings};
 use saambha::compose;
 use saambha::services::Source;
 use saambha::ui::desktop::Desktop;
@@ -28,7 +28,7 @@ fn main() -> glib::ExitCode {
     let environment = saambha::ui::RENDERER_ENV.map(|(k, v)| (k.into(), v.into())).into();
     let root = settings::root();
     // Settings on the command line win over the environment.
-    let (overrides, args) = settings::from_args(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|e| {
+    let Args { overrides, open_conversation, prompt, rest: args } = settings::from_args(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
     });
@@ -152,6 +152,7 @@ fn main() -> glib::ExitCode {
     if overlay::needs_x11() {
         let error = std::process::Command::new(std::env::current_exe().expect("this program's path"))
             .env("GDK_BACKEND", "x11")
+            .args(std::env::args_os().skip(1))
             .exec();
         eprintln!("Can't start over under X11: {error}");
         std::process::exit(1);
@@ -173,11 +174,14 @@ fn main() -> glib::ExitCode {
     }
     // Judged before the database is made.
     let first_run = !settings.preferences_file.exists() && !settings.database.exists()
-        && std::env::var_os("SAAMBHA_HARNESS").is_none() && settings.open_conversation.is_empty();
+        && std::env::var_os("SAAMBHA_HARNESS").is_none() && open_conversation.is_empty();
     let services = compose::services(&settings).unwrap_or_else(|e| {
         log::error!("{e}");
         std::process::exit(1);
     });
+    if !open_conversation.is_empty() {
+        services.resume(&open_conversation);
+    }
     let server = Server::new(services.clone(), runtime.handle().clone(), &settings);
     if first_run {
         gtk::init().expect("a display");
@@ -202,7 +206,6 @@ fn main() -> glib::ExitCode {
         .build();
     if !first_run { app.connect_startup(|_| style()); }
     let desktop = Rc::new(RefCell::new(None)); // held while the app runs
-    let (open_conversation, prompt) = (settings.open_conversation.clone(), settings.prompt.clone());
     let dot_frame = std::time::Duration::from_millis(settings.dot_frame_ms);
     let signals = runtime.handle().clone();
     app.connect_activate(move |app| {
