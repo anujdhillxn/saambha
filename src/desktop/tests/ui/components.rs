@@ -134,6 +134,272 @@ pub(super) fn a_live_ref_follows_its_file_while_shown(world: &World) -> Result<(
     report(problems)
 }
 
+/// COMP-6: a live ref's update changes only the widgets of what differs, so the chat stays where it's
+/// scrolled to and the box that has the focus keeps it, without telling of ticks that are the file's.
+pub(super) fn updating_a_live_ref_keeps_the_scroll_and_focus(world: &World) -> Result<(), String> {
+    with_live_cards(world, |live| {
+        let mut cards: Vec<_> = (0..CARDS).map(|i| live_card(i, false)).collect();
+        let (boxes, at) = (live.boxes(), live.scroll_to_and_focus(FOCUSED));
+        let mut problems = Vec::new();
+        cards[1] = live_card(1, true);
+        cards[CARDS - 1] = live_card(CARDS - 1, true);
+        live.update(&stack(&cards));
+        problems.extend(live.moved_from(at));
+        if live.boxes() != boxes || !boxes[1].is_active() || !boxes[CARDS - 1].is_active() {
+            problems.push("the cards weren't changed in place".into());
+        }
+        // Without its first card, the others are the same ones a place up.
+        cards.remove(0);
+        live.update(&stack(&cards));
+        if live.boxes() != boxes[1..] {
+            problems.push("the cards that stayed were drawn again".into());
+        }
+        problems.extend(live.focus_went_from(&boxes[FOCUSED]));
+        boxes[FOCUSED].set_active(true);
+        cards[FOCUSED - 1] = live_card(FOCUSED, true);
+        wait_for(|| live.keeps(&stack(&cards)), "the tick to be kept where the card is");
+        problems
+    })
+}
+
+/// COMP-6: the chat stays where it's scrolled to as a live ref's update takes away what has the focus.
+pub(super) fn removing_a_live_refs_focused_card_keeps_the_scroll(world: &World) -> Result<(), String> {
+    with_live_cards(world, |live| {
+        let mut cards: Vec<_> = (0..CARDS).map(|i| live_card(i, false)).collect();
+        let at = live.scroll_to_and_focus(FOCUSED);
+        cards.remove(FOCUSED);
+        live.update(&stack(&cards));
+        live.moved_from(at).into_iter().collect()
+    })
+}
+
+/// COMP-6: a live ref's cards keep their widgets, and the focus, as what they're in goes from a stack to a
+/// grid and back.
+pub(super) fn a_live_refs_stack_becomes_a_grid_and_back_with_the_focus_kept(world: &World) -> Result<(), String> {
+    with_live_cards(world, |live| {
+        let cards: Vec<_> = (0..CARDS).map(|i| live_card(i, false)).collect();
+        let (boxes, at) = (live.boxes(), live.scroll_to_and_focus(FOCUSED));
+        let mut problems = Vec::new();
+        // Of one column first, as tall as the stack, so the chat has no reason to scroll.
+        for (columns, beside) in [(Some(1), false), (Some(2), true), (None, false)] {
+            let now = columns.map_or_else(|| stack(&cards), |columns| json!({"type": "grid", "columns": columns, "children": cards}));
+            live.update(&now);
+            if columns == Some(1) {
+                problems.extend(live.moved_from(at));
+            }
+            if live.boxes() != boxes {
+                problems.push(format!("the cards were drawn again for {columns:?} columns"));
+            }
+            problems.extend(live.focus_went_from(&boxes[FOCUSED]));
+            let [first, second] = [0, 1].map(|i| bounds(&boxes[i], &live.shown));
+            if (first.y() == second.y()) != beside {
+                problems.push(format!("{columns:?} columns put the first two boxes at {} and {}", show(&first), show(&second)));
+            }
+        }
+        problems
+    })
+}
+
+/// More than the chat has room for.
+const CARDS: usize = 40;
+/// With cards after it, so that one can go without the chat's end coming into view.
+const FOCUSED: usize = CARDS - 3;
+
+fn live_card(i: usize, done: bool) -> serde_json::Value {
+    json!({"type": "card", "title": format!("Card {i}"), "check": {"done": done}, "body": "Some more about it"})
+}
+
+fn stack(children: &[serde_json::Value]) -> serde_json::Value {
+    json!({"type": "stack", "children": children})
+}
+
+/// A live ref of cards, the chat's last reply, in a window.
+struct Live<'a> {
+    world: &'a World,
+    file: std::path::PathBuf,
+    db: rusqlite::Connection,
+    id: i64,
+    shown: gtk::Widget,
+    scroller: gtk::ScrolledWindow,
+}
+
+/// What [check] finds wrong with a live ref of CARDS cards.
+fn with_live_cards(world: &World, check: impl Fn(&Live) -> Vec<String>) -> Result<(), String> {
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let folder = world._dir.path().join(".local/share/saambha/out");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("cards.json");
+    std::fs::write(&file, stack(&(0..CARDS).map(|i| live_card(i, false)).collect::<Vec<_>>()).to_string()).unwrap();
+    let reply = json!({"reply": {"type": "ref", "path": file, "live": true}});
+    let details = reply::check(&reply.to_string(), &reply::rules(&[], &folder, std::sync::Arc::new(json_blocks::ActionRegistry::default)))?.details;
+    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let id = replied(&db, &details);
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
+    world.panel.show(None);
+    settle(world);
+    let shown = all(&world.card, "ui").pop().ok_or("the reply isn't drawn")?;
+    let scroller = shown.ancestor(gtk::ScrolledWindow::static_type()).and_downcast().unwrap();
+    let live = Live { world, file, db, id, shown, scroller };
+    live.lay_out();
+
+    let problems = check(&live);
+
+    live.db.execute("DELETE FROM exchanges WHERE id = ?1", [id]).unwrap();
+    world.panel.show(Some(&world.busy));
+    settle(world);
+    world.panel.focus();
+    world._window.set_visible(false);
+    show_listing(world, listed);
+    report(problems)
+}
+
+impl Live<'_> {
+    fn boxes(&self) -> Vec<gtk::CheckButton> {
+        all(&self.shown, "ui-done").into_iter().map(|w| w.downcast().unwrap()).collect()
+    }
+
+    /// Whether the history has [component] as what the ref shows.
+    fn keeps(&self, component: &serde_json::Value) -> bool {
+        let details: String = self.db.query_row("SELECT details FROM exchanges WHERE id = ?1", [self.id], |row| row.get(0)).unwrap();
+        let Some(Component::Slot(slot)) = json_blocks::saved::from_json(&details) else { panic!("{details} isn't a ref") };
+        *slot.snapshot == serde_json::from_value(component.clone()).unwrap()
+    }
+
+    /// Has the window lay out and paint what changed, and the chat scroll as it will for it.
+    fn lay_out(&self) {
+        let clock = self.scroller.frame_clock().expect("a window shown");
+        let painted = Rc::new(Cell::new(false));
+        let handler = clock.connect_after_paint(glib::clone!(#[strong] painted, move |_| painted.set(true)));
+        self.scroller.queue_draw();
+        wait_for(|| painted.get() && !glib::MainContext::default().pending(), "the chat to be laid out");
+        clock.disconnect(handler);
+    }
+
+    /// Scrolls till card [i] is the last in view, and focuses its box: where that is.
+    fn scroll_to_and_focus(&self, i: usize) -> f64 {
+        let tick = &self.boxes()[i];
+        let card = tick.ancestor(gtk::Box::static_type()).and_then(|top| top.parent()).unwrap();
+        let adjustment = self.scroller.vadjustment();
+        let bottom = bounds(&card, self.scroller.upcast_ref()).bottom_right().y();
+        let at = adjustment.value() + f64::from(bottom) - adjustment.page_size();
+        assert!(at > adjustment.lower(), "the cards fit in the chat");
+        adjustment.set_value(at);
+        tick.grab_focus();
+        self.lay_out();
+        at
+    }
+
+    /// Writes [component] to the file and waits till it's drawn, kept and laid out.
+    fn update(&self, component: &serde_json::Value) {
+        let next = self.file.with_extension("next");
+        std::fs::write(&next, component.to_string()).unwrap();
+        std::fs::rename(&next, &self.file).unwrap();
+        wait_for(|| self.keeps(component), "the update to be kept, once drawn");
+        self.lay_out();
+    }
+
+    fn moved_from(&self, at: f64) -> Option<String> {
+        let now = self.scroller.vadjustment().value();
+        ((now - at).abs() > f64::from(EPSILON)).then(|| format!("the chat scrolled from {at} to {now}"))
+    }
+
+    fn focus_went_from(&self, tick: &gtk::CheckButton) -> Option<String> {
+        let focus = RootExt::focus(&self.world._window);
+        (!tick.has_focus()).then(|| format!("the focus went from its box to {:?}", focus.map(|focus| name(&focus))))
+    }
+}
+
+/// COMP-6: whatever a slot held, once refilled it looks, and tells of ticks, as if it had been drawn that
+/// way, and the refill itself triggers nothing.
+pub(super) fn a_slot_refilled_is_as_if_drawn_afresh(_: &World) -> Result<(), String> {
+    let told = Rc::<std::cell::RefCell<Vec<String>>>::default();
+    let slot = |snapshot: &serde_json::Value| -> json_blocks::Slot {
+        serde_json::from_value(json!({"snapshot": snapshot})).unwrap()
+    };
+    let draw = |snapshot: &serde_json::Value| {
+        let handle = Rc::new(std::cell::RefCell::new(None));
+        let host = json_blocks_gtk::Host {
+            theme: theme::blocks(),
+            done: Box::new(glib::clone!(#[strong] told, move |path, done| told.borrow_mut().push(format!("{path:?} {done}")))),
+            choose: Box::new(|_, _| {}),
+            act: Box::new(glib::clone!(#[strong] told, move |action, given| told.borrow_mut().push(format!("{action} {given}")))),
+            slot: Box::new(glib::clone!(#[strong] handle, move |_, drawn| { handle.replace(Some(drawn)); })),
+        };
+        let root = Component::Stack { direction: Default::default(), children: vec![Component::Text { text: "$ok $name".into() }, Component::Slot(slot(snapshot))] };
+        (json_blocks_gtk::draw(&root, &Rc::new(host)), handle.take().unwrap())
+    };
+    let check = |text: &str, done: bool| json!({"type": "check", "text": text, "done": done, "action": "a"});
+    let input = |id: &str, value: &str| json!({"type": "input", "id": id, "value": value, "placeholder": "Name"});
+    let full = json!({"type": "card", "title": "A $name", "subtitle": "$ok", "link": "https://x.org", "id": "ok", "check": {"done": true}, "action": "a",
+        "tags": ["x", "y"], "fields": {"K": "V"}, "body": "**B** $name", "children": [input("name", "Ada"), check("in it", false)]});
+    let table = |cell: &str| json!({"type": "table", "columns": ["A"], "rows": [[cell]]});
+    let button = |label: &str, tone: &str| json!({"type": "button", "label": label, "action": "a", "tone": tone});
+    let snapshots = [
+        json!({"type": "text", "text": "One"}),
+        json!({"type": "text", "text": "$name two"}),
+        check("One", false), check("", true),
+        full.clone(),
+        json!({"type": "card", "title": "Bare"}),
+        json!({"type": "card", "title": "A", "id": "ok", "check": {"done": false}, "body": "Only", "children": [check("in it", true)]}),
+        stack(&[check("A", false), full.clone(), check("B", true), input("other", "Ada")]),
+        stack(&[full.clone(), check("B", false), input("other", "Grace"), check("C", true), table("1")]),
+        json!({"type": "stack", "direction": "horizontal", "children": [check("C", false), check("A", false), table("2")]}),
+        json!({"type": "grid", "columns": 1, "children": []}),
+        json!({"type": "grid", "columns": 2, "children": [check("A", false), button("Go", "good"), check("B", false)]}),
+        json!({"type": "grid", "columns": 3, "children": [button("Stop", "bad"), check("B", true), check("A", false), check("D", false)]}),
+        json!({"type": "list", "items": ["one", check("A", false), {"type": "badge", "text": "$name", "tone": "warn"}, "two"]}),
+        json!({"type": "list", "items": [{"type": "badge", "text": "new"}, "two", "three", check("A", true), {"type": "input", "value": "x"}]}),
+    ];
+    let mut problems = Vec::new();
+    for from in &snapshots {
+        for to in &snapshots {
+            let ((refilled, handle), (fresh, _kept)) = (draw(from), draw(to));
+            // As it was used.
+            all(&refilled, "ui-done").iter().for_each(|w| { let w = w.downcast_ref::<gtk::CheckButton>().unwrap(); w.set_active(!w.is_active()) });
+            told.take();
+            handle.refill(&slot(to));
+            if !told.borrow().is_empty() {
+                problems.push(format!("from {from} to {to} told of {:?}", told.take()));
+            }
+            let use_it = |root: &gtk::Widget| {
+                let looked = looks(root);
+                all(root, "ui-done").iter().for_each(|w| { let w = w.downcast_ref::<gtk::CheckButton>().unwrap(); w.set_active(!w.is_active()) });
+                all(root, "ui-input").iter().for_each(|w| { let w = w.downcast_ref::<gtk::Entry>().unwrap(); w.set_text("typed"); w.emit_activate() });
+                all(root, "ui-button").iter().for_each(|w| w.downcast_ref::<gtk::Button>().unwrap().emit_clicked());
+                (looked, told.take(), looks(root))
+            };
+            let (is, should) = (use_it(&refilled), use_it(&fresh));
+            if is != should {
+                problems.push(format!("from {from} to {to}:\n{is:#?}\nnot\n{should:#?}"));
+            }
+        }
+    }
+    report(problems)
+}
+
+/// All that shows of [widget], a line for each under it.
+fn looks(widget: &gtk::Widget) -> Vec<String> {
+    let mut classes = widget.css_classes();
+    classes.sort();
+    let mut line = format!("{} {classes:?} {}", widget.type_().name(), widget.hexpands());
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        line += &format!(" {:?}", label.label());
+    } else if let Some(check) = widget.downcast_ref::<gtk::CheckButton>() {
+        line += &format!(" {}", check.is_active());
+    } else if let Some(entry) = widget.downcast_ref::<gtk::Entry>() {
+        line += &format!(" {:?} {:?}", entry.text(), entry.placeholder_text());
+    } else if let Some(row) = widget.downcast_ref::<gtk::Box>() {
+        line += &format!(" {:?} {} {}", row.orientation(), row.spacing(), row.is_homogeneous());
+    }
+    if let Some(grid) = widget.parent().and_downcast::<gtk::Grid>() {
+        line += &format!(" {:?}", grid.query_child(widget));
+    }
+    let children = std::iter::successors(widget.first_child(), |child| child.next_sibling());
+    std::iter::once(line).chain(children.flat_map(|child| looks(&child)).map(|line| format!("  {line}"))).collect()
+}
+
 /// COMP-7, COMP-8, COMP-9: what inputs, checks and choices hold shows in the message's text as it changes,
 /// and goes to the skills' actions they and buttons trigger.
 pub(super) fn what_is_typed_and_ticked_shows_and_reaches_actions(world: &World) -> Result<(), String> {

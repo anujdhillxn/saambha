@@ -30,20 +30,30 @@ impl State {
         self.values.borrow().get(id)?.as_str().map(String::from)
     }
 
-    /// The component that goes by [id], if it has one, holds [value].
-    pub fn set(&self, id: Option<&str>, value: Value) {
+    /// The options picked of the choices [id].
+    pub fn picked(&self, id: &str) -> Vec<String> {
+        match self.values.borrow().get(id) {
+            Some(Value::String(one)) if !one.is_empty() => vec![one.clone()],
+            Some(Value::Array(several)) => several.iter().filter_map(|option| option.as_str().map(String::from)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The component at [path] holds [value], which shows if it has an id.
+    pub fn set(&self, path: &[usize], value: Value) {
+        let id = self.root.borrow_mut().at(path).and_then(|at| Some(at.shown().state()?.0.to_string()));
         if let Some(id) = id {
-            self.values.borrow_mut().insert(id.to_string(), value);
+            self.values.borrow_mut().insert(id, value);
             self.changed();
         }
     }
 
-    /// The check, or card with one, at [path], which goes by [id], is ticked, or not, as [done] says.
-    pub fn tick(&self, path: &[usize], id: Option<&str>, done: bool) {
+    /// The check, or card with one, at [path] is ticked, or not, as [done] says.
+    pub fn tick(&self, path: &[usize], done: bool) {
         if let Some(check) = self.root.borrow_mut().at(path).and_then(|at| at.shown().checkbox_mut()) {
             check.done = done;
         }
-        self.set(id, done.into());
+        self.set(path, done.into());
     }
 
     /// The choices at [path] are answered [picked].
@@ -53,19 +63,19 @@ impl State {
         }
     }
 
-    /// The slot at [path] holds [slot]. Whether what's there is to be drawn again.
-    pub fn refill(&self, path: &[usize], slot: Slot) -> bool {
-        let (old, new) = {
+    /// The slot at [path] holds [slot]. What it held till then, as it was used, if that was another component.
+    pub fn refill(&self, path: &[usize], slot: Slot) -> Option<Component> {
+        let new = slot.snapshot.clone();
+        let old = {
             let mut root = self.root.borrow_mut();
-            let Some(Component::Slot(at)) = root.at(path) else { return false };
-            let new = slot.snapshot.clone();
-            (std::mem::replace(at, slot).snapshot, new)
+            let Some(Component::Slot(at)) = root.at(path) else { return None };
+            std::mem::replace(at, slot).snapshot
         };
         if old == new {
-            return false;
+            return None;
         }
         self.replace(&old, &new);
-        true
+        Some(*old)
     }
 
     /// The action the component at [path] triggers, if it has one, and what it's given (see Handler).
@@ -77,19 +87,22 @@ impl State {
     }
 
     /// Holds what [new] does in place of [old], components it's drawn instead of. What was typed in an
-    /// input stays, unless it starts with something else.
+    /// input stays, unless it starts with something else, and so does what was picked of the same choices.
     fn replace(&self, old: &Component, new: &Component) {
-        let (before, mut after) = (declared(old), declared(new));
-        let mut typed = Vec::new();
-        new.each(&mut |c| if let Component::Input { id: Some(id), .. } = c { typed.push(id) });
+        let mut before = BTreeMap::new();
+        old.each(&mut |c| before.extend(c.state().map(|(id, _)| (id, c))));
         let mut values = self.values.borrow_mut();
-        for (id, value) in before {
-            let held = values.remove(&id);
-            if typed.contains(&&id) && after[&id] == value && let Some(held) = held {
-                after.insert(id, held);
-            }
-        }
-        values.append(&mut after);
+        let mut held: Values = before.keys().filter_map(|id| values.remove_entry(*id)).collect();
+        new.each(&mut |c| {
+            let Some((id, value)) = c.state() else { return };
+            let stays = before.get(id).is_some_and(|was| match (was, c) {
+                (Component::Input { .. }, Component::Input { .. }) => was.state() == c.state(),
+                (Component::Choices { .. }, _) => *was == c,
+                _ => false,
+            });
+            let value = if stays { held.remove(id).unwrap_or(value) } else { value };
+            values.insert(id.to_string(), value);
+        });
         drop(values);
         self.changed();
     }
@@ -178,7 +191,7 @@ mod tests {
         assert_eq!(state.inputs(Some(&["ok".into(), "nobody".into()])), json!({"ok": true}));
         assert_eq!(state.inputs(Some(&[])), json!({}));
         assert_eq!(state.fill("$name: $any ${ok}, $one"), "Ada: A, B true, ");
-        state.set(Some("name"), "Grace".into());
+        state.set(&[0], "Grace".into());
         assert_eq!(state.fill("$name"), "Grace");
     }
 
@@ -195,19 +208,24 @@ mod tests {
     #[test]
     fn a_component_drawn_again_keeps_what_was_typed() {
         let old = json!({"type": "stack", "children": [{"type": "input", "id": "kept"}, {"type": "input", "id": "changed"},
-            {"type": "check", "id": "ticked", "done": false}, {"type": "input", "id": "gone"}]});
+            {"type": "check", "id": "ticked", "done": false}, {"type": "input", "id": "gone"},
+            {"type": "choices", "id": "picked", "options": ["A", "B"]}, {"type": "choices", "id": "other", "options": ["A", "B"]}]});
         let new = json!({"type": "stack", "children": [{"type": "input", "id": "kept"}, {"type": "input", "id": "changed", "value": "new"},
-            {"type": "check", "id": "ticked", "done": false}, {"type": "input", "id": "added"}]});
+            {"type": "check", "id": "ticked", "done": false}, {"type": "input", "id": "added"},
+            {"type": "choices", "id": "picked", "options": ["A", "B"]}, {"type": "choices", "id": "other", "options": ["A", "C"]}]});
         let (old, new) = (component(old), component(new));
-        let state = State::new(&old);
-        for id in ["kept", "changed", "gone", "beside"] {
-            state.set(Some(id), "typed".into());
+        let state = State::new(&Component::Stack { direction: Default::default(), children: vec![old.clone(), component(json!({"type": "input", "id": "beside"}))] });
+        for typed in [&[0, 0][..], &[0, 1], &[0, 3], &[1]] {
+            state.set(typed, "typed".into());
         }
-        state.set(Some("ticked"), true.into());
+        state.set(&[0, 2], true.into());
+        state.set(&[0, 4], "B".into());
+        state.set(&[0, 5], "B".into());
 
         state.replace(&old, &new);
 
-        assert_eq!(state.inputs(None), json!({"kept": "typed", "changed": "new", "ticked": false, "added": "", "beside": "typed"}));
+        assert_eq!(state.inputs(None), json!({"kept": "typed", "changed": "new", "ticked": false, "added": "", "beside": "typed", "picked": "B", "other": ""}));
+        assert_eq!((state.picked("picked"), state.picked("other")), (vec!["B".to_string()], vec![]));
     }
 
     #[test]
@@ -217,9 +235,9 @@ mod tests {
         state.on_change({ let seen = seen.clone(); move |state| { seen.borrow_mut().push(state.fill("$name")); seen.borrow().len() < 2 } });
 
         for name in ["A", "B", "C"] {
-            state.set(Some("name"), name.into());
+            state.set(&[], name.into());
         }
-        state.set(None, "nobody".into());
+        state.set(&[0], "nobody".into());
 
         assert_eq!(*seen.borrow(), ["A", "B"]);
     }
@@ -230,12 +248,13 @@ mod tests {
             snapshot: Box::new(component(json!({"type": "check", "id": "ok", "done": done}))) };
         let state = State::new(&Component::Stack { direction: Default::default(), children: vec![Component::Slot(holding(false, 1))] });
 
-        assert!(!state.refill(&[0], holding(false, 2)));
-        assert!(state.refill(&[0], holding(true, 3)));
+        let shown = |done| Some(*holding(done, 0).snapshot);
+        assert_eq!(state.refill(&[0], holding(false, 2)), None);
+        assert_eq!(state.refill(&[0], holding(true, 3)), shown(false));
         assert_eq!(state.fill("$ok"), "true");
-        state.tick(&[0], Some("ok"), false);
-        assert!(state.refill(&[0], holding(true, 4)), "it was unticked since");
-        assert!(!state.refill(&[1], holding(true, 5)), "not a slot");
+        state.tick(&[0], false);
+        assert_eq!(state.refill(&[0], holding(true, 4)), shown(false), "it was unticked since");
+        assert_eq!(state.refill(&[1], holding(true, 5)), None, "not a slot");
     }
 
     // COMP-9
@@ -243,7 +262,7 @@ mod tests {
     fn an_action_is_given_the_component_as_it_is_and_its_inputs() {
         let state = State::new(&component(json!({"type": "stack", "children": [{"type": "check", "id": "ok", "done": false, "action": "jobs.mark", "inputs": ["ok"]},
             {"type": "input", "id": "name"}]})));
-        state.tick(&[0], Some("ok"), true);
+        state.tick(&[0], true);
 
         let (action, given) = state.triggered(&[0]).unwrap();
 
