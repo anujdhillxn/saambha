@@ -277,8 +277,6 @@ print(json.dumps([r for r in rows if not label or label in [x['name'] for x in r
             "text":"$item.number $item.title $item.kind $item.changes $item.checks $item.link"}}});
         let slug=word();
         put(&app,&slug,&doc,200).await;
-        // Successive inserts put different rows under the same pointer; avoid a double click.
-        tokio::time::sleep(std::time::Duration::from_millis(550)).await;
         act(&app,&["pick",title(&doc)]).await;
         let got=async ||app.on_screen().await.into_iter().filter(|s|s.contains("/saambha/pull/")).collect::<Vec<_>>();
         assert!(eventually(async ||got().await==lines).await,

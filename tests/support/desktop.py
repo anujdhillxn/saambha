@@ -106,10 +106,35 @@ def everything(root):
         yield from showing(root.get_child_at_index(i))
 
 
+# Each display has its own persistent worker. Space only clicks that GTK
+# could interpret as a double click, even when the row under them changed.
+last_click = None
+
+
+def single_click(x, y):
+    global last_click
+    if last_click is not None:
+        gi.require_version("Gtk", "3.0")  # same Gdk as shade
+        from gi.repository import Gtk
+
+        settings = Gtk.Settings.get_default()
+        px = settings.get_property("gtk-double-click-distance")
+        prev_x, prev_y, when = last_click
+        if abs(x - prev_x) <= px and abs(y - prev_y) <= px:
+            # X timestamps use integer milliseconds; wait for the first tick past the limit.
+            remaining = when + (settings.get_property("gtk-double-click-time") + 1) / 1000 - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+    clicked = Atspi.generate_mouse_event(x, y, "b1c")
+    if clicked:
+        last_click = x, y, time.monotonic()
+    return clicked
+
+
 def click_at(x, y):
     """A mouse click at [x], [y] on screen; then the pointer is moved off to the top-left corner, where no app
     window sits, so it isn't left hovering over the dot or the chat for whatever runs next."""
-    clicked = Atspi.generate_mouse_event(x, y, "b1c")
+    clicked = single_click(x, y)
     Atspi.generate_mouse_event(0, 0, "abs")
     return clicked
 
@@ -340,6 +365,8 @@ def main(pid, command, *args):
                     continue
                 # AT-SPI tells where the item is in its window; find that window on X by its size.
                 box = items[holding[nth]].get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                if box.width <= 0 or box.height <= 0:
+                    continue
                 size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
                 at = x_window(pid, size.width, size.height)
                 if at is None:
@@ -660,7 +687,7 @@ def main(pid, command, *args):
         if button is None or at is None:
             return 1
         box = button.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
-        return 0 if Atspi.generate_mouse_event(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2, "b1c") else 1
+        return 0 if single_click(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2) else 1
     if command == "clicknode":
         # A mouse click on the middle of whatever's on screen named args[0] (a label, say), leaving the pointer off
         # every window after.
@@ -699,7 +726,7 @@ def main(pid, command, *args):
             return 0
         return 1
     if command == "clickaway":
-        return 0 if Atspi.generate_mouse_event(0, 0, "b1c") else 1
+        return 0 if single_click(0, 0) else 1
     if command == "rowbuttons":
         for title in rows_with_menu_button(root):
             print(title)
