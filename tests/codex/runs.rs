@@ -68,7 +68,7 @@ async fn codex_is_offered_in_the_chat_only_when_installed_or_configured_with_its
     assert_eq!(models, ["gpt-6-luna"], "CHAT-18, CHAT-29: SAAMBHA_HARNESS=codex (not installed); expected only the current pick and no static fallback models; it offers: {text:?}");
 }
 
-/// CHAT-18: the default CODEX_HOME carries Saambha's prompt, skills and login; a follow-up continues the same
+/// CHAT-18, COMP-7, COMP-13: the default CODEX_HOME carries Saambha's prompt, skills and login; a follow-up continues the same
 /// session, and when resuming fails, a new one.
 #[tokio::test]
 async fn codex_runs_in_its_own_home_and_resumes_its_thread() {
