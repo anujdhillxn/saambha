@@ -2,8 +2,9 @@
 //! is, made if there's none, or brought up to the latest schema.
 
 use std::ffi::OsString;
-use std::fs::DirBuilder;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::fs::{DirBuilder, File};
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -15,6 +16,8 @@ const SCHEMA: [&str; 3] = [include_str!("database/history.sql"), include_str!("d
 const VERSION: i64 = SCHEMA.len() as i64;
 /// The oldest SQLite with the schema's STRICT tables (and RETURNING).
 const OLDEST_SQLITE: i32 = 3_037_000;
+/// The largest page a SQLite database can have, in bytes.
+const LARGEST_PAGE: u64 = 65_536;
 const LEGACY_NAME: &str = "history.sqlite3";
 
 /// How the database is used.
@@ -39,20 +42,13 @@ impl Database {
         DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("Can't make the folder of Saambha's database {}: {e}", dir.display()))?;
         let failed = |e: rusqlite::Error| format!("Can't open Saambha's database {}: {e}", path.display());
         let unreadable = |version: i64| format!("Saambha's database {} is version {version}, which this Saambha can't read", path.display());
-        let fresh = !path.exists();
-        // Checked before connect() sets the journal mode, which would write to a database of another version.
-        if !fresh {
-            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
-            db.busy_timeout(tuning.busy).map_err(failed)?;
-            match version(&db).map_err(failed)? {
-                0..=VERSION => {}
-                other => return Err(unreadable(other)),
-            }
+        create_if_missing(path, dir, tuning).map_err(|e| format!("Can't make Saambha's database {}: {e}", path.display()))?;
+        // Checked before connect() sets the journal mode, which would write to a database Saambha can't use.
+        match version_as_it_is(path).map_err(|e| format!("Can't read Saambha's database {}: {e}", path.display()))? {
+            1..=VERSION => {}
+            other => return Err(unreadable(other)),
         }
         let mut db = connect(path, tuning, OpenFlags::default()).map_err(failed)?;
-        if fresh {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("Can't keep {} private: {e}", path.display()))?;
-        }
         upgrade(&mut db).map_err(failed)?;
         match version(&db).map_err(failed)? {
             VERSION => Ok(Database(Mutex::new(db))),
@@ -100,19 +96,83 @@ fn version(db: &Connection) -> rusqlite::Result<i64> {
     db.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
-/// Adds what [db]'s version lacks of the schema, all of it if [db] has no version yet and nothing in it, as
-/// a database just made has (another start may have done it meanwhile, which then stands).
+/// The version of the database at [path], read without changing anything in its folder, and whatever another
+/// start is doing to it meanwhile.
+fn version_as_it_is(path: &Path) -> Result<i64, Box<dyn std::error::Error>> {
+    let readonly = OpenFlags::SQLITE_OPEN_READ_ONLY;
+    // Opened rather than looked for first: open, it can be read even once another program removes it.
+    match File::open(with_suffix(path, "-wal")) {
+        Ok(mut wal) => {
+            // SQLite reads a WAL only with a -shm beside it, which it makes or changes: a copy's, then.
+            let dir = tempfile::tempdir()?;
+            let copy = dir.path().join("database");
+            // The WAL first: what's no longer in it is in the database by then.
+            std::io::copy(&mut wal, &mut File::create(with_suffix(&copy, "-wal"))?)?;
+            std::io::copy(&mut File::open(path)?.take(LARGEST_PAGE), &mut File::create(&copy)?)?;
+            first_page_version(&Connection::open_with_flags(copy, readonly)?)
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            // Immutable, or reading a database in WAL mode would leave a -wal and a -shm beside it.
+            let mut uri = reqwest::Url::from_file_path(std::path::absolute(path)?).map_err(|()| "it has no absolute path")?;
+            uri.set_query(Some("immutable=1"));
+            first_page_version(&Connection::open_with_flags(uri.as_str(), readonly | OpenFlags::SQLITE_OPEN_URI)?)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The version in [db]'s first page, even if the file is shorter than that page says, as it is in a copy of
+/// only that page, or while another start's change is being written.
+fn first_page_version(db: &Connection) -> Result<i64, Box<dyn std::error::Error>> {
+    db.pragma_update(None, "writable_schema", true)?;
+    Ok(version(db)?)
+}
+
+/// Makes an empty database at [path], in [dir], if there's none. It's made under a name of its own, so
+/// that one cut short never stands at [path].
+fn create_if_missing(path: &Path, dir: &Path, tuning: &Tuning) -> Result<(), Box<dyn std::error::Error>> {
+    if path.exists() {
+        return Ok(());
+    }
+    // One start at a time, so what's beside a missing database is no other start's.
+    let folder = File::open(dir)?;
+    folder.lock()?;
+    if path.exists() {
+        return Ok(());
+    }
+    // SQLite would take what a deleted database left for changes to this one.
+    for suffix in ["-wal", "-shm", "-journal"] {
+        match std::fs::remove_file(with_suffix(path, suffix)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    let made = tempfile::NamedTempFile::new_in(dir)?;
+    let mut db = connect(made.path(), tuning, OpenFlags::default())?;
+    let tx = db.transaction()?;
+    extend(&tx, 0)?;
+    tx.commit()?;
+    db.close().map_err(|(_, e)| e)?;
+    made.persist_noclobber(path)?;
+    Ok(())
+}
+
+/// Adds what [db]'s version lacks of the schema (another start may have done it meanwhile, which then stands).
 fn upgrade(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let from = version(&tx)?;
-    let empty: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| row.get(0))?;
-    if (from > 0 || empty) && from < VERSION {
-        for added in &SCHEMA[from as usize..] {
-            tx.execute_batch(added)?;
-        }
-        tx.pragma_update(None, "user_version", VERSION)?;
+    if (1..VERSION).contains(&from) {
+        extend(&tx, from as usize)?;
     }
     tx.commit()
+}
+
+/// Brings the schema from version [from] to the latest.
+fn extend(tx: &Transaction, from: usize) -> rusqlite::Result<()> {
+    for added in &SCHEMA[from..] {
+        tx.execute_batch(added)?;
+    }
+    tx.pragma_update(None, "user_version", VERSION)
 }
 
 /// Opens the database at [path] as [tuning] says, each change on disk before it's done (before, say,
@@ -137,6 +197,8 @@ fn refused(why: &str) -> rusqlite::Error {
 
 #[cfg(test)]
 pub mod tests {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
     use super::*;
@@ -267,6 +329,133 @@ pub mod tests {
         }
     }
 
+    fn files(dir: &Path) -> BTreeMap<OsString, Vec<u8>> {
+        std::fs::read_dir(dir).unwrap().map(|file| file.unwrap()).map(|file| (file.file_name(), std::fs::read(file.path()).unwrap())).collect()
+    }
+
+    fn use_wal(db: &Connection) {
+        db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0)).unwrap();
+    }
+
+    // HIST-2
+    #[test]
+    fn a_database_without_a_version_is_refused_by_name_and_left_as_it_is() {
+        let makes: [fn(&Path); 4] = [
+            |path| std::fs::write(path, "").unwrap(),
+            |path| Connection::open(path).unwrap().execute_batch("CREATE TABLE notes (text TEXT)").unwrap(),
+            |path| use_wal(&Connection::open(path).unwrap()),
+            |path| {
+                let db = Connection::open(path).unwrap();
+                use_wal(&db);
+                db.execute_batch("CREATE TABLE notes (text TEXT)").unwrap();
+            },
+        ];
+        for (i, make) in makes.iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            // A name that a URI would have to escape.
+            let path = dir.path().join("a?b#c%20 d.sqlite3");
+            make(&path);
+            let before = files(dir.path());
+
+            let why = Database::open(&path, &tuning()).err().unwrap();
+
+            assert!(why.contains("version 0") && why.contains(&path.display().to_string()), "{i}: {why}");
+            assert!(files(dir.path()) == before, "{i}: the folder changed");
+        }
+    }
+
+    // HIST-2
+    #[test]
+    fn a_version_only_the_wal_holds_is_the_one_judged() {
+        // As a crash would leave it, and without the -shm, as a copy or a restart might.
+        for left in [&["", "-wal", "-shm"][..], &["", "-wal"]] {
+            let (elsewhere, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (used, path) = (elsewhere.path().join("used.sqlite3"), dir.path().join("saambha.sqlite3"));
+            let db = version_1(&used);
+            db.execute_batch("CREATE TABLE filler (data BLOB); INSERT INTO filler VALUES (randomblob(500000));").unwrap();
+            use_wal(&db);
+            db.pragma_update(None, "user_version", 0).unwrap();
+            for suffix in left {
+                std::fs::copy(with_suffix(&used, suffix), with_suffix(&path, suffix)).unwrap();
+            }
+            let before = files(dir.path());
+
+            let why = open_in(&dir).err().unwrap();
+
+            assert!(why.contains("version 0") && why.contains(&path.display().to_string()), "{left:?}: {why}");
+            assert!(files(dir.path()) == before, "{left:?}: the folder changed");
+        }
+    }
+
+    // HIST-1
+    #[test]
+    fn a_version_is_read_while_another_program_makes_and_removes_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saambha.sqlite3");
+        use_wal(&version_1(&path));
+
+        std::thread::scope(|scope| {
+            // Each read starts as a write does, and either side's end, or failure, ends the other: made in
+            // here, the sender is dropped by a failed write before the scope waits for the reads.
+            let (write, writes) = std::sync::mpsc::sync_channel(0);
+            scope.spawn(|| {
+                for () in writes.into_iter().take(300) {
+                    assert_eq!(version_as_it_is(&path).map_err(|e| e.to_string()), Ok(1));
+                }
+            });
+            while write.send(()).is_ok() {
+                Connection::open(&path).unwrap().execute("UPDATE conversations SET title = 'Other'", []).unwrap();
+            }
+        });
+    }
+
+    // HIST-1
+    #[test]
+    fn a_version_is_read_while_the_file_is_still_growing_to_its_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saambha.sqlite3");
+        let page_size: u64 = version_1(&path).pragma_query_value(None, "page_size", |row| row.get(0)).unwrap();
+        File::options().write(true).open(&path).unwrap().set_len(page_size).unwrap();
+
+        assert_eq!(version_as_it_is(&path).unwrap(), 1);
+    }
+
+    // HIST-1
+    #[test]
+    fn a_change_cut_short_is_undone_on_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let (used, path) = (dir.path().join("used.sqlite3"), dir.path().join("saambha.sqlite3"));
+        let db = version_1(&used);
+        // Too small a cache for the change, so that some of it reaches the file before it's committed.
+        db.execute_batch("PRAGMA cache_size = 1; BEGIN; UPDATE conversations SET title = 'Cut short';
+            CREATE TABLE filler (data BLOB); INSERT INTO filler VALUES (randomblob(500000)), (randomblob(500000));").unwrap();
+        for suffix in ["", "-journal"] {
+            std::fs::copy(with_suffix(&used, suffix), with_suffix(&path, suffix)).unwrap();
+        }
+
+        assert_eq!(open_in(&dir).unwrap().summaries()[0].title, "Music");
+    }
+
+    // HIST-1
+    #[test]
+    fn a_fresh_database_takes_nothing_from_a_deleted_one_and_leaves_other_files_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (used, path) = (dir.path().join("used.sqlite3"), dir.path().join("saambha.sqlite3"));
+        let db = version_1(&used);
+        use_wal(&db);
+        db.execute("UPDATE conversations SET title = 'In the WAL'", []).unwrap();
+        std::fs::copy(with_suffix(&used, "-wal"), with_suffix(&path, "-wal")).unwrap();
+        drop(db);
+        std::fs::remove_file(&used).unwrap();
+        let other = with_suffix(&path, "-new");
+        std::fs::write(&other, "mine").unwrap();
+
+        assert!(open_in(&dir).unwrap().summaries().is_empty());
+
+        assert_eq!(files(dir.path()).into_keys().collect::<Vec<_>>(), ["saambha.sqlite3", "saambha.sqlite3-new"]);
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "mine");
+    }
+
     // HIST-2
     #[test]
     fn a_file_that_isnt_sqlite_is_refused_by_name_and_left_as_it_is() {
@@ -300,7 +489,7 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (used, legacy, path) = (dir.path().join("used.sqlite3"), dir.path().join("history.sqlite3"), dir.path().join("saambha.sqlite3"));
         let db = version_1(&used);
-        db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0)).unwrap();
+        use_wal(&db);
         db.execute("UPDATE conversations SET title = 'In the WAL'", []).unwrap();
         // As a crash would leave it, its sidecars there.
         for suffix in ["", "-wal", "-shm"] {

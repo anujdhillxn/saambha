@@ -218,6 +218,31 @@ async fn a_history_file_that_isnt_sqlite_stops_startup() {
 
 /// HIST-2
 #[tokio::test]
+async fn an_empty_version_zero_database_stops_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    // Materialize a SQLite header even though there are no tables.
+    rusqlite::Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 0;").unwrap();
+    refused("started with an existing empty SQLite database at user_version 0", std::fs::read(path).unwrap()).await;
+}
+
+/// HIST-2
+#[tokio::test]
+async fn a_nonempty_version_zero_wal_database_stops_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).unwrap();
+        assert_eq!(mode, "wal", "HIST-2: expected fixture in WAL mode");
+        db.execute_batch("CREATE TABLE notes(body TEXT);").unwrap();
+        db.execute("INSERT INTO notes VALUES (?)", [word()]).unwrap();
+    } // Closing checkpoints the row into the file and preserves WAL mode.
+    refused("started with a populated SQLite database in WAL mode at user_version 0", std::fs::read(path).unwrap()).await;
+}
+
+/// HIST-2
+#[tokio::test]
 async fn a_database_of_another_schema_version_stops_startup() {
     let version = 4 + number(1000) as i64;
     let dir = tempfile::tempdir().unwrap();
