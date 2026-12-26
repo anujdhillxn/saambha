@@ -641,39 +641,38 @@ mod tests {
         (codex, compacted)
     }
 
-    // CHAT-4, CHAT-18
+    // CHAT-4, CHAT-18, CHAT-27
     #[tokio::test]
-    async fn compacting_resumes_the_same_thread_in_the_app_server() {
-        let fakes = Fakes::default();
-        assert!(codex(&fakes).compact("c1").await.is_err(), "nothing to compact yet");
-
-        let (codex, compacted) = compacted(&fakes, "").await;
-
-        compacted.unwrap();
-        let call = fakes.calls("codex").pop().unwrap();
-        assert_eq!(call.args, ["app-server", "-c", &codex.instructions(), "-c", "project_doc_max_bytes=0"]);
-        assert_eq!((call.cwd, call.conversation.as_str()), (fakes.workspace.clone(), "c1"));
-        assert_eq!(PathBuf::from(&call.codex_home), codex.home);
-        let rpc = &rpc(&fakes)[4..];
-        let methods: Vec<_> = rpc.iter().map(|m| m["method"].as_str().unwrap()).collect();
-        assert_eq!(methods, ["initialize", "initialized", "thread/resume", "thread/compact/start"]);
-        assert_eq!((&rpc[2]["params"]["threadId"], &rpc[2]["params"]["model"]), (&json!("thread-1"), &json!("gpt-test")));
-        assert_eq!(rpc[3]["params"], json!({"threadId": "thread-1"}));
-        assert_eq!(codex.base.sessions.get("c1").as_deref(), Some("thread-1"));
-    }
-
-    // CHAT-4, CHAT-18
-    #[tokio::test]
-    async fn a_compacted_thread_is_sized_by_its_compacting_turn_alone_kept_across_restarts() {
+    async fn compacting_resumes_the_same_thread_sized_by_its_compacting_turn_alone_which_the_next_turn_excludes() {
         // The fake replays an earlier turn's 1800 and another thread's 5 first, and reports 99999 in all.
         for (mode, size, why) in [("", 1200, "no input: the turn's own total"), ("compact-input", 900, "its input"),
                                   ("compact-no-usage", 3010, "no fresh size: the last known")] {
             let fakes = Fakes::default();
-            let (_, compacted) = compacted(&fakes, mode).await;
+            assert!(codex(&fakes).compact("c1").await.is_err(), "nothing to compact yet");
+
+            let (agent, compacted) = compacted(&fakes, mode).await;
 
             compacted.unwrap();
             let window = if mode == "compact-no-usage" { DEFAULT_WINDOW } else { 2000 };
             assert_eq!(codex(&fakes).context("c1"), Some(Context { used: size, window }), "{why}");
+            if !mode.is_empty() {
+                continue;
+            }
+
+            let call = fakes.calls("codex").pop().unwrap();
+            assert_eq!(call.args, ["app-server", "-c", &agent.instructions(), "-c", "project_doc_max_bytes=0"]);
+            assert_eq!((call.cwd, call.conversation.as_str()), (fakes.workspace.clone(), "c1"));
+            assert_eq!(PathBuf::from(&call.codex_home), agent.home);
+            let rpc = &rpc(&fakes)[4..];
+            let methods: Vec<_> = rpc.iter().map(|m| m["method"].as_str().unwrap()).collect();
+            assert_eq!(methods, ["initialize", "initialized", "thread/resume", "thread/compact/start"]);
+            assert_eq!((&rpc[2]["params"]["threadId"], &rpc[2]["params"]["model"]), (&json!("thread-1"), &json!("gpt-test")));
+            assert_eq!(rpc[3]["params"], json!({"threadId": "thread-1"}));
+            assert_eq!(agent.base.sessions.get("c1").as_deref(), Some("thread-1"));
+
+            std::fs::write(fakes.workspace.join("codex_usage"), r#"{"input_tokens":100100,"cached_input_tokens":90}"#).unwrap();
+            let (_, events) = ask(&agent, "c1", "hi").await;
+            assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 11, cache_read_tokens: 90, .. }))));
         }
     }
 
@@ -750,19 +749,6 @@ mod tests {
         let (_, events) = ask(&agent, "c1", "hi").await;
 
         assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 5, cache_read_tokens: 3000, .. }))));
-    }
-
-    // CHAT-27
-    #[tokio::test]
-    async fn the_next_turn_excludes_work_done_by_compaction() {
-        let fakes = Fakes::default();
-        let (agent, result) = compacted(&fakes, "").await;
-        result.unwrap();
-        std::fs::write(fakes.workspace.join("codex_usage"), r#"{"input_tokens":100100,"cached_input_tokens":90}"#).unwrap();
-
-        let (_, events) = ask(&agent, "c1", "hi").await;
-
-        assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 11, cache_read_tokens: 90, .. }))));
     }
 
     // CHAT-14
