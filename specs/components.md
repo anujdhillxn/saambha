@@ -121,7 +121,7 @@ How the chat draws the components of a reply (see the system prompt's component 
   When its data changes, the chart and its description change in place.
 - **COMP-19** A `table` may have `"flash": true` (`false` by default). When its rows then change in place
   (COMP-15), each cell whose number rises flashes green behind its text, and each whose number falls flashes
-  blue: the colour shows at once and fades away within a second, without moving anything or changing the text's
+  red: the colour shows at once and fades away within a second, without moving anything or changing the text's
   colour. A cell's number is the first in its text as shown, with its sign, even if a currency's sign or code is
   between them, and any thousands separators (`-$1,204.50 (-0.4%)` is -1204.5). A cell whose number changes
   again while it flashes starts over, in the colour of the new change. Cells without a number before or after,
