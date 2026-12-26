@@ -62,12 +62,13 @@ section (CHAT-10).
   Neither changes the artifact's `body`, `version`, or `updated_at`, and reopening the artifact shows its
   stored `body`. A `PUT` to the open artifact shows each check as the new `body`'s `done` says.
 - **ART-7** An artifact's `data` maps names to what its `body` can show (COMP-10). Each name, matching
-  `^[a-z][a-z0-9_]*$` and different from `item` and from every `id` in the body, holds either
-  `{"value": <any JSON>}` or `{"source": "<skill>.<action>", "with": {"<key>": <value>, ...}}`, whose optional
+  `^[a-z][a-z0-9_]*$` and different from `item` and from every `id` in the body, holds one of
+  `{"value": <any JSON>}`, `{"source": "<skill>.<action>", "with": {"<key>": <value>, ...}}` or
+  `{"stream": "<skill>.<action>", "with": {"<key>": <value>, ...}}` (ART-11), whose optional
   `with` values are JSON, or `"$<id>"` for the current value of an interactive component. A write is refused
-  with `422` when `data` has another form, a source isn't a registered action (SKILL-5), a `with` names an
-  `id` the body doesn't have, the body refers to data that isn't there, or a source depends on itself through
-  the options of a `select`.
+  with `422` when `data` has another form, a source or stream isn't a registered action (SKILL-5), a `with`
+  names an `id` the body doesn't have, the body refers to data that isn't there, or a source or stream depends
+  on itself through the options of a `select`.
 - **ART-8** A source is run with its `with`, resolved, as a JSON object on stdin (`{}` without one), and what it
   prints on stdout, as JSON, is its data. An artifact's sources run when it opens, when the chat
   panel opens with it showing, after an action one of its
@@ -81,3 +82,20 @@ section (CHAT-10).
   New data shows in place, keeping scroll position, focus, and the values of interactive components.
 - **ART-10** A tick in an artifact whose action fails is undone, with an error beside the check. One whose
   action succeeds stays until the data it comes from has reloaded.
+- **ART-11** A stream's action runs for as long as its artifact is showing, with no time limit. It is given its
+  `with` as a source is (ART-8), and each line it prints on stdout, as JSON, replaces its data; empty lines are
+  skipped. It starts when the artifact opens, or when the chat panel opens with it showing. It is stopped, with
+  every process it started, when another artifact or a conversation is shown in its place, the artifact is
+  deleted, the chat panel closes, or Saambha stops. When the value of an interactive component its `with`
+  names changes, it is stopped and started with the new value, for an `input` once it has gone 300 ms without
+  a change, and nothing the stopped run printed shows after that. Actions that succeed and refreshes (ART-2)
+  leave a running stream running.
+- **ART-12** Until a stream first gives data, what uses it shows as loading. New data shows in place as a
+  source's does (ART-9), at most 10 times a second: of lines that come faster, the newest shows, and the last
+  line printed always comes to show. What a stream last gave is dimmed only from its restart with a new value
+  until its next data.
+- **ART-13** A stream that exits with status 0 is finished: what it last gave stays, with no error, until the
+  artifact opens again or is refreshed, which starts it again. One that fails keeps what it last gave, with the
+  last line of its stderr as an error beside what uses it, and is started again after 1 second, then after
+  twice as long each time it fails without giving data, up to 30 seconds. A line that isn't JSON shows an error
+  the same way, and the stream runs on. An error goes when the stream next gives data.
