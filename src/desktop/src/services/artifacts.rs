@@ -12,8 +12,17 @@ impl Services {
     }
 
     /// The draft of an artifact, in what its components can do as the skills are now.
-    pub fn draft_artifact(&self, slug: &str, title: &str, subtitle: &str, body: Value) -> Result<Draft, String> {
-        Draft::new(slug, title, subtitle, body, &self.reply_rules())
+    pub fn draft_artifact(&self, slug: &str, title: &str, subtitle: &str, body: Value, data: Value) -> Result<Draft, String> {
+        Draft::new(slug, title, subtitle, body, data, &self.reply_rules())
+    }
+
+    /// Has the sources of the artifact [slug] run again if it's open: whether there is one.
+    pub fn refresh_artifact(&self, slug: &str) -> bool {
+        let known = self.artifacts.get(slug).is_some();
+        if known {
+            self.status.refresh_artifact(slug);
+        }
+        known
     }
 
     /// Saves an artifact's revision again as its latest.

@@ -7,7 +7,7 @@ section (CHAT-10).
   `artifacts` and `artifact_versions` tables. Each artifact is identified by a slug matching
   `^[a-z0-9][a-z0-9_-]{0,63}$`, with a non-empty `title`, optional `subtitle` (default empty), and `body`
   holding a valid reply component (validated against the component rules and registered actions, with `ref`
-  components disallowed). Every write creates a new monotonic positive integer `version` (`1, 2, 3, ...`)
+  components disallowed), and optional `data` (ART-7, default empty). Every write creates a new monotonic positive integer `version` (`1, 2, 3, ...`)
   recorded in `artifact_versions` and prunes older revisions of that artifact so at most
   `SAAMBHA_ARTIFACT_MAX_VERSIONS` (default `50`, minimum `1`) most-recent revisions remain. All artifacts
   and retained revisions persist across restarts.
@@ -15,18 +15,21 @@ section (CHAT-10).
   and the `saambha artifact` CLI:
   - `GET /artifacts` returns all artifacts ordered alphabetically by `title` (case-insensitive, tie-broken by
     `slug`), each with `slug`, `title`, `subtitle`, `version`, and `updated_at`.
-  - `GET /artifacts/{slug}` returns the latest revision (`slug`, `title`, `subtitle`, `body`, `version`,
+  - `GET /artifacts/{slug}` returns the latest revision (`slug`, `title`, `subtitle`, `body`, `data`, `version`,
     `updated_at`, and `versions` listing retained version numbers newest-first), or `404` if unknown.
   - `GET /artifacts/{slug}/versions/{version}` returns that specific retained revision (`slug`, `title`,
-    `subtitle`, `body`, `version`, `created_at`), or `404` if the artifact or revision does not exist.
+    `subtitle`, `body`, `data`, `version`, `created_at`), or `404` if the artifact or revision does not exist.
   - `PUT /artifacts/{slug}` validates the slug, non-empty `title`, and `body` component (returning `422` on
     invalid input, disallowed `ref`, or unregistered action), stores the new revision, prunes beyond the cap,
-    and returns `200` with the saved artifact (`slug`, `title`, `subtitle`, `body`, `version`, `updated_at`,
+    and returns `200` with the saved artifact (`slug`, `title`, `subtitle`, `body`, `data`, `version`, `updated_at`,
     `versions`).
   - `DELETE /artifacts/{slug}` removes the artifact and all its revisions (`200 {"ok": true}`, or `404` if
     unknown).
-  - The CLI provides `saambha artifact set <slug> --title <title> [--subtitle <subtitle>] [<file>]` (reading
-    `body` JSON from `<file>` or stdin), `saambha artifact list`, `saambha artifact get <slug> [--version <n>]`,
+  - `POST /artifacts/{slug}/refresh` reruns the artifact's sources if it is open (ART-8) and returns
+    `200 {"ok": true}`, or `404` if unknown.
+  - The CLI provides `saambha artifact set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>]`
+    (reading `body` JSON from `<file>` or stdin, and `data` JSON from `--data`'s file),
+    `saambha artifact refresh <slug>`, `saambha artifact list`, `saambha artifact get <slug> [--version <n>]`,
     and `saambha artifact delete <slug>`.
 - **ART-3** The sidebar's *Artifacts* section (CHAT-10) lists all saved artifacts alphabetically by `title`
   (case-insensitive, tie-broken by `slug`), each row showing its single-line title with right-edge fade
@@ -44,7 +47,7 @@ section (CHAT-10).
   `<skill>.<action>` triggers (COMP-9, SKILL-5). When an artifact has more than one retained revision, its header
   shows a version selector (`v<n>`) listing retained revisions newest-first; selecting an older revision
   renders that revision read-only alongside a *Restore* button that saves that revision's title, subtitle,
-  and body as a new latest version (subject to the normal version cap).
+  body, and data as a new latest version (subject to the normal version cap).
 - **ART-5** When `PUT /artifacts/{slug}` updates the currently open artifact while the user is viewing its
   latest revision, the header and rendered body update immediately in place, preserving scroll position and
   focus on unchanged interactive controls (as in COMP-6). If the user is
@@ -58,3 +61,23 @@ section (CHAT-10).
   has one; submitting `choices` sends the answer to the open conversation, with the artifact left on screen.
   Neither changes the artifact's `body`, `version`, or `updated_at`, and reopening the artifact shows its
   stored `body`. A `PUT` to the open artifact shows each check as the new `body`'s `done` says.
+- **ART-7** An artifact's `data` maps names to what its `body` can show (COMP-10). Each name, matching
+  `^[a-z][a-z0-9_]*$` and different from `item` and from every `id` in the body, holds either
+  `{"value": <any JSON>}` or `{"source": "<skill>.<action>", "with": {"<key>": <value>, ...}}`, whose optional
+  `with` values are JSON, or `"$<id>"` for the current value of an interactive component. A write is refused
+  with `422` when `data` has another form, a source isn't a registered action (SKILL-5), a `with` names an
+  `id` the body doesn't have, the body refers to data that isn't there, or a source depends on itself through
+  the options of a `select`.
+- **ART-8** A source is run with its `with`, resolved, as a JSON object on stdin (`{}` without one), and what it
+  prints on stdout, as JSON, is its data. An artifact's sources run when it opens, when the chat
+  panel opens with it showing, after an action one of its
+  components triggered succeeds, and on a refresh (ART-2). When the value of an interactive component changes,
+  only the sources whose `with` names it rerun, for an `input` once it has gone 300 ms without a change.
+  Only the result of a source's latest run shows, whatever order runs finish in. An older revision shows
+  current data for its own sources.
+- **ART-9** Until a source first gives its data, what uses it shows as loading. While it reruns, what it last
+  gave stays, dimmed. If it fails, prints anything but JSON, or takes longer than an action may, what it last
+  gave stays, with an error beside what uses it until a run succeeds; the rest of the artifact works as usual.
+  New data shows in place, keeping scroll position, focus, and the values of interactive components.
+- **ART-10** A tick in an artifact whose action fails is undone, with an error beside the check. One whose
+  action succeeds stays until the data it comes from has reloaded.

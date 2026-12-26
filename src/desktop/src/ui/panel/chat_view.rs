@@ -435,7 +435,7 @@ impl ChatView {
         }
         clear(&self.draft);
         if let Some(component) = &draft {
-            let inert = Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}), act: Box::new(|_, _| {}), slot: Box::new(|_, _| {}) };
+            let inert = Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _, _| {}), act: Box::new(|_, _, _| {}), slot: Box::new(|_, _| {}), changed: Box::new(|_, _| {}) };
             self.draft.append(&json_blocks_gtk::draw(&component.component, &Rc::new(inert)));
         }
         self.draft.set_visible(draft.is_some());
@@ -468,13 +468,14 @@ impl ChatView {
         Rc::new(Host {
             theme: theme::blocks(),
             done: Box::new(glib::clone!(#[strong] keeper, move |path, ticked| keeper.set_done(path, ticked))),
-            choose: Box::new(glib::clone!(#[strong] keeper, #[strong] server, move |path, chosen| {
+            choose: Box::new(glib::clone!(#[strong] keeper, #[strong] server, move |path, chosen, _| {
                 let Some(answer) = keeper.choose(path, chosen) else { return };
                 paging.borrow_mut().position = Position::End;
                 let (server, session) = (server.clone(), session.clone());
                 glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
             })),
-            act: Box::new(move |action, given| server.act(action, given)),
+            act: Box::new(move |action, given, _| drop(server.act(action, given))),
+            changed: Box::new(|_, _| {}),
             slot: Box::new(move |slot, handle| {
                 if let Some(source) = Source::of(slot) { live::follow(source, handle, keeper.clone()) }
             }),

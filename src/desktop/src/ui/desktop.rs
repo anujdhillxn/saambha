@@ -384,7 +384,7 @@ impl Desktop {
     fn prepare(self: &Rc<Self>) {
         if let Some(timer) = self.release.take() {
             timer.remove();
-            self.panel().latest();
+            self.panel().reopened();
         }
         if self.panel.borrow().is_none() {
             let panel = Panel::new(

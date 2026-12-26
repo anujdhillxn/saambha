@@ -8,10 +8,14 @@
 //!   where its text refers to them. [Theme] is the look a renderer gives them.
 //! - Slots: the host can put a component of its own making in a [Slot] (see [Resolve]), and another in its
 //!   place later, both as it's kept (see [saved::refill]) and as it's drawn (see [State::refill]).
+//! - Layouts: a [Layout] is a component whose JSON refers to [Data] that changes, and what's typed and picked
+//!   in it, which a [State] shows as they are at the time. The host gets the data, and is told what's changed.
 //! - Acting: components trigger actions by name, out of the host's [ActionRegistry].
 
 mod actions;
+mod board;
 mod component;
+mod layout;
 pub mod partial;
 mod rules;
 pub mod saved;
@@ -20,9 +24,11 @@ pub mod theme;
 mod tree;
 
 pub use actions::{ActionRegistry, Handler, Registered, Run};
-pub use component::{Check, Component, Direction, Item, Slot, Tone, choice};
+pub use board::{Data, Datum, Fed, Ticked};
+pub use component::{Check, Component, Direction, Framed, Item, Slot, Tone, choice};
+pub use layout::{Layout, is_name};
 pub use rules::{Resolve, Rules, assemble};
-pub use state::State;
+pub use state::{Redraw, State, Triggered, Values};
 pub use theme::Theme;
 
 #[cfg(test)]
@@ -44,7 +50,7 @@ mod testing {
         };
         let actions = || {
             let mut registry = ActionRegistry::default();
-            registry.register("jobs.mark".into(), Box::new(|_| Box::pin(async {})));
+            registry.register("jobs.mark".into(), Box::new(|_| Box::pin(async { Ok(String::new()) })));
             registry
         };
         Rules { resolve: Arc::new(resolve), actions: Arc::new(actions) }

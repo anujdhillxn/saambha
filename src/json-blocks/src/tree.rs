@@ -7,11 +7,10 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
-use crate::component::Component;
 use crate::partial::atomic;
 
 /// The most levels of components: past what their JSON can nest to be read back.
-const MAX_LEVELS: usize = 64;
+pub(crate) const MAX_LEVELS: usize = 64;
 /// Where a component's children are.
 const CHILDREN: [&str; 2] = ["children", "items"];
 
@@ -124,15 +123,15 @@ impl Tree {
         Ok(Some(id))
     }
 
-    /// Refuses a stub that no entry filled, unless it's whole as it is.
-    pub fn check_filled(&self) -> Result<(), String> {
+    /// Refuses a stub that no entry filled, unless it's whole as it is: a [valid] component.
+    pub fn check_filled(&self, valid: impl Fn(Value) -> Result<(), String>) -> Result<(), String> {
         for node in self.nodes.iter().filter(|node| !node.filled) {
             let Some(id) = &node.id else { continue };
             let mut value = node.value.clone();
             for (field, _) in &node.children {
                 value[*field] = Value::Array(Vec::new());
             }
-            serde_json::from_value::<Component>(value).map_err(|e| format!("the stub {id:?} is never filled: {e}"))?;
+            valid(value).map_err(|e| format!("the stub {id:?} is never filled: {e}"))?;
         }
         Ok(())
     }
@@ -177,10 +176,12 @@ fn without_nulls(mut component: Value) -> Value {
     component
 }
 
-/// Whether [component] holds a value by its id (see Component::state).
-fn stateful(component: &Value) -> bool {
+/// Whether [component] has an id of its own: it holds a value (see Component::state), or, in a layout, shows
+/// entries that are counted.
+pub(crate) fn stateful(component: &Value) -> bool {
     match component["type"].as_str() {
-        Some("input" | "check" | "choices") => true,
+        Some("input" | "check" | "choices" | "select") => true,
+        Some("grid" | "stack" | "list") => component.get("each").is_some(),
         Some("card") => component["check"].is_object(),
         _ => false,
     }
@@ -205,7 +206,7 @@ mod tests {
 
     fn built(components: Value) -> Result<Value, String> {
         let tree = Tree::new(components, "reply", false)?;
-        tree.check_filled()?;
+        tree.check_filled(|stub| serde_json::from_value::<crate::Component>(stub).map(|_| ()).map_err(|e| e.to_string()))?;
         Ok(tree.build(|_, value| Some(value)).unwrap())
     }
 

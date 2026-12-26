@@ -2,7 +2,8 @@
 //!
 //! [draw] makes a component's widget for a [Host], which gives its theme and is told of checks ticked,
 //! choices submitted, actions triggered and slots drawn, each with the [SlotHandle] to put another
-//! component there by, in place, on GTK's thread. The host adds [css] to its display's styles, and styles
+//! component there by, in place, on GTK's thread. [draw_layout] does the same for a layout, whose [Drawn]
+//! takes its data as it comes; the host is told of the values that change in it. The host adds [css] to its display's styles, and styles
 //! GTK's own controls itself: entries, buttons (and `button.primary`), check buttons and links.
 
 mod draw;
@@ -13,5 +14,5 @@ mod style;
 pub mod tooltip;
 mod whole;
 
-pub use draw::{Host, OnAct, OnChoose, OnDone, OnSlot, SlotHandle, draw};
+pub use draw::{Drawn, Host, OnAct, OnChange, OnChoose, OnDone, OnSlot, Outcome, SlotHandle, draw, draw_layout};
 pub use style::{css, fill};

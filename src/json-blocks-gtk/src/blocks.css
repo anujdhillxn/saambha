@@ -40,6 +40,8 @@ button.ui-button.warn:hover { background: alpha(var(--warn), 0.3); }
 button.ui-button.bad { background: alpha(var(--bad), 0.2); }
 button.ui-button.bad:hover { background: alpha(var(--bad), 0.3); }
 .ui-skeleton { border-radius: var(--radius-card); background-color: var(--surface); }
+.ui-reloading { opacity: 0.5; }
+.ui-error { font-size: var(--text-small); color: var(--bad); }
 .ui-bullet { color: var(--muted); }
 .ui-badge {
   padding: var(--space-xxs) var(--space-s);

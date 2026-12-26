@@ -6,23 +6,97 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::board::{Board, Data, Ticked};
 use crate::component::{Component, Slot};
+use crate::layout::Layout;
+use crate::saved::answer;
 
-type Values = BTreeMap<String, Value>;
+/// What the interactive components hold, by their ids.
+pub type Values = BTreeMap<String, Value>;
 
 /// Shows again what refers to a value, unless it's gone.
-type Redraw = Box<dyn Fn(&State) -> bool>;
+type Refresh = Box<dyn Fn(&State) -> bool>;
 
 pub struct State {
     /// The message as it is now, its checks ticked, its choices answered and its slots refilled.
     root: RefCell<Component>,
     values: RefCell<Values>,
-    redraws: RefCell<Vec<Redraw>>,
+    refreshes: RefCell<Vec<Refresh>>,
+    /// The layout the message is made of, if it's of one: it's made again as what it refers to changes.
+    board: Option<RefCell<Board>>,
+    /// What a layout's components held when that was last told of.
+    told: RefCell<Values>,
+}
+
+/// What using a component triggers.
+#[derive(Debug, PartialEq)]
+pub struct Triggered {
+    pub action: String,
+    /// What it's given (see Handler).
+    pub given: Value,
+    /// The tick it's for, in a layout, which goes by how the action does (see State::acted).
+    pub ticked: Option<Ticked>,
+}
+
+/// How a layout's components differ from those last drawn.
+pub struct Redraw {
+    pub was: Component,
+    pub now: Component,
+    /// The ids whose values have changed.
+    pub changed: Vec<String>,
 }
 
 impl State {
     pub fn new(message: &Component) -> State {
-        State { root: RefCell::new(message.clone()), values: RefCell::new(declared(message)), redraws: RefCell::default() }
+        State { root: RefCell::new(message.clone()), values: RefCell::new(declared(message)), refreshes: RefCell::default(), board: None, told: RefCell::default() }
+    }
+
+    /// The state of [layout] with [data].
+    pub fn of(layout: Layout, data: Data) -> State {
+        let mut board = Board::new(layout, data);
+        let values = board.values();
+        State { root: RefCell::new(board.make()), values: RefCell::new(values.clone()), refreshes: RefCell::default(), board: Some(RefCell::new(board)), told: RefCell::new(values) }
+    }
+
+    /// The component as it is now.
+    pub fn shown(&self) -> Component {
+        self.root.borrow().clone()
+    }
+
+    pub fn values(&self) -> Values {
+        self.values.borrow().clone()
+    }
+
+    /// Makes [change] to the layout, if it's of one.
+    fn on_board<T>(&self, change: impl FnOnce(&mut Board) -> T) -> Option<T> {
+        let mut board = self.board.as_ref()?.borrow_mut();
+        let changed = change(&mut board);
+        *self.values.borrow_mut() = board.values();
+        Some(changed)
+    }
+
+    /// Has another [layout], with [data], in place of the one there.
+    pub fn put(&self, layout: Layout, data: Data) {
+        self.on_board(|board| board.put(layout, data));
+    }
+
+    /// Has [data] for its layout, the source [reloaded] having given its again, if one has.
+    pub fn feed(&self, data: Data, reloaded: Option<&str>) {
+        self.on_board(|board| board.feed(data, reloaded));
+    }
+
+    /// The action triggered by [ticked] is done, or why it failed: then the tick is undone.
+    pub fn acted(&self, ticked: Ticked, how: Result<(), String>) {
+        self.on_board(|board| board.acted(ticked, how));
+    }
+
+    /// Makes its layout, if it's of one, again as things are now, to be drawn in place of what was.
+    pub fn redraw(&self) -> Option<Redraw> {
+        let now = self.on_board(Board::make)?;
+        let values = self.values();
+        let told = self.told.replace(values.clone());
+        let changed = values.iter().filter(|(id, value)| told.get(*id) != Some(value)).map(|(id, _)| id.clone()).collect();
+        Some(Redraw { was: self.root.replace(now.clone()), now, changed })
     }
 
     /// The text the input [id] holds.
@@ -42,25 +116,49 @@ impl State {
     /// The component at [path] holds [value], which shows if it has an id.
     pub fn set(&self, path: &[usize], value: Value) {
         let id = self.root.borrow_mut().at(path).and_then(|at| Some(at.shown().state()?.0.to_string()));
-        if let Some(id) = id {
+        let Some(id) = id else { return };
+        if self.on_board(|board| board.hold(&id, value.clone())).is_none() {
             self.values.borrow_mut().insert(id, value);
             self.changed();
         }
     }
 
-    /// The check, or card with one, at [path] is ticked, or not, as [done] says.
-    pub fn tick(&self, path: &[usize], done: bool) {
-        if let Some(check) = self.root.borrow_mut().at(path).and_then(|at| at.shown().checkbox_mut()) {
-            check.done = done;
+    /// The check, or card with one, at [path] is ticked, or not, as [done] says: what that triggers, if anything.
+    pub fn tick(&self, path: &[usize], done: bool) -> Option<Triggered> {
+        // As it's drawn: ticking it can change what's shown where.
+        let mut source = self.source(path)?;
+        let ticks = |component: &mut Component| component.shown().checkbox_mut().map(|check| check.done = done);
+        ticks(&mut source)?;
+        self.root.borrow_mut().at(path).and_then(ticks);
+        if self.board.is_none() {
+            self.set(path, done.into());
         }
-        self.set(path, done.into());
+        let ticked = self.on_board(|board| board.tick(path, done, source.action().is_some())).flatten();
+        self.triggers(&source, ticked)
     }
 
-    /// The choices at [path] are answered [picked].
-    pub fn choose(&self, path: &[usize], picked: &[String]) {
+    /// The choices at [path] are answered [picked]: what that says, as the user's words.
+    pub fn choose(&self, path: &[usize], picked: &[String]) -> Option<String> {
+        let Component::Choices { text, .. } = self.source(path)? else { return None };
         if let Some(Component::Choices { chosen, .. }) = self.root.borrow_mut().at(path).map(Component::shown) {
             *chosen = picked.to_vec();
         }
+        self.on_board(|board| board.answer(path, picked));
+        Some(answer(&text, picked))
+    }
+
+    /// The component drawn at [path], as an action is given it.
+    fn source(&self, path: &[usize]) -> Option<Component> {
+        match &self.board {
+            Some(board) => board.borrow().source(path),
+            None => self.root.borrow_mut().at(path).map(|at| at.shown().clone()),
+        }
+    }
+
+    fn triggers(&self, source: &Component, ticked: Option<Ticked>) -> Option<Triggered> {
+        let action = source.action()?.to_string();
+        let given = json!({"action": action, "inputs": self.inputs(source.inputs()), "source": source});
+        Some(Triggered { action, given, ticked })
     }
 
     /// The slot at [path] holds [slot]. What it held till then, as it was used, if that was another component.
@@ -78,12 +176,9 @@ impl State {
         Some(*old)
     }
 
-    /// The action the component at [path] triggers, if it has one, and what it's given (see Handler).
-    pub fn triggered(&self, path: &[usize]) -> Option<(String, Value)> {
-        let mut root = self.root.borrow_mut();
-        let source = root.at(path)?.shown();
-        let action = source.action()?;
-        Some((action.to_string(), json!({"action": action, "inputs": self.inputs(source.inputs()), "source": source})))
+    /// What the component at [path] triggers, if it has an action.
+    pub fn triggered(&self, path: &[usize]) -> Option<Triggered> {
+        self.triggers(&self.source(path)?, None)
     }
 
     /// Holds what [new] does in place of [old], components it's drawn instead of. What was typed in an
@@ -97,6 +192,9 @@ impl State {
             let Some((id, value)) = c.state() else { return };
             let stays = before.get(id).is_some_and(|was| match (was, c) {
                 (Component::Input { .. }, Component::Input { .. }) => was.state() == c.state(),
+                (Component::Select { value: was, .. }, Component::Select { value: now, options, .. }) => {
+                    was == now && options.iter().any(|option| held.get(id).is_some_and(|picked| picked == option))
+                }
                 (Component::Choices { .. }, _) => *was == c,
                 _ => false,
             });
@@ -114,18 +212,21 @@ impl State {
             .collect::<Map<_, _>>().into()
     }
 
-    /// [text] with each $id and ${id} what that component holds; others stay as they are.
+    /// [text] with each $id and ${id} what that component holds; others stay as they are, as does a
+    /// layout's text, which it's made with already.
     pub fn fill(&self, text: &str) -> String {
-        fill(text, &self.values.borrow())
+        if self.board.is_some() { text.into() } else { fill(text, &self.values.borrow()) }
     }
 
-    /// Has [redraw] show again what refers to a value each time one changes, till it says it's gone.
-    pub fn on_change(&self, redraw: impl Fn(&State) -> bool + 'static) {
-        self.redraws.borrow_mut().push(Box::new(redraw));
+    /// Has [refresh] show again what refers to a value each time one changes, till it says it's gone.
+    pub fn on_change(&self, refresh: impl Fn(&State) -> bool + 'static) {
+        if self.board.is_none() {
+            self.refreshes.borrow_mut().push(Box::new(refresh));
+        }
     }
 
     fn changed(&self) {
-        self.redraws.borrow_mut().retain(|redraw| redraw(self));
+        self.refreshes.borrow_mut().retain(|refresh| refresh(self));
     }
 }
 
@@ -160,7 +261,7 @@ fn fill(text: &str, values: &Values) -> String {
     out
 }
 
-fn shown(value: &Value) -> String {
+pub(crate) fn shown(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Array(several) => several.iter().map(shown).collect::<Vec<_>>().join(", "),
@@ -264,7 +365,7 @@ mod tests {
             {"type": "input", "id": "name"}]})));
         state.tick(&[0], true);
 
-        let (action, given) = state.triggered(&[0]).unwrap();
+        let Triggered { action, given, .. } = state.triggered(&[0]).unwrap();
 
         assert_eq!(action, "jobs.mark");
         assert_eq!(given, json!({"action": "jobs.mark", "inputs": {"ok": true},
@@ -276,9 +377,8 @@ mod tests {
     #[test]
     fn a_cards_checks_action_is_given_the_whole_card() {
         let state = State::new(&component(json!({"type": "card", "title": "A", "id": "a", "check": {"done": true, "action": "jobs.mark", "inputs": []}})));
-        state.tick(&[], false);
 
-        assert_eq!(state.triggered(&[]), Some(("jobs.mark".into(), json!({"action": "jobs.mark", "inputs": {},
-            "source": {"type": "card", "title": "A", "id": "a", "check": {"done": false, "action": "jobs.mark", "inputs": []}}}))));
+        let given = json!({"action": "jobs.mark", "inputs": {}, "source": {"type": "card", "title": "A", "id": "a", "check": {"done": false, "action": "jobs.mark", "inputs": []}}});
+        assert_eq!(state.tick(&[], false), Some(Triggered { action: "jobs.mark".into(), given, ticked: None }));
     }
 }

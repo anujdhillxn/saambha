@@ -43,11 +43,12 @@ async fn retention_and_deletion() {
     let untouched = put(&app,&other,&document(),200).await;
     let mut docs = vec![];
     for v in 1..=5 {
-        let doc = document();
+        let mut doc = document();
+        doc["data"] = json!({"board":{"value":[word(),v,null]}});
         let got = put(&app,&slug,&doc,200).await;
         let versions = if v==1 {vec![1]} else {vec![v,v-1]};
         assert!(got["updated_at"].is_number() && got["slug"]==slug && got["version"]==v && got["versions"]==json!(versions)
-            && ["body","title","subtitle"].iter().all(|k|got[k]==doc[k]),
+            && ["body","title","subtitle","data"].iter().all(|k|got[k]==doc[k]),
             "ART-1 ART-2: PUT {slug} {doc}; expected saved v{v}, retained {versions:?}; got {got}");
         docs.push(got);
         stored(&app,&slug,&versions);
@@ -60,7 +61,7 @@ async fn retention_and_deletion() {
         let got = get(&app,&format!("/{slug}/versions/{v}"),if retained {200}else{404}).await;
         if retained {
             let saved = &docs[v-1];
-            assert!(got["created_at"].is_number() && ["slug","version","title","subtitle","body"].iter().all(|k|got[k]==saved[k]),
+            assert!(got["created_at"].is_number() && ["slug","version","title","subtitle","body","data"].iter().all(|k|got[k]==saved[k]),
                 "ART-2: after restart expected v{v} of {slug} from {saved}, got {got}");
         }
     }
@@ -114,7 +115,7 @@ async fn cli_and_http_share_revisions_and_order() {
         app.write("body.json",&doc["body"].to_string());
         cli(&app,&["artifact","set",&slugs[i],"--title",&titles[i],app.path("body.json").to_str().unwrap()],&[]);
         let got = get(&app,&format!("/{}",slugs[i]),200).await;
-        assert!(got["body"]==doc["body"] && got["subtitle"]=="" && got["updated_at"].is_number(),
+        assert!(got["body"]==doc["body"] && got["data"]==json!({}) && got["subtitle"]=="" && got["updated_at"].is_number(),
             "ART-2: CLI set {} from {doc}; expected body and empty subtitle; got {got}",slugs[i]);
         summaries.push(json!({"slug":slugs[i],"title":titles[i],"subtitle":"","version":1,"updated_at":got["updated_at"]}));
     }
@@ -177,7 +178,7 @@ async fn live_sidebar_delete_and_undo() {
     act(&app,&["click","Undo"]).await;
     screen(&app,"Undo",&[title(&second)],&[&toast,"No artifacts"]).await;
     let restored = get(&app,&format!("/{slug}"),200).await;
-    for k in ["body","title","subtitle","version","versions"] {
+    for k in ["body","title","subtitle","data","version","versions"] {
         assert_eq!(restored[k],saved[k],"ART-3: Undo {slug}; expected {k} from {saved}, got {restored}");
     }
     let old = get(&app,&format!("/{slug}/versions/1"),200).await;
@@ -196,7 +197,8 @@ async fn live_sidebar_delete_and_undo() {
 async fn older_revision_stays_put_and_restores_as_new() {
     let app = open().await;
     let slug = word();
-    let [a,b,c] = [document(),document(),document()];
+    let [mut a,b,c] = [document(),document(),document()];
+    a["data"] = json!({"note":{"value":word()}});
     for d in [&a,&b] { put(&app,&slug,d,200).await; }
     act(&app,&["pick",title(&b)]).await;
     screen(&app,"opened latest",&[body(&b),"v2"],&["Restore"]).await;
@@ -208,7 +210,7 @@ async fn older_revision_stays_put_and_restores_as_new() {
     act(&app,&["click","Restore"]).await;
     screen(&app,"restored v1",&["v4",title(&a),body(&a)],&["Restore"]).await;
     let got = get(&app,&format!("/{slug}"),200).await;
-    assert!(got["versions"]==json!([4,3,2,1]) && ["title","subtitle","body"].iter().all(|k|got[k]==a[k]),
+    assert!(got["versions"]==json!([4,3,2,1]) && ["title","subtitle","body","data"].iter().all(|k|got[k]==a[k]),
         "ART-4: restored v1 {a} over v3; expected copy as v4, got {got}");
     act(&app,&["click","Conversations"]).await;
     screen(&app,"returned to chat",&["Send","New conversation"],&[body(&a)]).await;
@@ -258,13 +260,16 @@ async fn live_binding_and_scrolled_focused_input() {
 async fn stdin_and_default_cap() {
     let app = App::start("claude",&[],&[]).await;
     let slug = word();
-    let doc = document();
+    let mut doc = document();
+    doc["data"] = json!({"note":{"value":word()}});
+    app.write("data.json",&doc["data"].to_string());
+    let path = app.path("data.json");
     app.write("stdin",&doc["body"].to_string());
-    let args = ["artifact","set",&slug,"--title",title(&doc),"--subtitle",doc["subtitle"].as_str().unwrap()];
+    let args = ["artifact","set",&slug,"--data",path.to_str().unwrap(),"--title",title(&doc),"--subtitle",doc["subtitle"].as_str().unwrap()];
     let out = app.cli_command(&args,&[],None).stdin(std::fs::File::open(app.path("stdin")).unwrap()).output().unwrap();
     assert!(out.status.success(),"ART-2: {args:?} stdin {}; expected success, got {out:?}",doc["body"]);
     let got = get(&app,&format!("/{slug}"),200).await;
-    assert!(["body","title","subtitle"].iter().all(|k|got[k]==doc[k]),"ART-2: stdin expected {doc}, got {got}");
+    assert!(["body","title","subtitle","data"].iter().all(|k|got[k]==doc[k]),"ART-2: stdin expected {doc}, got {got}");
     let client = app.device(HERE);
     for v in 2..=51 {
         let (code,got) = client.send(client.http.put(format!("{}/artifacts/{slug}",app.url)).json(&doc)).await;
@@ -312,3 +317,5 @@ async fn sorted_live_rows_and_full_width() {
     };
     assert!(eventually(spans).await,"ART-5: closed sidebar on {text}; expected artifact pane spanning the full content row minus the rail; got {:?}",support::nodes(&app).await);
 }
+#[path = "artifacts/live.rs"]
+mod live;

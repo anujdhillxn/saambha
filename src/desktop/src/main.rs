@@ -145,7 +145,7 @@ fn main() -> glib::ExitCode {
         Some(_) => {
             eprintln!("Usage: saambha [--setting-name value ...] [settings | listen | ask <command> | task <name> <command> | agents | \
                        subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task> | continue <subtask's conversation> <text> | watch <command> | \
-                       artifact <set | list | get | delete> ... | restart [--setting-name value ...]]");
+                       artifact <set | list | get | refresh | delete> ... | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
     }
@@ -245,16 +245,19 @@ fn artifact(ca: &std::path::Path, port: u16, asked: Asked) -> serde_json::Value 
         Asked::List => send(ca, port, "GET", "artifacts", None),
         Asked::Get { slug, version: None } => send(ca, port, "GET", &at(&slug), None),
         Asked::Get { slug, version: Some(version) } => send(ca, port, "GET", &format!("{}/versions/{version}", at(&slug)), None),
+        Asked::Refresh { slug } => send(ca, port, "POST", &format!("{}/refresh", at(&slug)), None),
         Asked::Delete { slug } => send(ca, port, "DELETE", &at(&slug), None),
-        Asked::Set { slug, title, subtitle, file } => {
-            let from = file.as_deref().unwrap_or("the input");
-            let text = file.as_ref().map_or_else(|| std::io::read_to_string(std::io::stdin()), std::fs::read_to_string);
-            let body = text.map_err(|e| e.to_string()).and_then(|text| serde_json::from_str(&text).map_err(|e| format!("it isn't JSON: {e}")));
-            let body: serde_json::Value = body.unwrap_or_else(|why| {
-                eprintln!("Can't read the artifact's body from {from}: {why}");
-                std::process::exit(1);
-            });
-            send(ca, port, "PUT", &at(&slug), Some(serde_json::json!({ "title": title, "subtitle": subtitle, "body": body })))
+        Asked::Set { slug, title, subtitle, data, file } => {
+            let read = |what: &str, file: Option<String>| -> serde_json::Value {
+                let text = file.as_ref().map_or_else(|| std::io::read_to_string(std::io::stdin()), std::fs::read_to_string);
+                let json = text.map_err(|e| e.to_string()).and_then(|text| serde_json::from_str(&text).map_err(|e| format!("it isn't JSON: {e}")));
+                json.unwrap_or_else(|why| {
+                    eprintln!("Can't read the artifact's {what} from {}: {why}", file.as_deref().unwrap_or("the input"));
+                    std::process::exit(1);
+                })
+            };
+            let data = data.map_or_else(|| serde_json::json!({}), |file| read("data", Some(file)));
+            send(ca, port, "PUT", &at(&slug), Some(serde_json::json!({ "title": title, "subtitle": subtitle, "body": read("body", file), "data": data })))
         }
     }
 }

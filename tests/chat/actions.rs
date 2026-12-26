@@ -105,7 +105,7 @@ async fn skill_triggers() {
     verify(&button, json!({"name":third}), &checked).await;
 }
 
-/// COMP-7, COMP-9, SKILL-5
+/// COMP-7, COMP-9, SKILL-5, COMP-13, COMP-14
 #[tokio::test]
 async fn invalid_actions(){
     let titles = Model::start(Answer::Fail).await;
@@ -117,6 +117,13 @@ async fn invalid_actions(){
     let base = prefs["advanced"]["skills_dir"][1].as_str().unwrap();
     let command = json!(["python3",format!("{base}/{skill}/save.py")]);
     for (i,bad) in [
+        json!({"type":"select","options":[]}),
+        json!({"type":"select","options":[word()],"value":word()}),
+        json!({"type":"text","text":word(),"when":"$name"}),
+        json!({"type":"stack","children":[],"each":"$name"}),
+        json!({"type":"stack","children":[],"template":{"type":"text","text":word()}}),
+        json!({"type":"stack","children":[],"search":"$name"}),
+        json!({"type":"stack","children":[],"empty":{"type":"text","text":word()}}),
         json!({"type":"card","title":word(),"check":{"done":false},"action":action}),
         json!({"type":"card","title":word(),"check":{"done":false},"inputs":["name"]}),
         json!({"type":"card","title":word(),"check":{"done":false,"action":word()}}),
@@ -133,7 +140,7 @@ async fn invalid_actions(){
         let run = 2*i+1;
         let reply = json!({"type":"stack","children":[{"type":"input","id":"name","value":word()},bad]});
         finish(&app,run,1,&json!({"say":word(),"reply":reply})).await;
-        let sent=format!("COMP-7 COMP-9 SKILL-5: {bad}");
+        let sent=format!("COMP-7 COMP-9 COMP-13 COMP-14 SKILL-5: {bad}");
         assert!(eventually(async || app.path(&format!("run{}",run+1)).exists()).await,
             "{sent}; expected rejection and retry; got {:?}",app.on_screen().await);
         let ok = word();
@@ -302,4 +309,24 @@ async fn artifact_choices_answer_in_open_chat() {
     let (code,latest) = c.get(&format!("/artifacts/{slug}")).await;
     assert!(code==StatusCode::OK && latest==saved,
         "{sent}; expected unchanged {saved} after submitting {answer}, got {code} {latest}");
+}
+
+/// COMP-8, COMP-13, COMP-14
+#[tokio::test]
+async fn reply_select_keeps_dots_literal() {
+    let titles = Model::start(Answer::Fail).await;
+    let app = streaming(&titles.url).await;
+    let [a,b]=[word(),word()];
+    let reply=json!({"say":word(),"reply":{"type":"stack","children":[
+        {"type":"select","id":"choice","options":[a,b]},
+        {"type":"text","text":"Pick $choice.name $unmatched.path"}
+    ]}});
+    let did=format!("COMP-8 COMP-13 COMP-14: {reply}");
+    app.type_in_chat(&word()).await;
+    finish(&app,1,1,&reply).await;
+    let line=|s:&str|format!("Pick {s}.name $unmatched.path");
+    shown(&app,&did,&[&line(&a),"Send"],&["Stop"]).await;
+    interact(&app,&["clicknode",&a],&did).await;
+    interact(&app,&["clicknode",&b],&did).await;
+    shown(&app,&did,&[&line(&b)],&[&line(&a)]).await;
 }

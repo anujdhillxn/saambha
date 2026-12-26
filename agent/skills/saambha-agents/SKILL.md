@@ -1,6 +1,8 @@
 ---
 name: saambha-agents
 description: Get a change to Saambha's own behaviour or code made by its agents (saambha-code, saambha-test, saambha-audit) rather than by hand, from its spec to a merged pull request. Use when the user asks to change, fix or add to Saambha, and when the code-cleanup or bug-hunt tasks run.
+actions:
+  prs: ["python3", "prs.py"]
 ---
 
 # Changing Saambha with its agents
@@ -71,8 +73,9 @@ It runs on its own, daily. `gh pr list --repo anujdhillxn/saambha --label cleanu
 more open, reply that cleanup waits on review (with links) and stop. Otherwise ask saambha-audit for one
 cleanup (`saambha subtask --agent saambha-audit Find one cleanup`); when it replies, hand its task on to the agent it
 names (from a branch `cleanup/<name>`; no spec changes, as behaviour stays the same) and follow steps 3 to 6,
-but open the pull request with the `cleanup` label and leave it for Anuj to review and merge. Reply in a few
-lines: the link, what it changes, and any backward-compatibility code the audit noticed elsewhere.
+but open the pull request with the `cleanup` label, run `saambha artifact refresh pull-requests` so the
+board of them shows it, and leave it for Anuj to review and merge. Reply in a few lines: the link, what it
+changes, and any backward-compatibility code the audit noticed elsewhere.
 
 ## The bug-hunt task
 
@@ -84,6 +87,7 @@ for one concrete bug:
 When it replies: if it found no concrete bug, reply briefly and stop. Otherwise create branch `fix/<name>` in
 `~/projects/saambha` (if the bug exposes missing spec coverage, add the invariant to `specs/` and commit
 first), hand the fix task to `saambha-code` and the regression-test task to `saambha-test` (if applicable),
-and follow steps 3 to 6 — except open the pull request with the `bug` label and leave it for Anuj to review
-and merge (do not merge or restart Saambha). Reply in a few lines: the PR link, what the bug was and how it
-is fixed, and what test covers it.
+and follow steps 3 to 6 — except open the pull request with the `bug` label, run
+`saambha artifact refresh pull-requests` so the board of them shows it, and leave it for Anuj to review and
+merge (do not merge or restart Saambha). Reply in a few lines: the PR link, what the bug was and how it is
+fixed, and what test covers it.

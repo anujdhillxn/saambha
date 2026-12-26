@@ -73,15 +73,15 @@ fn bytes(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// Why the database at [path] isn't in specs/saambha.sql's schema version 2, if it isn't.
+/// Why the database at [path] isn't in specs/saambha.sql's schema version 3, if it isn't.
 fn schema_problem(path: &Path) -> Option<String> {
     let db = match rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(db) => db,
         Err(e) => return Some(format!("it doesn't open as SQLite: {e}")),
     };
     match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
-        Ok(2) => {}
-        Ok(v) => return Some(format!("its user_version is {v}, not 2")),
+        Ok(3) => {}
+        Ok(v) => return Some(format!("its user_version is {v}, not 3")),
         Err(e) => return Some(format!("it isn't SQLite: {e}")),
     }
     let columns = |table: &str| -> Vec<String> {
@@ -90,7 +90,7 @@ fn schema_problem(path: &Path) -> Option<String> {
     };
     for (table, wanted) in [
         ("artifacts", &["slug", "latest_version", "updated_at"][..]),
-        ("artifact_versions", &["slug", "version", "title", "subtitle", "body_json", "created_at"][..]),
+        ("artifact_versions", &["slug", "version", "title", "subtitle", "body_json", "data_json", "created_at"][..]),
         ("conversations", &["id", "session", "title", "first_at", "last_at", "first_answered"][..]),
         ("exchanges", &["id", "conversation_id", "asked_at", "automatic", "said", "reply", "details", "next_command", "steps_json", "usage_json", "origin"][..]),
     ] {
@@ -112,7 +112,7 @@ async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_change
     let app = start(work, &[("HISTORY_DATABASE", "")], what).await;
     assert!(eventually(async || db.is_file()).await, "HIST-1: {what}; expected it to make its database at ~/.local/share/saambha/saambha.sqlite3; not there");
     if let Some(why) = schema_problem(&db) {
-        panic!("HIST-1: {what}; expected the database it made in specs/saambha.sql's schema (user_version 2); {why}");
+        panic!("HIST-1: {what}; expected the database it made in specs/saambha.sql's schema (user_version 3); {why}");
     }
     assert_eq!(read_history(&db), Vec::<Value>::new(), "HIST-1: {what}; expected an empty history");
     let typed = format!("{} {}", word(), word());
@@ -219,7 +219,7 @@ async fn a_history_file_that_isnt_sqlite_stops_startup() {
 /// HIST-2
 #[tokio::test]
 async fn a_database_of_another_schema_version_stops_startup() {
-    let version = 3 + number(1000) as i64;
+    let version = 4 + number(1000) as i64;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");
     seed_history(&path, &exchanges(3));
@@ -514,7 +514,7 @@ async fn legacy_default_moves_and_migrates_with_uncheckpointed_history() {
     let _app = start(work, &[("HISTORY_DATABASE", "")], what).await;
     assert!(!old.exists() && !dir.join("history.sqlite3-wal").exists() && !dir.join("history.sqlite3-shm").exists(),
         "HIST-1: {what}; expected all legacy files moved; found {:?}", std::fs::read_dir(dir).unwrap().collect::<Vec<_>>());
-    assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v2 saambha.sqlite3");
+    assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v3 saambha.sqlite3");
     check_kept("HIST-2", what, &expected, &read_history(&new));
 }
 
@@ -528,4 +528,32 @@ async fn database_overrides_history_database() {
     let _app = start(work, &[("DATABASE", path.to_str().unwrap()), ("OPEN_CONVERSATION", seeded[0]["session"].as_str().unwrap())], "both database settings").await;
     assert!(eventually(async || _app.on_screen().await.contains(&seeded[0]["reply"].as_str().unwrap().to_owned())).await,
         "HIST-1: both paths set; expected DATABASE reply {}, saw {:?}", seeded[0]["reply"], _app.on_screen().await);
+}
+
+/// HIST-1, HIST-2, ART-1, ART-2
+#[tokio::test]
+async fn v2_keeps_every_revision_and_history() {
+    let seeded = exchanges(5);
+    let work = prepare_work(&seeded);
+    let path = work.path().join(HISTORY_DATABASE);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE artifact_versions DROP COLUMN data_json;
+        CREATE INDEX artifact_versions_latest ON artifact_versions(slug,version DESC);
+        PRAGMA user_version=2;").unwrap();
+    let slug = word();
+    db.execute("INSERT INTO artifacts VALUES (?,2,123)", [&slug]).unwrap();
+    let titles = [word(),word()];
+    for (i,title) in titles.iter().enumerate() {
+        db.execute("INSERT INTO artifact_versions VALUES (?,?,?,'',?,123)",
+            rusqlite::params![slug,i+1,title,json!({"type":"text","text":title}).to_string()]).unwrap();
+    }
+    drop(db);
+    let app = start(work,&[],"v2 with two revisions").await;
+    assert_eq!(schema_problem(&path),None,"HIST-2: expected v2 {slug} migrated to v3");
+    check_kept("HIST-2","v2 migration",&seeded,&read_history(&path));
+    for (suffix,title) in [("/versions/1",&titles[0]),("/versions/2",&titles[1]),("",&titles[1])] {
+        let (status,got) = app.device(HERE).get(&format!("/artifacts/{slug}{suffix}")).await;
+        assert!(status==200 && got["title"]==*title && got["body"]["text"]==*title && got["data"]==json!({}),
+            "HIST-2 ART-2: migrated {slug}{suffix}; expected 200, {title} and empty data; got {status} {got}");
+    }
 }

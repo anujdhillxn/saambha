@@ -202,6 +202,7 @@ pub struct Harness {
 /// them wherever it runs.
 const BUILTIN_SKILLS: &[(&str, &str)] = &[
     ("saambha-agents/SKILL.md", include_str!("../../../agent/skills/saambha-agents/SKILL.md")),
+    ("saambha-agents/prs.py", include_str!("../../../agent/skills/saambha-agents/prs.py")),
 ];
 
 /// Writes the built-in skills into [dir] afresh, so one the app no longer has goes too.
@@ -575,7 +576,7 @@ pub mod tests {
         assert_eq!(base.system_prompt(), "skills in /home/me/chosen");
     }
 
-    // SKILL-4
+    // SKILL-4, SKILL-6
     #[test]
     fn the_built_in_skills_are_written_afresh_and_match_the_repos() {
         let dir = tempfile::tempdir().unwrap();
@@ -589,7 +590,16 @@ pub mod tests {
         let mut shipped: Vec<_> = std::fs::read_dir(&repo).unwrap().map(|e| e.unwrap().file_name()).collect();
         shipped.sort();
         assert_eq!(SkillsDirs::new(builtin.clone(), Vec::new()).skills().into_keys().collect::<Vec<_>>(), shipped);
-        assert_eq!(std::fs::read(builtin.join("saambha-agents/SKILL.md")).unwrap(), std::fs::read(repo.join("saambha-agents/SKILL.md")).unwrap());
+        let mut files = 0;
+        for skill in std::fs::read_dir(&repo).unwrap() {
+            for file in std::fs::read_dir(skill.unwrap().path()).unwrap() {
+                let file = file.unwrap().path();
+                let shipped = builtin.join(file.strip_prefix(&repo).unwrap());
+                assert_eq!(std::fs::read(&shipped).ok(), Some(std::fs::read(&file).unwrap()), "{}", file.display());
+                files += 1;
+            }
+        }
+        assert_eq!(files, BUILTIN_SKILLS.len());
     }
 
     // SKILL-1, SKILL-2

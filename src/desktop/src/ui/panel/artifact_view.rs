@@ -1,15 +1,17 @@
 //! An artifact in the main pane, in place of the conversation: its title, subtitle and versions over its
-//! body, which is changed in place as the artifact is saved again.
+//! body, which is changed in place as the artifact is saved again and its data comes (see sources).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
-use json_blocks::{Component as Block, Slot, saved};
-use json_blocks_gtk::{Host, SlotHandle};
-use serde_json::json;
+use json_blocks::Layout;
+use json_blocks_gtk::{Drawn, Host};
 
+use crate::sources::{Due, Run, Sources};
 use crate::ui::column::Column;
 use crate::ui::component::{Component, Scope};
 use crate::ui::server::Server;
@@ -17,6 +19,9 @@ use crate::ui::theme;
 use crate::ui::view::ArtifactPage;
 
 use super::widgets::fitted;
+
+/// How long an input goes without a change before what's run with it is (ART-8).
+const TYPED: Duration = Duration::from_millis(300);
 
 /// Inputs and panel callbacks for mounting the artifact view.
 pub(super) struct ArtifactPane {
@@ -33,9 +38,11 @@ pub(super) struct ArtifactView {
     versions: gtk::DropDown,
     restore: gtk::Button,
     scroller: gtk::ScrolledWindow,
-    shown: Rc<RefCell<Option<ArtifactPage>>>,
-    /// What the latest version's body is drawn again by.
-    body: Rc<RefCell<Option<SlotHandle>>>,
+    shown: RefCell<Option<ArtifactPage>>,
+    body: RefCell<Option<Rc<Drawn>>>,
+    sources: RefCell<Sources>,
+    /// How many times each input has been typed in, by its id.
+    typed: RefCell<HashMap<String, u64>>,
     /// Whether the versions are being listed, which picks none.
     listing: Cell<bool>,
 }
@@ -62,7 +69,8 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
         root.append(&scroller);
 
         let view = Rc::new(ArtifactView {
-            ui: self, title, subtitle, versions, restore, scroller, shown: Rc::default(), body: Rc::default(), listing: Cell::default(),
+            ui: self, title, subtitle, versions, restore, scroller, shown: RefCell::default(), body: RefCell::default(),
+            sources: RefCell::default(), typed: RefCell::default(), listing: Cell::default(),
         });
         view.versions.connect_selected_notify(glib::clone!(#[weak] view, move |versions| {
             if view.listing.get() { return; }
@@ -82,8 +90,8 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
 
 impl ArtifactView {
     /// Shows [page]. If it's the latest version of the artifact whose latest is shown, only what differs is
-    /// drawn again; shown again as it was, it stays as it's been used.
-    pub(super) fn show(&self, page: ArtifactPage) {
+    /// drawn again, and only new sources run; shown again as it was, it stays as it's been used.
+    pub(super) fn show(self: &Rc<Self>, page: ArtifactPage) {
         let before = self.shown.replace(Some(page.clone()));
         if before.as_ref() == Some(&page) {
             return;
@@ -94,12 +102,78 @@ impl ArtifactView {
         self.list_versions(&page);
         self.restore.set_visible(!page.latest());
 
-        let (body, latest) = (slot(&page.body), page.latest());
+        let latest = page.latest();
         let same = before.is_some_and(|before| before.slug == page.slug && if latest { before.latest() } else { before.version == page.version });
         if !same {
-            self.draw(body, latest);
-        } else if latest && let Some(drawn) = &*self.body.borrow() {
-            drawn.refill(&body);
+            self.sources.borrow_mut().open(page.data.clone());
+            self.draw(page.body, latest);
+            self.run(Due::All);
+        } else if latest && let Some(drawn) = self.drawn() {
+            let data = {
+                let mut sources = self.sources.borrow_mut();
+                sources.define(page.data);
+                sources.data()
+            };
+            drawn.put(page.body, data);
+            self.run(Due::New);
+        }
+    }
+
+    /// Runs the sources again of the artifact shown, if that's [slug].
+    pub(super) fn refresh(self: &Rc<Self>, slug: Option<&str>) {
+        if self.shown.borrow().as_ref().map(|page| page.slug.as_str()) == slug {
+            self.run(Due::All);
+        }
+    }
+
+    fn drawn(&self) -> Option<Rc<Drawn>> {
+        self.body.borrow().clone()
+    }
+
+    /// Runs the sources [due], and shows what each gives, if it's still its latest run then.
+    fn run(self: &Rc<Self>, due: Due) {
+        let Some(drawn) = self.drawn() else { return };
+        let started = self.sources.borrow_mut().start(due, &drawn.values());
+        if started.is_empty() {
+            return;
+        }
+        let data = self.sources.borrow().data();
+        drawn.feed(data, None);
+        for Run { name, number, action, given } in started {
+            let ran = self.ui.server.act(&action, given);
+            glib::spawn_future_local(glib::clone!(#[weak(rename_to = view)] self, async move {
+                let gave = ran.await.and_then(|printed| serde_json::from_str(&printed).map_err(|e| format!("what it printed isn't JSON: {e}")));
+                let reloaded = gave.is_ok();
+                let data = {
+                    let mut sources = view.sources.borrow_mut();
+                    if !sources.ran(&name, number, gave) { return; }
+                    sources.data()
+                };
+                if let Some(drawn) = view.drawn() {
+                    drawn.feed(data, reloaded.then_some(&name));
+                }
+            }));
+        }
+    }
+
+    /// The values of the components [ids] have changed: what's run with them is again, once any [typing] rests.
+    fn changed(self: &Rc<Self>, ids: &[String], typing: bool) {
+        for id in ids {
+            let times = {
+                let mut typed = self.typed.borrow_mut();
+                let times = typed.entry(id.clone()).or_default();
+                *times += 1;
+                *times
+            };
+            if !typing {
+                self.run(Due::With(id));
+                continue;
+            }
+            let id = id.clone();
+            glib::timeout_add_local_once(TYPED, glib::clone!(#[weak(rename_to = view)] self, move || {
+                let rests = view.typed.borrow().get(&id) == Some(&times);
+                if rests { view.run(Due::With(&id)); }
+            }));
         }
     }
 
@@ -118,44 +192,46 @@ impl ArtifactView {
     }
 
     /// Draws [body] afresh, from its top: to use if it's the [latest], else only to read.
-    fn draw(&self, body: Slot, latest: bool) {
-        self.body.take();
-        let drawn = json_blocks_gtk::draw(&Block::Slot(body), &if latest { self.host() } else { inert() });
-        drawn.set_sensitive(latest);
-        drawn.set_valign(gtk::Align::Start);
+    fn draw(self: &Rc<Self>, body: Layout, latest: bool) {
+        let data = self.sources.borrow().data();
+        let (widget, drawn) = json_blocks_gtk::draw_layout(body, data, &self.host());
+        self.body.replace(Some(drawn));
+        widget.set_sensitive(latest);
+        widget.set_valign(gtk::Align::Start);
         let content = gtk::Box::builder().css_classes(["artifact-body"]).build();
-        content.append(&drawn);
+        content.append(&widget);
         self.scroller.set_child(Some(&Column::new(&content)));
         self.scroller.vadjustment().set_value(0.0);
     }
 
-    /// What using the latest version of the artifact does, which leaves it as it's kept: submitting choices
-    /// sends the answer as the user's command, and an action runs.
-    fn host(&self) -> Rc<Host> {
+    /// What using the artifact does, which leaves it as it's kept: submitting choices sends the answer as the
+    /// user's command, and an action runs, then the sources again if it succeeds.
+    fn host(self: &Rc<Self>) -> Rc<Host> {
         let server = self.ui.server.clone();
         Rc::new(Host {
             theme: theme::blocks(),
             done: Box::new(|_, _| {}),
-            choose: Box::new(glib::clone!(#[strong] server, #[strong(rename_to = shown)] self.shown, move |path, chosen| {
-                let answered = shown.borrow().as_ref().and_then(|page| saved::choose(&json!(page.body).to_string(), path, chosen));
-                let Some((_, answer)) = answered else { return };
-                let server = server.clone();
+            choose: Box::new(glib::clone!(#[strong] server, move |_, _, answer| {
+                let (server, answer) = (server.clone(), answer.to_string());
                 glib::spawn_future_local(async move {
                     let conversation = server.services.open.shown();
                     server.send_command(conversation.as_deref(), &answer, crate::services::Source::Typed).await;
                 });
             })),
-            act: Box::new(move |action, given| server.act(action, given)),
-            slot: Box::new(glib::clone!(#[weak(rename_to = body)] self.body, move |_, handle| { body.replace(Some(handle)); })),
+            act: Box::new(glib::clone!(#[weak(rename_to = view)] self, move |action, given, outcome| {
+                let ran = server.act(action, given);
+                let drawn = view.drawn().as_ref().map(Rc::downgrade);
+                glib::spawn_future_local(glib::clone!(#[weak] view, async move {
+                    let how = ran.await.map(|_| ());
+                    let succeeded = how.is_ok();
+                    outcome(how);
+                    // Another may be open by then.
+                    let still = drawn.and_then(|drawn| drawn.upgrade()).zip(view.drawn()).is_some_and(|(was, now)| Rc::ptr_eq(&was, &now));
+                    if succeeded && still { view.run(Due::All); }
+                }));
+            })),
+            slot: Box::new(|_, _| {}),
+            changed: Box::new(glib::clone!(#[weak(rename_to = view)] self, move |ids, typing| view.changed(ids, typing))),
         })
     }
-}
-
-/// [body] as the one slot of what's drawn, so it can be drawn again in place.
-fn slot(body: &Block) -> Slot {
-    Slot { source: Default::default(), snapshot: Box::new(body.clone()) }
-}
-
-fn inert() -> Rc<Host> {
-    Rc::new(Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _| {}), act: Box::new(|_, _| {}), slot: Box::new(|_, _| {}) })
 }

@@ -45,6 +45,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/subtasks/continue", post(continue_subtask))
         .route("/artifacts", get(artifacts::list))
         .route("/artifacts/{slug}", get(artifacts::get).put(artifacts::put).delete(artifacts::delete))
+        .route("/artifacts/{slug}/refresh", post(artifacts::refresh))
         .route("/artifacts/{slug}/versions/{version}", get(artifacts::revision))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
         .layer(middleware::from_fn(require_local))
@@ -368,7 +369,7 @@ pub mod tests {
             (Method::POST, "/stop"), (Method::POST, "/watch"), (Method::GET, "/agents"),
             (Method::POST, "/subtasks"), (Method::POST, "/subtasks/continue"), (Method::GET, "/docs"),
             (Method::GET, "/artifacts"), (Method::GET, "/artifacts/a"), (Method::PUT, "/artifacts/a"), (Method::DELETE, "/artifacts/a"),
-            (Method::GET, "/artifacts/a/versions/1"),
+            (Method::GET, "/artifacts/a/versions/1"), (Method::POST, "/artifacts/a/refresh"),
         ] {
             assert_eq!(call(&w, method.clone(), path, None, remote()).await.0, StatusCode::FORBIDDEN, "{method} {path}");
         }

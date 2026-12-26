@@ -502,7 +502,7 @@ pub fn seed_history(path: &Path, history: &[Value]) {
     let schema = std::fs::read_to_string(repo().join("specs/saambha.sql")).expect("specs/saambha.sql, the history database's schema (HIST-1)");
     let mut db = rusqlite::Connection::open(path).unwrap();
     db.execute_batch(&schema).unwrap();
-    db.execute_batch("PRAGMA user_version = 2;").unwrap();
+    db.execute_batch("PRAGMA user_version = 3;").unwrap();
     let tx = db.transaction().unwrap();
     for e in history {
         let session = text(&e["session"]);

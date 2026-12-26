@@ -1,15 +1,16 @@
 //! The artifacts (specs/artifacts.md): components kept under a slug, apart from any conversation, each with
-//! its latest revisions, in Saambha's database (database/artifacts.sql).
+//! its latest revisions, in Saambha's database (database/artifacts.sql, database/artifact_data.sql).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use json_blocks::{Component, Rules, saved};
+use json_blocks::{Layout, Rules};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::database::Database;
+use crate::sources;
 
 const SLUG_CHARS: usize = 64;
 
@@ -30,6 +31,7 @@ pub struct Artifact {
     pub title: String,
     pub subtitle: String,
     pub body: Value,
+    pub data: Value,
     pub version: i64,
     pub updated_at: f64,
     /// The newest first.
@@ -43,6 +45,7 @@ pub struct Revision {
     pub title: String,
     pub subtitle: String,
     pub body: Value,
+    pub data: Value,
     pub version: i64,
     pub created_at: f64,
 }
@@ -54,21 +57,23 @@ pub struct Draft {
     title: String,
     subtitle: String,
     body: String,
+    data: String,
 }
 
 impl Draft {
-    /// The draft these make, with [body]'s component put together by [rules], in which it can have no refs.
-    pub fn new(slug: &str, title: &str, subtitle: &str, body: Value, rules: &Rules) -> Result<Draft, String> {
+    /// The draft these make, with [body]'s component put together by [rules], in which it can have no refs,
+    /// but refers to [data].
+    pub fn new(slug: &str, title: &str, subtitle: &str, body: Value, data: Value, rules: &Rules) -> Result<Draft, String> {
         check_slug(slug)?;
         if title.trim().is_empty() {
             return Err("the title is empty".into());
         }
         let no_refs = |value: &mut Value, _: &Rules| if value["type"] == "ref" { Err("an artifact can't have a ref: write the component itself".into()) } else { Ok(()) };
-        let body = json_blocks::assemble(body, "body", &Rules { resolve: Arc::new(no_refs), ..rules.clone() })?;
-        let component = Component::deserialize(&body).map_err(|e| format!("the body isn't a valid component: {e}"))?;
-        component.validate(rules)?;
-        saved::to_json(&component)?; // it can be read back
-        Ok(Draft { slug: slug.into(), title: title.into(), subtitle: subtitle.into(), body: body.to_string() })
+        let names = || data.as_object().into_iter().flat_map(|data| data.keys()).map(String::as_str);
+        sources::check_names(names())?;
+        let layout = Layout::read(body, "body", &names().collect(), &Rules { resolve: Arc::new(no_refs), ..rules.clone() })?;
+        sources::check(&sources::read(&data, &layout)?, &layout, &(rules.actions)())?;
+        Ok(Draft { slug: slug.into(), title: title.into(), subtitle: subtitle.into(), body: layout.body().to_string(), data: data.to_string() })
     }
 }
 
@@ -86,8 +91,10 @@ pub enum Asked {
     List,
     /// [version]'s revision, or the latest.
     Get { slug: String, version: Option<i64> },
-    /// The body is in [file], or on the input.
-    Set { slug: String, title: String, subtitle: String, file: Option<String> },
+    /// The body is in [file], or on the input, and its data, if any, in the file [data].
+    Set { slug: String, title: String, subtitle: String, data: Option<String>, file: Option<String> },
+    /// Runs its sources again.
+    Refresh { slug: String },
     Delete { slug: String },
 }
 
@@ -115,15 +122,17 @@ impl Asked {
             },
             ["set", slug] | ["set", slug, _] => Asked::Set {
                 slug: slug.into(), title: flags.remove("title").ok_or("say what its title is, with --title")?.into(),
-                subtitle: flags.remove("subtitle").unwrap_or_default().into(), file: rest.get(2).map(|file| file.to_string()),
+                subtitle: flags.remove("subtitle").unwrap_or_default().into(),
+                data: flags.remove("data").map(String::from), file: rest.get(2).map(|file| file.to_string()),
             },
+            ["refresh", slug] => Asked::Refresh { slug: slug.into() },
             ["delete", slug] => Asked::Delete { slug: slug.into() },
-            _ => return Err("Usage: saambha artifact [set <slug> --title <title> [--subtitle <subtitle>] [<file>] | list | get <slug> [--version <n>] | delete <slug>]".into()),
+            _ => return Err("Usage: saambha artifact [set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>] | list | get <slug> [--version <n>] | refresh <slug> | delete <slug>]".into()),
         };
         if let Some(flag) = flags.keys().next() {
             return Err(format!("{} takes no --{flag}", rest[0]));
         }
-        if let Asked::Get { slug, .. } | Asked::Set { slug, .. } | Asked::Delete { slug } = &asked {
+        if let Asked::Get { slug, .. } | Asked::Set { slug, .. } | Asked::Refresh { slug } | Asked::Delete { slug } = &asked {
             check_slug(slug)?;
         }
         Ok(asked)
@@ -167,9 +176,9 @@ impl Artifacts {
 
     /// Saves [draft] as its artifact's latest revision.
     pub fn save(&self, draft: &Draft) -> Result<Artifact, String> {
-        let Draft { slug, title, subtitle, body } = draft;
+        let Draft { slug, title, subtitle, body, data } = draft;
         self.db.write(|tx| {
-            self.add(tx, slug, title, subtitle, body)?;
+            self.add(tx, slug, title, subtitle, body, data)?;
             latest(tx, slug)
         }).map_err(|e| format!("Can't save the artifact {slug}: {e}"))?.ok_or_else(|| format!("The artifact {slug} wasn't kept"))
     }
@@ -177,11 +186,11 @@ impl Artifacts {
     /// Saves the revision [version] of the artifact [slug] again as its latest: whether it was there.
     pub fn restore(&self, slug: &str, version: i64) -> bool {
         self.db.write(|tx| {
-            let kept: Option<(String, String, String)> = tx.query_row(
-                "SELECT title, subtitle, body_json FROM artifact_versions WHERE slug = ?1 AND version = ?2",
-                params![slug, version], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-            let Some((title, subtitle, body)) = kept else { return Ok(false) };
-            self.add(tx, slug, &title, &subtitle, &body)?;
+            let kept: Option<(String, String, String, String)> = tx.query_row(
+                "SELECT title, subtitle, body_json, data_json FROM artifact_versions WHERE slug = ?1 AND version = ?2",
+                params![slug, version], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?;
+            let Some((title, subtitle, body, data)) = kept else { return Ok(false) };
+            self.add(tx, slug, &title, &subtitle, &body, &data)?;
             Ok(true)
         }).unwrap_or_else(|e| {
             log::error!("Can't restore version {version} of the artifact {slug}: {e}");
@@ -190,14 +199,14 @@ impl Artifacts {
     }
 
     /// Adds a revision of the artifact [slug], and lets the oldest beyond those kept go.
-    fn add(&self, tx: &Transaction, slug: &str, title: &str, subtitle: &str, body: &str) -> rusqlite::Result<()> {
+    fn add(&self, tx: &Transaction, slug: &str, title: &str, subtitle: &str, body: &str, data: &str) -> rusqlite::Result<()> {
         let now = (self.clock)();
         let version: i64 = tx.query_row(
             "INSERT INTO artifacts(slug, latest_version, updated_at) VALUES (?1, 1, ?2) \
              ON CONFLICT(slug) DO UPDATE SET latest_version = latest_version + 1, updated_at = excluded.updated_at RETURNING latest_version",
             params![slug, now], |row| row.get(0))?;
-        tx.execute("INSERT INTO artifact_versions(slug, version, title, subtitle, body_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                   params![slug, version, title, subtitle, body, now])?;
+        tx.execute("INSERT INTO artifact_versions(slug, version, title, subtitle, body_json, data_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                   params![slug, version, title, subtitle, body, data, now])?;
         tx.execute(
             "DELETE FROM artifact_versions WHERE slug = ?1 AND version <= \
              (SELECT version FROM artifact_versions WHERE slug = ?1 ORDER BY version DESC LIMIT 1 OFFSET ?2)",
@@ -215,18 +224,18 @@ impl Artifacts {
 fn latest(db: &Connection, slug: &str) -> rusqlite::Result<Option<Artifact>> {
     let Some(version) = db.query_row("SELECT latest_version FROM artifacts WHERE slug = ?1", [slug], |row| row.get(0)).optional()? else { return Ok(None) };
     // A revision is made as its artifact is updated.
-    let Some(Revision { slug, title, subtitle, body, version, created_at }) = revision(db, slug, version)? else { return Ok(None) };
+    let Some(Revision { slug, title, subtitle, body, data, version, created_at }) = revision(db, slug, version)? else { return Ok(None) };
     let versions = db.prepare_cached("SELECT version FROM artifact_versions WHERE slug = ?1 ORDER BY version DESC")?
         .query_map([&slug], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-    Ok(Some(Artifact { slug, title, subtitle, body, version, updated_at: created_at, versions }))
+    Ok(Some(Artifact { slug, title, subtitle, body, data, version, updated_at: created_at, versions }))
 }
 
 fn revision(db: &Connection, slug: &str, version: i64) -> rusqlite::Result<Option<Revision>> {
-    db.prepare_cached("SELECT title, subtitle, body_json, created_at FROM artifact_versions WHERE slug = ?1 AND version = ?2")?
+    db.prepare_cached("SELECT title, subtitle, body_json, data_json, created_at FROM artifact_versions WHERE slug = ?1 AND version = ?2")?
         .query_row(params![slug, version], |row| {
-            let body = serde_json::from_str(&row.get::<_, String>(2)?)
-                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, e.into()))?;
-            Ok(Revision { slug: slug.into(), title: row.get(0)?, subtitle: row.get(1)?, body, version, created_at: row.get(3)? })
+            let json = |at: usize| serde_json::from_str(&row.get::<_, String>(at)?)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, e.into()));
+            Ok(Revision { slug: slug.into(), title: row.get(0)?, subtitle: row.get(1)?, body: json(2)?, data: json(3)?, version, created_at: row.get(4)? })
         }).optional()
 }
 
@@ -246,7 +255,7 @@ mod tests {
 
     fn draft(slug: &str, title: &str, body: Value) -> Result<Draft, String> {
         let rules = crate::agent::reply::rules(&[], std::path::Path::new("/nowhere"), Arc::new(json_blocks::ActionRegistry::default));
-        Draft::new(slug, title, "", body, &rules)
+        Draft::new(slug, title, "", body, json!({}), &rules)
     }
 
     fn text(text: &str) -> Value {
@@ -285,14 +294,17 @@ mod tests {
     #[test]
     fn the_cli_asks_for_what_its_arguments_say() {
         let asked = |line: &str| Asked::new(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
-        let set = |title: &str, subtitle: &str, file: Option<&str>| Ok(Asked::Set { slug: "a".into(), title: title.into(), subtitle: subtitle.into(), file: file.map(String::from) });
+        let set = |title: &str, subtitle: &str, file: Option<&str>| Ok(Asked::Set { slug: "a".into(), title: title.into(), subtitle: subtitle.into(), data: None, file: file.map(String::from) });
         assert_eq!(asked("set a --title T"), set("T", "", None));
         assert_eq!(asked("set --title=T a --subtitle S b.json"), set("T", "S", Some("b.json")));
         assert_eq!(asked("list"), Ok(Asked::List));
         assert_eq!(asked("get a"), Ok(Asked::Get { slug: "a".into(), version: None }));
         assert_eq!(asked("get a --version 3"), Ok(Asked::Get { slug: "a".into(), version: Some(3) }));
+        assert_eq!(asked("set a --title T --data d.json b.json"),
+                   Ok(Asked::Set { slug: "a".into(), title: "T".into(), subtitle: String::new(), data: Some("d.json".into()), file: Some("b.json".into()) }));
+        assert_eq!(asked("refresh a"), Ok(Asked::Refresh { slug: "a".into() }));
         assert_eq!(asked("delete a"), Ok(Asked::Delete { slug: "a".into() }));
-        for wrong in ["", "set", "set a", "set a --title", "set a b c --title T", "list a", "list --title T", "get", "get a --version x", "get ../b", "delete", "rename a"] {
+        for wrong in ["", "set", "set a", "set a --title", "set a b c --title T", "list a", "list --title T", "get", "get a --version x", "get ../b", "delete", "refresh", "refresh A", "rename a"] {
             assert!(asked(wrong).is_err(), "{wrong}");
         }
     }
@@ -304,7 +316,7 @@ mod tests {
         let kept = artifacts(&dir, 2);
         assert_eq!(kept.get("a"), None);
 
-        assert_eq!(save(&kept, "a", "A", "one"), Artifact { slug: "a".into(), title: "A".into(), subtitle: String::new(), body: text("one"), version: 1, updated_at: 1000.0, versions: vec![1] });
+        assert_eq!(save(&kept, "a", "A", "one"), Artifact { slug: "a".into(), title: "A".into(), subtitle: String::new(), body: text("one"), data: json!({}), version: 1, updated_at: 1000.0, versions: vec![1] });
         save(&kept, "b", "B", "other");
         save(&kept, "a", "A", "two");
         assert_eq!(save(&kept, "a", "A3", "three").versions, [3, 2]);
@@ -313,7 +325,7 @@ mod tests {
         let kept = artifacts(&dir, 2);
         let latest = kept.get("a").unwrap();
         assert_eq!((latest.title.as_str(), latest.body, latest.version, latest.versions), ("A3", text("three"), 3, vec![3, 2]));
-        assert_eq!(kept.revision("a", 2).unwrap(), Revision { slug: "a".into(), title: "A".into(), subtitle: String::new(), body: text("two"), version: 2, created_at: 1002.0 });
+        assert_eq!(kept.revision("a", 2).unwrap(), Revision { slug: "a".into(), title: "A".into(), subtitle: String::new(), body: text("two"), data: json!({}), version: 2, created_at: 1002.0 });
         assert_eq!((kept.revision("a", 1), kept.revision("a", 4), kept.revision("c", 1)), (None, None, None));
         assert_eq!(kept.get("b").unwrap().versions, [1]);
     }
@@ -344,13 +356,15 @@ mod tests {
     fn a_restored_revision_is_saved_as_the_latest() {
         let dir = tempfile::tempdir().unwrap();
         let kept = artifacts(&dir, 2);
-        save(&kept, "a", "First", "one");
+        let data = json!({"a": {"value": [1]}});
+        let rules = crate::agent::reply::rules(&[], std::path::Path::new("/nowhere"), Arc::new(json_blocks::ActionRegistry::default));
+        kept.save(&Draft::new("a", "First", "", text("$a.length"), data.clone(), &rules).unwrap()).unwrap();
         save(&kept, "a", "Second", "two");
 
         assert!(kept.restore("a", 1));
 
         let latest = kept.get("a").unwrap();
-        assert_eq!((latest.title.as_str(), latest.body, latest.versions), ("First", text("one"), vec![3, 2]));
+        assert_eq!((latest.title.as_str(), latest.body, latest.data, latest.versions), ("First", text("$a.length"), data, vec![3, 2]));
         assert!(!kept.restore("a", 1), "it's gone");
     }
 

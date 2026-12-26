@@ -454,7 +454,7 @@ mod tests {
         std::fs::write(skill.join("mark.sh"), "cat > given").unwrap();
 
         assert!(reply::check(button, &w.services.reply_rules()).is_ok());
-        w.services.actions().dispatch("jobs.mark", json!({"inputs": {}})).unwrap().await;
+        w.services.actions().dispatch("jobs.mark", json!({"inputs": {}})).unwrap().await.unwrap();
         assert_eq!(std::fs::read_to_string(skill.join("given")).unwrap(), r#"{"inputs":{}}"#);
     }
 
