@@ -326,14 +326,26 @@ paths:
                 title: { type: string, minLength: 1 }
                 subtitle: { type: string, default: "" }
                 body: { description: "A valid json-blocks component (no ref components)" }
+                data: { type: object, default: {}, description: "Values and sources the body can show (ART-7)" }
       responses:
         "200":
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Artifact" }
-        "422": { description: Invalid slug, empty title, invalid component, disallowed ref, or unregistered action }
+        "422": { description: Invalid slug, empty title, invalid component, disallowed ref, unregistered action, or invalid data }
     delete:
       summary: Deletes an artifact and all of its retained revisions (ART-2).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown artifact }
+  /artifacts/{slug}/refresh:
+    post:
+      summary: Reruns the artifact's sources if it is open (ART-2, ART-8).
       parameters:
         - name: slug
           in: path
@@ -378,12 +390,13 @@ components:
         updated_at: { type: number }
     Artifact:
       type: object
-      required: [slug, title, subtitle, body, version, updated_at, versions]
+      required: [slug, title, subtitle, body, data, version, updated_at, versions]
       properties:
         slug: { type: string }
         title: { type: string }
         subtitle: { type: string }
         body: { description: "The artifact's json-blocks component" }
+        data: { type: object, description: "Values and sources the body can show (ART-7)" }
         version: { type: integer, minimum: 1 }
         updated_at: { type: number }
         versions:
@@ -392,11 +405,12 @@ components:
           description: Retained version numbers, newest first
     ArtifactVersion:
       type: object
-      required: [slug, title, subtitle, body, version, created_at]
+      required: [slug, title, subtitle, body, data, version, created_at]
       properties:
         slug: { type: string }
         title: { type: string }
         subtitle: { type: string }
         body: { description: "The revision's json-blocks component" }
+        data: { type: object, description: "Values and sources the body can show (ART-7)" }
         version: { type: integer, minimum: 1 }
         created_at: { type: number }

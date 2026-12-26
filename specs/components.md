@@ -72,3 +72,28 @@ How the chat draws the components of a reply (see the system prompt's component 
   JSON—optional empty fields on checks and cards may be omitted—with `"done"` reflecting the current checked
   state for checks and cards). For a card's check, `"source"` is the whole card. A saved message whose card
   holds `"action"` and `"inputs"` beside its `"check"` displays, and runs them as the check's.
+- **COMP-10** In an artifact, any value in the `body` may refer to its `data` as `$<name>` or `${<name>}`, with a
+  dotted path into it (`$board.applied`, `${item.company}`), alongside interactive components' IDs (COMP-8).
+  A value that is exactly one reference takes what it refers to with its type (`"done": "$item.done"` is a
+  boolean, `"tags": "$item.tags"` a list); within other text it shows as text. `$<name>.length` is the length
+  of a list. A field that data doesn't have is left out when it is the whole value, and is empty within text.
+  Data is shown as it is: a `$` in it refers to nothing.
+- **COMP-11** In an artifact, a `stack`, `grid`, or `list` may have `"each": "<path to a list in data>"` and a
+  `"template"` component in place of `children` or `items`: it shows the template once for each entry, in the
+  list's order, with `$item` as the entry. Components in a template have no `id`. With `"search": "$<id>"`, it
+  shows only entries in which every word of that value appears somewhere in the entry's text, in any order,
+  field, and case; an empty value shows them all. `"empty"` is a component shown when no entry is. With an
+  `id`, `$<id>.count` is how many entries it shows. An entry that doesn't make a valid component shows an
+  error in its place.
+- **COMP-12** In an artifact, any component may have `"when"`: `"$<reference>"`, `"!$<reference>"`, or a list of
+  these. It shows only while the reference (or, in a list, at least one of them) holds: a missing value,
+  `null`, `false`, `0`, `""`, and an empty list don't, and anything else does; `!` is the opposite. Entries
+  whose template it hides aren't counted (COMP-11). Searching and `when` take effect as the user types or
+  ticks, without running anything.
+- **COMP-13** A `select` component (`{"type": "select", "id": "<optional>", "options": ["<option>", ...], "value": "<optional>"}`)
+  shows its value and offers its options, one of which is always picked: `value`, or else the first. It is an
+  interactive component (COMP-8), whose value is the picked option. In an artifact, `options` may come from
+  data; if they change and the picked one is gone, the first is picked. A reply with empty `options`, or a
+  `value` that isn't among them, is rejected as invalid.
+- **COMP-14** `each`, `template`, `search`, `empty`, and `when` are rejected as invalid in a reply, where
+  dotted references remain as COMP-8 has them.

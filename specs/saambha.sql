@@ -1,4 +1,4 @@
--- Saambha's database (HIST-1, ART-1): schema version 2 (PRAGMA user_version = 2), foreign_keys ON.
+-- Saambha's database (HIST-1, ART-1): schema version 3 (PRAGMA user_version = 3), foreign_keys ON.
 -- Times are Unix seconds. A conversation's session is its id; an exchange is one command and its answer,
 -- in insertion order by id. automatic marks Saambha's own commands; details is the reply's component JSON;
 -- origin is the conversation a branched exchange was copied from.
@@ -39,6 +39,7 @@ CREATE TABLE artifact_versions (
     title      TEXT NOT NULL,
     subtitle   TEXT NOT NULL DEFAULT '',
     body_json  TEXT NOT NULL,
+    data_json  TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL,
     PRIMARY KEY (slug, version)
 ) STRICT;
@@ -46,4 +47,3 @@ CREATE TABLE artifact_versions (
 -- Insertion order survives duplicate timestamps and clock adjustments.
 CREATE INDEX exchanges_page ON exchanges(conversation_id, id DESC);
 CREATE INDEX conversations_recent ON conversations(last_at DESC, id ASC);
-CREATE INDEX artifact_versions_latest ON artifact_versions(slug, version DESC);

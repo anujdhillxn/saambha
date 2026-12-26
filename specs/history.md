@@ -1,6 +1,6 @@
 # Desktop history
 
-- **HIST-1** Saambha's database is an SQLite database (3.37 or later, `PRAGMA user_version = 2`,
+- **HIST-1** Saambha's database is an SQLite database (3.37 or later, `PRAGMA user_version = 3`,
   `foreign_keys = ON`) at `SAAMBHA_DATABASE` (falling back to `SAAMBHA_HISTORY_DATABASE` when unset,
   default `~/.local/share/saambha/saambha.sqlite3`), in the schema `specs/saambha.sql` gives. When the
   default path is used, `saambha.sqlite3` does not exist, and a legacy `history.sqlite3` exists in the same
@@ -9,9 +9,9 @@
   in that schema holds, however it was written, and keeps every change across restarts.
   An exchange whose `steps_json` or `usage_json` Saambha can't read shows without its steps or usage;
   the rest of its conversation shows as usual.
-- **HIST-2** A schema version 1 database is upgraded in place to version 2 atomically on startup (adding
-  the artifact tables and setting `PRAGMA user_version = 2`) without losing any conversations or
-  exchanges. A database Saambha can't use (not SQLite, or of any schema version other than 1 or 2) stops
+- **HIST-2** A database of schema version 1 (without the artifact tables) or 2 (without `data_json`, and with
+  an index `artifact_versions_latest`) is upgraded in place to version 3 atomically on startup, without losing
+  any conversations, exchanges, or artifacts. A database Saambha can't use (not SQLite, or of any schema version other than 1 to 3) stops
   startup with an error naming the file, and is left as it was.
 - **HIST-4** A conversation opens at its latest messages. Scrolling up reveals the complete history
   in insertion order without gaps or duplicates, including equal timestamps. New replies and
