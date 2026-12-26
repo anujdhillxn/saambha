@@ -40,7 +40,7 @@
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, pop-out and close
   buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
-  rail's icon buttons below it so all six icons share one vertical centre line. The sidebar sits below the
+  rail's icon buttons below it so all seven icons share one vertical centre line. The sidebar sits below the
   header bar on the left, separated from the header by a hairline border and from the conversation by a
   vertical hairline border.
 - **CHAT-7** The chat has a generic floating toast overlay at the bottom of the conversation pane (above
@@ -69,12 +69,12 @@
   is permanently erased from Saambha's history without touching the underlying harness session.
   Scheduled-task conversations have no row menu and cannot be deleted this way.
 - **CHAT-10** The left rail stays visible in both the card and the pop-out window, even with the
-  sidebar closed. *Conversations*, *Tasks* and *Agents* sit at the top, with 9 pixels between buttons
+  sidebar closed. *Conversations*, *Tasks*, *Artifacts* and *Agents* sit at the top, with 9 pixels between buttons
   and the same gap from the header toggle to *Conversations*. A gear button labelled *Settings* sits
   at the bottom of the rail, with a *Logs* button directly above it; each has a tooltip and accessible
-  name. All five buttons support keyboard activation. Clicking *Logs* opens the detailed logs window
+  name. All six buttons support keyboard activation. Clicking *Logs* opens the detailed logs window
   (*Saambha logs*), or brings it to the front if open, and changes neither the sidebar nor its section. The sidebar shows one section at a time. *Conversations* shows the conversation list
-  and *New conversation*, *Tasks* shows scheduled tasks, *Agents* lists named agents (AGENT-6) and
+  and *New conversation*, *Tasks* shows scheduled tasks, *Artifacts* lists saved artifacts (ART-3), *Agents* lists named agents (AGENT-6) and
   *Settings* lists the settings pages (CHAT-21). Switching sections keeps the current chat and draft.
   The active section's button is highlighted while the sidebar is open. Clicking a button
   opens the sidebar on its section, and clicking the active one leaves it open; only the header's
@@ -145,8 +145,8 @@
   parent; clicking the toggle expands or collapses its nested subtask conversations (indented, in
   chronological order, each showing its title, its state, and—for an agent subtask—the agent's name). Clicking
   a nested subtask opens it. Nested subtask rows have no menu (CHAT-8). A subtask conversation whose parent is not listed stands on its own.
-- **CHAT-20** In the sidebar's *Conversations* and *Tasks* lists, conversation titles, nested subtask titles,
-  and task titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
+- **CHAT-20** In the sidebar's *Conversations*, *Tasks*, and *Artifacts* lists, conversation titles, nested subtask titles,
+  task titles, and artifact titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
   row width, its right edge clips and fades smoothly into the row's background (matching its normal, hovered,
   and selected states).
 
