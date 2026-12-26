@@ -1,7 +1,7 @@
 use super::*;
 
 /// The rail's buttons (CHAT-10), top to bottom.
-const RAIL: [&str; 4] = ["Conversations", "Tasks", "Agents", "Settings"];
+const RAIL: [&str; 5] = ["Conversations", "Tasks", "Artifacts", "Agents", "Settings"];
 /// The rail's button above Settings (CHAT-10), opening the logs window rather than a section.
 const LOGS: &str = "Logs";
 /// The detailed logs window's title (CHAT-10).
@@ -37,7 +37,7 @@ async fn rail_marks(app: &App) -> Vec<(&'static str, Option<Vec<String>>)> {
 
 /// Where the rail's buttons sit, top to bottom, checking they're all there, in order, at the far left
 /// below the header; [where_] and [sidebar] (open or closed) for messages.
-async fn rail_in_place(app: &App, where_: &str, sidebar: &str) -> [[i64; 4]; 4] {
+async fn rail_in_place(app: &App, where_: &str, sidebar: &str) -> [[i64; 4]; 5] {
     let tree = ask(app, &["tree"]).await;
     let at = RAIL.map(|name| extents(&tree, ANY_BUTTON, name)
         .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {name} button on screen; the accessibility tree:\n{tree}")));
@@ -53,12 +53,12 @@ async fn rail_in_place(app: &App, where_: &str, sidebar: &str) -> [[i64; 4]; 4] 
     assert!((toggle_gap - 9).abs() <= 1,
         "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected a 9px vertical gap between the sidebar toggle (y {}..{}) and Conversations (y {}), got {toggle_gap}",
         toggle[1], toggle[1] + toggle[3], at[0][1]);
-    for i in 0..3 {
+    for i in 0..4 {
         assert!(at[i][1] + at[i][3] <= at[i + 1][1] + 2,
             "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's buttons top to bottom {RAIL:?}; {} spans y {} to {}, {} starts at y {}", RAIL[i], at[i][1], at[i][1] + at[i][3], RAIL[i + 1], at[i + 1][1]);
         assert!((at[i][0] - at[i + 1][0]).abs() <= 8,
             "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's buttons in one narrow column; {} starts at x {}, {} at x {}", RAIL[i], at[i][0], RAIL[i + 1], at[i + 1][0]);
-        if i == 2 { continue; }
+        if i == 3 { continue; }
         let rail_gap = at[i + 1][1] - (at[i][1] + at[i][3]);
         assert!((rail_gap - toggle_gap).abs() <= 1,
             "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the vertical gap between {} and {} ({rail_gap}px) to match the gap from the sidebar toggle to Conversations ({toggle_gap}px)", RAIL[i], RAIL[i + 1]);
@@ -72,10 +72,13 @@ async fn rail_in_place(app: &App, where_: &str, sidebar: &str) -> [[i64; 4]; 4] 
     // CHAT-10: Logs directly above Settings, in the rail's column.
     let logs = extents(&tree, ANY_BUTTON, LOGS)
         .unwrap_or_else(|| panic!("CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {LOGS} button on screen; the accessibility tree:\n{tree}"));
-    let settings = at[3];
+    let settings = at[4];
+    for icon in at.into_iter().chain([logs]) {
+        assert!(((toggle[0]*2 + toggle[2]) - (icon[0]*2 + icon[2])).abs() <= 2, "CHAT-6: {where_}, {sidebar}; expected seven aligned centres; toggle {toggle:?}, rail {at:?}, logs {logs:?}");
+    }
     let between = settings[1] - (logs[1] + logs[3]);
-    assert!(between >= -1 && between <= toggle_gap + 1 && (logs[0] - settings[0]).abs() <= 8 && logs[1] > at[2][1] + at[2][3],
-        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {LOGS} button directly above Settings, below Agents, in the rail's column; Logs is at {logs:?}, Settings at {settings:?}, Agents at {:?} (x, y, width, height)", at[2]);
+    assert!(between >= -1 && between <= toggle_gap + 1 && (logs[0] - settings[0]).abs() <= 8 && logs[1] > at[3][1] + at[3][3],
+        "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail's {LOGS} button directly above Settings, below Agents, in the rail's column; Logs is at {logs:?}, Settings at {settings:?}, Agents at {:?} (x, y, width, height)", at[3]);
     assert!(at[0][0] + at[0][2] <= send[0],
         "CHAT-10: with the chat in its {where_} and the sidebar {sidebar}, expected the rail left of the conversation; Conversations spans x {} to {}, Send starts at x {}", at[0][0], at[0][0] + at[0][2], send[0]);
     // At the far left: nothing on screen below the header starts left of it.
@@ -107,11 +110,12 @@ async fn open_section(app: &App, name: &str, where_: &str, had: &str, task: &str
         let shown = app.on_screen().await;
         let new = shown.iter().any(|s| s == "New conversation");
         let listed = shown.iter().any(|s| s.contains(task));
-        match name { "Conversations" => new, "Tasks" => !new && listed, "Agents" => !new && !listed && !shown.iter().any(|s| s == SETTINGS_MARK), _ => !new && !listed && shown.iter().any(|s| s == SETTINGS_MARK) }
+        match name { "Conversations" => new, "Tasks" => !new && listed, "Artifacts" => !new && !listed && shown.iter().any(|s| s == "No artifacts"), "Agents" => !new && !listed && !shown.iter().any(|s| s == SETTINGS_MARK), _ => !new && !listed && shown.iter().any(|s| s == SETTINGS_MARK) }
     };
     let wanted = match name {
         "Conversations" => "the conversation list and New conversation".to_string(),
         "Tasks" => format!("the scheduled tasks (task {task:?}), and not New conversation"),
+        "Artifacts" => "No artifacts".into(),
         "Agents" => "the named agents".into(),
         _ => format!("the Settings section (Harnesses, with its {SETTINGS_MARK:?} field), neither New conversation nor task {task:?}"),
     };
@@ -123,7 +127,7 @@ async fn open_section(app: &App, name: &str, where_: &str, had: &str, task: &str
 async fn sidebar_closed(app: &App, task: &str) -> bool {
     for name in RAIL { if marked_active(app, name).await { return false; } }
     let shown = app.on_screen().await;
-    !shown.iter().any(|s| s == "New conversation" || s == SETTINGS_MARK || s.contains(task))
+    !shown.iter().any(|s| s == "New conversation" || s == "No artifacts" || s == SETTINGS_MARK || s.contains(task))
 }
 
 /// The rail, its sections, its active marks and the toggle, wherever the chat shows; [task] a task that's run.
@@ -173,7 +177,7 @@ async fn rail_works(app: &App, where_: &str, task: &str) {
         let shown = app.on_screen().await;
         let new = shown.iter().any(|s| s == "New conversation");
         let listed = shown.iter().any(|s| s.contains(task));
-        marked_active(app, pick).await && match pick { "Conversations" => new, "Tasks" => !new && listed, "Agents" => !new && !listed && !shown.iter().any(|s| s == SETTINGS_MARK), _ => !new && !listed && shown.iter().any(|s| s == SETTINGS_MARK) }
+        marked_active(app, pick).await && match pick { "Conversations" => new, "Tasks" => !new && listed, "Artifacts" => !new && !listed && shown.iter().any(|s| s == "No artifacts"), "Agents" => !new && !listed && !shown.iter().any(|s| s == SETTINGS_MARK), _ => !new && !listed && shown.iter().any(|s| s == SETTINGS_MARK) }
     };
     assert!(eventually(section).await,
         "CHAT-10: with the chat in its {where_}, closed the sidebar on {pick} with the header's toggle, then clicked the toggle ({toggle:?}) again; expected the sidebar open again on {pick}, {pick} marked active; on screen: {:?}; the rail's states: {:?}", app.on_screen().await, rail_marks(app).await);

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gtk::glib;
 use tokio::net::TcpListener;
 
+use crate::artifacts::Artifacts;
 use crate::agent::SkillsDirs;
 use crate::agent::agy::Agy;
 use crate::agent::builtin::chat::OpenAiChat;
@@ -23,6 +24,8 @@ use crate::agent::preferences::{AutoCompact, Picks, Preferences};
 use crate::agent::{Assistant, Harness, Picked, fixed};
 use crate::server::{api, https};
 use crate::titles::Titler;
+use crate::database::Database;
+use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::model::activity::{self, HeavyTaskDetector};
@@ -232,7 +235,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let auto_compact = Arc::new(AutoCompact::new(preferences.clone(), settings.auto_compact));
     let skills_dir = skills_dirs(settings);
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact, &skills_dir)?;
-    let history = crate::history::open(&settings.history_database, &settings.history_tuning(), now)?;
+    let database = Arc::new(Database::open(&settings.database, &settings.database_tuning())?);
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
     let services = Arc::new(Services {
         team: team(settings),
@@ -266,7 +269,8 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         status,
         open: OpenConversation::new(settings.conversation_file.clone(), settings.conversation_ttl as f64, now),
         new_conversation_id: Box::new(sessions::uuid),
-        history,
+        history: ChatHistory::new(database.clone(), now),
+        artifacts: Artifacts::new(database, settings.artifact_max_versions, now),
         titler,
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),

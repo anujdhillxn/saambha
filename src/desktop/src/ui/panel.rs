@@ -14,7 +14,7 @@ use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
-use crate::ui::view::{TaskRun, View};
+use crate::ui::view::{Opening, TaskRun, View};
 use crate::ui::theme;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
@@ -24,6 +24,9 @@ use sidebar::{Section, mark_on};
 pub use toast::{Toast, ToastAction};
 
 mod agents;
+mod artifact_list;
+mod artifact_view;
+mod artifacts;
 mod build;
 mod chat_view;
 mod composer;
@@ -71,6 +74,7 @@ pub struct PanelState {
     section: std::cell::Cell<Section>,
     settings_page: std::cell::Cell<i32>,
     viewing: RefCell<Option<String>>,
+    artifact: RefCell<Option<Opening>>,
     drafts: RefCell<drafts::Drafts>,
     attached: RefCell<Vec<std::path::PathBuf>>,
     buffer: gtk::TextBuffer,
@@ -83,13 +87,18 @@ pub struct Panel {
     /// The sidebar's sections, one shown at a time; the rail's buttons for them, in [Section::ALL]'s
     /// order; and the one shown, or last shown while the sidebar is put away.
     sections: gtk::Stack,
-    rail: [gtk::Button; 4],
-    /// The conversation, or the Settings page picked, while the sidebar's on Settings.
+    rail: [gtk::Button; 5],
+    /// The conversation, the artifact open in its place, or the Settings page picked, while the sidebar's on
+    /// Settings.
     views: gtk::Stack,
     state: Rc<PanelState>,
     composer: Mounted<Rc<composer::Composer>>,
     conversations: Mounted<Rc<conversations::Conversations>>,
     tasks: Mounted<Rc<task_list::Tasks>>,
+    artifacts: Mounted<Rc<artifact_list::Artifacts>>,
+    /// The artifact open, in its pane.
+    artifact: RefCell<Option<Mounted<Rc<artifact_view::ArtifactView>>>>,
+    artifact_pane: gtk::Overlay,
     header: Mounted<header::Bar>,
     /// Whether the sidebar is open, kept for next time.
     listing: Saved<bool>,
@@ -98,7 +107,9 @@ pub struct Panel {
     /// What's going on, as last told: its steps show only in the conversation they're in.
     activity: RefCell<Activity>,
     scroller: gtk::ScrolledWindow,
-    /// Generic floating toast overlay at the bottom of the conversation pane.
+    /// Holds [Self::scroller].
+    pane: gtk::Overlay,
+    /// Generic floating toast overlay at the bottom of the conversation's pane, or the artifact's.
     toast: Rc<Toast>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
@@ -265,7 +276,7 @@ impl Panel {
     fn show_sidebar(self: &Rc<Self>) {
         let (listed, shown) = (self.sidebar.get_visible(), self.state.section.get());
         self.sections.set_visible_child_name(shown.name());
-        self.views.set_visible_child_name(if listed && shown == Section::Settings { "settings" } else { "chat" });
+        self.show_main(listed && shown == Section::Settings);
         self.header.sidebar_open(listed);
         for (button, section) in self.rail.iter().zip(Section::ALL) {
             let active = listed && section == shown;
@@ -360,11 +371,12 @@ impl Panel {
         self.refreshes.set(refresh);
         let (panel, server) = (Rc::downgrade(self), self.server.clone());
         let viewing = self.state.viewing.borrow().clone();
+        let artifact = self.state.artifact.borrow().clone();
         let span = |panel: &Panel| panel.content().and_then(|c| c.window.borrow().span());
         let mut read = span(self);
         glib::spawn_future_local(async move {
             loop {
-                let view = server.view(viewing.clone(), read.clone()).await;
+                let view = server.view(viewing.clone(), read.clone(), artifact.clone()).await;
                 let Some(panel) = panel.upgrade() else { return };
                 if panel.refreshes.get() != refresh { return; }
                 // Paging may have moved either boundary while the snapshot was being read.
@@ -380,7 +392,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker } = view;
+        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact } = view;
         self.composer.shows(current.clone());
         if current.is_some() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
@@ -389,6 +401,7 @@ impl Panel {
         *self.rendered.borrow_mut() = Some(current.clone());
         self.conversations.update(&self.activity.borrow(), &listings, current.as_deref());
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
+        self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");
         let title = match (&task, &run_task) {
             (Some(task), _) => task_title(&task.name),
@@ -411,7 +424,7 @@ impl Panel {
 }
 
 /// Whether a live status change can have altered what `server.view()` gathers (history, sidebar
-/// listings, tasks, context or worker). Mid-run tool-step updates on already-working conversations
+/// listings, tasks, artifacts, context or worker). Mid-run tool-step updates on already-working conversations
 /// don't change any of those; `show_activity` updates the open chat's steps directly.
 fn needs_view_refresh(prev: &Activity, next: &Activity, prev_current: Option<&str>, current: Option<&str>) -> bool {
     if prev_current != current
@@ -419,6 +432,7 @@ fn needs_view_refresh(prev: &Activity, next: &Activity, prev_current: Option<&st
         || prev.drafts.iter().any(|(id, draft)| draft.saved() && !next.drafts.contains_key(id))
         || prev.watching != next.watching
         || prev.titled != next.titled
+        || prev.artifacts != next.artifacts
     {
         return true;
     }
@@ -483,6 +497,11 @@ mod tests {
         let mut titled = base.clone();
         titled.titled = 1;
         assert!(needs_view_refresh(&base, &titled, Some("c1"), Some("c1")));
+
+        // An artifact is saved or deleted: refresh.
+        let mut saved = base.clone();
+        saved.artifacts = 1;
+        assert!(needs_view_refresh(&base, &saved, Some("c1"), Some("c1")));
 
         // Open conversation switches: refresh.
         assert!(needs_view_refresh(&base, &base, Some("c1"), Some("bg")));

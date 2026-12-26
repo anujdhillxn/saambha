@@ -10,6 +10,8 @@ mod chat;
 use chat::*;
 mod components;
 use components::*;
+mod artifacts;
+use artifacts::*;
 mod widgets;
 use widgets::*;
 mod conversations;
@@ -39,6 +41,7 @@ const EPSILON: f32 = 0.5;
 struct World {
     panel: Rc<Panel>,
     card: gtk::Widget,
+    services: std::sync::Arc<saambha::services::Services>,
     /// The size its placement assumes, and the size it's laid out at.
     placed: Cell<(i32, i32)>,
     laid_out: Cell<(i32, i32)>,
@@ -62,7 +65,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 37] = [
+    let checks: [(&str, Check); 40] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -99,6 +102,9 @@ pub(super) fn run() -> std::process::ExitCode {
         ("toast_overlay_shows_replaces_and_dismisses", toast_overlay_shows_replaces_and_dismisses),
         ("pin_and_unpin_conversations", pin_and_unpin_conversations),
         ("delete_conversation_with_undo_and_commit", delete_conversation_with_undo_and_commit),
+        ("artifacts_are_listed_and_deleted_with_undo", artifacts_are_listed_and_deleted_with_undo),
+        ("an_open_artifact_changes_in_place", an_open_artifact_changes_in_place),
+        ("an_older_version_is_only_read_till_restored", an_older_version_is_only_read_till_restored),
         ("task_view_shows_linked_runs_and_opens_a_run_conversation", task_view_shows_linked_runs_and_opens_a_run_conversation),
     ];
     let mut failed = 0;

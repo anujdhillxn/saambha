@@ -5,7 +5,7 @@ use crate::ui::view::TaskListing;
 use super::*;
 use super::faded::Faded;
 use super::listing::{ListedTask, of_a_task};
-use super::sidebar::{list, on_activate, row_mark, select};
+use super::sidebar::{list, on_activate, remove_rows, row_mark, select};
 
 /// Inputs and panel callback for mounting Tasks and updating its rail button.
 pub(super) struct TaskList {
@@ -67,7 +67,7 @@ impl Tasks {
             tasks_button.reset_property(gtk::AccessibleProperty::Description);
         }
         if *self.listed.borrow() != listed {
-            self.list.remove_all();
+            remove_rows(&self.list);
             let now = glib::DateTime::now_local().expect("the time now");
             for ListedTask { name, running_sessions, last, on, running, mark, description, .. } in &listed {
                 let row = gtk::Box::builder().spacing(theme::GAP).build();

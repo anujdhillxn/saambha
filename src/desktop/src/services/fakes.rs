@@ -11,6 +11,7 @@ use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::Preferences;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Options};
+use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::services::Services;
@@ -251,6 +252,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"], binary: None },
         ], "builtin", "off", preferences.clone()).unwrap();
     let titler = Arc::new(crate::titles::Titler { chat: titles.clone(), model: harnesses.local_model() });
+    let db = crate::database::tests::database(dir.path());
     let services = Arc::new(Services {
         team,
         subtasks: crate::subtasks::Subtasks::new(dir.path().join("subtasks.json")),
@@ -265,7 +267,8 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         status,
         open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
         new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
-        history: crate::history::open(&dir.path().join("history.sqlite3"), &crate::history::Tuning { busy: std::time::Duration::from_secs(1), cache_kib: 64 }, clock.clone()).unwrap(),
+        history: ChatHistory::new(db.clone(), clock.clone()),
+        artifacts: crate::artifacts::Artifacts::new(db, 50, clock.clone()),
         titler,
         log: LogFile::new(dir.path().join("saambha.log"), 1000),
         transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),

@@ -596,6 +596,13 @@ def main(pid, command, *args):
         item.clear_cache()
         print_item(item)
         return 0
+    if command == "focused-value":
+        activate(pid, root)
+        for node in everything(root):
+            if node.get_role_name() == "text" and node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                print(Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)))
+                return 0
+        return 1
     if command == "focus-field":
         for node in everything(root):
             if node.get_role_name() == "text" and node.get_editable_text_iface() is not None:
@@ -629,7 +636,7 @@ def main(pid, command, *args):
         at = x_window(pid, size.width, size.height)
         for _ in range(100):
             item.clear_cache()
-            button = next((n for n in showing(item) if n.get_role_name() in BUTTONS and n.get_name() == "Conversation menu"), None)
+            button = next((n for n in showing(item) if n.get_role_name() in BUTTONS and (n.get_name() == "Conversation menu" or (len(args) > 2 and args[2] == "artifact"))), None)
             if button is not None or at is None:
                 break
             time.sleep(0.1)

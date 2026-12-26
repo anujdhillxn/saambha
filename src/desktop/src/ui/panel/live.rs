@@ -200,7 +200,7 @@ mod tests {
     async fn what_couldnt_be_written_is_kept_with_the_next_write() {
         let w = world();
         let (keeper, told) = keeper(&w);
-        let db = rusqlite::Connection::open(w.dir.path().join("history.sqlite3")).unwrap();
+        let db = rusqlite::Connection::open(w.dir.path().join("saambha.sqlite3")).unwrap();
         db.execute_batch("BEGIN IMMEDIATE").unwrap();
         keeper.add(&[], slot("/a.json", "two"));
         tokio::time::timeout(LONGEST, keeper.clone().keep()).await.expect("it gives up");

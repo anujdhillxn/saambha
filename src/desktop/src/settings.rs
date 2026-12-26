@@ -38,13 +38,13 @@ pub fn set_vars(overrides: Overrides, defaults: Overrides, is_set: impl Fn(&str)
 
 /// Settings given on the command line as --name value or --name=value (e.g. --claude-model opus), as
 /// their SAAMBHA_<NAME> overrides, and the other arguments. Those after a command that takes flags of
-/// its own (watch, subtask) are all its.
+/// its own (watch, subtask, artifact) are all its.
 pub fn from_args(args: &[String]) -> Result<(Overrides, Vec<String>), String> {
     let (mut set, mut rest, mut args) = (Vec::new(), Vec::new(), args.iter());
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix("--") else {
             rest.push(arg.clone());
-            if rest.len() == 1 && ["watch", "subtask"].contains(&arg.as_str()) {
+            if rest.len() == 1 && ["watch", "subtask", "artifact"].contains(&arg.as_str()) {
                 rest.extend(args.cloned());
                 break;
             }
@@ -120,6 +120,11 @@ macro_rules! numbers {
 }
 numbers!(u16, u64, f64);
 
+/// Where Saambha's database is unless given.
+pub fn default_database(home: &Path) -> PathBuf {
+    home.join(".local/share/saambha/saambha.sqlite3")
+}
+
 macro_rules! settings {
     ($($(#[doc = $doc:literal])* $name:ident: $kind:ty = $default:expr,)*) => {
         #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +136,7 @@ macro_rules! settings {
             /// The defaults, for files under [root] and [home], overridden by any SAAMBHA_<NAME> that
             /// [var] has. A value that doesn't parse is an error naming it.
             pub fn new(root: &Path, home: &Path, var: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
+                let var = |key: &str| var(key).or_else(|| if key == "SAAMBHA_DATABASE" { var("SAAMBHA_HISTORY_DATABASE") } else { None });
                 $(
                     let $name: $kind = {
                         let key = concat!("SAAMBHA_", stringify!($name)).to_uppercase();
@@ -207,9 +213,12 @@ settings! {
     task_timers: String = |_, _| "saambha-task-".to_string(),
     /// Seconds without use before the next command starts a new conversation.
     conversation_ttl: u64 = |_, _| 3600,
-    /// Every command and reply, shown in the chat panel: the chat history's SQLite database.
-    history_database: PathBuf = |_, home: &Path| home.join(".local/share/saambha/history.sqlite3"),
-    /// Of the chat history's database: how long a change waits for another, in milliseconds, and how
+    /// Every command and reply, shown in the chat panel, and the artifacts: Saambha's SQLite database.
+    /// SAAMBHA_HISTORY_DATABASE gives it too, where SAAMBHA_DATABASE doesn't.
+    database: PathBuf = |_, home: &Path| default_database(home),
+    /// The most recent revisions kept of each artifact, at least 1.
+    artifact_max_versions: u64 = |_, _| 50,
+    /// Of Saambha's database: how long a change waits for another, in milliseconds, and how
     /// much of it SQLite keeps in memory, in KiB.
     history_busy_ms: u64 = |_, _| 5000,
     history_cache_kib: u64 = |_, _| 2048,
@@ -318,9 +327,9 @@ pub const HISTORY_PAGE: usize = 30;
 pub const HISTORY_KEPT_PAGES: usize = 3;
 
 impl Settings {
-    /// How the chat history's database is used.
-    pub fn history_tuning(&self) -> crate::history::Tuning {
-        crate::history::Tuning { busy: std::time::Duration::from_millis(self.history_busy_ms), cache_kib: self.history_cache_kib }
+    /// How Saambha's database is used.
+    pub fn database_tuning(&self) -> crate::database::Tuning {
+        crate::database::Tuning { busy: std::time::Duration::from_millis(self.history_busy_ms), cache_kib: self.history_cache_kib }
     }
 
     pub fn system_prompt_file(&self) -> PathBuf {
@@ -386,10 +395,14 @@ mod tests {
         assert_eq!(s.system_prompt_file(), PathBuf::from("/repo/agent/system-prompt.md"));
     }
 
+    // HIST-1
     #[test]
-    fn the_history_database_is_in_the_data_folder_unless_given() {
-        assert_eq!(settings(&[]).unwrap().history_database, PathBuf::from("/home/me/.local/share/saambha/history.sqlite3"));
-        assert_eq!(settings(&[("SAAMBHA_HISTORY_DATABASE", "/tmp/test/chats.sqlite3")]).unwrap().history_database, PathBuf::from("/tmp/test/chats.sqlite3"));
+    fn the_database_is_in_the_data_folder_unless_given_by_either_name() {
+        let database = |vars: &[(&str, &str)]| settings(vars).unwrap().database;
+        let (named, legacy) = (("SAAMBHA_DATABASE", "/tmp/test/saambha.sqlite3"), ("SAAMBHA_HISTORY_DATABASE", "/tmp/test/chats.sqlite3"));
+        assert_eq!(database(&[]), PathBuf::from("/home/me/.local/share/saambha/saambha.sqlite3"));
+        assert_eq!(database(&[legacy]), PathBuf::from(legacy.1));
+        assert_eq!(database(&[legacy, named]), PathBuf::from(named.1));
     }
 
     #[test]
@@ -479,6 +492,8 @@ mod tests {
             vec![("SAAMBHA_PORT".into(), "8765".into())],
             vec!["watch".into(), "gh".into(), "pr".into(), "checks".into(), "--watch".into()],
         )));
+        let artifact = ["artifact", "set", "a", "--title", "A"].map(String::from);
+        assert_eq!(from_args(&artifact), Ok((vec![], artifact.to_vec())));
         // SUBTASK-2, SUBTASK-3
         let subtask = ["--port", "8765", "subtask", "--agent", "saambha-code", "--harness", "agy", "Fix", "it"].map(String::from);
         let (overrides, rest) = from_args(&subtask).unwrap();

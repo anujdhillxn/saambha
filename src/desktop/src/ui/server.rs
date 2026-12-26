@@ -13,7 +13,7 @@ use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
 use crate::refs::Reply;
 use crate::services::Services;
-use crate::ui::view::{First, Span, Subtasks, View, gather};
+use crate::ui::view::{ArtifactPage, First, Opening, Span, Subtasks, View, gather};
 
 #[derive(Clone)]
 pub struct Server {
@@ -31,8 +31,9 @@ impl Server {
 
     /// What the panel shows, gathered on the server's runtime so the main loop goes on drawing: the
     /// conversations' summaries, and only the open one's [read] span, if it's the one read, else its
-    /// latest page. [viewing] is a task opened before it has a conversation.
-    pub async fn view(&self, viewing: Option<String>, read: Option<Span>) -> View {
+    /// latest page. [viewing] is a task opened before it has a conversation, and
+    /// [artifact] the artifact open.
+    pub async fn view(&self, viewing: Option<String>, read: Option<Span>, artifact: Option<Opening>) -> View {
         let (services, size, kept) = (self.services.clone(), HISTORY_PAGE, HISTORY_KEPT_PAGES);
         self.runtime.spawn_blocking(move || {
             let current = services.open.shown();
@@ -47,7 +48,11 @@ impl Server {
                 None => history.page(current, None, size),
             }).filter(|page| !page.entries.is_empty());
             let first = First { said: &|session| history.first_said(session), reply: &|session| history.first_reply(session) };
-            gather(&history.summaries(), &first, page, services.tasks.list(), &subtasks, current, viewing.as_deref(), context, worker)
+            View {
+                artifacts: services.artifacts.list(),
+                artifact: artifact.and_then(|artifact| ArtifactPage::of(&services.artifacts, &artifact)),
+                ..gather(&history.summaries(), &first, page, services.tasks.list(), &subtasks, current, viewing.as_deref(), context, worker)
+            }
         }).await.expect("gathering what the panel shows")
     }
 
@@ -93,11 +98,31 @@ impl Server {
     /// reply's details now. Then runs its on_done, if it has one, in the background.
     pub fn set_done(&self, session: &str, exchange: i64, path: &[usize], done: bool) -> Option<String> {
         let (now, ()) = change(&self.services, session, exchange, &self.reply(exchange), |details| Some((saved::set_done(details, path, done)?, ())))?;
-        if let Some(ticked) = saved::tickable_at(&now, path) {
-            let services = self.services.clone();
-            self.runtime.spawn(async move { services.ticked(ticked).await });
-        }
+        if let Some(ticked) = saved::tickable_at(&now, path) { self.ticked(ticked); }
         Some(now)
+    }
+
+    /// Runs the on_done of [ticked], if it has one, in the background.
+    fn ticked(&self, ticked: json_blocks::Component) {
+        let services = self.services.clone();
+        self.runtime.spawn(async move { services.ticked(ticked).await });
+    }
+
+    /// Ticks the check (or card with one) at [path] in the artifact [slug] [done], if [version] is its latest,
+    /// which stays the latest. Then runs its on_done, if it has one, in the background.
+    pub fn set_artifact_done(&self, slug: &str, version: i64, path: &[usize], done: bool) {
+        let ticked = self.services.artifacts.change(slug, version, |body| {
+            let now = saved::set_done(body, path, done)?;
+            let ticked = saved::tickable_at(&now, path)?;
+            Some((now, ticked))
+        });
+        if let Some(ticked) = ticked { self.ticked(ticked); }
+    }
+
+    /// Answers the choices at [path] in the artifact [slug] with [chosen], if [version] is its latest, which
+    /// stays the latest: the answer to send as the user's command.
+    pub fn choose_in_artifact(&self, slug: &str, version: i64, path: &[usize], chosen: &[String]) -> Option<String> {
+        self.services.artifacts.change(slug, version, |body| saved::choose(body, path, chosen))
     }
 
     /// Answers the choices at [path] in the reply [exchange] in [session] with [chosen], in the history:
@@ -229,4 +254,40 @@ fn change<T>(services: &Services, session: &str, exchange: i64, reply: &Reply, c
         reply.kept(write, details);
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::services::fakes::{soon, world};
+
+    // ART-4
+    #[tokio::test]
+    async fn using_an_artifact_is_kept_in_its_latest_version_and_runs_its_on_done() {
+        let w = world();
+        let skills = w.services.skills_dir.own();
+        std::fs::create_dir_all(&skills).unwrap();
+        let (script, out) = (skills.join("mark.sh"), skills.join("ticked.json"));
+        std::fs::write(&script, format!("cat > {0}.part && mv {0}.part {0}\n", out.display())).unwrap();
+        let body = json!({"type": "stack", "children": [
+            {"type": "check", "text": "One", "done": false, "on_done": ["sh", script]}, {"type": "choices", "options": ["A", "B"]}]});
+        let draft = w.services.draft_artifact("a", "A", "", body).unwrap();
+        w.services.save_artifact(&draft).unwrap();
+        let settings = crate::settings::Settings::new(w.dir.path(), w.dir.path(), |_| None).unwrap();
+        let server = Server::new(w.services.clone(), Handle::current(), &settings);
+
+        server.set_artifact_done("a", 1, &[0], true);
+        assert_eq!(server.choose_in_artifact("a", 1, &[1], &["B".into()]).as_deref(), Some("B"));
+
+        let kept = w.services.artifacts.get("a").unwrap();
+        assert_eq!((kept.version, &kept.body["children"][0]["done"], &kept.body["children"][1]["chosen"]), (1, &json!(true), &json!(["B"])));
+        soon(|| out.exists()).await;
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&out).unwrap()).unwrap()["done"], json!(true));
+
+        w.services.save_artifact(&draft).unwrap();
+        server.set_artifact_done("a", 1, &[0], true);
+        assert_eq!(w.services.artifacts.get("a").unwrap().body["children"][0]["done"], json!(false), "it's been saved since");
+    }
 }

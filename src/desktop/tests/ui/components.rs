@@ -50,7 +50,7 @@ pub(super) fn a_live_ref_follows_its_file_while_shown(world: &World) -> Result<(
     let reply = json!({"reply": [{"children": [{"type": "text", "text": "Beside it"}, {"id": "r", "type": "ref"}]}, {"id": "r", "path": file, "live": true}]});
     let details = reply::check(&reply.to_string(), &reply::rules(&[], &folder, std::sync::Arc::new(json_blocks::ActionRegistry::default)))?.details;
 
-    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(world._dir.path().join("saambha.sqlite3")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     let id = replied(&db, &details);
     let kept = || -> String {
@@ -232,7 +232,7 @@ fn with_live_cards(world: &World, check: impl Fn(&Live) -> Vec<String>) -> Resul
     std::fs::write(&file, stack(&(0..CARDS).map(|i| live_card(i, false)).collect::<Vec<_>>()).to_string()).unwrap();
     let reply = json!({"reply": {"type": "ref", "path": file, "live": true}});
     let details = reply::check(&reply.to_string(), &reply::rules(&[], &folder, std::sync::Arc::new(json_blocks::ActionRegistry::default)))?.details;
-    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(world._dir.path().join("saambha.sqlite3")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     let id = replied(&db, &details);
     world._window.present();
@@ -424,7 +424,7 @@ pub(super) fn what_is_typed_and_ticked_shows_and_reaches_actions(world: &World) 
              "children": [{"type": "input", "placeholder": "In a card"}]},
             {"type": "button", "label": "Go", "action": "jobs.mark"}]}]});
     let details = reply::check(&reply.to_string(), &reply::rules(&[], &skill, actions))?.details;
-    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(world._dir.path().join("saambha.sqlite3")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     let id = replied(&db, &details);
     world.panel.show(None);

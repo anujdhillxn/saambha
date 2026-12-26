@@ -158,7 +158,7 @@ pub(super) fn new_messages_append_in_place_and_scroll_to_the_end(world: &World) 
         wait_for(|| frames.get() >= n, "scroll frames to tick");
     };
     // Kept in the history as Saambha keeps them, behind the panel's back.
-    let history = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    let history = rusqlite::Connection::open(world._dir.path().join("saambha.sqlite3")).unwrap();
     let (current, last_at): (i64, f64) = history.query_row("SELECT id, last_at FROM conversations WHERE session = 'current'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
     let ask = |time: f64, said: &str| -> i64 {
         history.execute("UPDATE conversations SET last_at = ?1 WHERE id = ?2", (time, current)).unwrap();

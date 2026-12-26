@@ -68,6 +68,8 @@ pub struct Activity {
     pub watching: Vec<Watching>,
     /// How many titles conversations have been given, so the chat shows each as it comes.
     pub titled: u64,
+    /// How many times the artifacts have changed, so the chat shows each change as it comes.
+    pub artifacts: u64,
     /// A new failure should show one toast even if activity changes again before the panel draws.
     pub branch_failures: u64,
 }
@@ -220,6 +222,11 @@ impl Status {
         self.activity.send_modify(|a| a.titled += 1);
     }
 
+    /// An artifact has been saved or deleted.
+    pub fn artifacts_changed(&self) {
+        self.activity.send_modify(|a| a.artifacts += 1);
+    }
+
     pub fn branch_failed(&self) {
         self.activity.send_modify(|a| a.branch_failures += 1);
     }
@@ -270,6 +277,7 @@ mod tests {
             running: Vec::new(),
             watching: Vec::new(),
             titled: 0,
+            artifacts: 0,
             branch_failures: 0,
         };
 

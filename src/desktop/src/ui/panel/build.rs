@@ -23,8 +23,10 @@ impl Panel {
         let scrolled = || gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
         let conversations = scrolled();
         let tasks = scrolled();
+        let artifacts = scrolled();
         for (section, content, extra) in [(Section::Conversations, conversations.clone(), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                          (Section::Tasks, tasks.clone(), None), (Section::Agents, agents, None),
+                                          (Section::Tasks, tasks.clone(), None), (Section::Artifacts, artifacts.clone(), None),
+                                          (Section::Agents, agents, None),
                                           (Section::Settings, list, None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
@@ -41,7 +43,7 @@ impl Panel {
         });
         let tasks_mark = gtk::Box::builder().css_classes(["mark"]).width_request(theme::MARK).height_request(theme::MARK)
             .halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
-        let [_, tasks_button, _, settings_button] = &rail;
+        let [_, tasks_button, _, _, settings_button] = &rail;
         // Above Settings, at the rail's foot: it opens a window of its own rather than a section.
         let logs_button = icon_button(icon::LOGS, "Logs");
         logs_button.set_halign(gtk::Align::Center);
@@ -78,7 +80,9 @@ impl Panel {
         body.append(&rail_box);
         body.append(&sidebar);
         let views = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        let artifact_pane = gtk::Overlay::new();
         views.add_named(&main, Some("chat"));
+        views.add_named(&artifact_pane, Some("artifact"));
         views.add_named(&settings, Some("settings"));
         body.append(&views);
         // The header spans the card, above the conversations as well as the conversation.
@@ -102,6 +106,7 @@ impl Panel {
                 server: server.clone(), pins: listing.sibling("pinned.json"),
                 opened: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
                     panel.state.viewing.replace(None);
+                    panel.close_artifact();
                     panel.show(None);
                     panel.focus();
                 })),
@@ -114,12 +119,21 @@ impl Panel {
                 server: server.clone(), button: tasks_button, mark: tasks_mark,
                 open: Box::new(glib::clone!(#[strong] panel, move |name| if let Some(panel) = panel.upgrade() { panel.open_task(name); })),
             }),
+            artifacts: Mounted::new(|root| artifacts.set_child(Some(root)), artifact_list::ArtifactList {
+                server: server.clone(),
+                open: Box::new(glib::clone!(#[strong] panel, move |slug| if let Some(panel) = panel.upgrade() { panel.open_artifact(slug, None); })),
+                delete: Box::new(glib::clone!(#[strong] panel, move |artifact| if let Some(panel) = panel.upgrade() { panel.delete_artifact(artifact); })),
+            }),
+            artifact: RefCell::default(), artifact_pane, pane,
             server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
                 panel.state.section.set(section);
+                if !matches!(section, Section::Artifacts | Section::Agents) {
+                    panel.close_artifact();
+                }
                 panel.set_listed(true);
             }));
         }

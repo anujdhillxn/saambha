@@ -4,14 +4,17 @@
 //!     saambha settings   prints the settings as shell variables, for scripts/install.sh
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use tokio::signal::unix::SignalKind;
 use gtk::{gdk, gio, glib};
 
+use saambha::artifacts::Asked;
 use saambha::logs::{self, Logger};
 use saambha::settings::{self, Settings};
 use saambha::compose;
@@ -96,6 +99,14 @@ fn main() -> glib::ExitCode {
             }
             return glib::ExitCode::SUCCESS;
         }
+        Some("artifact") => {
+            let asked = Asked::new(&args[1..]).unwrap_or_else(|why| {
+                eprintln!("{why}");
+                std::process::exit(2);
+            });
+            println!("{:#}", artifact(&ca, settings.port, asked));
+            return glib::ExitCode::SUCCESS;
+        }
         Some("subtask") => {
             // A subtask started from the conversation this runs in, told what it replies.
             let Ok(parent) = std::env::var(saambha::agent::CONVERSATION_VAR) else {
@@ -133,7 +144,8 @@ fn main() -> glib::ExitCode {
         }
         Some(_) => {
             eprintln!("Usage: saambha [--setting-name value ...] [settings | listen | ask <command> | task <name> <command> | agents | \
-                       subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task> | continue <subtask's conversation> <text> | watch <command> | restart [--setting-name value ...]]");
+                       subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task> | continue <subtask's conversation> <text> | watch <command> | \
+                       artifact <set | list | get | delete> ... | restart [--setting-name value ...]]");
             std::process::exit(2);
         }
     }
@@ -153,8 +165,14 @@ fn main() -> glib::ExitCode {
         .enable_all()
         .build()
         .expect("a runtime for the server");
-    // Judged before the history's database is made.
-    let first_run = !settings.preferences_file.exists() && !settings.history_database.exists()
+    if settings.database == settings::default_database(&glib::home_dir()) {
+        saambha::database::move_legacy(&settings.database).unwrap_or_else(|e| {
+            log::error!("{e}");
+            std::process::exit(1);
+        });
+    }
+    // Judged before the database is made.
+    let first_run = !settings.preferences_file.exists() && !settings.database.exists()
         && std::env::var_os("SAAMBHA_HARNESS").is_none() && settings.open_conversation.is_empty();
     let services = compose::services(&settings).unwrap_or_else(|e| {
         log::error!("{e}");
@@ -220,14 +238,46 @@ fn command(ca: &std::path::Path, port: u16, body: serde_json::Value) -> glib::Ex
     glib::ExitCode::SUCCESS
 }
 
+/// The running Saambha's answer to what's [asked] of its artifacts.
+fn artifact(ca: &std::path::Path, port: u16, asked: Asked) -> serde_json::Value {
+    let at = |slug: &str| format!("artifacts/{slug}");
+    match asked {
+        Asked::List => send(ca, port, "GET", "artifacts", None),
+        Asked::Get { slug, version: None } => send(ca, port, "GET", &at(&slug), None),
+        Asked::Get { slug, version: Some(version) } => send(ca, port, "GET", &format!("{}/versions/{version}", at(&slug)), None),
+        Asked::Delete { slug } => send(ca, port, "DELETE", &at(&slug), None),
+        Asked::Set { slug, title, subtitle, file } => {
+            let from = file.as_deref().unwrap_or("the input");
+            let text = file.as_ref().map_or_else(|| std::io::read_to_string(std::io::stdin()), std::fs::read_to_string);
+            let body = text.map_err(|e| e.to_string()).and_then(|text| serde_json::from_str(&text).map_err(|e| format!("it isn't JSON: {e}")));
+            let body: serde_json::Value = body.unwrap_or_else(|why| {
+                eprintln!("Can't read the artifact's body from {from}: {why}");
+                std::process::exit(1);
+            });
+            send(ca, port, "PUT", &at(&slug), Some(serde_json::json!({ "title": title, "subtitle": subtitle, "body": body })))
+        }
+    }
+}
+
 /// The running Saambha's answer to /[path] (a POST of [body], if any): it exits saying why if there's none.
 fn call(ca: &std::path::Path, port: u16, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+    send(ca, port, if body.is_some() { "POST" } else { "GET" }, path, body)
+}
+
+/// As [call], by [method].
+fn send(ca: &std::path::Path, port: u16, method: &str, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-sS", "--max-time", "900", "--cacert"]).arg(ca);
-    if let Some(body) = body {
-        curl.args(["-H", "Content-Type: application/json", "-d", &body.to_string()]);
+    curl.args(["-sS", "--max-time", "900", "-X", method, "--cacert"]).arg(ca);
+    if body.is_some() {
+        // On its input, as one argument can't be as long as a body.
+        curl.args(["-H", "Content-Type: application/json", "--data-binary", "@-"]);
     }
-    let out = curl.arg(format!("https://127.0.0.1:{port}/{path}")).output();
+    curl.arg(format!("https://127.0.0.1:{port}/{path}")).stdin(Stdio::piped()).stdout(Stdio::piped());
+    let out = curl.spawn().and_then(|mut curl| {
+        // A curl that can't connect may not read it: its exit status says so.
+        let _ = curl.stdin.take().expect("piped").write_all(body.map(|body| body.to_string()).unwrap_or_default().as_bytes());
+        curl.wait_with_output()
+    });
     let reply = out.ok().filter(|o| o.status.success())
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
     let Some(reply) = reply else {
