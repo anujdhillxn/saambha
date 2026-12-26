@@ -1,7 +1,7 @@
 //! The chat footer's harness and model label on an agent's task conversation (specs/agents.md AGENT-8),
 //! from the desktop. An agent with a random name (and, for agy, a random model of the fake's) is written
 //! to a fresh repo (SAAMBHA_AGENT_REPOS) and handed a task (POST /subtasks); once it has handed back, the
-//! app is restarted showing that task's conversation (SAAMBHA_OPEN_CONVERSATION) and its footer's button
+//! app is restarted showing that task's conversation (--open-conversation) and its footer's button
 //! is read through the accessibility tree: its name, its tooltip (description) and its states, and pressed
 //! to see that no picker opens. The same is checked for a regular conversation and New conversation.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus.

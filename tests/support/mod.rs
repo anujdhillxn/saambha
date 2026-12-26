@@ -178,10 +178,16 @@ impl App {
     /// accessibility bus instead of the API.
     pub async fn start_setup(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> App {
         let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
-        match App::launch(work, harness, extra, Some(lease), true).await {
+        match App::launch(work, harness, extra, Some(lease), true, &[]).await {
             Ok(app) => app,
             Err(failed) => panic!("its setup window never came up on the accessibility bus: {:?}, {}", failed.exited, failed.report),
         }
+    }
+
+    /// Unlike the settings shorthand, pass extra through as environment even for OPEN_CONVERSATION.
+    pub async fn start_with_args(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], args: &[&str]) -> Result<App, StartFailure> {
+        let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
+        App::launch(work, harness, extra, Some(lease), false, args).await
     }
 
     async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> App {
@@ -199,11 +205,20 @@ impl App {
     }
 
     async fn try_start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> Result<App, StartFailure> {
-        App::launch(work, harness, extra, lease, false).await
+        let mut args = Vec::new();
+        let mut env = Vec::new();
+        for &(name, value) in extra {
+            if name == "OPEN_CONVERSATION" {
+                args.extend(["--open-conversation", value]);
+            } else {
+                env.push((name, value));
+            }
+        }
+        App::launch(work, harness, &env, lease, false, &args).await
     }
 
     /// Starts it, then waits for its API to answer, or with [on_desktop], for something of it on the accessibility bus.
-    async fn launch(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>, on_desktop: bool) -> Result<App, StartFailure> {
+    async fn launch(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>, on_desktop: bool, args: &[&str]) -> Result<App, StartFailure> {
         let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let port = free_port();
@@ -230,6 +245,7 @@ impl App {
             ("HEAVY_CPU_LOAD", "100".into()), // parallel test runs on 4-core CI runners shouldn't trip the CPU-busy pause
         ];
         let mut command = Command::new(binary());
+        command.args(args);
         // A test's own stand-ins for system commands come first.
         if dir.join("test-bin").is_dir() { command.env("PATH", format!("{}:{}", path("test-bin"), std::env::var("PATH").unwrap())); }
         // Only these settings: none inherited from a Saambha this runs under.

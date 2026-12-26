@@ -1,5 +1,5 @@
 //! The chat (specs/chat.md): which conversation a message goes to. The app starts showing a conversation
-//! (SAAMBHA_OPEN_CONVERSATION), which opening uses, then lets the hour (SAAMBHA_CONVERSATION_TTL, set to a few
+//! (--open-conversation), which opening uses, then lets the hour (SAAMBHA_CONVERSATION_TTL, set to a few
 //! seconds) go by unused, or, once, sends well within it (a long TTL); a message is then
 //! typed into the chat's text field through the accessibility tree and sent with Send, or sent as a spoken
 //! command (POST /command, not typed) from this machine. Which conversation it went to is read from the
@@ -386,7 +386,7 @@ async fn switching_harness_and_model_applies_only_to_the_shown_conversation() {
     // Restarting and opening the conversation restores agy + gemini-4-neon.
     let app = app.restart(&[("OPEN_CONVERSATION", &session)]).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "agy · gemini-4-neon")).await,
-        "CHAT-11: restarted with OPEN_CONVERSATION={session}; expected \"agy · gemini-4-neon\"; on screen: {:?}", app.on_screen().await);
+        "CHAT-11: restarted with --open-conversation {session}; expected \"agy · gemini-4-neon\"; on screen: {:?}", app.on_screen().await);
 }
 
 
@@ -765,3 +765,103 @@ async fn claude_compaction(automatic: bool) {
 
 #[path = "chat/draft.rs"]
 mod draft;
+
+/// CMD-7
+#[tokio::test]
+async fn startup_prompt_in_named_conversation() {
+    startup_prompt(true).await;
+}
+
+/// CMD-7
+#[tokio::test]
+async fn startup_prompt_alone() {
+    startup_prompt(false).await;
+}
+
+async fn startup_prompt(open: bool) {
+    let (session, earlier, mut history) = conversation(7200);
+    history.extend(conversation(60).2);
+    let prompt = format!("Remember {} and {}.", word(), word());
+    let mut args = vec!["--prompt", prompt.as_str()];
+    if open {
+        args.extend(["--open-conversation", &session]);
+    }
+    let (app, what) = startup_app(&history, &args, &[]).await;
+    assert!(eventually(async || app.history().iter().any(|e| e["said"] == prompt && e["reply"].as_str().is_some_and(|r| !r.is_empty()) && (!open || e["session"] == session))).await,
+        "{what}; expected prompt recorded in the requested conversation or, if unspecified, the default; history {:?}, calls {:?}, {}", app.history(), runs(&app), app.report());
+    if open {
+        assert!(eventually(async || {
+            let shown = app.on_screen().await;
+            shown.contains(&earlier) && shown.iter().any(|s| s.contains(&prompt))
+        }).await, "{what}; expected earlier reply {earlier:?} and prompt on screen together; got {:?}", app.on_screen().await);
+    }
+    let calls = runs(&app);
+    let matching: Vec<_> = calls.iter().filter(|c| c["input"].as_str().unwrap_or_default().contains(&prompt)).collect();
+    assert_eq!(matching.len(), 1, "{what}; expected exactly one prompt run; got {calls:?}");
+    if open {
+        assert!(carries_on(matching[0], &session, &earlier),
+            "{what}; expected run continuing {session} (earlier reply {earlier:?}); got {calls:?}");
+    }
+    check_settings(&app, &what);
+}
+
+/// CMD-7
+#[tokio::test]
+async fn startup_open_alone() {
+    let (session, earlier, mut history) = conversation(7200);
+    history.extend(conversation(60).2);
+    let (app, what) = startup_app(&history, &["--open-conversation", &session], &[]).await;
+    assert!(eventually(async || app.on_screen().await.contains(&earlier)).await,
+        "{what}; expected earlier reply {earlier:?} on screen; got {:?}", app.on_screen().await);
+    assert!(runs(&app).is_empty(), "{what}; expected no prompt run; got {:?}", runs(&app));
+}
+
+/// CMD-7
+#[tokio::test]
+async fn startup_environment_does_not_open_or_prompt() {
+    let (session, earlier, mut history) = conversation(7200);
+    history.extend(conversation(60).2);
+    let prompt = word();
+    let (app, what) = startup_app(&history, &[], &[("OPEN_CONVERSATION", &session), ("PROMPT", &prompt)]).await;
+    let probe = word();
+    let (status, reply) = app.device(HERE).post("/command", Some(json!({"text":probe,"speak":"none"}))).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{what}; expected POST /command {probe:?} to succeed; got {status} {reply}");
+    let shown = app.on_screen().await;
+    let calls = runs(&app);
+    assert!(!shown.contains(&earlier) && !calls.iter().any(|c| carries_on(c, &session, &earlier)),
+        "{what}; expected {session} not to open or receive {probe:?}; screen {shown:?}, calls {calls:?}");
+    assert!(!calls.iter().any(|c| c["input"].as_str().unwrap_or_default().contains(&prompt)),
+        "{what}; expected no run of {prompt:?}; got {calls:?}");
+}
+
+async fn startup_app(history: &[Value], args: &[&str], extra: &[(&str, &str)]) -> (App, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let work = support::prepare_work(history);
+    // The fake logs its input but not the environment inherited by its commands.
+    let wrapper = work.path().join("claude");
+    std::fs::write(&wrapper, r#"#!/bin/sh
+jq -nc 'env | {SAAMBHA_OPEN_CONVERSATION, SAAMBHA_PROMPT, SAAMBHA_CLAUDE_BIN, SAAMBHA_PORT}' >> "$0.settings"
+exec "$SAAMBHA_TEST_AGENT" "$@"
+"#).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake = support::fake("claude");
+    let mut env = extra.to_vec();
+    env.push(("TEST_AGENT", &fake));
+    let mut flags = args.to_vec();
+    flags.extend(["--claude-bin", wrapper.to_str().unwrap()]);
+    let what = format!("CMD-7: started with args {flags:?}, settings {env:?}");
+    let app = App::start_with_args(work, "claude", &env, &flags).await
+        .unwrap_or_else(|e| panic!("{what}; expected startup; got {:?}, {}", e.exited, e.report));
+    (app, what)
+}
+
+fn check_settings(app: &App, what: &str) {
+    let settings = app.file("claude.settings");
+    assert!(!settings.is_empty(), "{what}; expected agent command to record its environment; got no records");
+    for line in settings.lines() {
+        let got: Value = serde_json::from_str(line).unwrap_or_default();
+        assert_eq!(got, json!({"SAAMBHA_OPEN_CONVERSATION":null, "SAAMBHA_PROMPT":null,
+            "SAAMBHA_CLAUDE_BIN":app.work.path().join("claude"), "SAAMBHA_PORT":app.url.rsplit(':').next()}),
+            "{what}; expected agent command without either startup variable but with CLI claude-bin and environment port; got {line}");
+    }
+}

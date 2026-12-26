@@ -237,7 +237,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact, &skills_dir)?;
     let database = Arc::new(Database::open(&settings.database, &settings.database_tuning())?);
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
-    let services = Arc::new(Services {
+    Ok(Arc::new(Services {
         team: team(settings),
         subtasks: crate::subtasks::Subtasks::new(settings.subtasks_file.clone()),
         skills_dir: skills_dir.clone(),
@@ -274,11 +274,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         titler,
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),
-    });
-    if !settings.open_conversation.is_empty() {
-        services.resume(&settings.open_conversation);
-    }
-    Ok(services)
+    }))
 }
 
 /// Starts serving on the current runtime: the services, which the dot shows and asks things of too.
@@ -410,9 +406,8 @@ mod tests {
     #[test]
     fn startup_conversation_is_ready_for_the_first_command_before_serving() {
         let dir = tempfile::tempdir().unwrap();
-        let mut settings = settings(&dir, &[]);
-        settings.open_conversation = "c1".into();
-        let services = services(&settings).unwrap();
+        let services = services(&settings(&dir, &[])).unwrap();
+        services.resume("c1");
 
         assert_eq!(services.open.get().as_deref(), Some("c1"));
         assert_eq!(services.open.shown().as_deref(), Some("c1"));

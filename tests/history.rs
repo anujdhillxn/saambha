@@ -419,7 +419,7 @@ async fn unrelated_large_conversations_stay_out_of_memory() {
     let app = App::start("claude", &[("OPEN_CONVERSATION", &open)], &history).await;
     show_chat(&app).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&latest))).await,
-        "HIST-5: started with SAAMBHA_OPEN_CONVERSATION={open}; expected that chat open at its latest reply {latest:?}; on screen: {:?}", app.on_screen().await);
+        "HIST-5: started with --open-conversation {open}; expected that chat open at its latest reply {latest:?}; on screen: {:?}", app.on_screen().await);
     // COST-2 is for a chat left alone: measured once it's quiet (under COST-2's 2% of a core for a second).
     let quiet = async || {
         let before = cpu_seconds(app.pid());
