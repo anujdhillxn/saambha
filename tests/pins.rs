@@ -164,18 +164,6 @@ async fn branch_from_a_rows_menu_opens_a_copy_with_its_history_sending_nothing()
 
 /// CHAT-9
 #[tokio::test]
-async fn delete_from_a_rows_menu_toasts_undo_restores_it_and_otherwise_it_is_erased() {
-    delete_undo_erase(false).await;
-}
-
-/// CHAT-9, CHAT-8
-#[tokio::test]
-async fn undoing_a_pinned_conversations_delete_restores_its_pin() {
-    delete_undo_erase(true).await;
-}
-
-/// CHAT-9
-#[tokio::test]
 async fn deleting_a_conversation_that_isnt_open_keeps_the_open_one() {
     let (titles, history) = three();
     let open = history[2]["session"].as_str().unwrap().to_string();
@@ -229,41 +217,45 @@ async fn the_delete_toast_dismisses_itself_after_its_seconds_and_the_conversatio
         "CHAT-9: {did}; expected {gone} erased from the history; history: {:#?}", app.history());
 }
 
-/// Deletes the open conversation ([pinned] first, or not) from its row's menu, undoes that, then
-/// deletes it again and restarts. Toasts last long, so nothing races their timeout.
-async fn delete_undo_erase(pinned: bool) {
+/// CHAT-8, CHAT-9
+#[tokio::test]
+async fn undo_restores_the_open_conversation_before_and_after_pinning_then_delete_erases_it() {
     let (titles, history) = three();
     let open = history[2]["session"].as_str().unwrap().to_string();
     let (title, reply) = (titles[2].clone(), history[2]["reply"].as_str().unwrap().to_string());
     let app = App::start("claude", &[("OPEN_CONVERSATION", &open), ("TOAST_SECONDS", TOAST_LONG)], &history).await;
     show_chat(&app).await;
     let others = [&titles[0], &titles[1]];
-    let kept = async || { let s = sidebar(&app).await; if pinned { pinned_first(&s, &title, &others) } else { s.contains(&title) && !s.iter().any(|x| x == "Pinned") } };
-    if pinned {
-        row_menu(&app, &title, "Pin", &format!("opened ordinary conversation {title:?}")).await;
-        assert!(app.until(&format!("CHAT-8: opened ordinary conversation {title:?}, picked Pin in its row menu"), kept).await, "CHAT-8: pinned {title:?}; expected it under Pinned; the sidebar shows {:?}", sidebar(&app).await);
+    for pinned in [false, true] {
+        let kept = async || { let s = sidebar(&app).await; if pinned { pinned_first(&s, &title, &others) } else { s.contains(&title) && !s.iter().any(|x| x == "Pinned") } };
+        if pinned {
+            row_menu(&app, &title, "Pin", &format!("opened ordinary conversation {title:?}")).await;
+            assert!(app.until(&format!("CHAT-8: opened ordinary conversation {title:?}, picked Pin in its row menu"), kept).await, "CHAT-8: pinned {title:?}; expected it under Pinned; the sidebar shows {:?}", sidebar(&app).await);
+        }
+        let did = format!("toasts set to last {TOAST_LONG}s; conversations {titles:?}, {title:?} open{}; picked Delete in its row menu", if pinned { " and pinned" } else { "" });
+        delete(&app, &title, &did).await;
+        assert!(app.until(&format!("CHAT-9: {did}"), async || toast(&app, &title).await).await,
+            "CHAT-9: {did}; expected a toast \"Deleted {title}\" with an Undo button; on screen: {:?}", app.on_screen().await);
+        assert!(eventually(async || !sidebar(&app).await.contains(&title) && on_new_conversation(&app, &title, &reply).await).await,
+            "CHAT-9: {did}; expected it gone from the list and the chat on New conversation (its title and reply {reply:?} no longer shown, but in the toast); on screen: {:?}", app.on_screen().await);
+
+        app.click("Undo").await;
+        assert!(app.until(&format!("CHAT-9: {did}, then clicked Undo"), kept).await,
+            "CHAT-9: {did}, then clicked Undo on its toast; expected it back{}; the sidebar shows {:?}", if pinned { ", still pinned (under Pinned at the top)" } else { ", unpinned" }, sidebar(&app).await);
+        assert!(app.history().iter().any(|e| e["session"] == json!(open)), "CHAT-9: {did}, then clicked Undo; expected its history kept; history: {:#?}", app.history());
+
+        app.pick(&title).await;
+        assert!(eventually(async || showing(&app, &reply).await).await, "CHAT-9: {did}, Undo, then picked it; expected its history ({reply:?}) shown; on screen: {:?}", app.on_screen().await);
     }
-    let did = format!("toasts set to last {TOAST_LONG}s; conversations {titles:?}, {title:?} open{}; picked Delete in its row menu", if pinned { " and pinned" } else { "" });
-    delete(&app, &title, &format!("opened ordinary conversation {title:?}")).await;
-    assert!(app.until(&format!("CHAT-9: {did}"), async || toast(&app, &title).await).await,
-        "CHAT-9: {did}; expected a toast \"Deleted {title}\" with an Undo button; on screen: {:?}", app.on_screen().await);
-    assert!(eventually(async || !sidebar(&app).await.contains(&title) && on_new_conversation(&app, &title, &reply).await).await,
-        "CHAT-9: {did}; expected it gone from the list and the chat on New conversation (its title and reply {reply:?} no longer shown, but in the toast); on screen: {:?}", app.on_screen().await);
 
-    app.click("Undo").await;
-    assert!(app.until(&format!("CHAT-9: {did}, then clicked Undo"), kept).await,
-        "CHAT-9: {did}, then clicked Undo on its toast; expected it back{}; the sidebar shows {:?}", if pinned { ", still pinned (under Pinned at the top)" } else { ", unpinned" }, sidebar(&app).await);
-    assert!(app.history().iter().any(|e| e["session"] == json!(open)), "CHAT-9: {did}, then clicked Undo; expected its history kept; history: {:#?}", app.history());
-
-    app.pick(&title).await;
-    assert!(eventually(async || showing(&app, &reply).await).await, "CHAT-9: {did}, Undo, then picked it; expected its history ({reply:?}) shown; on screen: {:?}", app.on_screen().await);
-    delete(&app, &title, &format!("{did}, Undo, reopened it")).await;
-    let again = format!("{did}, Undo, reopened it and picked Delete again");
+    let did = format!("conversations {titles:?}; deleted, restored and reopened {title:?} first unpinned, then pinned");
+    delete(&app, &title, &did).await;
+    let again = format!("{did}, then picked Delete again");
     assert!(app.until(&format!("CHAT-9: {again}"), async || toast(&app, &title).await && !sidebar(&app).await.contains(&title)).await,
         "CHAT-9: {again}; expected it gone from the list with a toast \"Deleted {title}\" and Undo; on screen: {:?}", app.on_screen().await);
     let app = app.restart(&[]).await; // exiting dismisses the toast
     show_chat(&app).await;
-    let did = format!("{did}, Undo, Delete again, then restarted");
+    let did = format!("{again}, then restarted");
     assert!(app.history().iter().all(|e| e["session"] != json!(open)), "CHAT-9: {did}; expected it erased from the history; history: {:#?}", app.history());
     assert!(eventually(async || { let s = sidebar(&app).await; !s.contains(&title) && s.contains(&titles[0]) }).await,
         "CHAT-9: {did}; expected it gone from the list, the others kept; the sidebar shows {:?}", sidebar(&app).await);
