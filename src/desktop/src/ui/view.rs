@@ -6,7 +6,6 @@ use crate::agent::Context;
 use crate::agents::team::Worker;
 use crate::artifacts::{Artifacts, Listed};
 use crate::history::{Page, Summary};
-use crate::sources::{self, Definitions};
 use crate::tasks::Task;
 
 /// A conversation as the sidebar lists it.
@@ -170,7 +169,7 @@ pub struct ArtifactPage {
     pub title: String,
     pub subtitle: String,
     pub body: json_blocks::Layout,
-    pub data: Definitions,
+    pub data: json_blocks::Definitions,
     pub version: i64,
     /// Those kept, the newest first.
     pub versions: Vec<i64>,
@@ -186,7 +185,7 @@ impl ArtifactPage {
             None => (latest.title, latest.subtitle, latest.body, latest.data, latest.version),
         };
         let body = json_blocks::Layout::new(json_blocks::saved::updated(body));
-        let data = sources::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", opening.slug)).ok()?;
+        let data = json_blocks::Definitions::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", opening.slug)).ok()?;
         Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions })
     }
 

@@ -11,3 +11,7 @@ schema = ["dep:schemars"]  # the components' JSON schema, for hosts that give it
 schemars = { version = "=1.2.3", optional = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
+tokio = { version = "=1.53.1", features = ["macros", "sync"] }  # channels and joining, which need no runtime of its own
+
+[dev-dependencies]
+tokio = { version = "=1.53.1", features = ["macros", "rt", "sync", "test-util", "time"] }

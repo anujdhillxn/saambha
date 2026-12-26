@@ -9,17 +9,23 @@
 //! - Slots: the host can put a component of its own making in a [Slot] (see [Resolve]), and another in its
 //!   place later, both as it's kept (see [saved::refill]) and as it's drawn (see [State::refill]).
 //! - Layouts: a [Layout] is a component whose JSON refers to [Data] that changes, and what's typed and picked
-//!   in it, which a [State] shows as they are at the time. The host gets the data, and is told what's changed.
+//!   in it, which a [State] shows as they are at the time.
+//! - Providing: a layout's data is written beside it as [Definitions], values and sources, which name one of the
+//!   host's data providers, out of its [ProviderRegistry]. [Sources] has each run when it's to, with the time and
+//!   tasks the host gives it (see [DataHost]), and tells the host what to show.
 //! - Acting: components trigger actions by name, out of the host's [ActionRegistry].
 
 mod actions;
 mod board;
 mod chart;
 mod component;
+mod definitions;
 mod layout;
 pub mod partial;
+mod providers;
 mod rules;
 pub mod saved;
+mod sources;
 mod state;
 pub mod theme;
 mod tree;
@@ -28,8 +34,11 @@ pub use actions::{ActionRegistry, Handler, Registered, Run};
 pub use board::{Data, Datum, Fed, Ticked};
 pub use chart::{Chart, ChartKind, Scale, Series, labels_shown};
 pub use component::{Check, Component, Direction, Framed, Item, Slot, Tone, choice};
-pub use layout::{Layout, is_name};
+pub use definitions::{Definitions, read_with_data};
+pub use layout::Layout;
+pub use providers::{Give, Mode, Provider, ProviderRegistry, Providing};
 pub use rules::{Resolve, Rules, assemble};
+pub use sources::{DataHost, Local, Sources};
 pub use state::{Redraw, State, Triggered, Values};
 pub use theme::Theme;
 

@@ -255,7 +255,7 @@ pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), S
 fn jobs_skill(w: &World, jobs: serde_json::Value) -> std::path::PathBuf {
     let skill = w._dir.path().join("skills/jobs");
     std::fs::create_dir_all(&skill).unwrap();
-    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  list: [sh, list.sh]\n  mark: [sh, mark.sh]\n---\n").unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  mark: [sh, mark.sh]\ndata:\n  list: [sh, list.sh]\n---\n").unwrap();
     std::fs::write(skill.join("list.sh"), "echo \"$(cat)\" >> runs\nif [ -e broken ]; then echo No network >&2; exit 1; fi\ncat jobs.json\n").unwrap();
     std::fs::write(skill.join("mark.sh"), "cat > given\nif [ -e broken ]; then echo No network >&2; exit 1; fi\ncp next.json jobs.json\n").unwrap();
     std::fs::write(skill.join("jobs.json"), jobs.to_string()).unwrap();
@@ -374,7 +374,7 @@ pub(super) fn a_stream_runs_while_its_artifact_shows(_: &World) -> Result<(), St
     let w = artifacts_world();
     let skill = w._dir.path().join("skills/jobs");
     std::fs::create_dir_all(&skill).unwrap();
-    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  watch: [sh, watch.sh]\n  mark: [sh, mark.sh]\n---\n").unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  mark: [sh, mark.sh]\ndata:\n  watch: {run: [sh, watch.sh], stream: true}\n---\n").unwrap();
     // Says what it's given and what process it is, then goes on printing what comes to be in lines, unless it's to finish.
     // Without inotify, as in some containers, tail looks only once a second unless told otherwise.
     std::fs::write(skill.join("watch.sh"), "echo \"$(cat)\" >> runs\nif [ -e finish ]; then cat lines; exit; fi\ntail -n +1 -s 0.01 -f lines &\necho $! >> processes\nwait\n").unwrap();
@@ -384,7 +384,7 @@ pub(super) fn a_stream_runs_while_its_artifact_shows(_: &World) -> Result<(), St
     let process = |run: usize| std::fs::read_to_string(skill.join("processes")).unwrap_or_default().lines().nth(run).map(String::from);
     let going = |run: usize| process(run).is_some_and(|process| Path::new("/proc").join(process).join("fd").read_dir().is_ok_and(|mut open| open.next().is_some()));
     let body = json!({"type": "stack", "children": [{"type": "input", "id": "q"}, {"type": "button", "label": "Mark", "action": "jobs.mark"}, {"type": "text", "text": "now $live.n"}]});
-    let data = json!({"live": {"stream": "jobs.watch", "with": {"of": "$q"}}});
+    let data = json!({"live": {"source": "jobs.watch", "with": {"of": "$q"}}});
     save_with(&w, "a", "Alpha", "", body.clone(), data.clone());
     save(&w, "b", "Beta", "", json!({"type": "text", "text": "other"}));
     open(&w, 0);

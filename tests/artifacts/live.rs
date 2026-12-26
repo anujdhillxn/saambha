@@ -21,9 +21,7 @@ async fn data_validation() {
     refresh(&app,&slug,200).await;
     let valid=doc["data"].clone();
     for bad in [json!(null),json!([]),json!({}),json!({"prs":5}),
-        json!({"prs":{"stream":format!("{}.fetch",word())}}),
-        json!({"prs":{"stream":"saambha-agents.prs","with":{"state":"$unknown"}}}),
-        json!({"prs":{"stream":"saambha-agents.prs","value":[]}}),
+        json!({"prs":{"stream":"saambha-agents.prs"}}),
         json!({"prs":{"source":format!("{}.fetch",word())}}),
         json!({"prs":{"source":"saambha-agents.prs","with":{"state":"$unknown"}}}),
         json!({"prs":{"source":"saambha-agents.prs","value":[]}}),
@@ -38,8 +36,6 @@ async fn data_validation() {
     }
     doc["data"]=valid;
     doc["body"]["children"][0]["options"]=json!("$prs");
-    put(&app,&slug,&doc,422).await;
-    doc["data"]=json!({"prs":{"stream":"saambha-agents.prs","with":{"state":"$state"}}});
     put(&app,&slug,&doc,422).await;
     doc["data"]=json!({"prs":{"value":[word()]}});
     doc["body"]=json!({"type":"stack","each":"$prs","template":{"type":"input","id":"state"}});
@@ -94,7 +90,8 @@ async fn scripted(skill:&str, script:&str)->App {
     let home=work.path();
     let dir=home.join("skills").join(skill);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("SKILL.md"),format!("---\nname: {skill}\ndescription: Board\nactions:\n  read: [\"python3\", \"run.py\"]\n  save: [\"python3\", \"run.py\"]\n---\nBoard.")).unwrap();
+    let stream=!script.is_empty();
+    fs::write(dir.join("SKILL.md"),format!("---\nname: {skill}\ndescription: Board\ndata:\n  read: {{run: [python3, run.py], stream: {stream}}}\nactions:\n  save: [python3, run.py]\n---\nBoard.")).unwrap();
     fs::write(dir.join("run.py"),format!(r#"import sys,json,pathlib,time
 root=pathlib.Path({home:?})
 args=json.load(sys.stdin)
@@ -323,3 +320,62 @@ async fn old_revision_refreshes_on_selection_and_panel_reopen() {
 
 #[path="streams.rs"]
 mod streams;
+
+/// SKILL-2, SKILL-5, SKILL-7, ART-1, ART-7, ART-8, COMP-9
+#[tokio::test]
+async fn provider_registration() {
+    let [skill,slug,label,value,marker,session]=std::array::from_fn(|_|word());
+    let work=support::prepare_work(&[json!({"session":session,"time":1700000000,"said":word(),"reply":word()})]);
+    let home=work.path();
+    let dirs=[home.join(word()),home.join(word())];
+    let prefs=home.join(".local/share/saambha/preferences.json");
+    fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+    fs::write(prefs,json!({"harness":null,"effort":null,"models":{},"conversations":{},
+        "advanced":{"skills_dir":dirs}}).to_string()).unwrap();
+    for (base,result) in dirs.iter().zip([word(),value.clone()]) {
+        let dir=base.join(&skill);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(base.join("outside.py"),"pass").unwrap();
+        fs::write(dir.join("SKILL.md"),format!(r#"---
+name: {skill}
+description: Board
+actions:
+  both: [python3, act.py]
+  save: [python3, act.py]
+data:
+  both: [python3, read.py, "{result}"]
+  read: [python3, read.py]
+  missing: [python3, missing.py]
+  outside: [python3, ../outside.py]
+---
+Board."#)).unwrap();
+        fs::write(dir.join("read.py"),"import json,sys\nprint(json.dumps(dict(label=sys.argv[-1]), indent=2))").unwrap();
+        fs::write(dir.join("act.py"),format!("import pathlib\n(pathlib.Path({home:?})/'acted').write_text('{marker}')")).unwrap();
+    }
+    let app=App::start_with_files(work,"claude",&[("SKILLS_DIR",""),("OPEN_CONVERSATION",&session)]).await;
+    let both=format!("{skill}.both");
+    let mut doc=json!({"title":word(),"data":{"row":{"source":both}},
+        "body":{"type":"stack","children":[{"type":"text","text":"$row.label"},
+            {"type":"button","label":label,"action":both}]}});
+    for name in ["missing","outside","save"] {
+        doc["data"]["row"]["source"]=json!(format!("{skill}.{name}"));
+        put(&app,&slug,&doc,422).await;
+    }
+    doc["data"]["row"]["source"]=json!(both);
+    for name in [format!("{skill}.read"),"saambha-agents.prs".into()] {
+        doc["body"]["children"][1]["action"]=json!(name);
+        put(&app,&slug,&doc,422).await;
+    }
+    doc["body"]["children"][1]["action"]=json!(both);
+    put(&app,&slug,&doc,200).await;
+    act(&app,&["click","Artifacts"]).await;
+    act(&app,&["pick",title(&doc)]).await;
+    let did=format!("SKILL-7: {doc} with later provider returning {value}");
+    screen(&app,&did,&[&value,&label],&[]).await;
+    assert!(!app.path("acted").exists(),"{did}; opening ran the action");
+    act(&app,&["click",&label]).await;
+    assert!(eventually(async ||app.file("acted")==marker).await,
+        "{did}; clicked {label}, expected action marker {marker}, got {:?}",app.file("acted"));
+    fs::remove_file(dirs[1].join(&skill).join("read.py")).unwrap();
+    put(&app,&slug,&doc,422).await;
+}

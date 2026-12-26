@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
-use json_blocks::{Slot, saved};
+use json_blocks::{Local, Providing, Slot, saved};
 use tokio::runtime::Handle;
+use tokio::task::JoinSet;
 
 use crate::agent::preferences::Picks;
 use crate::agents::Agent;
@@ -13,7 +14,6 @@ use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
 use crate::refs::Reply;
 use crate::services::Services;
-use crate::streams::Stream;
 use crate::ui::view::{ArtifactPage, First, Opening, Span, Subtasks, View, gather};
 
 #[derive(Clone)]
@@ -117,9 +117,11 @@ impl Server {
         async move { run?.await.map_err(|e| e.to_string())? }
     }
 
-    /// Runs the action [name] with what it's [given] as a stream, till that's dropped.
-    pub fn stream(&self, name: &str, given: serde_json::Value) -> Stream {
-        Stream::start(self.services.streamed(name, given), &self.runtime)
+    /// Runs [providing] on the server's runtime, till it ends or what's returned is dropped.
+    pub fn provide(&self, providing: Providing) -> Local<Result<(), String>> {
+        let mut run = JoinSet::new();
+        run.spawn_on(providing, &self.runtime);
+        Box::pin(async move { run.join_next().await.expect("the one spawned").map_err(|e| e.to_string())? })
     }
 
     /// What the file at [path], a live ref's, holds now, read on the server's runtime.

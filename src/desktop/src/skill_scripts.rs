@@ -1,36 +1,42 @@
-//! The actions skills declare in their SKILL.md's frontmatter, for a reply's components to trigger as
-//! "<skill>.<action>":
+//! The scripts skills declare in their SKILL.md's frontmatter: the actions components trigger as
+//! "<skill>.<action>", and the data providers artifacts' sources name as "<skill>.<provider>":
 //!
 //! ```yaml
 //! actions:
 //!   mark: ["python3", "mark.py"]
+//! data:
+//!   list: ["python3", "list.py"]
+//!   ticks: {run: ["python3", "ticks.py"], stream: true}
 //! ```
 //!
-//! Each is a program and a script in the skill's folder, with any arguments after, given what triggered
-//! it as JSON on its input.
+//! Each is a program and a script in the skill's folder, with any arguments after, given as JSON on its input
+//! what triggered it, or the source's "with". A data provider prints its data as JSON, or, if it streams, all of
+//! it anew on each line.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use json_blocks::ActionRegistry;
+use json_blocks::{ActionRegistry, Give, Mode, ProviderRegistry};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use yaml_rust2::{Yaml, YamlLoader};
 
-use crate::agent::SkillsDirs;
-use crate::streams::{OnLine, Script};
-
-/// The most of what a failed action says that's shown.
+/// The most of what a failed script says that's shown.
 const WHY_CHARS: usize = 200;
 /// In the environment of a stream's processes, which one's they are.
 const STREAM: &str = "SAAMBHA_STREAM";
 
-/// An action a skill declares.
-struct Action {
+/// Given each line a script prints.
+type OnLine<'a> = &'a mut (dyn FnMut(&[u8]) + Send);
+
+/// A script a skill declares.
+#[derive(Clone)]
+struct Script {
+    /// "<skill>.<name>".
     name: String,
     command: Vec<String>,
     folder: PathBuf,
@@ -38,55 +44,66 @@ struct Action {
 
 /// The actions of [skills] (each skill's folder by its name), each stopped if it takes over [timeout].
 /// One whose script isn't a file in its skill's folder isn't among them.
-pub fn registry(skills: &BTreeMap<OsString, PathBuf>, timeout: Duration) -> ActionRegistry {
+pub fn actions(skills: &BTreeMap<OsString, PathBuf>, timeout: Duration) -> ActionRegistry {
     let mut registry = ActionRegistry::default();
-    for Action { name, command, folder } in actions(skills) {
-        registry.register(name.clone(), Box::new(move |given| {
-            let (name, command, folder) = (name.clone(), command.clone(), folder.clone());
-            Box::pin(async move { run(&name, &command, &folder, given.to_string().as_bytes(), timeout).await })
+    for (script, ()) in scripts(skills, "actions", |declared| Some((command(declared)?, ()))) {
+        registry.register(script.name.clone(), Box::new(move |given| {
+            let script = script.clone();
+            Box::pin(async move { run(&script, given.to_string().as_bytes(), timeout).await })
         }));
     }
     registry
 }
 
-fn actions(skills: &BTreeMap<OsString, PathBuf>) -> Vec<Action> {
-    let mut actions = Vec::new();
+/// As [actions], the data providers of [skills]: those that stream have no [timeout].
+pub fn providers(skills: &BTreeMap<OsString, PathBuf>, timeout: Duration) -> ProviderRegistry {
+    let mut registry = ProviderRegistry::default();
+    for (script, mode) in scripts(skills, "data", provider) {
+        registry.register(script.name.clone(), mode, Box::new(move |given, give| {
+            let script = script.clone();
+            Box::pin(async move { provide(&script, mode, given.to_string().as_bytes(), give, timeout).await })
+        }));
+    }
+    registry
+}
+
+/// Runs [script], given [input], telling [give] of what it prints.
+async fn provide(script: &Script, mode: Mode, input: &[u8], mut give: Give, timeout: Duration) -> Result<(), String> {
+    match mode {
+        Mode::Once => give(Ok(read(run(script, input, timeout).await?.as_bytes())?)),
+        Mode::Stream => stream(script, input, &mut |line| give(read(line))).await?,
+    }
+    Ok(())
+}
+
+/// What was [printed] as data.
+fn read(printed: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(printed).map_err(|e| format!("what it printed isn't JSON: {e}"))
+}
+
+/// The scripts of [skills] under [key] in their frontmatter, each with what else [read] makes of how it's declared.
+fn scripts<T>(skills: &BTreeMap<OsString, PathBuf>, key: &str, read: impl Fn(&Yaml) -> Option<(Vec<String>, T)>) -> Vec<(Script, T)> {
+    let mut scripts = Vec::new();
     for (skill, folder) in skills {
         let text = std::fs::read_to_string(folder.join("SKILL.md")).unwrap_or_default();
-        for (action, command) in declared(&text) {
-            let name = format!("{}.{action}", skill.to_string_lossy());
+        for (name, declared) in declared(&text, key) {
+            let Some((command, rest)) = read(&declared) else { continue };
+            let name = format!("{}.{name}", skill.to_string_lossy());
             let Some(command) = within(command, folder) else {
-                log::debug!("Leaving out the action {name}: its script isn't a file in {}", folder.display());
+                log::debug!("Leaving out {name}, of the {key}: its script isn't a file in {}", folder.display());
                 continue;
             };
-            actions.push(Action { name, command, folder: folder.clone() });
+            scripts.push((Script { name, command, folder: folder.clone() }, rest));
         }
     }
-    actions
+    scripts
 }
 
-/// The action [name] of the [skills], as they are each time it's run, run as a stream (ART-11).
-pub struct Streamed {
-    pub skills: SkillsDirs,
-    pub name: String,
-    pub given: serde_json::Value,
-}
-
-impl Script for Streamed {
-    fn run<'a>(&'a self, on_line: OnLine<'a>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
-        Box::pin(async move {
-            let action = actions(&self.skills.skills()).into_iter().find(|action| action.name == self.name);
-            let action = action.ok_or_else(|| format!("no skill has the action {}", self.name))?;
-            stream(&action, self.given.to_string().as_bytes(), on_line).await
-        })
-    }
-}
-
-/// Runs [action], given [input], till it ends, telling [on_line] of each line it prints that isn't empty: why it
+/// Runs [script], given [input], till it ends, telling [on_line] of each line it prints that isn't empty: why it
 /// failed, if it does. Every process it starts ends with it, and as this is dropped.
-async fn stream(action: &Action, input: &[u8], on_line: OnLine<'_>) -> Result<(), String> {
+async fn stream(script: &Script, input: &[u8], on_line: OnLine<'_>) -> Result<(), String> {
     static STARTED: AtomicU64 = AtomicU64::new(0);
-    let Action { name, command, folder } = action;
+    let Script { name, command, folder } = script;
     log::info!("{name}: streaming {command:?}");
     let marked = Marked(format!("{STREAM}={}-{}", std::process::id(), STARTED.fetch_add(1, Ordering::Relaxed)));
     let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder).envs(marked.0.split_once('='))
@@ -167,25 +184,36 @@ fn shortened(line: &str) -> String {
     line.trim().chars().take(WHY_CHARS).collect()
 }
 
-/// The commands under "actions" in the frontmatter of [text], a SKILL.md, by their names. Only that part
-/// is read as YAML, as the rest is often written loosely ("description: Alarms: set them").
-fn declared(text: &str) -> Vec<(String, Vec<String>)> {
+/// What's declared under [key] in the frontmatter of [text], a SKILL.md, by its names. Only that part is read
+/// as YAML, as the rest is often written loosely ("description: Alarms: set them").
+fn declared(text: &str, key: &str) -> Vec<(String, Yaml)> {
     let Some((head, _)) = crate::frontmatter::split(text) else { return Vec::new() };
-    let mut lines = head.lines().skip_while(|line| !line.starts_with("actions:"));
+    let mut lines = head.lines().skip_while(|line| !line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')));
     let Some(first) = lines.next() else { return Vec::new() };
     let rest = lines.take_while(|line| line.is_empty() || line.starts_with([' ', '\t', '#']));
     let yaml = std::iter::once(first).chain(rest).collect::<Vec<_>>().join("\n");
     let documents = match YamlLoader::load_from_str(&yaml) {
         Ok(documents) => documents,
         Err(e) => {
-            log::warn!("A skill's actions aren't valid YAML: {e}");
+            log::warn!("A skill's {key} aren't valid YAML: {e}");
             return Vec::new();
         }
     };
-    let Some(actions) = documents.first().and_then(|document| document["actions"].as_hash()) else { return Vec::new() };
-    actions.iter().filter_map(|(name, command)| {
-        Some((scalar(name)?, command.as_vec()?.iter().map(scalar).collect::<Option<_>>()?))
-    }).collect()
+    let Some(declared) = documents.first().and_then(|document| document[key].as_hash()) else { return Vec::new() };
+    declared.iter().filter_map(|(name, declared)| Some((scalar(name)?, declared.clone()))).collect()
+}
+
+fn command(declared: &Yaml) -> Option<Vec<String>> {
+    declared.as_vec()?.iter().map(scalar).collect()
+}
+
+/// A data provider's command, on its own or with whether it streams.
+fn provider(declared: &Yaml) -> Option<(Vec<String>, Mode)> {
+    if declared.as_hash().is_none() {
+        return Some((command(declared)?, Mode::Once));
+    }
+    let mode = if declared["stream"].as_bool() == Some(true) { Mode::Stream } else { Mode::Once };
+    Some((command(&declared["run"])?, mode))
 }
 
 fn scalar(value: &Yaml) -> Option<String> {
@@ -207,8 +235,9 @@ fn within(mut command: Vec<String>, folder: &Path) -> Option<Vec<String>> {
     Some(command)
 }
 
-async fn run(what: &str, command: &[String], folder: &Path, input: &[u8], timeout: Duration) -> Result<String, String> {
-    log::info!("{what}: running {command:?}");
+async fn run(script: &Script, input: &[u8], timeout: Duration) -> Result<String, String> {
+    let Script { name, command, folder } = script;
+    log::info!("{name}: running {command:?}");
     let run = async {
         let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
@@ -221,22 +250,22 @@ async fn run(what: &str, command: &[String], folder: &Path, input: &[u8], timeou
     match tokio::time::timeout(timeout, run).await {
         Ok(Ok(out)) if out.status.success() => {
             let printed = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            log::debug!("{what}: {printed}");
+            log::debug!("{name}: {printed}");
             Ok(printed)
         }
         Ok(Ok(out)) => {
             let said = String::from_utf8_lossy(&out.stderr);
-            log::warn!("{what} failed ({}): {}", out.status, said.trim());
+            log::warn!("{name} failed ({}): {}", out.status, said.trim());
             // Its last line is what went wrong, after any traceback.
             let why = said.lines().rfind(|line| !line.trim().is_empty()).map(shortened);
             Err(why.unwrap_or_else(|| out.status.to_string()))
         }
         Ok(Err(e)) => {
-            log::warn!("{what} couldn't run: {e}");
+            log::warn!("{name} couldn't run: {e}");
             Err(format!("it couldn't run: {e}"))
         }
         Err(_) => {
-            log::warn!("{what} took over {}s, stopped it", timeout.as_secs());
+            log::warn!("{name} took over {}s, stopped it", timeout.as_secs());
             Err(format!("it took over {}s", timeout.as_secs()))
         }
     }
@@ -247,21 +276,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use std::sync::{Arc, Mutex};
     use crate::agent::SkillsDirs;
 
-    /// The skill [name] in [dir], with [actions] in its frontmatter and a mark.sh that writes its input,
+    /// The skill [name] in [dir], with [declares] in its frontmatter and a mark.sh that writes its input,
     /// after its folder's name and its arguments, to out.
-    fn skill(dir: &Path, name: &str, actions: &str) -> PathBuf {
+    fn skill(dir: &Path, name: &str, declares: &str) -> PathBuf {
         let folder = dir.join(name);
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("SKILL.md"), format!("---\nname: {name}\ndescription: Says: hi\n{actions}\n---\nactions:\n  body: [sh, mark.sh]\n")).unwrap();
+        std::fs::write(folder.join("SKILL.md"), format!("---\nname: {name}\ndescription: Says: hi\n{declares}\n---\nactions:\n  body: [sh, mark.sh]\n")).unwrap();
         std::fs::write(folder.join("mark.sh"), "{ pwd; echo \"$@\"; cat; } > out\n").unwrap();
         folder
     }
 
+    fn skills(dirs: &[&Path]) -> BTreeMap<OsString, PathBuf> {
+        SkillsDirs::new(dirs[0].into(), dirs[1..].iter().map(PathBuf::from).collect()).skills()
+    }
+
     fn registered(dirs: &[&Path], name: &str) -> bool {
-        registry(&SkillsDirs::new(dirs[0].into(), dirs[1..].iter().map(PathBuf::from).collect()).skills(), Duration::from_secs(5))
-            .dispatch(name, json!({})).is_some()
+        actions(&skills(dirs), Duration::from_secs(5)).check(name).is_ok()
+    }
+
+    /// What the data provider [name] in [dir] gives, and how it ends.
+    async fn provided(dir: &Path, name: &str) -> (Vec<Result<Value, String>>, Result<(), String>) {
+        let given = Arc::<Mutex<Vec<_>>>::default();
+        let give = given.clone();
+        let ended = providers(&skills(&[dir]), Duration::from_millis(500)).provide(name, json!({"of": 1}), Box::new(move |gave| give.lock().unwrap().push(gave))).expect(name).await;
+        (std::mem::take(&mut *given.lock().unwrap()), ended)
     }
 
     // SKILL-5
@@ -270,10 +311,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = std::fs::canonicalize(dir.path()).unwrap().join("jobs");
         skill(dir.path(), "jobs", "actions:\n  # marks one\n  mark: [\"sh\", \"mark.sh\", --count, 2]\n\n  block:\n    - sh\n    - ./mark.sh\nlicense: MIT");
-        let skills = SkillsDirs::new(dir.path().into(), Vec::new()).skills();
         let given = json!({"action": "jobs.mark", "inputs": {"name": "Ada"}, "source": {}});
 
-        registry(&skills, Duration::from_secs(5)).dispatch("jobs.mark", given.clone()).unwrap().await.unwrap();
+        actions(&skills(&[dir.path()]), Duration::from_secs(5)).dispatch("jobs.mark", given.clone()).unwrap().await.unwrap();
 
         let out = std::fs::read_to_string(folder.join("out")).unwrap();
         let mut lines = out.lines();
@@ -310,10 +350,10 @@ mod tests {
         let skills = dir.path().join("skills");
         crate::agent::write_builtin_skills(&skills).unwrap();
         let skill = &skills.join("saambha-agents");
-        let command = within(declared(&std::fs::read_to_string(skill.join("SKILL.md")).unwrap()).into_iter().find(|(name, _)| name == "prs").unwrap().1, skill).unwrap();
+        let command = scripts(&[("saambha-agents".into(), skill.clone())].into(), "data", provider).into_iter().find(|(script, _)| script.name == "saambha-agents.prs").unwrap().0.command;
         let path = format!("PATH={}:{}", dir.path().display(), std::env::var("PATH").unwrap());
         let with_gh: Vec<String> = ["sh", "-c", "chmod +x \"$0/gh\"; exec env \"$@\"", dir.path().to_str().unwrap(), &path].map(String::from).into_iter().chain(command).collect();
-        let printed = run("prs", &with_gh, skill, given.as_bytes(), Duration::from_secs(20)).await;
+        let printed = run(&Script { name: "prs".into(), command: with_gh, folder: skill.clone() }, given.as_bytes(), Duration::from_secs(20)).await;
         (printed.map(|printed| serde_json::from_str(&printed).unwrap()), std::fs::read_to_string(dir.path().join("asked")).unwrap_or_default())
     }
 
@@ -341,6 +381,51 @@ mod tests {
         assert!(prs(&gh, r#"{"state": "lost"}"#).await.0.unwrap_err().contains("isn't one of"));
     }
 
+    // SKILL-7
+    #[tokio::test]
+    async fn a_skills_data_providers_are_apart_from_its_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = skill(dir.path(), "jobs", "actions:\n  mark: [sh, mark.sh]\n  both: [sh, mark.sh]\ndata:\n  both: [sh, two.sh]\n  once: {run: [sh, two.sh]}\n  not: {run: [sh, two.sh], stream: false}\n\
+            \x20 live: {run: [sh, two.sh], stream: true}\n  more:\n    stream: true\n    run:\n      - sh\n      - two.sh\n  up: [sh, ../mark.sh]\n  gone: {run: [sh, gone.sh]}\n  none: {stream: true}");
+        std::fs::write(folder.join("two.sh"), "echo '[1,'; echo '2]'\n").unwrap();
+        std::fs::write(dir.path().join("mark.sh"), "").unwrap();
+        let providers = providers(&skills(&[dir.path()]), Duration::from_secs(5));
+        for (name, there) in [("both", true), ("mark", false), ("up", false), ("gone", false), ("none", false)] {
+            assert_eq!(providers.check(&format!("jobs.{name}")).is_ok(), there, "{name}");
+        }
+        for (name, action) in [("mark", true), ("both", true), ("once", false), ("live", false)] {
+            assert_eq!(registered(&[dir.path()], &format!("jobs.{name}")), action, "{name}");
+        }
+        // What's printed is one JSON, or one on each line.
+        for name in ["both", "once", "not"] {
+            assert_eq!(provided(dir.path(), &format!("jobs.{name}")).await, (vec![Ok(json!([1, 2]))], Ok(())), "{name}");
+        }
+        for name in ["live", "more"] {
+            let (gave, ended) = provided(dir.path(), &format!("jobs.{name}")).await;
+            assert!(gave.len() == 2 && gave.iter().all(Result::is_err) && ended.is_ok(), "{name}: {gave:?}");
+        }
+    }
+
+    // ART-8, ART-9, ART-11
+    #[tokio::test]
+    async fn a_data_provider_gives_what_it_prints_as_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = skill(dir.path(), "jobs", "data:\n  once: [sh, a.sh]\n  live: {run: [sh, a.sh], stream: true}");
+        let given = async |name: &str, script: &str| {
+            std::fs::write(folder.join("a.sh"), script).unwrap();
+            provided(dir.path(), name).await
+        };
+        assert_eq!(given("jobs.once", "cat").await, (vec![Ok(json!({"of": 1}))], Ok(())));
+        assert_eq!(given("jobs.once", "echo 1; echo offline >&2; exit 1").await, (vec![], Err("offline".into())));
+        let (gave, ended) = given("jobs.once", "echo oops").await;
+        assert!(gave.is_empty() && ended.unwrap_err().contains("isn't JSON"));
+        assert!(given("jobs.once", "sleep 5").await.1.unwrap_err().contains("took over"));
+
+        let (gave, ended) = given("jobs.live", "cat; echo; echo oops; sleep 0.7; echo 2; echo offline >&2; exit 1").await;
+        assert_eq!((gave.len(), &gave[0], &gave[2], ended), (3, &Ok(json!({"of": 1})), &Ok(json!(2)), Err("offline".into())), "it's cut short by no timeout");
+        assert!(gave[1].as_ref().unwrap_err().contains("isn't JSON"));
+    }
+
     // SKILL-2, SKILL-3
     #[test]
     fn a_later_folders_skill_has_its_own_actions_only() {
@@ -360,7 +445,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ran = async |script: &str| {
             std::fs::write(dir.path().join("a.sh"), script).unwrap();
-            run("a", &["sh".into(), "a.sh".into()], dir.path(), b"{}", Duration::from_millis(500)).await
+            run(&a(dir.path()), b"{}", Duration::from_millis(500)).await
         };
         assert_eq!(ran("echo '[1]'; echo noise >&2").await, Ok("[1]".into()));
         assert_eq!(ran("echo Traceback >&2; echo 'No network' >&2; echo >&2; exit 1").await, Err("No network".into()));
@@ -371,10 +456,14 @@ mod tests {
     /// Runs [script] as a stream in [dir]: the lines it printed, and how it ended.
     async fn streamed(dir: &Path, script: &str) -> (Vec<String>, Result<(), String>) {
         std::fs::write(dir.join("a.sh"), script).unwrap();
-        let action = Action { name: "a".into(), command: vec!["sh".into(), "a.sh".into()], folder: dir.into() };
         let mut printed = Vec::new();
-        let ended = stream(&action, br#"{"of": 1}"#, &mut |line| printed.push(String::from_utf8_lossy(line).into_owned())).await;
+        let ended = stream(&a(dir), br#"{"of": 1}"#, &mut |line| printed.push(String::from_utf8_lossy(line).into_owned())).await;
         (printed, ended)
+    }
+
+    /// The script a.sh in [dir].
+    fn a(dir: &Path) -> Script {
+        Script { name: "a".into(), command: vec!["sh".into(), "a.sh".into()], folder: dir.into() }
     }
 
     fn runs(process: &str) -> bool {
@@ -401,10 +490,9 @@ mod tests {
         assert!(left.len() == 3 && ended.is_ok() && !left.iter().any(|process| runs(process)), "{left:?}");
 
         std::fs::write(dir.path().join("a.sh"), format!("{starts}wait")).unwrap();
-        let action = Action { name: "a".into(), command: vec!["sh".into(), "a.sh".into()], folder: dir.path().into() };
         let mut started = Vec::new();
         let mut collect = |line: &[u8]| started.push(String::from_utf8_lossy(line).into_owned());
-        assert!(tokio::time::timeout(Duration::from_millis(500), stream(&action, b"{}", &mut collect)).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(500), stream(&a(dir.path()), b"{}", &mut collect)).await.is_err());
         assert_eq!(started.len(), 3);
         for _ in 0..100 {
             if !started.iter().any(|process| runs(process)) { return; }
@@ -417,11 +505,10 @@ mod tests {
     #[test]
     fn a_stream_ends_with_the_runtime_its_on() {
         let dir = tempfile::tempdir().unwrap();
-        skill(dir.path(), "jobs", "actions:\n  watch: [sh, watch.sh]");
+        skill(dir.path(), "jobs", "data:\n  watch: {run: [sh, watch.sh], stream: true}");
         std::fs::write(dir.path().join("jobs/watch.sh"), "echo $$ > next; mv next pid; sleep 300\n").unwrap();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-        let script = Streamed { skills: SkillsDirs::new(dir.path().into(), Vec::new()), name: "jobs.watch".into(), given: json!({}) };
-        let _stream = crate::streams::Stream::start(script, runtime.handle());
+        runtime.spawn(providers(&skills(&[dir.path()]), Duration::ZERO).provide("jobs.watch", json!({}), Box::new(|_| {})).unwrap());
         let pid = dir.path().join("jobs/pid");
         while !pid.exists() {
             std::thread::sleep(Duration::from_millis(10));
@@ -435,7 +522,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.sh"), "exec <&-; sleep 0.1; touch ran\n").unwrap();
 
-        run("a", &["sh".into(), "a.sh".into()], dir.path(), &vec![b' '; 1 << 20], Duration::from_secs(5)).await.unwrap();
+        run(&a(dir.path()), &vec![b' '; 1 << 20], Duration::from_secs(5)).await.unwrap();
 
         assert!(dir.path().join("ran").exists());
     }

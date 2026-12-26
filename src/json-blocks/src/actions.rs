@@ -28,12 +28,17 @@ impl ActionRegistry {
 
     /// Whether there's an action [name], else what to say.
     pub fn check(&self, name: &str) -> Result<(), String> {
-        if self.0.contains_key(name) {
-            return Ok(());
-        }
-        let known = self.0.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
-        Err(format!("the action {name:?} isn't registered: there's {}", if known.is_empty() { "none" } else { &known }))
+        check_registered("action", name, &self.0)
     }
+}
+
+/// Whether [name] is among those [registered], each a [kind], else what to say.
+pub(crate) fn check_registered<T>(kind: &str, name: &str, registered: &BTreeMap<String, T>) -> Result<(), String> {
+    if registered.contains_key(name) {
+        return Ok(());
+    }
+    let known = registered.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+    Err(format!("the {kind} {name:?} isn't registered: there's {}", if known.is_empty() { "none" } else { &known }))
 }
 
 #[cfg(test)]

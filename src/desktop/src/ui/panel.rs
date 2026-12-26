@@ -133,7 +133,7 @@ impl Panel {
     pub fn closed(&self) {
         self.open.set(false);
         if let Some(artifact) = self.artifact.borrow().as_deref() {
-            artifact.stop_streams();
+            artifact.closed();
         }
     }
 

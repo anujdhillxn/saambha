@@ -1,7 +1,7 @@
 ---
 name: saambha-agents
 description: Get a change to Saambha's own behaviour or code made by its agents (saambha-code, saambha-test, saambha-audit) rather than by hand, from its spec to a merged pull request. Use when the user asks to change, fix or add to Saambha, and when the code-cleanup or bug-hunt tasks run.
-actions:
+data:
   prs: ["python3", "prs.py"]
 ---
 

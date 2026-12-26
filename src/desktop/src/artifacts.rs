@@ -4,13 +4,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use json_blocks::{Layout, Rules};
+use json_blocks::{ProviderRegistry, Rules, read_with_data};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::database::Database;
-use crate::sources;
 
 const SLUG_CHARS: usize = 64;
 
@@ -62,17 +61,14 @@ pub struct Draft {
 
 impl Draft {
     /// The draft these make, with [body]'s component put together by [rules], in which it can have no refs,
-    /// but refers to [data].
-    pub fn new(slug: &str, title: &str, subtitle: &str, body: Value, data: Value, rules: &Rules) -> Result<Draft, String> {
+    /// but refers to [data], whose sources are among [providers].
+    pub fn new(slug: &str, title: &str, subtitle: &str, body: Value, data: Value, rules: &Rules, providers: &ProviderRegistry) -> Result<Draft, String> {
         check_slug(slug)?;
         if title.trim().is_empty() {
             return Err("the title is empty".into());
         }
         let no_refs = |value: &mut Value, _: &Rules| if value["type"] == "ref" { Err("an artifact can't have a ref: write the component itself".into()) } else { Ok(()) };
-        let names = || data.as_object().into_iter().flat_map(|data| data.keys()).map(String::as_str);
-        sources::check_names(names())?;
-        let layout = Layout::read(body, "body", &names().collect(), &Rules { resolve: Arc::new(no_refs), ..rules.clone() })?;
-        sources::check(&sources::read(&data, &layout)?, &layout, &(rules.actions)())?;
+        let layout = read_with_data(body, "body", &data, &Rules { resolve: Arc::new(no_refs), ..rules.clone() }, providers)?;
         Ok(Draft { slug: slug.into(), title: title.into(), subtitle: subtitle.into(), body: layout.body().to_string(), data: data.to_string() })
     }
 }
@@ -255,7 +251,7 @@ mod tests {
 
     fn draft(slug: &str, title: &str, body: Value) -> Result<Draft, String> {
         let rules = crate::agent::reply::rules(&[], std::path::Path::new("/nowhere"), Arc::new(json_blocks::ActionRegistry::default));
-        Draft::new(slug, title, "", body, json!({}), &rules)
+        Draft::new(slug, title, "", body, json!({}), &rules, &ProviderRegistry::default())
     }
 
     fn text(text: &str) -> Value {
@@ -358,7 +354,7 @@ mod tests {
         let kept = artifacts(&dir, 2);
         let data = json!({"a": {"value": [1]}});
         let rules = crate::agent::reply::rules(&[], std::path::Path::new("/nowhere"), Arc::new(json_blocks::ActionRegistry::default));
-        kept.save(&Draft::new("a", "First", "", text("$a.length"), data.clone(), &rules).unwrap()).unwrap();
+        kept.save(&Draft::new("a", "First", "", text("$a.length"), data.clone(), &rules, &ProviderRegistry::default()).unwrap()).unwrap();
         save(&kept, "a", "Second", "two");
 
         assert!(kept.restore("a", 1));

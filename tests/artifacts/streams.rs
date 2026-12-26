@@ -26,7 +26,7 @@ async fn moving_rows_preserve_selection(){
     assert_eq!(selected(&app,&label).await,before,"COMP-15: moved {key} after {added}, expected unchanged selection");
 }
 
-/// ART-2, ART-7, ART-11, ART-12, ART-13
+/// ART-2, ART-7, ART-11, ART-12, ART-13, SKILL-7
 #[tokio::test]
 async fn streaming_updates(){
     let [skill,slug,first,next,last,other]=std::array::from_fn(|_|word());
@@ -45,7 +45,7 @@ child.terminate()
 child.wait()
 sys.exit(0)
 "#).await;
-    let doc=json!({"title":word(),"data":{"feed":{"stream":format!("{skill}.read"),"with":{"q":"$query","tags":[true,2]}}},
+    let doc=json!({"title":word(),"data":{"feed":{"source":format!("{skill}.read"),"with":{"q":"$query","tags":[true,2]}}},
         "body":{"type":"stack","children":[{"type":"input","id":"query","value":first},
         {"type":"text","text":"Result $feed"}]}});
     let did=format!("ART-11..13: {doc}");
@@ -93,7 +93,7 @@ print(json.dumps((root/"recovered").read_text()),flush=True)
 time.sleep(60)
 "#).await;
     for (k,v) in [("initial",&initial),("error",&error),("recovered",&recovered)] {fs::write(app.path(k),v).unwrap();}
-    let doc=json!({"title":word(),"data":{"feed":{"stream":format!("{skill}.read")}},"body":{"type":"text","text":"$feed"}});
+    let doc=json!({"title":word(),"data":{"feed":{"source":format!("{skill}.read")}},"body":{"type":"text","text":"$feed"}});
     put(&app,&slug,&doc,200).await;
     act(&app,&["pick",title(&doc)]).await;
     let did=format!("ART-11 ART-13: {doc}");
