@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::refs::Rules;
+use crate::rules::Rules;
 
 /// A standard UI component. Those with children nest any others. The interactive ones (inputs, choices,
 /// checks and cards with one) hold a value the message's text can show by their [id] (see State); some
 /// trigger an [action], given the values of [inputs], or of every id if it's None (see ActionRegistry).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Component {
     /// Markdown: bold, italics, `code`, links, headings, lists, quotes.
@@ -112,19 +113,31 @@ pub enum Component {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         caption: String,
     },
-    /// What the file at [path] holds, followed while it's shown (see live): [snapshot] is what it last
-    /// validly held, when it was last [modified] (see refs::modified). Written with only the path and "live".
-    #[schemars(skip)]
-    Ref { path: String, live: bool, modified: u64, snapshot: Box<Component> },
+    /// A place in the message whose component the host puts there: what it makes of a "ref" (see Resolve).
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    #[serde(rename = "ref")]
+    Slot(Slot),
     /// In a draft, the place of a component still to come.
-    #[schemars(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     Skeleton,
+}
+
+/// A component the host can put another in place of, as it's kept (see saved::refill) and as it's drawn
+/// (see State::refill), without the rest of the message changing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    /// Where the host has it from: the host's own, kept as it is.
+    #[serde(flatten)]
+    pub source: Map<String, Value>,
+    /// What's there now, with no slots itself.
+    pub snapshot: Box<Component>,
 }
 
 /// Something to tick done: ticking it changes [done] in the component itself, as the host keeps it (see
 /// saved::set_done). [on_done] is a command for the host to run, if given, each time it's ticked or
 /// unticked, if its rules allow it. A card's has no [id], [action] or [inputs]: the card does.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Check {
     pub done: bool,
@@ -140,7 +153,8 @@ pub struct Check {
     pub inputs: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
     #[default]
@@ -148,7 +162,8 @@ pub enum Direction {
     Horizontal,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Tone {
     #[default]
@@ -158,7 +173,8 @@ pub enum Tone {
     Bad,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Item {
     Text(String),
@@ -169,7 +185,7 @@ pub enum Item {
 const MAX_COLUMNS: u32 = 4;
 
 /// The value of choices with [chosen] picked: the options, or, unless any [multiple] can be, the one.
-pub(crate) fn choice(multiple: bool, chosen: &[String]) -> Value {
+pub fn choice(multiple: bool, chosen: &[String]) -> Value {
     if multiple { chosen.into() } else { chosen.first().cloned().unwrap_or_default().into() }
 }
 
@@ -252,13 +268,13 @@ impl Component {
         }
     }
 
-    /// Gives [see] it and all the components in it, a live ref's snapshot among them.
+    /// Gives [see] it and all the components in it, a slot's snapshot among them.
     pub(crate) fn each<'a>(&'a self, see: &mut dyn FnMut(&'a Component)) {
         see(self);
         match self {
             Component::Grid { children, .. } | Component::Stack { children, .. } | Component::Card { children, .. } => children.iter().for_each(|c| c.each(see)),
             Component::List { items } => items.iter().for_each(|item| if let Item::Component(c) = item { c.each(see) }),
-            Component::Ref { snapshot, .. } => snapshot.each(see),
+            Component::Slot(slot) => slot.snapshot.each(see),
             _ => {}
         }
     }
@@ -293,7 +309,7 @@ impl Component {
         }
     }
 
-    /// The component at [path] in it: a live ref's children are its snapshot's.
+    /// The component at [path] in it: a slot's children are its snapshot's.
     pub(crate) fn at(&mut self, path: &[usize]) -> Option<&mut Component> {
         path.iter().try_fold(self, |at, &i| match at.shown() {
             Component::Grid { children, .. } | Component::Stack { children, .. } | Component::Card { children, .. } => children.get_mut(i),
@@ -305,10 +321,10 @@ impl Component {
         })
     }
 
-    /// What's drawn for it: its snapshot, if it's a live ref.
+    /// What's drawn for it: its snapshot, if it's a slot.
     pub(crate) fn shown(&mut self) -> &mut Component {
         match self {
-            Component::Ref { snapshot, .. } => snapshot,
+            Component::Slot(slot) => &mut slot.snapshot,
             other => other,
         }
     }
@@ -357,7 +373,7 @@ impl Component {
             Component::Choices { text, options, chosen, .. } => std::iter::once(text.clone()).filter(|t| !t.is_empty())
                 .chain(options.iter().enumerate().map(|(i, o)| format!("{}. {o}{}", i + 1, if chosen.contains(o) { " (chosen)" } else { "" })))
                 .collect(),
-            Component::Ref { snapshot, .. } => vec![snapshot.text()],
+            Component::Slot(slot) => vec![slot.snapshot.text()],
             Component::Skeleton => Vec::new(),
         };
         parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
@@ -367,11 +383,7 @@ impl Component {
 #[cfg(test)]
 mod tests {
     use crate::saved::as_text;
-    use crate::testing;
-
-    fn kept(written: &str) -> Result<String, String> {
-        testing::kept(written, &testing::rules(&[]))
-    }
+    use crate::testing::kept;
 
     #[test]
     fn an_image_needs_a_src_wherever_it_is() {

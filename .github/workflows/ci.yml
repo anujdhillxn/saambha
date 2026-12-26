@@ -59,10 +59,13 @@ jobs:
         with:
           workspaces: |
             src/json-blocks
+            src/json-blocks-gtk
             src/desktop
             tests
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: src/json-blocks
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src/json-blocks-gtk
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: src/desktop
       - run: cargo clippy --all-targets -- -D warnings
@@ -83,9 +86,12 @@ jobs:
         with:
           workspaces: |
             src/json-blocks
+            src/json-blocks-gtk
             src/desktop
       - run: cargo test
         working-directory: src/json-blocks
+      - run: cargo test
+        working-directory: src/json-blocks-gtk
       - run: xvfb-run -a cargo test # a display for tests/ui.rs
         working-directory: src/desktop
 

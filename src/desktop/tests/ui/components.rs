@@ -83,6 +83,32 @@ pub(super) fn a_live_ref_follows_its_file_while_shown(world: &World) -> Result<(
     rename(&text("four"));
     becomes("four");
     let mut problems = Vec::new();
+    // Written over and over, as a script reporting its progress does, each shows at once, even while the
+    // history can't be written: renamed onto, written whole, or by a script that keeps it open.
+    linger();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let kept_open = std::cell::OnceCell::new();
+    let write_open = |json: &str| {
+        let open = kept_open.get_or_init(|| std::fs::File::options().write(true).open(&file).unwrap());
+        std::os::unix::fs::FileExt::write_all_at(open, json.as_bytes(), 0).unwrap();
+    };
+    let write = |json: &str| std::fs::write(&file, json).unwrap();
+    let ways = [("renamed", &rename as &dyn Fn(&str)), ("written", &write), ("kept open", &write_open)];
+    for (way, write) in ways {
+        for step in 0..4 {
+            let (step, written) = (format!("{way} {step}"), Instant::now());
+            write(&format!("{:<60}", text(&step))); // over all of the last one, where it isn't emptied first
+            wait_for(|| shows(&step), &format!("{step:?} to be drawn"));
+            if written.elapsed() > Duration::from_millis(300) {
+                problems.push(format!("{step:?} took {:?} to show", written.elapsed()));
+            }
+        }
+    }
+    assert!(kept().ends_with("four"), "the history was written while it was locked");
+    db.execute_batch("COMMIT").unwrap();
+    becomes("kept open 3");
+    rename(&text("four"));
+    becomes("four");
     if beside.parent().is_none() || !beside.is_ancestor(&world.card) {
         problems.push("the reply was drawn again whole, not in place".into());
     }

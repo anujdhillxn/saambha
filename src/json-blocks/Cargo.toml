@@ -2,16 +2,12 @@
 name = "json-blocks"
 version = "0.1.0"
 edition = "2024"
-description = "Standard UI components written as JSON, by an agent or a script: read, checked and drawn with GTK 4"
+description = "Standard UI components written as JSON, by an agent or a script: read, checked and kept, for any toolkit to draw"
+
+[features]
+schema = ["dep:schemars"]  # the components' JSON schema, for hosts that give it to a model
 
 [dependencies]
-gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_12"] }
-log = "=0.4.35"
-pulldown-cmark = { version = "=0.13.6", default-features = false }  # the text of components, in markdown
-schemars = "=1.2.3"
+schemars = { version = "=1.2.3", optional = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
-tokio = { version = "=1.53.1", features = ["sync"] }
-
-[dev-dependencies]
-tempfile = "=3.27.0"

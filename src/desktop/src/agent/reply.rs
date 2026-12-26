@@ -12,6 +12,8 @@ use std::sync::Arc;
 use json_blocks::{Component, Registered, Rules, partial, saved};
 use serde::{Deserialize, Serialize};
 
+use crate::refs;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     /// Spoken aloud, and the reply's line in the chat.
@@ -43,12 +45,12 @@ pub struct Document {
 /// The longest "next": it's one line in the command field.
 const MAX_NEXT_CHARS: usize = 200;
 
-/// What a reply's components can point to: refs' files in one of [skills] (the skills folders) or [refs], and
+/// What a reply's components can point to: refs' files in one of [skills] (the skills folders) or [refs_dir], and
 /// scripts in one of [skills] as an on_done; and the [actions] they can trigger.
-pub fn rules(skills: &[PathBuf], refs: &Path, actions: Registered) -> Rules {
-    let ref_dirs = skills.iter().cloned().chain([refs.to_path_buf()]).collect();
+pub fn rules(skills: &[PathBuf], refs_dir: &Path, actions: Registered) -> Rules {
+    let resolve = refs::resolver(refs::folders(skills, refs_dir));
     let skills = skills.to_vec();
-    Rules { ref_dirs, on_done: Arc::new(move |command| hook(command, &skills).map(|_| ())), actions }
+    Rules { resolve, on_done: Arc::new(move |command| hook(command, &skills).map(|_| ())), actions }
 }
 
 /// What the chat can show of the reply so far.

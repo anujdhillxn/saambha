@@ -1,5 +1,5 @@
 /* The components, by the names draw.rs gives them. The colours and lengths come from the host's theme
-   (theme.rs). */
+   (json_blocks::Theme). */
 .ui-card {
   padding: var(--space-m) var(--card-inset);
   border: var(--hairline) solid var(--border);

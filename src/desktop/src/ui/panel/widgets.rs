@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{glib, pango};
-use json_blocks::{markdown, tooltip};
+use json_blocks_gtk::{markdown, tooltip};
 
 use crate::agent::Usage;
 use crate::ui::chat;

@@ -1,33 +1,31 @@
 //! The components as widgets. Text in them is markdown. Labels wrap to the width they're given rather than
 //! ask for their text's, so a component never widens the view it's in.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk::{glib, pango};
 use gtk::prelude::*;
-use serde_json::{Value, json};
+use json_blocks::{Check, Component, Direction, Item, Slot, State, Theme, Tone, choice};
+use json_blocks::theme::Spacing;
 
-use crate::component::{Check, Component, Direction, Item, Tone, choice};
-use crate::live::{self, LiveRefs};
-use crate::state::State;
-use crate::theme::{Spacing, Theme};
 use crate::{markdown, tooltip};
 
 /// A check was ticked: its path among the components drawn (see saved::set_done) and whether it's done now.
 pub type OnDone = Box<dyn Fn(&[usize], bool)>;
 /// Choices were submitted: their path among the components drawn (see saved::choose) and the options chosen.
 pub type OnChoose = Box<dyn Fn(&[usize], &[String])>;
-
 /// An action was triggered: its name and what it's given (see Handler).
-pub type OnAct = Box<dyn Fn(&str, Value)>;
+pub type OnAct = Box<dyn Fn(&str, serde_json::Value)>;
 
 /// A label's widest, in characters: so it's as wide as it's given, wrapping, rather than as its text.
 const WRAPS: i32 = 1;
 /// The longest an image's URL may take to download before it's shown as not loaded.
 const DOWNLOAD_SECONDS: &str = "30";
+
+/// A slot was drawn: it, and the handle to refill it by.
+pub type OnSlot = Box<dyn Fn(&Slot, SlotHandle)>;
 
 /// What components are drawn for: how they look, and what they do when they're used.
 pub struct Host {
@@ -35,53 +33,60 @@ pub struct Host {
     pub done: OnDone,
     pub choose: OnChoose,
     pub act: OnAct,
-    /// Follows the files of live refs while they're drawn. None: they stay as they are.
-    pub live: Option<Rc<LiveRefs>>,
+    pub slot: OnSlot,
 }
 
 /// A message while it's drawn.
 struct Message {
     host: Rc<Host>,
-    /// It as it is now, its checks ticked or not.
-    root: RefCell<Component>,
     state: State,
 }
 
 impl Message {
-    /// The value of what goes by [id], if it has one, is now [value].
-    fn set(&self, id: Option<&str>, value: Value) {
-        if let Some(id) = id {
-            self.state.set(id, value);
-        }
-    }
-
-    /// The check at [path] is ticked, or not, as [done] says.
-    fn tick(&self, path: &[usize], done: bool) {
-        if let Some(check) = self.root.borrow_mut().at(path).and_then(|at| at.shown().checkbox_mut()) {
-            check.done = done;
-        }
-    }
-
-    /// The live ref at [path] holds [component] now.
-    fn refresh(&self, path: &[usize], component: &Component) {
-        if let Some(Component::Ref { snapshot, .. }) = self.root.borrow_mut().at(path) {
-            let old = std::mem::replace(&mut **snapshot, component.clone());
-            self.state.replace(&old, component);
-        }
-    }
-
     /// Triggers the action of the component at [path], if it has one.
     fn act(&self, path: &[usize]) {
-        let Some(source) = self.root.borrow_mut().at(path).map(|at| at.shown().clone()) else { return };
-        if let Some(action) = source.action() {
-            (self.host.act)(action, json!({"action": action, "inputs": self.state.inputs(source.inputs()), "source": source}));
+        if let Some((action, given)) = self.state.triggered(path) {
+            (self.host.act)(&action, given);
+        }
+    }
+}
+
+/// A slot while it's drawn.
+pub struct SlotHandle {
+    place: glib::WeakRef<gtk::Box>,
+    path: Vec<usize>,
+    message: Rc<Message>,
+}
+
+impl SlotHandle {
+    /// Its path among the components drawn (see saved::refill).
+    pub fn path(&self) -> &[usize] {
+        &self.path
+    }
+
+    /// Draws what [slot] holds in its place, unless that's what it shows; the rest of the message stays.
+    pub fn refill(&self, slot: &Slot) {
+        let Some(place) = self.place.upgrade() else { return };
+        if !self.message.state.refill(&self.path, slot.clone()) {
+            return;
+        }
+        while let Some(old) = place.first_child() {
+            place.remove(&old);
+        }
+        place.append(&build(&slot.snapshot, &self.path, &self.message));
+    }
+
+    /// Calls [gone] once it's no longer drawn.
+    pub fn connect_gone(&self, gone: impl Fn() + 'static) {
+        if let Some(place) = self.place.upgrade() {
+            place.connect_destroy(move |_| gone());
         }
     }
 }
 
 /// [component] as a widget, as wide as it's given.
 pub fn draw(component: &Component, host: &Rc<Host>) -> gtk::Widget {
-    let message = Message { host: host.clone(), root: RefCell::new(component.clone()), state: State::new(component) };
+    let message = Message { host: host.clone(), state: State::new(component) };
     let root = build(component, &[], &Rc::new(message));
     root.add_css_class("ui");
     root.set_halign(gtk::Align::Fill);
@@ -206,7 +211,7 @@ fn build(component: &Component, path: &[usize], message: &Rc<Message>) -> gtk::W
             if !placeholder.is_empty() {
                 entry.update_property(&[gtk::accessible::Property::Label(placeholder)]);
             }
-            entry.connect_changed(glib::clone!(#[strong] message, #[strong] id, move |entry| message.set(id.as_deref(), entry.text().as_str().into())));
+            entry.connect_changed(glib::clone!(#[strong] message, #[strong] id, move |entry| message.state.set(id.as_deref(), entry.text().as_str().into())));
             entry.connect_activate(glib::clone!(#[strong] message, #[to_owned] path, move |_| message.act(&path)));
             entry.upcast()
         }
@@ -224,24 +229,15 @@ fn build(component: &Component, path: &[usize], message: &Rc<Message>) -> gtk::W
         Component::Badge { text, tone } => {
             let badge = badge(text, tone);
             badge.set_use_markup(true);
-            state.bind(&badge, text, plain);
+            bind(&badge, text, plain, state);
             badge.set_halign(gtk::Align::Start);
             badge.upcast()
         }
         Component::Image { src, alt, caption } => image(src, alt, caption, &host.theme, state).upcast(),
-        Component::Ref { path: file, modified, snapshot, .. } => {
+        Component::Slot(slot) => {
             let place = column(0);
-            place.append(&build(snapshot, path, message));
-            if let Some(live) = &host.live {
-                let show = glib::clone!(#[weak] place, #[strong] message, #[to_owned] path, move |component: &Component| {
-                    message.refresh(&path, component);
-                    while let Some(old) = place.first_child() {
-                        place.remove(&old);
-                    }
-                    place.append(&build(component, &path, &message));
-                });
-                live::follow(&place, live.clone(), path.to_vec(), file.clone(), *modified, show);
-            }
+            place.append(&build(&slot.snapshot, path, message));
+            (host.slot)(slot, SlotHandle { place: place.downgrade(), path: path.to_vec(), message: message.clone() });
             place.upcast()
         }
         Component::Skeleton => {
@@ -380,7 +376,7 @@ fn choices(id: Option<&str>, text: &str, multiple: bool, options: &[String], cho
         button.connect_toggled(glib::clone!(#[weak] submit, #[strong] picked, #[strong] message, #[strong(rename_to = id)] id.map(String::from), move |_| {
             let picked = picked();
             submit.set_sensitive(!picked.is_empty());
-            message.set(id.as_deref(), choice(multiple, &picked));
+            message.state.set(id.as_deref(), choice(multiple, &picked));
         }));
     }
     let (path, message) = (path.to_vec(), message.clone());
@@ -393,6 +389,7 @@ fn choices(id: Option<&str>, text: &str, multiple: bool, options: &[String], cho
             }
         }
         submit.set_visible(false);
+        message.state.choose(&path, &picked);
         (message.host.choose)(&path, &picked);
     });
     column.append(&submit);
@@ -410,8 +407,7 @@ fn done_box(check: &Check, id: Option<&str>, what: &gtk::Box, path: &[usize], me
     let (id, path, message) = (id.map(String::from), path.to_vec(), message.clone());
     button.connect_toggled(glib::clone!(#[weak] what, move |button| {
         if button.is_active() { what.add_css_class("done") } else { what.remove_css_class("done") }
-        message.tick(&path, button.is_active());
-        message.set(id.as_deref(), button.is_active().into());
+        message.state.tick(&path, id.as_deref(), button.is_active());
         (message.host.done)(&path, button.is_active());
         message.act(&path);
     }));
@@ -446,10 +442,24 @@ fn tone_class(tone: &Tone) -> &'static str {
     }
 }
 
+/// Shows [text] in [label] as [markup] makes it, again each time what it refers to in [state] changes.
+fn bind(label: &gtk::Label, text: &str, markup: impl Fn(&str, &State) -> String + 'static, state: &State) {
+    label.set_label(&markup(text, state));
+    if !text.contains('$') {
+        return;
+    }
+    let (label, text) = (label.downgrade(), text.to_string());
+    state.on_change(move |state| {
+        let Some(label) = label.upgrade() else { return false };
+        label.set_label(&markup(&text, state));
+        true
+    });
+}
+
 /// [text] in a label, as [markup] makes it with what it refers to in [state].
 fn bound(text: &str, class: &str, markup: impl Fn(&str, &State) -> String + 'static, state: &State) -> gtk::Label {
     let label = label("", class);
-    state.bind(&label, text, markup);
+    bind(&label, text, markup, state);
     label
 }
 

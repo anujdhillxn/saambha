@@ -52,7 +52,7 @@ impl Rgba {
     }
 }
 
-impl From<Rgba> for gdk::RGBA {
+impl From<Rgba> for json_blocks::theme::Rgba {
     fn from(color: Rgba) -> Self {
         Self::new(color.red as f32, color.green as f32, color.blue as f32, color.alpha as f32)
     }
@@ -233,13 +233,13 @@ pub fn stylesheet() -> String {
     ];
     let mut css: String = named.iter().map(|(name, color)| format!("@define-color {name} {};\n", color.css())).collect();
     css.push_str(&with_lengths(include_str!("style.css")));
-    css.push_str(&blocks().css());
+    css.push_str(&json_blocks_gtk::css(&blocks()));
     css
 }
 
 /// [css] with each var(--name) the length of that name, in pixels.
 fn with_lengths(css: &str) -> String {
-    json_blocks::theme::fill(css, |name| {
+    json_blocks_gtk::fill(css, |name| {
         let length = LENGTHS.iter().find(|(known, _)| *known == name).unwrap_or_else(|| panic!("no length --{name} in theme.rs"));
         format!("{}px", length.1)
     })

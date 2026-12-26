@@ -265,7 +265,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         status,
         open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
         new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
-        history: crate::history::open(&dir.path().join("history.sqlite3"), &crate::history::Tuning { busy: std::time::Duration::from_secs(5), cache_kib: 64 }, clock.clone()).unwrap(),
+        history: crate::history::open(&dir.path().join("history.sqlite3"), &crate::history::Tuning { busy: std::time::Duration::from_secs(1), cache_kib: 64 }, clock.clone()).unwrap(),
         titler,
         log: LogFile::new(dir.path().join("saambha.log"), 1000),
         transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),

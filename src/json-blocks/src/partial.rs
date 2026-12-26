@@ -4,7 +4,7 @@
 use serde_json::{Map, Value};
 
 use crate::component::Component;
-use crate::refs::{Rules, resolve};
+use crate::rules::Rules;
 use crate::tree::{Node, Tree};
 
 /// A JSON object cut short (see close).
@@ -121,12 +121,12 @@ pub(crate) fn atomic(kind: &str) -> bool {
     matches!(kind, "image" | "choices" | "ref")
 }
 
-/// What can be shown so far of [components], one or a flat list of them (see refs::assemble), from an
+/// What can be shown so far of [components], one or a flat list of them (see assemble), from an
 /// object closed with [unfinished].
 pub fn draft(components: Value, unfinished: bool, rules: &Rules) -> Option<Component> {
     let mut tree = Tree::new(components, "", unfinished).ok()?;
     for node in &mut tree.nodes {
-        if resolve(&mut node.value, rules).is_err() { node.value = Value::Null; }
+        if (rules.resolve)(&mut node.value, rules).is_err() { node.value = Value::Null; }
     }
     let component: Component = serde_json::from_value(tree.build(readable)?).ok()?;
     component.validate_but_actions(rules).ok()?;
@@ -219,7 +219,7 @@ mod tests {
 
     fn preview(text: &str) -> Option<Component> {
         let mut closed = close(text, "reply")?;
-        draft(closed.object["reply"].take(), closed.unfinished, &testing::rules(&[]))
+        draft(closed.object["reply"].take(), closed.unfinished, &testing::rules())
     }
 
     #[test]
