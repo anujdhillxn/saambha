@@ -27,10 +27,12 @@ pub struct Theme {
     pub hairline: i32,
     /// The size of headings, names, subtitles and captions.
     pub text_small: i32,
-    /// The size of badges' text.
+    /// The size of badges' text, and a chart's.
     pub text_tiny: i32,
     /// The tallest an image is drawn, so a tall one doesn't fill the view.
     pub image_tallest: i32,
+    /// A chart's drawing, whatever is in it.
+    pub chart_height: i32,
     /// The place of a component still to come.
     pub skeleton_height: i32,
 }
@@ -48,6 +50,18 @@ pub struct Palette {
     pub good: Rgba,
     pub warn: Rgba,
     pub bad: Rgba,
+    /// A chart's series, in order: each seen on light and dark.
+    pub series: [Rgba; 8],
+}
+
+impl Palette {
+    /// The colour of the series [index] of a chart: past those there are, they come again, each time more muted.
+    pub fn of_series(&self, index: usize) -> Rgba {
+        let own = 0.6f32.powi((index / self.series.len()) as i32);
+        let (its, muted) = (self.series[index % self.series.len()], self.muted);
+        let mix = |its: f32, muted: f32| its * own + muted * (1.0 - own);
+        Rgba::new(mix(its.red, muted.red), mix(its.green, muted.green), mix(its.blue, muted.blue), mix(its.alpha, muted.alpha))
+    }
 }
 
 /// Every gap and inset is one of these steps.
@@ -62,7 +76,7 @@ pub struct Spacing {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Radii {
-    /// Of cards, tables, images and skeletons.
+    /// Of cards, tables, charts, images and skeletons.
     pub card: i32,
     pub badge: i32,
 }
@@ -79,6 +93,10 @@ impl Default for Theme {
                 good: Rgba::new(0.57, 0.81, 0.61, 1.0),
                 warn: Rgba::new(0.97, 0.88, 0.38, 1.0),
                 bad: Rgba::new(0.99, 0.63, 0.63, 1.0),
+                series: [
+                    Rgba::new(0.25, 0.56, 0.82, 1.0), Rgba::new(0.85, 0.45, 0.17, 1.0), Rgba::new(0.23, 0.62, 0.36, 1.0), Rgba::new(0.83, 0.35, 0.55, 1.0),
+                    Rgba::new(0.56, 0.45, 0.86, 1.0), Rgba::new(0.66, 0.53, 0.16, 1.0), Rgba::new(0.12, 0.61, 0.61, 1.0), Rgba::new(0.85, 0.33, 0.31, 1.0),
+                ],
             },
             spacing: Spacing { xxs: 2, xs: 4, s: 6, m: 8, l: 12 },
             radii: Radii { card: 12, badge: 10 },
@@ -87,7 +105,22 @@ impl Default for Theme {
             text_small: 12,
             text_tiny: 11,
             image_tallest: 320,
+            chart_height: 160,
             skeleton_height: 48,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // COMP-17
+    #[test]
+    fn each_series_has_its_own_colour() {
+        let palette = Theme::default().palette;
+        let colours: Vec<_> = (0..24).map(|index| palette.of_series(index)).collect();
+        assert_eq!(colours[..8], palette.series);
+        assert!(colours.iter().enumerate().all(|(i, colour)| !colours[..i].contains(colour)));
     }
 }

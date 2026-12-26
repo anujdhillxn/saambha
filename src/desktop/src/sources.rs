@@ -1,11 +1,14 @@
-//! An artifact's data (specs/artifacts.md, ART-7 to ART-9): values, and sources, skills' actions that print
-//! theirs. Which of these are to be run when, and what they gave, but not the running.
+//! An artifact's data (specs/artifacts.md, ART-7 to ART-13): values, sources, skills' actions that print theirs, and
+//! streams, those that go on printing it. Which of these are to be run when, and what they gave, but not the
+//! running (see streams for theirs).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use json_blocks::{ActionRegistry, Data, Datum, Fed, Layout, Values};
 use serde_json::{Map, Value};
+
+use crate::streams::Told;
 
 /// The data beside an artifact's body, by its names.
 pub type Definitions = BTreeMap<String, Definition>;
@@ -18,11 +21,13 @@ pub enum Definition {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
+    /// Whether it's a stream.
+    streams: bool,
     action: String,
     with: BTreeMap<String, With>,
 }
 
-/// What a source is run with.
+/// What a source or stream is run with.
 #[derive(Clone, Debug, PartialEq)]
 enum With {
     Json(Value),
@@ -34,14 +39,14 @@ enum With {
 pub fn read(data: &Value, layout: &Layout) -> Result<Definitions, String> {
     let data = data.as_object().ok_or("the data isn't an object")?;
     data.iter().map(|(name, definition)| {
-        let form = || format!("the data {name:?} is neither {{\"value\": <JSON>}} nor {{\"source\": \"<skill>.<action>\", \"with\": {{...}}}}");
+        let form = || format!("the data {name:?} is neither {{\"value\": <JSON>}} nor {{\"source\": \"<skill>.<action>\", \"with\": {{...}}}} nor {{\"stream\": \"<skill>.<action>\", \"with\": {{...}}}}");
         let fields: BTreeMap<&str, &Value> = definition.as_object().ok_or_else(form)?.iter().map(|(field, value)| (field.as_str(), value)).collect();
         let read = match fields.into_iter().collect::<Vec<_>>()[..] {
             [("value", value)] => Definition::Value(Arc::new(value.clone())),
-            [("source", Value::String(action))] => Definition::Source(Source { action: action.clone(), with: BTreeMap::new() }),
-            [("source", Value::String(action)), ("with", Value::Object(with))] => {
+            [(how @ ("source" | "stream"), Value::String(action))] => Definition::Source(Source { streams: how == "stream", action: action.clone(), with: BTreeMap::new() }),
+            [(how @ ("source" | "stream"), Value::String(action)), ("with", Value::Object(with))] => {
                 let with = with.iter().map(|(key, value)| Ok((key.clone(), With::read(value, layout).map_err(|why| format!("the data {name:?} {why}"))?)));
-                Definition::Source(Source { action: action.clone(), with: with.collect::<Result<_, String>>()? })
+                Definition::Source(Source { streams: how == "stream", action: action.clone(), with: with.collect::<Result<_, String>>()? })
             }
             _ => return Err(form()),
         };
@@ -61,6 +66,11 @@ impl With {
         }
         Ok(With::Json(value.clone()))
     }
+}
+
+/// What was [printed] as data.
+pub fn printed(printed: &[u8]) -> Result<Value, String> {
+    serde_json::from_slice(printed).map_err(|e| format!("what it printed isn't JSON: {e}"))
 }
 
 /// Whether data can have these [names] beside the components' ids in [layout].
@@ -89,7 +99,7 @@ pub fn check(definitions: &Definitions, layout: &Layout, actions: &ActionRegistr
         let (mut seen, mut pending) = (BTreeSet::new(), vec![*name]);
         while let Some(needed) = pending.pop().and_then(|at| needs.get(at)) {
             if needed.contains(name) {
-                return Err(format!("the source {name:?} depends on itself, through the options or the value of what it's run with"));
+                return Err(format!("the data {name:?} depends on itself, through the options or the value of what it's run with"));
             }
             pending.extend(needed.iter().filter(|next| seen.insert(**next)));
             pending.retain(|next| needs.contains_key(next));
@@ -113,20 +123,26 @@ impl Source {
     }
 }
 
-/// A run of a source to start.
+/// A run of a source or stream to start.
 #[derive(Debug, PartialEq)]
 pub struct Run {
     pub name: String,
-    /// Which run it is, to tell Sources::ran of.
+    /// Which run it is, to tell Sources::ran or Sources::told of.
     pub number: u64,
+    pub streams: bool,
     pub action: String,
     pub given: Value,
 }
 
-/// Which sources to run.
+/// Which sources and streams to run.
 #[derive(Clone, Copy)]
 pub enum Due<'a> {
-    All,
+    /// All, as the artifact comes to show.
+    Opened,
+    /// The sources, and the streams that have [finished], on a refresh.
+    Refreshed { finished: &'a BTreeSet<String> },
+    /// The sources, once an action has succeeded.
+    Acted,
     /// Those run with what the component of this id holds, if it's changed since.
     With(&'a str),
     /// Those that haven't been run, or were with something else.
@@ -137,7 +153,7 @@ pub enum Due<'a> {
 #[derive(Default)]
 pub struct Sources {
     definitions: Definitions,
-    /// The latest run of each source that's been run.
+    /// The latest run of each source and stream that's been run.
     latest: BTreeMap<String, Latest>,
     data: Data,
     runs: u64,
@@ -155,7 +171,7 @@ impl Sources {
         self.define(definitions);
     }
 
-    /// Has [definitions] in place of those there: the sources in both keep what they gave.
+    /// Has [definitions] in place of those there: the sources and streams in both keep what they gave.
     pub fn define(&mut self, definitions: Definitions) {
         let was = std::mem::replace(&mut self.definitions, definitions);
         let mut data = std::mem::take(&mut self.data);
@@ -170,7 +186,7 @@ impl Sources {
         self.data.clone()
     }
 
-    /// The runs [due] while the components hold these [values], counted as started. A source run with what
+    /// The runs [due] while the components hold these [values], counted as started. One run with what
     /// waits for data itself is due once that holds something.
     pub fn start(&mut self, due: Due, values: &Values) -> Vec<Run> {
         let mut started = Vec::new();
@@ -179,7 +195,9 @@ impl Sources {
             let Some(given) = source.given(values) else { continue };
             let changed = self.latest.get(name).is_none_or(|latest| latest.given != given);
             let is_due = match due {
-                Due::All => true,
+                Due::Opened => true,
+                Due::Refreshed { finished } => !source.streams || finished.contains(name),
+                Due::Acted => !source.streams,
                 Due::With(id) => changed && source.held().any(|held| held == id),
                 Due::New => changed,
             };
@@ -188,9 +206,10 @@ impl Sources {
             }
             self.runs += 1;
             if let Some(Datum::Source(fed)) = self.data.get_mut(name) {
-                fed.running = true;
+                // A stream's data goes on being the latest there is, unless it's of another value.
+                fed.running |= !source.streams || changed && self.latest.contains_key(name);
             }
-            started.push(Run { name: name.clone(), number: self.runs, action: source.action.clone(), given: given.clone().into() });
+            started.push(Run { name: name.clone(), number: self.runs, streams: source.streams, action: source.action.clone(), given: given.clone().into() });
             self.latest.insert(name.clone(), Latest { number: self.runs, given });
         }
         started
@@ -199,7 +218,7 @@ impl Sources {
     /// The run [number] of the source [name] [gave] its data, or why it failed: whether it's its latest,
     /// the only one that counts.
     pub fn ran(&mut self, name: &str, number: u64, gave: Result<Value, String>) -> bool {
-        if self.latest.get(name).is_none_or(|latest| latest.number != number) {
+        if !self.is_latest(name, number) {
             return false;
         }
         let Some(Datum::Source(fed)) = self.data.get_mut(name) else { return false };
@@ -212,6 +231,28 @@ impl Sources {
             Err(why) => fed.failed = Some(why),
         }
         true
+    }
+
+    /// Whether [number] is the latest run of [name].
+    pub fn is_latest(&self, name: &str, number: u64) -> bool {
+        self.latest.get(name).is_some_and(|latest| latest.number == number)
+    }
+
+    /// The run [number] of the stream [name] has come to [told]: whether that's new data. None if it isn't its
+    /// latest, the only one that counts.
+    pub fn told(&mut self, name: &str, number: u64, told: Told) -> Option<bool> {
+        if !self.is_latest(name, number) {
+            return None;
+        }
+        let Some(Datum::Source(fed)) = self.data.get_mut(name) else { return None };
+        fed.failed = told.failed;
+        let gave = told.gave.filter(|gave| !fed.gave.as_ref().is_some_and(|last| Arc::ptr_eq(last, gave)));
+        let is_new = gave.is_some();
+        if is_new {
+            fed.gave = gave;
+            fed.running = false;
+        }
+        Some(is_new)
     }
 }
 
@@ -239,7 +280,8 @@ mod tests {
     #[test]
     fn data_is_values_and_sources() {
         for data in [json!({}), json!({"boards": {"value": null}, "a_1": {"value": {"b": 1}}}), json!({"jobs": {"source": "jobs.list"}}),
-                     json!({"boards": {"source": "jobs.list"}, "jobs": {"source": "jobs.list", "with": {"of": "$board", "search": "${q}", "n": 3, "cost": "$5", "text": "a $q"}}})] {
+                     json!({"boards": {"source": "jobs.list"}, "jobs": {"source": "jobs.list", "with": {"of": "$board", "search": "${q}", "n": 3, "cost": "$5", "text": "a $q"}}}),
+                     json!({"jobs": {"stream": "jobs.list"}, "more": {"stream": "jobs.list", "with": {"of": "$board"}}})] {
             assert!(checked(data.clone()).is_ok(), "{data}: {:?}", checked(data.clone()));
         }
         for (data, why) in [
@@ -247,6 +289,8 @@ mod tests {
             (json!({"jobs": {"value": 1, "with": {}}}), "is neither"), (json!({"jobs": {"source": "jobs.list", "with": []}}), "is neither"), (json!({"jobs": {"source": 1}}), "is neither"),
             (json!({"Jobs": {"value": 1}}), "name \"Jobs\""), (json!({"1a": {"value": 1}}), "name \"1a\""), (json!({"a-b": {"value": 1}}), "name"), (json!({"": {"value": 1}}), "name"),
             (json!({"item": {"value": 1}}), "name \"item\""), (json!({"q": {"value": 1}}), "\"q\" is both"), (json!({"found": {"value": 1}}), "\"found\" is both"),
+            (json!({"jobs": {"stream": 1}}), "is neither"), (json!({"jobs": {"stream": "jobs.list", "source": "jobs.list"}}), "is neither"), (json!({"jobs": {"stream": "jobs.sweep"}}), "isn't registered"),
+            (json!({"jobs": {"stream": "jobs.list", "with": {"of": "$nobody"}}}), "$nobody"), (json!({"boards": {"stream": "jobs.list", "with": {"of": "$board"}}}), "depends on itself"),
             (json!({"jobs": {"source": "jobs.sweep"}}), "isn't registered"), (json!({"jobs": {"source": "jobs.list", "with": {"of": "$nobody"}}}), "$nobody"),
             (json!({"jobs": {"source": "jobs.list", "with": {"of": "$found"}}}), "$found"), (json!({"boards": {"source": "jobs.list", "with": {"of": "$board"}}}), "depends on itself"),
         ] {
@@ -287,12 +331,12 @@ mod tests {
     #[test]
     fn sources_run_with_what_components_hold_as_that_changes() {
         let mut sources = sources();
-        assert_eq!(started(&sources.start(Due::All, &values(json!({"q": ""})))), [("boards", &json!({})), ("found_too", &json!({"q": ""}))], "the select has nothing yet");
+        assert_eq!(started(&sources.start(Due::Opened, &values(json!({"q": ""})))), [("boards", &json!({})), ("found_too", &json!({"q": ""}))], "the select has nothing yet");
         let picked = values(json!({"q": "x", "board": "A"}));
         assert_eq!(started(&sources.start(Due::With("board"), &picked)), [("jobs", &json!({"of": "A", "n": 1}))]);
         assert!(sources.start(Due::With("board"), &picked).is_empty(), "it hasn't changed");
         assert_eq!(started(&sources.start(Due::With("q"), &picked)), [("found_too", &json!({"q": "x"}))]);
-        assert_eq!(sources.start(Due::All, &picked).len(), 3);
+        assert_eq!(sources.start(Due::Opened, &picked).len(), 3);
     }
 
     // ART-8, ART-9
@@ -303,21 +347,74 @@ mod tests {
             Datum::Source(fed) => (fed.gave.as_deref().cloned(), fed.running, fed.failed.clone()),
             Datum::Value(_) => panic!(),
         };
-        let [first, second, third] = [(); 3].map(|()| sources.start(Due::All, &Values::new())[0].number);
+        let [first, second, third] = [(); 3].map(|()| sources.start(Due::Opened, &Values::new())[0].number);
         assert!(sources.ran("boards", third, Ok(json!([3]))));
         assert!(!sources.ran("boards", first, Ok(json!([1]))) && !sources.ran("boards", second, Err("late".into())));
         assert_eq!(fed(&sources), (Some(json!([3])), false, None));
-        let again = sources.start(Due::All, &Values::new())[0].number;
+        let again = sources.start(Due::Opened, &Values::new())[0].number;
         assert_eq!(fed(&sources), (Some(json!([3])), true, None));
         sources.ran("boards", again, Err("offline".into()));
         assert_eq!(fed(&sources), (Some(json!([3])), false, Some("offline".into())));
+    }
+
+    fn streams() -> Sources {
+        let mut sources = Sources::default();
+        sources.open(checked(json!({"boards": {"source": "jobs.list"}, "live": {"stream": "jobs.list", "with": {"q": "$q"}}})).unwrap());
+        sources
+    }
+
+    // ART-11, ART-13
+    #[test]
+    fn a_stream_starts_as_it_shows_as_its_value_changes_and_once_finished_on_a_refresh() {
+        let mut sources = streams();
+        let (one, two) = (values(json!({"q": "1"})), values(json!({"q": "2"})));
+        let (none, live) = (BTreeSet::new(), ["live".to_string()].into());
+        let names = |runs: Vec<Run>| runs.into_iter().map(|run| (run.name, run.streams)).collect::<Vec<_>>();
+        let (both, source, stream) = ([("boards".into(), false), ("live".into(), true)], [("boards".into(), false)], [("live".into(), true)]);
+        assert_eq!(names(sources.start(Due::Opened, &one)), both);
+        assert_eq!(names(sources.start(Due::Acted, &one)), source);
+        assert_eq!(names(sources.start(Due::Refreshed { finished: &none }, &one)), source);
+        assert_eq!(names(sources.start(Due::Refreshed { finished: &live }, &one)), both);
+        assert_eq!(names(sources.start(Due::With("q"), &one)), []);
+        assert_eq!(names(sources.start(Due::With("q"), &two)), stream);
+        assert_eq!(names(sources.start(Due::Opened, &two)), both);
+    }
+
+    // ART-11, ART-12, ART-13
+    #[test]
+    fn a_streams_data_is_dimmed_only_from_another_value_till_its_next_data() {
+        let mut sources = streams();
+        let start = |sources: &mut Sources, due: Due, q: &str| sources.start(due, &values(json!({"q": q}))).into_iter().find(|run| run.streams).unwrap().number;
+        let told = |gave: Option<&Arc<Value>>, failed: Option<&str>| Told { gave: gave.cloned(), failed: failed.map(String::from) };
+        let fed = |sources: &Sources| match &sources.data()["live"] {
+            Datum::Source(fed) => (fed.gave.as_deref().cloned(), fed.running, fed.failed.clone()),
+            Datum::Value(_) => panic!(),
+        };
+        let (one, two) = (Arc::new(json!(1)), Arc::new(json!(2)));
+        let offline = Some("offline".to_string());
+
+        let first = start(&mut sources, Due::Opened, "a");
+        assert_eq!(fed(&sources), (None, false, None));
+        assert_eq!(sources.told("live", first, told(Some(&one), None)), Some(true));
+        assert_eq!(sources.told("live", first, told(Some(&one), Some("offline"))), Some(false));
+        assert_eq!(fed(&sources), (Some(json!(1)), false, offline.clone()));
+        let again = start(&mut sources, Due::Opened, "a");
+        assert_eq!(fed(&sources), (Some(json!(1)), false, offline.clone()), "it's the same value");
+
+        let other = start(&mut sources, Due::With("q"), "b");
+        assert_eq!(fed(&sources), (Some(json!(1)), true, offline.clone()));
+        assert_eq!((sources.told("live", again, told(Some(&two), None)), sources.is_latest("live", again)), (None, false), "it was stopped");
+        sources.told("live", other, told(None, Some("offline")));
+        assert_eq!(fed(&sources), (Some(json!(1)), true, offline));
+        sources.told("live", other, told(Some(&two), None));
+        assert_eq!(fed(&sources), (Some(json!(2)), false, None));
     }
 
     // ART-5, ART-9
     #[test]
     fn a_source_saved_as_it_was_keeps_what_it_gave() {
         let mut sources = sources();
-        let run = sources.start(Due::All, &Values::new()).remove(0);
+        let run = sources.start(Due::Opened, &Values::new()).remove(0);
         sources.ran("boards", run.number, Ok(json!(["A"])));
         let gave = |sources: &Sources| matches!(&sources.data()["boards"], Datum::Source(Fed { gave: Some(_), .. }));
 

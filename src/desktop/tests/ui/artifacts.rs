@@ -369,6 +369,187 @@ pub(super) fn an_artifact_shows_its_data_as_it_comes(_: &World) -> Result<(), St
     report(problems)
 }
 
+/// ART-7, ART-11, ART-12, ART-13
+pub(super) fn a_stream_runs_while_its_artifact_shows(_: &World) -> Result<(), String> {
+    let w = artifacts_world();
+    let skill = w._dir.path().join("skills/jobs");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  watch: [sh, watch.sh]\n  mark: [sh, mark.sh]\n---\n").unwrap();
+    // Says what it's given and what process it is, then goes on printing what comes to be in lines, unless it's to finish.
+    std::fs::write(skill.join("watch.sh"), "echo \"$(cat)\" >> runs\nif [ -e finish ]; then cat lines; exit; fi\ntail -n +1 -f lines &\necho $! >> processes\nwait\n").unwrap();
+    std::fs::write(skill.join("mark.sh"), "touch marked\n").unwrap();
+    std::fs::write(skill.join("lines"), "").unwrap();
+    let print = |lines: &str| std::io::Write::write_all(&mut std::fs::File::options().append(true).open(skill.join("lines")).unwrap(), lines.as_bytes()).unwrap();
+    let process = |run: usize| std::fs::read_to_string(skill.join("processes")).unwrap_or_default().lines().nth(run).map(String::from);
+    let going = |run: usize| process(run).is_some_and(|process| Path::new("/proc").join(process).join("fd").read_dir().is_ok_and(|mut open| open.next().is_some()));
+    let body = json!({"type": "stack", "children": [{"type": "input", "id": "q"}, {"type": "button", "label": "Mark", "action": "jobs.mark"}, {"type": "text", "text": "now $live.n"}]});
+    let data = json!({"live": {"stream": "jobs.watch", "with": {"of": "$q"}}});
+    save_with(&w, "a", "Alpha", "", body.clone(), data.clone());
+    save(&w, "b", "Beta", "", json!({"type": "text", "text": "other"}));
+    open(&w, 0);
+    wait_for(|| going(0), "the stream to start");
+    assert!(!all(&shown(&w).unwrap(), "ui-skeleton").is_empty(), "it isn't shown as loading");
+    print("{\"n\": 1}\n\n");
+    wait_for(|| says(&w, "now 1"), "its first data");
+    assert!(!dimmed(&w));
+    print("oops\n");
+    wait_for(|| says(&w, "load live: what it printed"), "the error");
+    assert!(says(&w, "now 1") && !dimmed(&w));
+
+    // However fast they come, few show, the last among them.
+    let label = all(&shown(&w).unwrap(), "ui-text").into_iter().find_map(|text| text.downcast::<gtk::Label>().ok()).unwrap();
+    let (changes, since) = (Rc::new(Cell::new(0)), Instant::now());
+    let counting = label.connect_label_notify(glib::clone!(#[strong] changes, move |_| changes.set(changes.get() + 1)));
+    for n in 2..=60 {
+        print(&format!("{{\"n\": {n}}}\n"));
+        let until = Instant::now() + Duration::from_millis(10);
+        wait_for(|| Instant::now() >= until, "a moment");
+    }
+    wait_for(|| says(&w, "now 60"), "the last");
+    label.disconnect(counting);
+    assert!(!says(&w, "load live") && (2..=since.elapsed().as_millis() / 100 + 1).contains(&changes.get()), "{} changes in {:?}", changes.get(), since.elapsed());
+
+    // An action, a refresh and a save leave it running.
+    find(&shown(&w).unwrap(), "ui-button").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+    wait_for(|| skill.join("marked").exists(), "the action to run");
+    w.services.refresh_artifact("a");
+    told(&w);
+    save_with(&w, "a", "Alpha 2", "", body, data);
+    linger();
+    assert!(runs(&skill).len() == 1 && going(0) && !dimmed(&w));
+
+    // Another value starts it again, once that rests.
+    let field = first_of::<gtk::Entry>(&shown(&w).unwrap()).unwrap();
+    std::fs::write(skill.join("lines"), "").unwrap();
+    field.set_text("x");
+    field.set_text("xy");
+    assert!(going(0) && !dimmed(&w));
+    wait_for(|| going(1), "it to start again");
+    assert!(dimmed(&w) && says(&w, "now 60"), "what it last gave went, or isn't dimmed");
+    wait_for(|| !going(0), "the first to stop");
+    assert_eq!(runs(&skill), [json!({"of": ""}), json!({"of": "xy"})]);
+    print("{\"n\": 61}\n");
+    wait_for(|| says(&w, "now 61") && !dimmed(&w), "its data");
+
+    // It runs only while the chat's open, whatever is still to come.
+    field.set_text("z");
+    w.panel.closed();
+    wait_for(|| !going(1), "it to stop as the chat closes");
+    linger();
+    told(&w);
+    assert_eq!(runs(&skill).len(), 2, "it started with the chat closed");
+    w.panel.reopened();
+    assert!(says(&w, "now 61") && dimmed(&w), "it's of another value");
+    wait_for(|| going(2) && says(&w, "now 61") && !dimmed(&w), "it to start as the chat opens");
+
+    // Another artifact, or the conversation, in its place stops it.
+    open(&w, 1);
+    wait_for(|| !going(2), "it to stop as another opens");
+    open(&w, 0);
+    wait_for(|| going(3), "it to start as it opens");
+    section(&w, "Conversations");
+    wait_for(|| !going(3), "it to stop as the conversation shows");
+
+    // Finished, it starts again on a refresh, and by nothing else.
+    std::fs::write(skill.join("finish"), "").unwrap();
+    section(&w, "Artifacts");
+    open(&w, 0);
+    wait_for(|| says(&w, "now 61"), "all it gives");
+    linger();
+    find(&shown(&w).unwrap(), "ui-button").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+    linger();
+    assert_eq!(runs(&skill).len(), 5);
+    print("{\"n\": 62}\n");
+    w.services.refresh_artifact("a");
+    told(&w);
+    assert!(!dimmed(&w));
+    wait_for(|| says(&w, "now 62"), "it to run again");
+    assert!(!says(&w, "load live") && runs(&skill).len() == 6);
+    Ok(())
+}
+
+/// COMP-15, COMP-18
+pub(super) fn a_table_and_a_chart_change_in_place(_: &World) -> Result<(), String> {
+    let w = artifacts_world();
+    let body = json!({"type": "stack", "children": [{"type": "table", "columns": "$t.columns", "rows": "$t.rows"},
+        {"type": "chart", "title": "Load", "labels": "$c.labels", "series": [{"name": "CPU", "values": "$c.cpu"}]}]});
+    let show = |columns: &[&str], rows: serde_json::Value, cpu: &[u32]| save_with(&w, "a", "Alpha", "", body.clone(),
+        json!({"t": {"value": {"columns": columns, "rows": rows}}, "c": {"value": {"labels": cpu, "cpu": cpu}}}));
+    show(&["Host", "Load"], json!([["a", "1"], ["b", "2"], ["c", "3"]]), &[1, 2]);
+    open(&w, 0);
+    let view = shown(&w).unwrap();
+    let cells = || all(&view, "ui-cell").into_iter().map(|cell| cell.downcast::<gtk::Label>().unwrap()).collect::<Vec<_>>();
+    let texts = || cells().iter().map(|cell| cell.text().to_string()).collect::<Vec<_>>();
+    let (was, plot) = (cells(), find(&view, "ui-chart").unwrap());
+    was[5].select_region(0, 1);
+
+    show(&["Host", "Load"], json!([["c", "3"], ["d", "4"], ["a", "5"]]), &[1, 2, 3]);
+
+    assert_eq!(texts(), ["c", "3", "d", "4", "a", "5"]);
+    let now = cells();
+    assert!((&now[0], &now[1], &now[4], &now[5]) == (&was[4], &was[5], &was[0], &was[1]), "the rows that stay were drawn again");
+    assert_eq!(now[1].selection_bounds(), Some((0, 1)), "what was selected isn't");
+    assert!(was[2].parent().is_none() && find(&view, "ui-chart").unwrap() == plot);
+    lay_out(&w);
+    let mut problems = Vec::new();
+    walk(&w.card, &w.card, &mut problems);
+    let tops: Vec<_> = now.iter().step_by(2).map(|cell| bounds(cell, &w.card).y()).collect();
+    let last: Vec<_> = now.iter().map(|cell| cell.has_css_class("last-row")).collect();
+    if !tops.is_sorted() || last != [false, false, false, false, true, true] {
+        problems.push(format!("the rows are at {tops:?}, the last ones {last:?}"));
+    }
+
+    now[1].select_region(0, 0); // GTK's Broadway backend crashes as a label with a selection goes
+    show(&["Host", "Heat"], json!([["c", "3"]]), &[]);
+    assert!(texts() == ["c", "3"] && cells()[0] != now[0], "other columns are another table");
+    report(problems)
+}
+
+/// COMP-17
+pub(super) fn a_chart_fits_its_place(_: &World) -> Result<(), String> {
+    let w = artifacts_world();
+    let long = "a name long enough that a legend with a few of them has to wrap";
+    let labels: Vec<_> = (0..500).map(|i| format!("label {i}")).collect();
+    let values: Vec<_> = (0..500).map(|i| (i % 7 != 0).then(|| f64::from(i) * 1e6)).collect();
+    let chart = |rest: serde_json::Value| {
+        let mut chart = json!({"type": "chart", "title": long, "unit": " requests a second", "labels": labels,
+            "series": [{"name": long, "values": values}, {"name": "B", "values": values}, {"name": "C", "values": vec![(); 500]}]});
+        chart.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+        chart
+    };
+    let empty = json!({"title": "", "labels": [], "series": [{"name": "A", "values": []}]});
+    let one = json!({"title": "", "labels": [long], "series": [{"name": "A", "values": [-1]}]});
+    save(&w, "a", "Alpha", "", json!({"type": "stack", "children": [chart(json!({})), {"type": "grid", "columns": 4, "children":
+        [chart(json!({"kind": "bar"})), chart(empty.clone()), chart(one), {"type": "card", "title": "In a card", "children": [chart(json!({}))]}]}, chart(empty)]}));
+    open(&w, 0);
+    lay_out(&w);
+    let mut problems = Vec::new();
+    walk(&w.card, &w.card, &mut problems);
+    let plots = all(&shown(&w).unwrap(), "ui-chart");
+    for plot in &plots {
+        let (its, within) = (bounds(plot, &w.card), bounds(&plot.parent().unwrap(), &w.card));
+        if (its.width() - within.width()).abs() > EPSILON || (its.height() - bounds(&plots[0], &w.card).height()).abs() > EPSILON {
+            problems.push(format!("a chart is {} in {}", super::show(&its), super::show(&within)));
+        }
+    }
+    // Drawn, whatever its room.
+    w._window.present();
+    wait_for(|| w._window.is_mapped(), "window to map");
+    for plot in &plots {
+        let controllers = plot.observe_controllers();
+        let pointer = (0..controllers.n_items()).find_map(|i| controllers.item(i).and_downcast::<gtk::EventControllerMotion>()).unwrap();
+        pointer.emit_by_name::<()>("motion", &[&f64::from(plot.width() / 2), &0.0]);
+        lay_out(&w);
+        let snapshot = gtk::Snapshot::new();
+        plot.parent().unwrap().snapshot_child(plot, &snapshot);
+        if snapshot.to_node().is_none() {
+            problems.push("a chart draws nothing".into());
+        }
+    }
+    w._window.set_visible(false);
+    report(problems)
+}
+
 /// ART-10
 pub(super) fn a_tick_stays_only_if_its_action_succeeds(_: &World) -> Result<(), String> {
     let w = artifacts_world();
