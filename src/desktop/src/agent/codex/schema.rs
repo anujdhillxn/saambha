@@ -121,11 +121,11 @@ mod tests {
                 assert_eq!(children["items"]["$ref"], "#/$defs/Component");
             }
         }
-        assert_eq!(kinds, ["text", "check", "card", "grid", "stack", "table", "list", "fields", "choices", "input", "select", "button", "badge", "image", "ref"]);
-        assert!(takes_null(&variants[14]["properties"]["live"]));
-        assert!(!takes_null(&variants[14]["properties"]["path"]));
+        assert_eq!(kinds, ["text", "check", "card", "grid", "stack", "table", "chart", "list", "fields", "choices", "input", "select", "button", "badge", "image", "ref"]);
+        assert!(takes_null(&variants[15]["properties"]["live"]));
+        assert!(!takes_null(&variants[15]["properties"]["path"]));
         // Empty, these would mean something else than left out.
-        for (kind, optional) in [(1, &["id", "action", "inputs"][..]), (2, &["id"]), (8, &["id"]), (9, &["id", "value", "placeholder", "action", "inputs"]), (10, &["id", "value"]), (11, &["inputs", "tone"])] {
+        for (kind, optional) in [(1, &["id", "action", "inputs"][..]), (2, &["id"]), (9, &["id"]), (10, &["id", "value", "placeholder", "action", "inputs"]), (11, &["id", "value"]), (12, &["inputs", "tone"])] {
             for name in optional {
                 assert!(takes_null(&variants[kind]["properties"][name]), "{} {name}", kinds[kind]);
             }
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(schema["properties"]["reply"]["anyOf"].as_array().unwrap().last().unwrap(), &json!({"type": "array", "items": {"$ref": "#/$defs/Entry"}}));
         for (kind, needed) in [("Entry", &[][..]), ("Stub", &["id", "type"])] {
             let variants = schema["$defs"][kind]["anyOf"].as_array().unwrap();
-            assert_eq!(variants.len(), 15);
+            assert_eq!(variants.len(), 16);
             for variant in variants {
                 let properties = variant["properties"].as_object().unwrap();
                 assert_eq!(variant["additionalProperties"], false);

@@ -13,6 +13,7 @@ use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
 use crate::refs::Reply;
 use crate::services::Services;
+use crate::streams::Stream;
 use crate::ui::view::{ArtifactPage, First, Opening, Span, Subtasks, View, gather};
 
 #[derive(Clone)]
@@ -114,6 +115,11 @@ impl Server {
             format!("no skill has the action {name}")
         });
         async move { run?.await.map_err(|e| e.to_string())? }
+    }
+
+    /// Runs the action [name] with what it's [given] as a stream, till that's dropped.
+    pub fn stream(&self, name: &str, given: serde_json::Value) -> Stream {
+        Stream::start(self.services.streamed(name, given), &self.runtime)
     }
 
     /// What the file at [path], a live ref's, holds now, read on the server's runtime.

@@ -99,6 +99,8 @@ pub struct Panel {
     /// The artifact open, in its pane.
     artifact: RefCell<Option<Mounted<Rc<artifact_view::ArtifactView>>>>,
     artifact_pane: gtk::Overlay,
+    /// Whether the chat is open, which an artifact's data comes only while it is.
+    open: Rc<std::cell::Cell<bool>>,
     header: Mounted<header::Bar>,
     /// Whether the sidebar is open, kept for next time.
     listing: Saved<bool>,
@@ -127,9 +129,18 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Has what runs only while the chat is open stop, as it closes (ART-11).
+    pub fn closed(&self) {
+        self.open.set(false);
+        if let Some(artifact) = self.artifact.borrow().as_deref() {
+            artifact.stop_streams();
+        }
+    }
+
     /// Has it show what's latest as the chat opens with it again, soon after it closed: the end of the
-    /// conversation, and the artifact's data (ART-8).
+    /// conversation, and the artifact's data (ART-8, ART-11).
     pub fn reopened(&self) {
+        self.open.set(true);
         if let Some(chat) = self.content() {
             if chat.window.borrow().later {
                 self.shown.take();
@@ -140,7 +151,7 @@ impl Panel {
         if let Some(artifact) = self.artifact.borrow().as_deref() {
             // This makes up for any refresh asked for while it was closed.
             self.activity.borrow_mut().refreshed = self.server.services.status.activity().refreshed;
-            artifact.refresh(self.state.artifact.borrow().as_ref().map(|open| open.slug.as_str()));
+            artifact.reopened();
         }
     }
 

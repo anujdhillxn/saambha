@@ -1,4 +1,4 @@
-//! Standard UI components (text, cards, grids, tables, checks, inputs, buttons, choices, images...) written as JSON by an
+//! Standard UI components (text, cards, grids, tables, charts, checks, inputs, buttons, choices, images...) written as JSON by an
 //! agent or a script: read, checked and kept, for a host to draw with the toolkit it has.
 //!
 //! - Reading: [assemble] puts what was written, nested or as a flat list, together as one [Component]'s
@@ -14,6 +14,7 @@
 
 mod actions;
 mod board;
+mod chart;
 mod component;
 mod layout;
 pub mod partial;
@@ -25,6 +26,7 @@ mod tree;
 
 pub use actions::{ActionRegistry, Handler, Registered, Run};
 pub use board::{Data, Datum, Fed, Ticked};
+pub use chart::{Chart, ChartKind, Scale, Series, labels_shown};
 pub use component::{Check, Component, Direction, Framed, Item, Slot, Tone, choice};
 pub use layout::{Layout, is_name};
 pub use rules::{Resolve, Rules, assemble};

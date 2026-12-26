@@ -65,7 +65,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 43] = [
+    let checks: [(&str, Check); 46] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -106,6 +106,9 @@ pub(super) fn run() -> std::process::ExitCode {
         ("an_open_artifact_changes_in_place", an_open_artifact_changes_in_place),
         ("using_an_artifact_leaves_it_as_its_kept", using_an_artifact_leaves_it_as_its_kept),
         ("an_artifact_shows_its_data_as_it_comes", an_artifact_shows_its_data_as_it_comes),
+        ("a_stream_runs_while_its_artifact_shows", a_stream_runs_while_its_artifact_shows),
+        ("a_table_and_a_chart_change_in_place", a_table_and_a_chart_change_in_place),
+        ("a_chart_fits_its_place", a_chart_fits_its_place),
         ("a_tick_stays_only_if_its_action_succeeds", a_tick_stays_only_if_its_action_succeeds),
         ("an_older_version_is_only_read_till_restored", an_older_version_is_only_read_till_restored),
         ("task_view_shows_linked_runs_and_opens_a_run_conversation", task_view_shows_linked_runs_and_opens_a_run_conversation),

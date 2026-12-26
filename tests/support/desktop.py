@@ -262,6 +262,20 @@ def main(pid, command, *args):
         return 1
     root.set_cache_mask(Atspi.Cache.NONE)
     root.clear_cache()
+    if command == "description-of":
+        for node in everything(root):
+            if node.get_name() == args[0] and node.get_description():
+                print(node.get_description())
+        return 0
+    if command == "selected-text":
+        for node in everything(root):
+            if node.get_name() == args[0]:
+                text = node.get_text_iface()
+                if text and text.get_n_selections():
+                    span = Atspi.Text.get_selection(text, 0)
+                    print(Atspi.Text.get_text(text, span.start_offset, span.end_offset))
+                    return 0
+        return 1
     if command == "names":
         for node in everything(root):
             for text in (node.get_name(), node.get_description()):
@@ -378,11 +392,11 @@ def main(pid, command, *args):
                     print(content)
                     return 0
         return 1
-    if command == "drag":
+    if command in ("drag", "drag-name"):
         for i in range(root.get_child_count()):
             window = root.get_child_at_index(i)
             for node in showing(window):
-                if not (node.get_description() or "").startswith(args[0]):
+                if not ((node.get_description() or "").startswith(args[0]) if command == "drag" else node.get_name() == args[0]):
                     continue
                 box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
                 size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)

@@ -12,20 +12,45 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use json_blocks::ActionRegistry;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use yaml_rust2::{Yaml, YamlLoader};
+
+use crate::agent::SkillsDirs;
+use crate::streams::{OnLine, Script};
 
 /// The most of what a failed action says that's shown.
 const WHY_CHARS: usize = 200;
+/// In the environment of a stream's processes, which one's they are.
+const STREAM: &str = "SAAMBHA_STREAM";
+
+/// An action a skill declares.
+struct Action {
+    name: String,
+    command: Vec<String>,
+    folder: PathBuf,
+}
 
 /// The actions of [skills] (each skill's folder by its name), each stopped if it takes over [timeout].
 /// One whose script isn't a file in its skill's folder isn't among them.
 pub fn registry(skills: &BTreeMap<OsString, PathBuf>, timeout: Duration) -> ActionRegistry {
     let mut registry = ActionRegistry::default();
+    for Action { name, command, folder } in actions(skills) {
+        registry.register(name.clone(), Box::new(move |given| {
+            let (name, command, folder) = (name.clone(), command.clone(), folder.clone());
+            Box::pin(async move { run(&name, &command, &folder, given.to_string().as_bytes(), timeout).await })
+        }));
+    }
+    registry
+}
+
+fn actions(skills: &BTreeMap<OsString, PathBuf>) -> Vec<Action> {
+    let mut actions = Vec::new();
     for (skill, folder) in skills {
         let text = std::fs::read_to_string(folder.join("SKILL.md")).unwrap_or_default();
         for (action, command) in declared(&text) {
@@ -34,14 +59,112 @@ pub fn registry(skills: &BTreeMap<OsString, PathBuf>, timeout: Duration) -> Acti
                 log::debug!("Leaving out the action {name}: its script isn't a file in {}", folder.display());
                 continue;
             };
-            let folder = folder.clone();
-            registry.register(name.clone(), Box::new(move |given| {
-                let (name, command, folder) = (name.clone(), command.clone(), folder.clone());
-                Box::pin(async move { run(&name, &command, &folder, given.to_string().as_bytes(), timeout).await })
-            }));
+            actions.push(Action { name, command, folder: folder.clone() });
         }
     }
-    registry
+    actions
+}
+
+/// The action [name] of the [skills], as they are each time it's run, run as a stream (ART-11).
+pub struct Streamed {
+    pub skills: SkillsDirs,
+    pub name: String,
+    pub given: serde_json::Value,
+}
+
+impl Script for Streamed {
+    fn run<'a>(&'a self, on_line: OnLine<'a>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let action = actions(&self.skills.skills()).into_iter().find(|action| action.name == self.name);
+            let action = action.ok_or_else(|| format!("no skill has the action {}", self.name))?;
+            stream(&action, self.given.to_string().as_bytes(), on_line).await
+        })
+    }
+}
+
+/// Runs [action], given [input], till it ends, telling [on_line] of each line it prints that isn't empty: why it
+/// failed, if it does. Every process it starts ends with it, and as this is dropped.
+async fn stream(action: &Action, input: &[u8], on_line: OnLine<'_>) -> Result<(), String> {
+    static STARTED: AtomicU64 = AtomicU64::new(0);
+    let Action { name, command, folder } = action;
+    log::info!("{name}: streaming {command:?}");
+    let marked = Marked(format!("{STREAM}={}-{}", std::process::id(), STARTED.fetch_add(1, Ordering::Relaxed)));
+    let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder).envs(marked.0.split_once('='))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|e| {
+            log::warn!("{name} couldn't run: {e}");
+            format!("it couldn't run: {e}")
+        })?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let (stdout, stderr) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let give = async move {
+        // It needn't read it.
+        let _ = stdin.write_all(input).await;
+    };
+    let mut said = None;
+    let mut hear = |line: &[u8]| said = Some(shortened(&String::from_utf8_lossy(line)));
+    let ended = async {
+        let status = child.wait().await;
+        // What it leaves running would hold its output open.
+        marked.kill();
+        status
+    };
+    let (_, (), (), status) = tokio::join!(give, lines(stdout, on_line), lines(stderr, &mut hear), ended);
+    let status = status.map_err(|e| e.to_string())?;
+    if status.success() {
+        return Ok(());
+    }
+    let why = said.unwrap_or_else(|| status.to_string());
+    log::warn!("{name} failed ({status}): {why}");
+    Err(why)
+}
+
+/// Tells [on_line] of each line of [output] that isn't empty.
+async fn lines(output: impl tokio::io::AsyncRead + Unpin, on_line: OnLine<'_>) {
+    let (mut output, mut line) = (BufReader::new(output), Vec::new());
+    while output.read_until(b'\n', &mut line).await.is_ok_and(|read| read > 0) {
+        if !line.trim_ascii().is_empty() {
+            on_line(line.trim_ascii());
+        }
+        line.clear();
+    }
+}
+
+/// The processes with this in their environment, which one passes on to those it starts, whatever group or
+/// session they're in: all killed as this is dropped.
+struct Marked(String);
+
+impl Marked {
+    fn kill(&self) {
+        let mut killed = std::collections::HashSet::new();
+        loop {
+            // Again till there are none, as one can start another meanwhile.
+            let found: Vec<i32> = std::fs::read_dir("/proc").into_iter().flatten().flatten()
+                .filter_map(|process| process.file_name().to_str()?.parse().ok())
+                .filter(|process| !killed.contains(process) && self.is_on(*process)).collect();
+            if found.is_empty() {
+                return;
+            }
+            for process in found {
+                // SAFETY: a plain syscall; the process may have ended already, which is fine.
+                unsafe { libc::kill(process, libc::SIGKILL) };
+                killed.insert(process);
+            }
+        }
+    }
+
+    fn is_on(&self, process: i32) -> bool {
+        std::fs::read(format!("/proc/{process}/environ")).is_ok_and(|environment| environment.split(|byte| *byte == 0).any(|variable| variable == self.0.as_bytes()))
+    }
+}
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn shortened(line: &str) -> String {
+    line.trim().chars().take(WHY_CHARS).collect()
 }
 
 /// The commands under "actions" in the frontmatter of [text], a SKILL.md, by their names. Only that part
@@ -105,7 +228,7 @@ async fn run(what: &str, command: &[String], folder: &Path, input: &[u8], timeou
             let said = String::from_utf8_lossy(&out.stderr);
             log::warn!("{what} failed ({}): {}", out.status, said.trim());
             // Its last line is what went wrong, after any traceback.
-            let why = said.lines().rfind(|line| !line.trim().is_empty()).map(|line| line.trim().chars().take(WHY_CHARS).collect());
+            let why = said.lines().rfind(|line| !line.trim().is_empty()).map(shortened);
             Err(why.unwrap_or_else(|| out.status.to_string()))
         }
         Ok(Err(e)) => {
@@ -243,6 +366,68 @@ mod tests {
         assert_eq!(ran("echo Traceback >&2; echo 'No network' >&2; echo >&2; exit 1").await, Err("No network".into()));
         assert!(ran("exit 3").await.unwrap_err().contains('3'));
         assert!(ran("sleep 5").await.unwrap_err().contains("took over"));
+    }
+
+    /// Runs [script] as a stream in [dir]: the lines it printed, and how it ended.
+    async fn streamed(dir: &Path, script: &str) -> (Vec<String>, Result<(), String>) {
+        std::fs::write(dir.join("a.sh"), script).unwrap();
+        let action = Action { name: "a".into(), command: vec!["sh".into(), "a.sh".into()], folder: dir.into() };
+        let mut printed = Vec::new();
+        let ended = stream(&action, br#"{"of": 1}"#, &mut |line| printed.push(String::from_utf8_lossy(line).into_owned())).await;
+        (printed, ended)
+    }
+
+    fn runs(process: &str) -> bool {
+        std::fs::read_to_string(format!("/proc/{}/stat", process.trim())).is_ok_and(|stat| !stat.contains(") Z "))
+    }
+
+    // ART-11, ART-13
+    #[tokio::test]
+    async fn a_stream_tells_of_each_line_and_how_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let lines = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+        assert_eq!(streamed(dir.path(), "cat; echo; echo; echo '  '; echo noise >&2; printf '[1]\r\n2'").await, (lines(&[r#"{"of": 1}"#, "[1]", "2"]), Ok(())));
+        assert_eq!(streamed(dir.path(), "echo 1; echo Traceback >&2; echo 'No network' >&2; echo >&2; exit 1").await, (lines(&["1"]), Err("No network".into())));
+        assert!(streamed(dir.path(), "exit 3").await.1.unwrap_err().contains('3'));
+        assert_eq!(streamed(dir.path(), "exec <&-; echo 1; exec >&-; sleep 0.1; exit 0").await, (lines(&["1"]), Ok(())));
+    }
+
+    // ART-11
+    #[tokio::test]
+    async fn a_stream_ends_with_every_process_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts = "sleep 300 & echo $!; setsid sh -c 'echo $$; exec sleep 300' & (setsid sh -c 'echo $$; exec timeout 300 sleep 300' &)\n";
+        let (left, ended) = tokio::time::timeout(Duration::from_secs(5), streamed(dir.path(), &format!("{starts}sleep 0.3"))).await.expect("it to end");
+        assert!(left.len() == 3 && ended.is_ok() && !left.iter().any(|process| runs(process)), "{left:?}");
+
+        std::fs::write(dir.path().join("a.sh"), format!("{starts}wait")).unwrap();
+        let action = Action { name: "a".into(), command: vec!["sh".into(), "a.sh".into()], folder: dir.path().into() };
+        let mut started = Vec::new();
+        let mut collect = |line: &[u8]| started.push(String::from_utf8_lossy(line).into_owned());
+        assert!(tokio::time::timeout(Duration::from_millis(500), stream(&action, b"{}", &mut collect)).await.is_err());
+        assert_eq!(started.len(), 3);
+        for _ in 0..100 {
+            if !started.iter().any(|process| runs(process)) { return; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("some of {started:?} still run");
+    }
+
+    // ART-11
+    #[test]
+    fn a_stream_ends_with_the_runtime_its_on() {
+        let dir = tempfile::tempdir().unwrap();
+        skill(dir.path(), "jobs", "actions:\n  watch: [sh, watch.sh]");
+        std::fs::write(dir.path().join("jobs/watch.sh"), "echo $$ > next; mv next pid; sleep 300\n").unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let script = Streamed { skills: SkillsDirs::new(dir.path().into(), Vec::new()), name: "jobs.watch".into(), given: json!({}) };
+        let _stream = crate::streams::Stream::start(script, runtime.handle());
+        let pid = dir.path().join("jobs/pid");
+        while !pid.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(runtime);
+        assert!(!runs(&std::fs::read_to_string(pid).unwrap()));
     }
 
     #[tokio::test]

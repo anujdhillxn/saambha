@@ -21,6 +21,9 @@ async fn data_validation() {
     refresh(&app,&slug,200).await;
     let valid=doc["data"].clone();
     for bad in [json!(null),json!([]),json!({}),json!({"prs":5}),
+        json!({"prs":{"stream":format!("{}.fetch",word())}}),
+        json!({"prs":{"stream":"saambha-agents.prs","with":{"state":"$unknown"}}}),
+        json!({"prs":{"stream":"saambha-agents.prs","value":[]}}),
         json!({"prs":{"source":format!("{}.fetch",word())}}),
         json!({"prs":{"source":"saambha-agents.prs","with":{"state":"$unknown"}}}),
         json!({"prs":{"source":"saambha-agents.prs","value":[]}}),
@@ -35,6 +38,8 @@ async fn data_validation() {
     }
     doc["data"]=valid;
     doc["body"]["children"][0]["options"]=json!("$prs");
+    put(&app,&slug,&doc,422).await;
+    doc["data"]=json!({"prs":{"stream":"saambha-agents.prs","with":{"state":"$state"}}});
     put(&app,&slug,&doc,422).await;
     doc["data"]=json!({"prs":{"value":[word()]}});
     doc["body"]=json!({"type":"stack","each":"$prs","template":{"type":"input","id":"state"}});
@@ -81,7 +86,9 @@ async fn filtered_entries_and_conditions() {
 
 // A user skill with a controllable upstream. Each call snapshots its result
 // before waiting, so a later refresh can finish with different data.
-async fn fixture(skill:&str)->App {
+async fn fixture(skill:&str)->App { scripted(skill,"").await }
+
+async fn scripted(skill:&str, script:&str)->App {
     let session=word();
     let work=support::prepare_work(&[json!({"session":session,"time":1700000000,"said":word(),"reply":word()})]);
     let home=work.path();
@@ -91,6 +98,7 @@ async fn fixture(skill:&str)->App {
     fs::write(dir.join("run.py"),format!(r#"import sys,json,pathlib,time
 root=pathlib.Path({home:?})
 args=json.load(sys.stdin)
+{script}
 key="save" if "action" in args else "query" if args else "all"
 value=(root/key).read_text()
 with (root/(key+".log")).open("a") as log:
@@ -269,6 +277,8 @@ print(json.dumps([r for r in rows if not label or label in [x['name'] for x in r
             "text":"$item.number $item.title $item.kind $item.changes $item.checks $item.link"}}});
         let slug=word();
         put(&app,&slug,&doc,200).await;
+        // Successive inserts put different rows under the same pointer; avoid a double click.
+        tokio::time::sleep(std::time::Duration::from_millis(550)).await;
         act(&app,&["pick",title(&doc)]).await;
         let got=async ||app.on_screen().await.into_iter().filter(|s|s.contains("/saambha/pull/")).collect::<Vec<_>>();
         assert!(eventually(async ||got().await==lines).await,
@@ -312,3 +322,6 @@ async fn old_revision_refreshes_on_selection_and_panel_reopen() {
         &["Restore",&format!("Current {second}")],&[&previous,body(&new)]).await;
     calls(&app,"all",&[json!({}),json!({})]).await;
 }
+
+#[path="streams.rs"]
+mod streams;

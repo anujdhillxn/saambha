@@ -10,7 +10,8 @@ use gtk::prelude::*;
 use json_blocks::{Component, Direction, State, Tone, Triggered};
 
 use crate::draw::{Message, SlotHandle};
-use crate::reuse::{Child, children, reuse};
+use crate::chart::{self, Drawing};
+use crate::reuse::{Child, children, reuse, reuse_rows};
 use crate::whole::{self, WRAPS, column, glib_escape, plain, rich};
 use crate::{markdown, tooltip};
 
@@ -76,6 +77,9 @@ enum Parts {
     Check { row: gtk::Box, done: Done, text: Option<Words> },
     Card(Box<Card>),
     Children(Vec<Node>),
+    /// The cells of a table's headings, and of its rows.
+    Table { headings: Vec<Words>, rows: Vec<Vec<Words>> },
+    Chart(Drawing),
     Input { entry: gtk::Entry, changed: glib::SignalHandlerId },
     Button(gtk::Button),
     Select { options: gtk::DropDown, picked: glib::SignalHandlerId },
@@ -150,6 +154,11 @@ impl Node {
             }
             (Parts::Card(card), Component::Card { .. }) => card.show(was, new, place),
             (Parts::Children(nodes), _) => arrange(nodes, was, new, place, Cursor { within: &self.widget, last: None }),
+            (Parts::Table { headings, rows: cells }, Component::Table { rows, .. }) => {
+                let was = if let Some(Component::Table { rows, .. }) = was { rows.as_slice() } else { &[] };
+                arrange_rows(&self.widget, headings, cells, was, rows);
+            }
+            (Parts::Chart(drawing), Component::Chart(chart)) => drawing.show(chart),
             (Parts::Input { entry, changed }, Component::Input { id, value, placeholder, .. }) => {
                 let starts = |value: &Option<String>| value.clone().unwrap_or_default();
                 if !matches!(was, Some(Component::Input { value: was, .. }) if starts(was) == starts(value)) {
@@ -265,7 +274,19 @@ fn widgets(component: &Component, place: &Rc<Place>) -> (gtk::Widget, Parts) {
             (grid.upcast(), Parts::Children(Vec::new()))
         }
         Component::List { .. } => (column(space.xs).upcast(), Parts::Children(Vec::new())),
-        Component::Table { columns, rows } => whole(whole::table(columns, rows).upcast()),
+        Component::Table { columns, .. } => {
+            let table = gtk::Grid::builder().overflow(gtk::Overflow::Hidden).css_classes(["ui-table"]).build();
+            let headings = columns.iter().map(|heading| {
+                let words = Words::new("ui-heading");
+                words.set(&glib_escape(heading));
+                words
+            }).collect();
+            (table.upcast(), Parts::Table { headings, rows: Vec::new() })
+        }
+        Component::Chart(_) => {
+            let (widget, drawing) = chart::chart(&host.theme);
+            (widget.upcast(), Parts::Chart(drawing))
+        }
         Component::Fields { fields } => whole(whole::fields(fields, space).upcast()),
         Component::Choices { id, text, multiple, options, chosen } => whole(whole::choices(id.as_deref(), text, *multiple, options, chosen, place).upcast()),
         Component::Input { .. } => {
@@ -354,12 +375,44 @@ fn arrange(nodes: &mut Vec<Node>, was: Option<&Component>, new: &Component, plac
         };
         at.put(&node.outer);
         if let Some(columns) = columns {
-            let cell = at.within.layout_manager().map(|layout| layout.layout_child(&node.outer)).and_downcast::<gtk::GridLayoutChild>().expect("a grid's cell");
-            cell.set_column(i as i32 % columns);
-            cell.set_row(i as i32 / columns);
+            place_in(at.within, &node.outer, i as i32 % columns, i as i32 / columns);
         }
         nodes.push(node);
     }
+}
+
+/// Has [cells], the rows of [table] that show what [was], under its [headings], show [new] instead: a row that stands
+/// for an earlier one keeps its cells, of which only those that differ change.
+fn arrange_rows(table: &gtk::Widget, headings: &[Words], cells: &mut Vec<Vec<Words>>, was: &[Vec<String>], new: &[Vec<String>]) {
+    let mut held: Vec<_> = cells.drain(..).map(Some).collect();
+    let kept: Vec<_> = reuse_rows(was, new).into_iter().map(|from| from.and_then(|from| held[from].take())).collect();
+    for cell in held.into_iter().flatten().flatten() {
+        detach(cell.label.upcast_ref());
+    }
+    cells.extend(kept.into_iter().zip(new).map(|(kept, row)| {
+        let its = kept.unwrap_or_else(|| row.iter().map(|_| Words::new("ui-cell")).collect());
+        its.iter().zip(row).for_each(|(cell, text)| cell.set(&markdown::to_pango(text)));
+        its
+    }));
+    let mut at = Cursor { within: table, last: None };
+    for (y, row) in std::iter::once(headings).chain(cells.iter().map(Vec::as_slice)).enumerate() {
+        for (x, Words { label, .. }) in row.iter().enumerate() {
+            label.set_yalign(0.0);
+            at.put(label.upcast_ref());
+            place_in(table, label.upcast_ref(), x as i32, y as i32);
+            // Each cell draws the lines on its right and below; the outline closes the last ones.
+            for (class, last) in [("last-column", x + 1 == row.len()), ("last-row", y == new.len())] {
+                if last { label.add_css_class(class) } else { label.remove_css_class(class) }
+            }
+        }
+    }
+}
+
+/// Puts [widget], in the grid [within], in its cell.
+fn place_in(within: &gtk::Widget, widget: &gtk::Widget, column: i32, row: i32) {
+    let cell = within.layout_manager().map(|layout| layout.layout_child(widget)).and_downcast::<gtk::GridLayoutChild>().expect("a grid's cell");
+    cell.set_column(column);
+    cell.set_row(row);
 }
 
 struct Cursor<'a> {

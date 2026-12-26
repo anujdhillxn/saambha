@@ -66,6 +66,12 @@ pub const ASKING: Rgba = Rgba::hex(0x63d0df);
 pub const STOP: Rgba = Rgba::hex(0xfda1a0);
 pub const STOP_HOVER: Rgba = Rgba::hex(0xfeb6b5);
 
+/// A chart's series, in order.
+pub const SERIES: [Rgba; 8] = [
+    Rgba::hex(0x3f8fd2), Rgba::hex(0xd9742b), Rgba::hex(0x3a9d5d), Rgba::hex(0xd4588c),
+    Rgba::hex(0x8f72dc), Rgba::hex(0xa8862a), Rgba::hex(0x1f9c9c), Rgba::hex(0xd9534f),
+];
+
 pub const SURFACE: Rgba = Rgba::hex_alpha(0x232323, 0.98);
 pub const SURFACE_DEEP: Rgba = Rgba::hex(0x1b1b1b);
 pub const DISC: Rgba = Rgba::hex(0x1b1b1b);
@@ -166,6 +172,9 @@ pub const CONVERSATION_WIDEST: i32 = 900;
 /// The tallest a reply's image is drawn, so a tall one doesn't fill the chat.
 pub const IMAGE_TALLEST: i32 = 320;
 
+/// A chart's drawing, whatever is in it: as wide as it gets in the card, a readable shape.
+pub const CHART_HEIGHT: i32 = 160;
+
 /// The place of a reply's component still to come: a small card's height.
 pub const SKELETON_HEIGHT: i32 = 48;
 
@@ -256,6 +265,7 @@ pub fn blocks() -> json_blocks::Theme {
             good: READY.into(),
             warn: ASKING.into(),
             bad: STOP.into(),
+            series: SERIES.map(Into::into),
         },
         spacing: Spacing { xxs: SPACE_XXS, xs: SPACE_XS, s: SPACE_S, m: SPACE_M, l: SPACE_L },
         radii: Radii { card: RADIUS_FIELD, badge: RADIUS_CONTROL },
@@ -264,6 +274,7 @@ pub fn blocks() -> json_blocks::Theme {
         text_small: TEXT_SMALL,
         text_tiny: TEXT_TINY,
         image_tallest: IMAGE_TALLEST,
+        chart_height: CHART_HEIGHT,
         skeleton_height: SKELETON_HEIGHT,
     }
 }
@@ -305,6 +316,21 @@ mod tests {
     fn a_replys_components_have_the_panels_look() {
         let css = stylesheet();
         assert!(css.contains(".ui-table {\n  border: 1px solid rgb(61,61,61);\n  border-radius: 12px;"), "{css}");
+    }
+
+    // COMP-17
+    #[test]
+    fn a_charts_series_are_seen_on_light_and_dark() {
+        let light = |color: Rgba| {
+            let linear = |part: f64| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+        };
+        let contrast = |a: Rgba, b: Rgba| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        for (i, color) in SERIES.into_iter().enumerate() {
+            for behind in [Rgba::hex(0xffffff), SURFACE, CONTROL] {
+                assert!(contrast(color, behind) >= 3.0, "series {i} is {} on {behind:?}", contrast(color, behind));
+            }
+        }
     }
 
     #[test]
