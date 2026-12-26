@@ -46,8 +46,8 @@ section (CHAT-10).
   renders that revision read-only alongside a *Restore* button that saves that revision's title, subtitle,
   and body as a new latest version (subject to the normal version cap).
 - **ART-5** When `PUT /artifacts/{slug}` updates the currently open artifact while the user is viewing its
-  latest revision, the header and rendered body update immediately via in-place widget reconciliation,
-  preserving scroll position and focus on unchanged interactive controls (as in COMP-6). If the user is
+  latest revision, the header and rendered body update immediately in place, preserving scroll position and
+  focus on unchanged interactive controls (as in COMP-6). If the user is
   viewing an older revision, the view stays on that revision (while updating the available version list)
   until the user switches back to latest or clicks *Restore*. Closing the sidebar via the header toggle
   keeps the open artifact visible at full width; switching to *Conversations*, *Tasks*, or *Settings* (or

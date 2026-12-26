@@ -9,8 +9,8 @@
   in that schema holds, however it was written, and keeps every change across restarts.
   An exchange whose `steps_json` or `usage_json` Saambha can't read shows without its steps or usage;
   the rest of its conversation shows as usual.
-- **HIST-2** A schema version 1 database is upgraded in place to version 2 on startup (adding the artifact
-  tables and setting `PRAGMA user_version = 2` inside a transaction) without losing any conversations or
+- **HIST-2** A schema version 1 database is upgraded in place to version 2 atomically on startup (adding
+  the artifact tables and setting `PRAGMA user_version = 2`) without losing any conversations or
   exchanges. A database Saambha can't use (not SQLite, or of any schema version other than 1 or 2) stops
   startup with an error naming the file, and is left as it was.
 - **HIST-4** A conversation opens at its latest messages. Scrolling up reveals the complete history
