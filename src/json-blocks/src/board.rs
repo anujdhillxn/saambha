@@ -20,7 +20,7 @@ pub type Data = BTreeMap<String, Datum>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Datum {
     Value(Arc<Value>),
-    /// What the host gets from elsewhere, once or again and again.
+    /// What a data provider gives, once or again and again.
     Source(Fed),
 }
 

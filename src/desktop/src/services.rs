@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use json_blocks::ActionRegistry;
+use json_blocks::{ActionRegistry, ProviderRegistry};
 
 use crate::agent::{Answer, Assistant, Options};
 use crate::history::ChatHistory;
@@ -13,7 +13,7 @@ use crate::agent::harnesses::{Harnesses, Overrides};
 use crate::agent::reply::{self, Reply};
 use crate::refs;
 use crate::runs::{Run, Runs};
-use crate::skill_actions;
+use crate::skill_scripts;
 use crate::status::Status;
 use crate::voice_output::narrator::Speaker;
 use crate::voice_input::whisper::Transcriber;
@@ -339,7 +339,7 @@ impl Services {
     /// What a reply's components can point to, with the skills folders as they are now.
     pub fn reply_rules(&self) -> json_blocks::Rules {
         let (skills, timeout) = (self.skills_dir.clone(), self.on_done_timeout);
-        reply::rules(&self.skills_dir.all(), &self.refs_dir, Arc::new(move || skill_actions::registry(&skills.skills(), timeout)))
+        reply::rules(&self.skills_dir.all(), &self.refs_dir, Arc::new(move || skill_scripts::actions(&skills.skills(), timeout)))
     }
 
     /// What the file at [path], a live ref's, holds now.
@@ -349,12 +349,12 @@ impl Services {
 
     /// The actions of the skills as they are now.
     pub fn actions(&self) -> ActionRegistry {
-        skill_actions::registry(&self.skills_dir.skills(), self.on_done_timeout)
+        skill_scripts::actions(&self.skills_dir.skills(), self.on_done_timeout)
     }
 
-    /// The skills' action [name], to run as a stream with what it's [given].
-    pub fn streamed(&self, name: &str, given: serde_json::Value) -> skill_actions::Streamed {
-        skill_actions::Streamed { skills: self.skills_dir.clone(), name: name.into(), given }
+    /// The data providers of the skills as they are now.
+    pub fn providers(&self) -> ProviderRegistry {
+        skill_scripts::providers(&self.skills_dir.skills(), self.on_done_timeout)
     }
 
     /// The reply [answer] is. One that isn't valid goes back to the agent (in [conversation]) with what's

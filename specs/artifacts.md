@@ -62,13 +62,13 @@ section (CHAT-10).
   Neither changes the artifact's `body`, `version`, or `updated_at`, and reopening the artifact shows its
   stored `body`. A `PUT` to the open artifact shows each check as the new `body`'s `done` says.
 - **ART-7** An artifact's `data` maps names to what its `body` can show (COMP-10). Each name, matching
-  `^[a-z][a-z0-9_]*$` and different from `item` and from every `id` in the body, holds one of
-  `{"value": <any JSON>}`, `{"source": "<skill>.<action>", "with": {"<key>": <value>, ...}}` or
-  `{"stream": "<skill>.<action>", "with": {"<key>": <value>, ...}}` (ART-11), whose optional
+  `^[a-z][a-z0-9_]*$` and different from `item` and from every `id` in the body, holds either
+  `{"value": <any JSON>}` or `{"source": "<skill>.<provider>", "with": {"<key>": <value>, ...}}`, whose optional
   `with` values are JSON, or `"$<id>"` for the current value of an interactive component. A write is refused
-  with `422` when `data` has another form, a source or stream isn't a registered action (SKILL-5), a `with`
-  names an `id` the body doesn't have, the body refers to data that isn't there, or a source or stream depends
-  on itself through the options of a `select`.
+  with `422` when `data` has another form, a source isn't a registered data provider (SKILL-7), even if an
+  action has its name, a `with` names an `id` the body doesn't have, the body refers to data that isn't there,
+  or a source depends on itself through the options of a `select`. A source whose provider streams (SKILL-7) is
+  a stream, which ART-11 to ART-13 are about; ART-8 and ART-9 are about the others.
 - **ART-8** A source is run with its `with`, resolved, as a JSON object on stdin (`{}` without one), and what it
   prints on stdout, as JSON, is its data. An artifact's sources run when it opens, when the chat
   panel opens with it showing, after an action one of its
@@ -82,7 +82,7 @@ section (CHAT-10).
   New data shows in place, keeping scroll position, focus, and the values of interactive components.
 - **ART-10** A tick in an artifact whose action fails is undone, with an error beside the check. One whose
   action succeeds stays until the data it comes from has reloaded.
-- **ART-11** A stream's action runs for as long as its artifact is showing, with no time limit. It is given its
+- **ART-11** A stream's provider runs for as long as its artifact is showing, with no time limit. It is given its
   `with` as a source is (ART-8), and each line it prints on stdout, as JSON, replaces its data; empty lines are
   skipped. It starts when the artifact opens, or when the chat panel opens with it showing. It is stopped, with
   every process it started, when another artifact or a conversation is shown in its place, the artifact is

@@ -147,7 +147,7 @@ fn unknown(after: &str) -> Option<usize> {
 }
 
 /// Whether data can have the [name], as it's written.
-pub fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
@@ -185,7 +185,7 @@ impl Layout {
 
     /// The layout [written], the "[field]" of something, one component or a flat list (see assemble), by
     /// [rules], beside data of these [names]: else what's wrong with it.
-    pub fn read(written: Value, field: &str, names: &BTreeSet<&str>, rules: &Rules) -> Result<Layout, String> {
+    pub(crate) fn read(written: Value, field: &str, names: &BTreeSet<&str>, rules: &Rules) -> Result<Layout, String> {
         // Only a stub's shape: what it refers to may be anywhere.
         let body = assembled(written, field, rules, |stub| Checker { known: None, rules }.component(&stub, false, 1))?;
         let layout = Layout::new(body);
@@ -200,12 +200,12 @@ impl Layout {
         &self.body
     }
 
-    pub fn ids(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
         self.ids.keys().map(String::as_str)
     }
 
     /// Whether the component [id] holds a value.
-    pub fn is_interactive(&self, id: &str) -> bool {
+    pub(crate) fn is_interactive(&self, id: &str) -> bool {
         self.ids.get(id).is_some_and(|declared| declared.names != Names::Entries)
     }
 
@@ -226,7 +226,7 @@ impl Layout {
     }
 
     /// The data of these [names] that what the component [id] offers or starts with comes from.
-    pub fn comes_from<'n>(&self, id: &str, names: &BTreeSet<&'n str>) -> BTreeSet<&'n str> {
+    pub(crate) fn comes_from<'n>(&self, id: &str, names: &BTreeSet<&'n str>) -> BTreeSet<&'n str> {
         let known = self.known(names.iter().copied());
         let (mut from, mut seen, mut pending) = (BTreeSet::new(), BTreeSet::new(), vec![id.to_string()]);
         while let Some(id) = pending.pop() {

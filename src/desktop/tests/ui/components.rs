@@ -414,7 +414,7 @@ pub(super) fn what_is_typed_and_ticked_shows_and_reaches_actions(world: &World) 
     std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  mark: [sh, mark.sh]\n---\n").unwrap();
     std::fs::write(skill.join("mark.sh"), "cat > next; mv next given\n").unwrap();
     let skills = std::collections::BTreeMap::from([("jobs".into(), skill.clone())]);
-    let actions = std::sync::Arc::new(move || saambha::skill_actions::registry(&skills, Duration::from_secs(5)));
+    let actions = std::sync::Arc::new(move || saambha::skill_scripts::actions(&skills, Duration::from_secs(5)));
     let reply = json!({"reply": [
         {"children": [
             {"type": "text", "text": "Hi **$name**, ${ok} $card $board $5"},

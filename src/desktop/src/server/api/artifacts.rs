@@ -150,17 +150,18 @@ mod tests {
         assert_eq!((w.services.artifacts.list().len(), w.services.status.activity().artifacts), (0, 0));
     }
 
-    // ART-1
+    // ART-1, ART-7, SKILL-7
     #[tokio::test]
-    async fn an_artifact_can_trigger_a_skills_actions() {
+    async fn an_artifact_can_trigger_a_skills_actions_and_show_its_data() {
         let w = world();
         let skill = w.services.skills_dir.own().join("jobs");
         std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("SKILL.md"), "---\nactions:\n  mark: [sh, mark.sh]\n---\n").unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nactions:\n  mark: [sh, mark.sh]\ndata:\n  list: [sh, mark.sh]\n---\n").unwrap();
         std::fs::write(skill.join("mark.sh"), "").unwrap();
 
-        let saved = save(&w, "jobs", json!({"title": "Jobs", "body": {"type": "button", "label": "Go", "action": "jobs.mark"}})).await;
-
-        assert_eq!(saved.0, StatusCode::OK);
+        for (action, source, expected) in [("jobs.mark", "jobs.list", StatusCode::OK), ("jobs.list", "jobs.list", StatusCode::UNPROCESSABLE_ENTITY), ("jobs.mark", "jobs.mark", StatusCode::UNPROCESSABLE_ENTITY)] {
+            let request = json!({"title": "Jobs", "body": {"type": "button", "label": "Go", "action": action}, "data": {"jobs": {"source": source}}});
+            assert_eq!(save(&w, "jobs", request).await.0, expected, "{action} {source}");
+        }
     }
 }
