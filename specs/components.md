@@ -42,9 +42,10 @@ How the chat draws the components of a reply (see the system prompt's component 
   path and its latest valid snapshot in history. While the message is shown in the chat, Saambha watches that
   file for changes (including atomic write-and-rename updates): whenever the file is rewritten with valid
   component JSON (without nested `ref`s), the rendered component updates in place in the chat and refreshes
-  its saved snapshot in history. If the file is deleted, unreadable, or contains invalid JSON, the widget
-  keeps showing its last valid snapshot without breaking the message. Live `ref`s work in both nested
-  `"reply": {...}` and flat `"reply": [...]` replies.
+  its saved snapshot in history. Updating a live `ref` preserves the chat's scroll position and keeps focus
+  on unchanged interactive controls inside it. If the file is deleted, unreadable, or contains invalid JSON,
+  the widget keeps showing its last valid snapshot without breaking the message. Live `ref`s work in both
+  nested `"reply": {...}` and flat `"reply": [...]` replies.
 - **COMP-7** An `input` component (`{"type": "input", "id": "<optional>", "value": "<optional>", "placeholder": "<optional>", "action": "<optional>", "inputs": ["<id>", ...]}`)
   renders a single-line text entry initialized to `value` (empty when omitted) with optional `placeholder`
   text; pressing Enter invokes its `action` when set. A `button` component (`{"type": "button", "label": "<non-empty>", "action": "<registered action>", "inputs": ["<id>", ...], "tone": "<optional: neutral|good|warn|bad>"}`)
