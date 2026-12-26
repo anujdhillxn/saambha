@@ -332,6 +332,9 @@ mod tests {
     /// What a run does: gives each of these, after so many ms, then ends as it says, or goes on for ever.
     type Does = (Vec<(u64, Result<Value, String>)>, Option<Result<(), String>>);
 
+    /// Each time data showed, the source that had given its anew, and when.
+    type Shown = Rc<RefCell<Vec<(Option<String>, Instant)>>>;
+
     #[derive(Default)]
     struct Runs {
         count: AtomicUsize,
@@ -354,8 +357,7 @@ mod tests {
         does: fn(usize) -> Does,
         runs: Arc<Runs>,
         values: Rc<RefCell<Values>>,
-        /// Each time data showed, the source that had given its anew.
-        shown: Rc<RefCell<Vec<Option<String>>>>,
+        shown: Shown,
     }
 
     impl DataHost for Fake {
@@ -401,7 +403,7 @@ mod tests {
         }
 
         fn show(&self, _: Data, reloaded: Option<&str>) {
-            self.shown.borrow_mut().push(reloaded.map(String::from));
+            self.shown.borrow_mut().push((reloaded.map(String::from), Instant::now()));
         }
     }
 
@@ -409,8 +411,7 @@ mod tests {
         sources: Rc<Sources>,
         runs: Arc<Runs>,
         values: Rc<RefCell<Values>>,
-        /// Each time data showed, the source that had given its anew.
-        shown: Rc<RefCell<Vec<Option<String>>>>,
+        shown: Shown,
     }
 
     fn definitions(data: Value) -> Definitions {
@@ -512,7 +513,7 @@ mod tests {
             assert_eq!(w.fed("jobs"), (Some(json!(1)), false, None));
             after(1000).await;
             assert_eq!((w.fed("jobs"), w.going()), ((Some(json!(1)), false, None), 0));
-            assert_eq!(w.shown.borrow().iter().map(Option::as_deref).collect::<Vec<_>>(), [None, None, Some("jobs")]);
+            assert_eq!(w.shown.borrow().iter().map(|(reloaded, _)| reloaded.as_deref()).collect::<Vec<_>>(), [None, None, Some("jobs")]);
 
             w.sources.refresh();
             assert_eq!(w.fed("jobs"), (Some(json!(1)), true, None));
@@ -585,6 +586,29 @@ mod tests {
         }).await;
     }
 
+    // ART-11
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_waiting_to_start_again_never_does_once_its_stopped() {
+        local(async {
+            let failing = async || {
+                let w = world(json!({"live": {"source": "watch"}}), |_| (vec![], offline()));
+                w.sources.shown();
+                after(500).await;
+                assert_eq!((w.started().len(), w.going()), (1, 0), "it isn't waiting");
+                w
+            };
+            let gone = failing().await;
+            gone.sources.gone();
+            after(100_000).await;
+            assert!(gone.started().is_empty(), "it started once it no longer showed");
+
+            let World { sources, runs, .. } = failing().await;
+            drop(sources);
+            after(100_000).await;
+            assert_eq!(runs.count.load(Ordering::SeqCst), 1, "it started once dropped");
+        }).await;
+    }
+
     // ART-12, ART-13
     #[tokio::test(start_paused = true)]
     async fn what_a_stream_last_gave_stays_with_whats_wrong_till_it_gives_more() {
@@ -623,8 +647,10 @@ mod tests {
             w.sources.shown();
             after(2000).await;
             assert_eq!(w.fed("live").0, Some(json!(100)));
-            let shown = w.shown.borrow().iter().flatten().count();
-            assert!((10..=12).contains(&shown), "{shown} shown in a second");
+            let shown: Vec<_> = w.shown.borrow().iter().filter(|(reloaded, _)| reloaded.is_some()).map(|(_, at)| *at).collect();
+            assert!(shown.len() >= 10, "only {} shown in a second", shown.len());
+            let between: Vec<_> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert!(between.iter().all(|time| *time >= Duration::from_millis(100)), "{between:?}");
         }).await;
     }
 
