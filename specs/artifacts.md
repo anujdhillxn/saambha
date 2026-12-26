@@ -69,7 +69,8 @@ section (CHAT-10).
   `id` the body doesn't have, the body refers to data that isn't there, or a source depends on itself through
   the options of a `select`.
 - **ART-8** A source is run with its `with`, resolved, as a JSON object on stdin (`{}` without one), and what it
-  prints on stdout, as JSON, is its data. An artifact's sources run when it opens, after an action one of its
+  prints on stdout, as JSON, is its data. An artifact's sources run when it opens, when the chat
+  panel opens with it showing, after an action one of its
   components triggered succeeds, and on a refresh (ART-2). When the value of an interactive component changes,
   only the sources whose `with` names it rerun, for an `input` once it has gone 300 ms without a change.
   Only the result of a source's latest run shows, whatever order runs finish in. An older revision shows
