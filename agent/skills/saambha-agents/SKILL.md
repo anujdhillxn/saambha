@@ -24,8 +24,10 @@ Rules that hold throughout:
 - **Nothing is passed between the agents but through you**, as their replies come.
 - **One `continue` at a time per agent, and only once it has replied to the last.** Two overlapping runs share its copy and trip over each other (one reports "someone else is editing"). Check first: `pgrep -af "claude.*<its conversation id>" | grep -v pgrep` lists its process while it works (a bare `pgrep -f <id>` also matches your own shell).
 - **Its copy is fixed at the commit checked out when the subtask started**: spec commits made later never reach it, so quote the changed spec text in the `continue`.
-- **Don't `saambha continue` an agent that is still working**: it stops the run ("Stopped. It changed
-  nothing."). To correct a task in flight, send the whole task again, corrected, in that `continue`.
+- **Don't `saambha continue` an agent that is still working**, not even to correct its task: the run goes on
+  beside the new one. Wait for its reply, or, if its work is no longer wanted, end its run (`kill` the
+  processes whose `/proc/<pid>/cwd` is its copy, `~/.local/share/saambha/agents/<agent>/tasks/<its
+  conversation>`) and start a new subtask from the committed spec.
 
 ## A change
 
