@@ -109,7 +109,7 @@ time.sleep(60)
 
 async fn chart(app:&App,name:&str,expected:&str){
     let read=async ||String::from_utf8_lossy(&desktop(app.pid(),&["description-of",name]).await.stdout).into_owned();
-    assert!(eventually(async ||read().await.lines().any(|s|s.replace(" ms","ms")==expected)).await,
+    assert!(eventually(async ||read().await.lines().any(|s|s==expected)).await,
         "COMP-16 COMP-18: chart {name} expected {expected}, got {:?}; screen {:?}",read().await,app.on_screen().await);
 }
 
@@ -137,6 +137,11 @@ async fn chart_data(){
     put(&app,&slug,&doc,200).await;
     chart(&app,&name,&format!("{a}: no data; {b}: no data")).await;
     assert_eq!(height().await,before,"COMP-17: chart {name} should keep fixed height after all values become null");
+
+    doc["data"]["samples"]["value"]=json!([-0.0012345678,null,1234567.8,199.785316,null]);
+    doc["body"]["children"][0]["series"][1]["values"]=json!([0,1200000.2,null,null,12.340049]);
+    put(&app,&slug,&doc,200).await;
+    chart(&app,&name,&format!("{a}: latest 199.785ms, low -0.00123457ms, high 1234568ms; {b}: latest 12.34ms, low 0ms, high 1200000ms")).await;
 }
 
 /// COMP-16, COMP-18
@@ -147,22 +152,4 @@ async fn reply_chart(){
     let body=json!({"type":"chart","labels":[word(),word()],"series":[{"name":a,"values":[7,1]}]});
     let app=App::start("claude",&[("OPEN_CONVERSATION",&session)],&[json!({"session":session,"time":1700000000,"said":word(),"reply":word(),"details":body.to_string()})]).await;
     chart(&app,"Chart",&format!("{a}: latest 1, low 1, high 7")).await;
-}
-
-/// COMP-16, COMP-18
-#[tokio::test]
-async fn chart_description_rounds_to_six_significant_digits(){
-    let app=open().await;
-    let [slug,name,a,b]=std::array::from_fn(|_|word());
-    let doc=json!({"title":word(),"body":{"type":"chart","title":name,
-        "labels":[word(),word(),word()],"series":[
-            {"name":a,"values":[-0.0012345678,1234567.8,199.785316]},
-            {"name":b,"values":[0,1200000.2,12.340049]}
-        ]}});
-    put(&app,&slug,&doc,200).await;
-    act(&app,&["pick",title(&doc)]).await;
-    let expected=format!("{a}: latest 199.785, low -0.00123457, high 1234568; {b}: latest 12.34, low 0, high 1200000");
-    let read=async ||String::from_utf8_lossy(&desktop(app.pid(),&["description-of",&name]).await.stdout).into_owned();
-    assert!(eventually(async ||read().await.lines().any(|s|s==expected)).await,
-        "COMP-16 COMP-18: sent {doc}; expected six significant digits without fractional trailing zeros, whole parts in full: {expected}; got {:?}",read().await);
 }
