@@ -1,5 +1,5 @@
 //! How the chat draws a reply's components (specs/components.md), checked by screenshot: the app shows a
-//! conversation (SAAMBHA_OPEN_CONVERSATION) whose reply holds the component, support/screen.py grabs the
+//! conversation (--open-conversation) whose reply holds the component, support/screen.py grabs the
 //! X display and reports the lines, backgrounds and text it finds, and the checks here judge them.
 //! Needs an X display (xvfb-run) with its accessibility bus.
 

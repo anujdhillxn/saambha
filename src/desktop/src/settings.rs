@@ -36,16 +36,27 @@ pub fn set_vars(overrides: Overrides, defaults: Overrides, is_set: impl Fn(&str)
     own
 }
 
-/// Settings given on the command line as --name value or --name=value (e.g. --claude-model opus), as
-/// their SAAMBHA_<NAME> overrides, and the other arguments. Those after a command that takes flags of
-/// its own (watch, subtask, artifact) are all its.
-pub fn from_args(args: &[String]) -> Result<(Overrides, Vec<String>), String> {
-    let (mut set, mut rest, mut args) = (Vec::new(), Vec::new(), args.iter());
+#[derive(Debug, Default, PartialEq)]
+pub struct Args {
+    /// Settings given as --name value or --name=value (e.g. --claude-model opus).
+    pub overrides: Overrides,
+    /// --open-conversation: the conversation to resume, with the chat panel open, at start.
+    pub open_conversation: String,
+    /// --prompt: a command to run at start, typed (in the open conversation if there is one), e.g. for
+    /// the agent to continue its work after a restart.
+    pub prompt: String,
+    /// The other arguments. Those after a command that takes flags of its own (watch, subtask, artifact)
+    /// are all its.
+    pub rest: Vec<String>,
+}
+
+pub fn from_args(args: &[String]) -> Result<Args, String> {
+    let (mut read, mut args) = (Args::default(), args.iter());
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix("--") else {
-            rest.push(arg.clone());
-            if rest.len() == 1 && ["watch", "subtask", "artifact"].contains(&arg.as_str()) {
-                rest.extend(args.cloned());
+            read.rest.push(arg.clone());
+            if read.rest.len() == 1 && ["watch", "subtask", "artifact"].contains(&arg.as_str()) {
+                read.rest.extend(args.cloned());
                 break;
             }
             continue;
@@ -54,9 +65,13 @@ pub fn from_args(args: &[String]) -> Result<(Overrides, Vec<String>), String> {
             Some((name, value)) => (name, value.to_string()),
             None => (flag, args.next().ok_or_else(|| format!("--{flag} needs a value"))?.clone()),
         };
-        set.push((format!("SAAMBHA_{}", name.replace('-', "_").to_uppercase()), value));
+        match name {
+            "open-conversation" => read.open_conversation = value,
+            "prompt" => read.prompt = value,
+            _ => read.overrides.push((format!("SAAMBHA_{}", name.replace('-', "_").to_uppercase()), value)),
+        }
     }
-    Ok((set, rest))
+    Ok(read)
 }
 
 /// A setting's value, read from its SAAMBHA_<NAME> override.
@@ -156,7 +171,7 @@ macro_rules! settings {
                 let advanced = crate::agent::preferences::advanced(&path)?;
                 for key in advanced.keys() {
                     if !matches!(key.as_str(), $(stringify!($name))|*)
-                        || matches!(key.as_str(), "preferences_file" | "prompt" | "open_conversation" | "harness" | "effort"
+                        || matches!(key.as_str(), "preferences_file" | "harness" | "effort"
                             | "auto_compact" | "claude_model" | "agy_model" | "codex_model" | "builtin_model") {
                         return Err(format!("{}: unknown advanced setting {key}", path.display()));
                     }
@@ -272,12 +287,6 @@ settings! {
     /// The command Settings shows and runs to install Claude Code, in place of the provider's own; empty for that.
     claude_install: String = |_, _| String::new(),
     claude_model: String = |_, _| "claude-haiku-5-5".to_string(),
-    /// A conversation to resume, with the chat panel open, at start: e.g.
-    /// `saambha --open-conversation <id>`, or set in the service's environment across a restart.
-    open_conversation: String = |_, _| String::new(),
-    /// A command to run at start, typed (in the open conversation if there is one): e.g. after a restart,
-    /// `saambha --open-conversation <id> --prompt "carry on"` lets the agent continue its work.
-    prompt: String = |_, _| String::new(),
     codex_bin: String = |_, home: &Path| which("codex", home),
     /// The command Settings shows and runs to install Codex, in place of the provider's own; empty for that.
     codex_install: String = |_, _| String::new(),
@@ -481,24 +490,32 @@ mod tests {
 
     #[test]
     fn settings_on_the_command_line_are_overrides() {
-        let args = ["--claude-model", "opus", "settings", "--harness=agy"].map(String::from);
-        assert_eq!(from_args(&args), Ok((
-            vec![("SAAMBHA_CLAUDE_MODEL".into(), "opus".into()), ("SAAMBHA_HARNESS".into(), "agy".into())],
-            vec!["settings".into()],
-        )));
-        assert_eq!(from_args(&["--effort".into()]), Err("--effort needs a value".into()));
-        let watch = ["--port", "8765", "watch", "gh", "pr", "checks", "--watch"].map(String::from);
-        assert_eq!(from_args(&watch), Ok((
-            vec![("SAAMBHA_PORT".into(), "8765".into())],
-            vec!["watch".into(), "gh".into(), "pr".into(), "checks".into(), "--watch".into()],
-        )));
-        let artifact = ["artifact", "set", "a", "--title", "A"].map(String::from);
-        assert_eq!(from_args(&artifact), Ok((vec![], artifact.to_vec())));
+        let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        let args = |overrides: &[(&str, &str)], rest: &[&str]| {
+            Ok(Args { overrides: pairs(overrides), rest: rest.iter().map(|arg| arg.to_string()).collect(), ..Args::default() })
+        };
+        assert_eq!(read(&["--claude-model", "opus", "settings", "--harness=agy"]),
+                   args(&[("SAAMBHA_CLAUDE_MODEL", "opus"), ("SAAMBHA_HARNESS", "agy")], &["settings"]));
+        assert_eq!(read(&["--effort"]), Err("--effort needs a value".into()));
+        assert_eq!(read(&["--port", "8765", "watch", "gh", "pr", "checks", "--watch"]),
+                   args(&[("SAAMBHA_PORT", "8765")], &["watch", "gh", "pr", "checks", "--watch"]));
+        assert_eq!(read(&["artifact", "set", "a", "--title", "A"]), args(&[], &["artifact", "set", "a", "--title", "A"]));
         // SUBTASK-2, SUBTASK-3
-        let subtask = ["--port", "8765", "subtask", "--agent", "saambha-code", "--harness", "agy", "Fix", "it"].map(String::from);
-        let (overrides, rest) = from_args(&subtask).unwrap();
-        assert_eq!(overrides, [("SAAMBHA_PORT".to_string(), "8765".to_string())]);
-        assert_eq!(crate::subtasks::request(&rest[1..], "p").unwrap(),
+        let subtask = read(&["--port", "8765", "subtask", "--agent", "saambha-code", "--harness", "agy", "Fix", "it"]).unwrap();
+        assert_eq!(subtask.overrides, pairs(&[("SAAMBHA_PORT", "8765")]));
+        assert_eq!(crate::subtasks::request(&subtask.rest[1..], "p").unwrap(),
                    serde_json::json!({"parent": "p", "agent": "saambha-code", "harness": "agy", "text": "Fix it"}));
+    }
+
+    // CMD-7
+    #[test]
+    fn the_conversation_to_open_and_the_prompt_never_become_variables() {
+        let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap();
+
+        assert_eq!(read(&["--open-conversation", "c1", "--port", "1", "--prompt=carry on"]), Args {
+            overrides: pairs(&[("SAAMBHA_PORT", "1")]), open_conversation: "c1".into(), prompt: "carry on".into(), rest: vec![],
+        });
+        assert_eq!(read(&["--prompt", "hi"]), Args { prompt: "hi".into(), ..Args::default() });
+        assert_eq!(read(&["--open-conversation", "c1"]), Args { open_conversation: "c1".into(), ..Args::default() });
     }
 }
