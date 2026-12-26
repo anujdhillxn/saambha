@@ -117,5 +117,5 @@ How the chat draws the components of a reply (see the system prompt's component 
   series' value there. A chart whose series have no values shows "No data".
 - **COMP-18** A chart's accessible name is its `title`, or "Chart" without one, and its accessible description
   gives, for each series, `<name>: latest <value>, low <value>, high <value>`, joined by "; ", with the `unit`
-  after each value if there is one. Nulls are left out, and a series with no values reads `<name>: no data`.
+  right after each value, with no space of its own, if there is one. Nulls are left out, and a series with no values reads `<name>: no data`.
   When its data changes, the chart and its description change in place.
