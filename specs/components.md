@@ -129,21 +129,18 @@ How the chat draws the components of a reply (see the system prompt's component 
 - **COMP-20** Each of a `table`'s `columns` is its heading, or
   `{"name": "<heading>", "format": <optional format>, "flash": <optional>}`. Without a `format` (COMP-21) its
   cells are markdown. With one they are JSON numbers, which the format writes, or `null` for no value, shown as
-  `–`, or `{"value": <number or null>, "format": <format>}` for one written in a format of its own; they and
-  their heading are aligned to the right. A table is rejected as invalid with a cell that doesn't fit its
-  column. In an artifact, `columns` and cells may come from data (COMP-10), and a number from data in a column
-  without a `format` shows as text.
-- **COMP-21** A format says how a number is written: the name of a formatter, or `{"type": "<formatter>", ...}`
-  with its options. An unknown formatter, or an option it doesn't have, is rejected as invalid. The formatters:
-  - `number`: with commas between thousands, rounded as a chart's values are (COMP-16): `1234567.8` is `1,234,568`.
-  - `money`: in its `currency`, `USD` by default, with two decimals, or four for amounts under 1 other than 0.
-    `USD`, `EUR`, `GBP`, `INR` and `JPY` are written `$`, `€`, `£`, `₹` and `¥` right before the amount, and
-    other codes before it with a space: `$1,204.50`, `ILS 133.00`.
-  - `percent`: with two decimals, and `%` right after: `0.95` is `0.95%`.
-  - `compact`: to 3 significant digits, with `K`, `M`, `B` or `T` for thousands to trillions: `1234567` is `1.23M`.
-  - `bytes`: a number of bytes, to 3 significant digits, in `B`, `kB`, `MB`, `GB` or `TB`, each 1000 of the one
-    before: `1530000` is `1.53 MB`.
-  - `duration`: a number of seconds, as its two largest units of `d`, `h`, `m` and `s`, rounded down, without one
-    that's 0: `7265` is `2h 1m`, `120` is `2m`, `0.4` is `0s`.
-  Each takes `"signed": true`, which writes `+` before those above 0. `number`, `money` and `percent` take
-  `decimals`, from 0 to 10, for exactly that many. Negative ones have a `-` before all else: `-$1,204.50`.
+  `–`, or `{"value": <number or null>, "format": <format>}`, whose options go before the column's of the same
+  names; they and their heading are aligned to the right. A table is rejected as invalid with a cell that
+  doesn't fit its column. In an artifact, `columns` and cells may come from data (COMP-10), and a number from
+  data in a column without a `format` shows as text.
+- **COMP-21** A format says how a number is written, by options that are each optional; `{}` writes `1234567.8`
+  as `1,234,568`, and any other option is rejected as invalid:
+  - `"decimals"`: exactly that many, from 0 to 10. Without it, a number is rounded as a chart's values are
+    (COMP-16).
+  - `"prefix"` and `"suffix"`: text right before and after the number, with no space of their own.
+  - `"separator"`: text between thousands, `,` by default; `""` for none.
+  - `"signed"`: with `true`, `+` before a number above 0.
+  - `"compact"`: with `true`, thousands to trillions are written with `K`, `M`, `B` or `T` right after the
+    number, before any suffix, to 3 significant digits unless there are `decimals`: `1234567` is `1.23M`.
+  The sign goes before the prefix, and a number written as 0 has none: with `{"prefix": "$", "decimals": 2}`,
+  `-1204.5` is `-$1,204.50` and `-0.001` is `$0.00`.
