@@ -187,11 +187,13 @@ fn prepare_component(value: &mut Value) -> bool {
         }
         Some("table") => {
             let Some(columns) = object.get("columns").and_then(Value::as_array) else { return false };
-            let width = columns.len();
+            let padding: Vec<_> = columns.iter().map(|col| if col.get("format").is_some() { Value::Null } else { Value::from("") }).collect();
+            let width = padding.len();
             if width == 0 { return false; }
             let rows = object.entry("rows").or_insert(Value::Array(Vec::new()));
             if let Some(last) = rows.as_array_mut().and_then(|r| r.last_mut()).and_then(Value::as_array_mut) {
-                last.resize(width, Value::String(String::new()));
+                last.truncate(width);
+                last.extend(padding.into_iter().skip(last.len()));
             }
         }
         Some("fields") => return object.get("fields").and_then(Value::as_object).is_some_and(|f| !f.is_empty()),
@@ -285,7 +287,7 @@ mod tests {
         assert!(matches!(preview(start), Some(Component::Table { rows, .. }) if rows.is_empty()));
         let text = format!(r#"{start},"rows":[["a","b"],["c"#);
         let Some(Component::Table { rows, .. }) = preview(&text) else { panic!() };
-        assert_eq!(rows, [["a", "b"], ["c", ""]]);
+        assert_eq!(serde_json::to_value(rows).unwrap(), serde_json::json!([["a", "b"], ["c", ""]]));
     }
 
     fn kinds(component: &Component) -> Vec<String> {

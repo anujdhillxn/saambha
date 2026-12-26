@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gtk::{glib, pango};
 use gtk::prelude::*;
-use json_blocks::{Component, Direction, State, Tone, Triggered};
+use json_blocks::{Column, TableCell, Component, Direction, State, Tone, Triggered};
 
 use crate::draw::{Message, SlotHandle};
 use crate::chart::{self, Drawing};
@@ -154,9 +154,9 @@ impl Node {
             }
             (Parts::Card(card), Component::Card { .. }) => card.show(was, new, place),
             (Parts::Children(nodes), _) => arrange(nodes, was, new, place, Cursor { within: &self.widget, last: None }),
-            (Parts::Table { headings, rows: cells }, Component::Table { rows, .. }) => {
+            (Parts::Table { headings, rows: cells }, Component::Table { rows, columns }) => {
                 let was = if let Some(Component::Table { rows, .. }) = was { rows.as_slice() } else { &[] };
-                arrange_rows(&self.widget, headings, cells, was, rows);
+                arrange_rows(&self.widget, headings, cells, was, rows, columns, place.message.host.theme.flash_ms);
             }
             (Parts::Chart(drawing), Component::Chart(chart)) => drawing.show(chart),
             (Parts::Input { entry, changed }, Component::Input { id, value, placeholder, .. }) => {
@@ -278,7 +278,7 @@ fn widgets(component: &Component, place: &Rc<Place>) -> (gtk::Widget, Parts) {
             let table = gtk::Grid::builder().overflow(gtk::Overflow::Hidden).css_classes(["ui-table"]).build();
             let headings = columns.iter().map(|heading| {
                 let words = Words::new("ui-heading");
-                words.set(&glib_escape(heading));
+                words.set(&glib_escape(heading.name()));
                 words
             }).collect();
             (table.upcast(), Parts::Table { headings, rows: Vec::new() })
@@ -381,22 +381,62 @@ fn arrange(nodes: &mut Vec<Node>, was: Option<&Component>, new: &Component, plac
     }
 }
 
+fn flash(cell: &Words, change: Option<std::cmp::Ordering>, ms: u64) {
+    use std::cmp::Ordering;
+    let label = &cell.label;
+    let current = cell.version.clone();
+    let version = current.get() + 1;
+    current.set(version);
+    let fade = if label.has_css_class("fade-a") { "fade-b" } else { "fade-a" };
+    for class in ["rise", "fall", "fade-a", "fade-b"] {
+        label.remove_css_class(class);
+    }
+    let colour = match change {
+        Some(Ordering::Greater) => "rise",
+        Some(Ordering::Less) => "fall",
+        _ => return,
+    };
+    label.add_css_class(colour);
+    if label.settings().is_gtk_enable_animations() {
+        label.add_css_class(fade);
+    }
+    let weak = label.downgrade();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+        if let Some(label) = weak.upgrade().filter(|_| current.get() == version) {
+            label.remove_css_class(colour);
+            label.remove_css_class(fade);
+        }
+    });
+}
+
 /// Has [cells], the rows of [table] that show what [was], under its [headings], show [new] instead: a row that stands
 /// for an earlier one keeps its cells, of which only those that differ change.
-fn arrange_rows(table: &gtk::Widget, headings: &[Words], cells: &mut Vec<Vec<Words>>, was: &[Vec<String>], new: &[Vec<String>]) {
+fn arrange_rows(table: &gtk::Widget, headings: &[Words], cells: &mut Vec<Vec<Words>>, was: &[Vec<TableCell>], new: &[Vec<TableCell>], columns: &[Column], flash_ms: u64) {
     let mut held: Vec<_> = cells.drain(..).map(Some).collect();
-    let kept: Vec<_> = reuse_rows(was, new).into_iter().map(|from| from.and_then(|from| held[from].take())).collect();
+    let kept: Vec<_> = reuse_rows(was, new).into_iter().map(|from| from.map(|from| (held[from].take().unwrap(), &was[from]))).collect();
     for cell in held.into_iter().flatten().flatten() {
         detach(cell.label.upcast_ref());
     }
     cells.extend(kept.into_iter().zip(new).map(|(kept, row)| {
-        let its = kept.unwrap_or_else(|| row.iter().map(|_| Words::new("ui-cell")).collect());
-        its.iter().zip(row).for_each(|(cell, text)| cell.set(&markdown::to_pango(text)));
+        let (its, old) = kept.map_or_else(
+            || (row.iter().map(|_| Words::new("ui-cell")).collect(), None),
+            |(cells, old)| (cells, Some(old)),
+        );
+        for (i, ((cell, value), column)) in its.iter().zip(row).zip(columns).enumerate() {
+            match value {
+                TableCell::Text(text) => cell.set(&markdown::to_pango(text)),
+                _ => cell.set(&glib_escape(&column.write(value))),
+            }
+            if let Some(old) = old && old[i] != *value {
+                flash(cell, column.change(&old[i], value), flash_ms);
+            }
+        }
         its
     }));
     let mut at = Cursor { within: table, last: None };
     for (y, row) in std::iter::once(headings).chain(cells.iter().map(Vec::as_slice)).enumerate() {
         for (x, Words { label, .. }) in row.iter().enumerate() {
+            if columns[x].format().is_some() { label.set_xalign(1.0); }
             label.set_yalign(0.0);
             at.put(label.upcast_ref());
             place_in(table, label.upcast_ref(), x as i32, y as i32);

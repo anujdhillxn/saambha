@@ -119,3 +119,28 @@ How the chat draws the components of a reply (see the system prompt's component 
   gives, for each series, `<name>: latest <value>, low <value>, high <value>`, joined by "; ", with the `unit`
   right after each value, with no space of its own, if there is one. Nulls are left out, and a series with no values reads `<name>: no data`.
   When its data changes, the chart and its description change in place.
+- **COMP-19** A `table`'s column with a `format` (COMP-20) may have `"flash": true` (`false` by default;
+  rejected as invalid without a `format`). When the table's rows then change in place (COMP-15), each cell of
+  such a column whose value rises flashes green behind its text, and each whose value falls flashes red: the
+  colour shows at once and fades away within a second, without moving anything or changing the text's colour. A
+  cell whose value changes again while it flashes starts over, in the colour of the new change. Cells with no
+  value, or another format, before or after don't flash, nor do those of rows just added, or of a table just
+  drawn. With the desktop's animations turned off, the colour shows for as long, without fading.
+- **COMP-20** Each of a `table`'s `columns` is its heading, or
+  `{"name": "<heading>", "format": <optional format>, "flash": <optional>}`. Without a `format` (COMP-21) its
+  cells are markdown. With one they are JSON numbers, which the format writes, or `null` for no value, shown as
+  `–`, or `{"value": <number or null>, "format": <format>}`, whose options go before the column's of the same
+  names; they and their heading are aligned to the right. A table is rejected as invalid with a cell that
+  doesn't fit its column. In an artifact, `columns` and cells may come from data (COMP-10), and a number from
+  data in a column without a `format` shows as text.
+- **COMP-21** A format says how a number is written, by options that are each optional; `{}` writes `1234567.8`
+  as `1,234,568`, and any other option is rejected as invalid:
+  - `"decimals"`: exactly that many, from 0 to 10. Without it, a number is rounded as a chart's values are
+    (COMP-16).
+  - `"prefix"` and `"suffix"`: text right before and after the number, with no space of their own.
+  - `"separator"`: text between thousands, `,` by default; `""` for none.
+  - `"signed"`: with `true`, `+` before a number above 0.
+  - `"compact"`: with `true`, thousands to trillions are written with `K`, `M`, `B` or `T` right after the
+    number, before any suffix, to 3 significant digits unless there are `decimals`: `1234567` is `1.23M`.
+  The sign goes before the prefix, and a number written as 0 has none: with `{"prefix": "$", "decimals": 2}`,
+  `-1204.5` is `-$1,204.50` and `-0.001` is `$0.00`.

@@ -71,7 +71,12 @@ fn strict(schema: &mut Value) {
                         }}));
                     }
                 }
-                pending.extend(object.values_mut());
+                for (key, value) in object {
+                    match (key.as_str(), value) {
+                        ("properties" | "$defs", Value::Object(named)) => pending.extend(named.values_mut()),
+                        (_, value) => pending.push(value),
+                    }
+                }
             }
             Value::Array(items) => pending.extend(items),
             _ => {}
@@ -180,6 +185,31 @@ mod tests {
             {"type": "card", "title": "Report", "fields": {"Total": "12"}}, {"type": "text", "text": "Noted"}]}));
         let draft = crate::agent::reply::draft(&text, &rules).unwrap();
         assert_eq!(json!(draft).to_string(), details.parse::<Value>().unwrap().to_string());
+    }
+
+    #[test]
+    fn formatted_tables_keep_format_properties_and_accept_null_options() {
+        let schema = schema();
+        let defs = &schema["$defs"];
+        for name in ["Column", "TableCell"] {
+            let object = defs[name]["anyOf"].as_array().unwrap().iter().find(|v| v["type"] == "object").unwrap();
+            assert!(object["required"].as_array().unwrap().contains(&json!("format")));
+            assert_eq!(takes_null(&object["properties"]["format"]), name == "Column");
+        }
+        let mut format = json!({"decimals": null, "prefix": null, "suffix": null, "separator": null, "signed": null, "compact": null});
+        for key in format.as_object().unwrap().keys() {
+            assert!(takes_null(&defs["Format"]["properties"][key]), "{key}");
+        }
+        let mut price = format.clone();
+        price["prefix"] = json!("$");
+        format["decimals"] = json!(2);
+        let text = reply(json!({"say": "", "next": "", "branch": "", "reply": {
+            "type": "table", "columns": [{"name":"Item","format":null,"flash":false}, {"name":"Price","format":price,"flash":true}],
+            "rows": [["Tea", {"value": 3, "format":format}]]
+        }}).to_string());
+        let doc: Document = serde_json::from_str(&text).unwrap();
+        assert_eq!(json!(doc)["reply"]["columns"][1]["format"], json!({"prefix":"$"}));
+        assert_eq!(json!(doc)["reply"]["rows"][0][1]["format"], json!({"decimals":2}));
     }
 
     #[test]

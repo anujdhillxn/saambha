@@ -80,7 +80,7 @@ impl Chart {
 
     /// [value] as it's written, with the unit: to 6 significant digits, but its whole part in full.
     pub fn value(&self, value: f64) -> String {
-        let rounded = if value.abs() < 1e5 { format!("{value:.5e}").parse().unwrap_or(value) } else { value.round() };
+        let rounded = crate::format::rounded(value);
         // Adding zero takes the sign off a negative one.
         format!("{}{}", rounded + 0.0, self.unit)
     }

@@ -35,6 +35,7 @@ pub struct Theme {
     pub chart_height: i32,
     /// The place of a component still to come.
     pub skeleton_height: i32,
+    pub flash_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,6 +51,8 @@ pub struct Palette {
     pub good: Rgba,
     pub warn: Rgba,
     pub bad: Rgba,
+    pub rise: Rgba,
+    pub fall: Rgba,
     /// A chart's series, in order: each seen on light and dark.
     pub series: [Rgba; 8],
 }
@@ -93,6 +96,8 @@ impl Default for Theme {
                 good: Rgba::new(0.57, 0.81, 0.61, 1.0),
                 warn: Rgba::new(0.97, 0.88, 0.38, 1.0),
                 bad: Rgba::new(0.99, 0.63, 0.63, 1.0),
+                rise: Rgba::new(0.25, 0.85, 0.42, 0.4),
+                fall: Rgba::new(0.96, 0.32, 0.32, 0.4),
                 series: [
                     Rgba::new(0.25, 0.56, 0.82, 1.0), Rgba::new(0.85, 0.45, 0.17, 1.0), Rgba::new(0.23, 0.62, 0.36, 1.0), Rgba::new(0.83, 0.35, 0.55, 1.0),
                     Rgba::new(0.56, 0.45, 0.86, 1.0), Rgba::new(0.66, 0.53, 0.16, 1.0), Rgba::new(0.12, 0.61, 0.61, 1.0), Rgba::new(0.85, 0.33, 0.31, 1.0),
@@ -107,6 +112,7 @@ impl Default for Theme {
             image_tallest: 320,
             chart_height: 160,
             skeleton_height: 48,
+            flash_ms: 800,
         }
     }
 }

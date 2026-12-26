@@ -299,6 +299,13 @@ impl<'a> Maker<'a> {
                 fields.insert(key.clone(), value);
             }
         }
+        if kind == "table" && let Some(Value::Array(columns)) = fields.get("columns").cloned() {
+            for row in fields.get_mut("rows").and_then(Value::as_array_mut).into_iter().flatten() {
+                for (cell, column) in row.as_array_mut().into_iter().flatten().zip(&columns) {
+                    if column.get("format").is_none() { texts(cell, 0); }
+                }
+            }
+        }
         let entries = each.map(|_| self.entries(node, scope, &mut used)).transpose()?;
         let children = match holds.filter(|_| each.is_none()) {
             Some(holds) => self.children(kind, holds, &object[holds], scope, &mut used)?,
@@ -468,7 +475,7 @@ impl<'a> Maker<'a> {
         let (text, markdown) = match (kind, key) {
             ("text" | "check" | "choices", "text") | ("card", "body") => (Some(0), true),
             ("fields" | "card", "fields") => (Some(1), true),
-            ("table", "rows") => (Some(2), true),
+            ("table", "rows") => (None, true),
             ("table", "columns") | (_, "tags" | "options" | "inputs" | "labels") => (Some(1), false),
             (_, "series" | "columns" | "done" | "multiple" | "check") => (None, false),
             _ => (Some(0), false),
@@ -780,6 +787,13 @@ mod tests {
     }
 
     // COMP-10
+    #[test]
+    fn a_table_formats_only_its_numeric_columns() {
+        let its = json!({"a":{"cols":["Rank", {"name":"Cost", "format":{"prefix":"$"}}], "n":1234}});
+        let body = json!({"type":"table","columns":"$a.cols","rows":[["$a.n","$a.n"]]});
+        assert!(shows(body, its).contains("1234 | $1,234"));
+    }
+
     #[test]
     fn a_whole_reference_keeps_its_type_and_one_in_text_is_text() {
         let its = json!({"a": {"n": 3, "yes": true, "tags": ["x", 2], "none": null, "text": "$q and **$a**", "names": {"b": 1}}});
