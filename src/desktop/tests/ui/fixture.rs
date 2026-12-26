@@ -56,7 +56,7 @@ pub(super) fn world() -> World {
         // a long conversation, the last in the sidebar, an hour between exchanges, so each has its time
         .chain((0..LONG).map(|i| said(1_700_000_000.0 + 3600.0 * f64::from(i), &format!("long {i}"), "ok", "", "long")))
         .collect::<Vec<_>>();
-    seed_history(&dir.path().join("history.sqlite3"), &history);
+    seed_history(&dir.path().join("saambha.sqlite3"), &history);
     std::fs::write(dir.path().join("conversation"), "current").unwrap();
     // a task that has run twice, with a long name, to list in the sidebar too
     std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
@@ -67,13 +67,14 @@ pub(super) fn world() -> World {
     std::fs::write(dir.path().join("subtasks.json"), json!({"plain-subtask": "current"}).to_string()).unwrap();
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
-        ("HISTORY_DATABASE", path("history.sqlite3")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
+        ("DATABASE", path("saambha.sqlite3")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")), ("SUBTASKS_FILE", path("subtasks.json")),
         ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
-    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone(), &settings);
+    let services = compose::services(&settings).unwrap();
+    let server = Server::new(services.clone(), runtime.handle().clone(), &settings);
 
     static FIRST_RUN: std::sync::Once = std::sync::Once::new();
     FIRST_RUN.call_once(|| {
@@ -104,7 +105,7 @@ pub(super) fn world() -> World {
     panel.focus();
     wait_for(|| all(&card, "choice").len() == 2, "the models to switch to");
     wait_for(|| panel.settled(), "the conversation to show");
-    World { panel, card, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
+    World { panel, card, services, busy, placed: Cell::default(), laid_out: Cell::default(), _window: window, _runtime: runtime, _dir: dir }
 }
 
 fn check_first_run(server: &Server, dir: &Path) {
@@ -188,9 +189,9 @@ fn check_first_run(server: &Server, dir: &Path) {
 }
 
 /// Writes [exchanges] (each as JSON: time, said, reply, details, session, automatic, steps, usage) into
-/// a new history database at [path], as any program in its schema could.
+/// a new database at [path], as any program in its schema could.
 fn seed_history(path: &Path, exchanges: &[String]) {
-    drop(saambha::history::open(path, &saambha::history::Tuning { busy: std::time::Duration::from_secs(5), cache_kib: 64 }, || 0.0).unwrap());
+    drop(saambha::database::Database::open(path, &saambha::database::Tuning { busy: std::time::Duration::from_secs(5), cache_kib: 64 }).unwrap());
     let db = rusqlite::Connection::open(path).unwrap();
     for exchange in exchanges {
         let e: serde_json::Value = serde_json::from_str(exchange).unwrap();
@@ -275,7 +276,7 @@ pub(super) fn switching_during_read() {
     let exchanges = ["first", "second"].into_iter().flat_map(|session| (0..=size).map(move |i| {
         json!({"session": session, "time": i + 1, "said": format!("{session} {i}"), "reply": "ok"}).to_string()
     })).collect::<Vec<_>>();
-    seed_history(&settings.history_database, &exchanges);
+    seed_history(&settings.database, &exchanges);
     let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
     let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone(), &settings);
     let panel = Panel::new(server.clone(), Rc::default(), Saved::new(dir.path().join("listing")), || {}, || {}, || {}, || {});

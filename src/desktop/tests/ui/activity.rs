@@ -318,7 +318,7 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
         return Err("Thinking didn't return during validation retry".into());
     }
 
-    let db = rusqlite::Connection::open(world._dir.path().join("history.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(world._dir.path().join("saambha.sqlite3")).unwrap();
     db.execute("INSERT INTO exchanges(conversation_id, asked_at, said)
                 SELECT id, last_at + 1, 'Stream a reply' FROM conversations WHERE session = 'current'", []).unwrap();
     let id = db.last_insert_rowid();

@@ -16,17 +16,19 @@ pub(super) enum Section {
     #[default]
     Conversations,
     Tasks,
+    Artifacts,
     Agents,
     Settings,
 }
 
 impl Section {
-    pub(super) const ALL: [Section; 4] = [Section::Conversations, Section::Tasks, Section::Agents, Section::Settings];
+    pub(super) const ALL: [Section; 5] = [Section::Conversations, Section::Tasks, Section::Artifacts, Section::Agents, Section::Settings];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Section::Conversations => "Conversations",
             Section::Tasks => "Tasks",
+            Section::Artifacts => "Artifacts",
             Section::Agents => "Agents",
             Section::Settings => "Settings",
         }
@@ -36,6 +38,7 @@ impl Section {
         match self {
             Section::Conversations => icon::CHATS,
             Section::Tasks => icon::TASKS,
+            Section::Artifacts => icon::ARTIFACTS,
             Section::Agents => icon::AGENTS,
             Section::Settings => icon::SETTINGS,
         }
@@ -46,6 +49,13 @@ pub(super) fn list(empty: &str) -> gtk::ListBox {
     let list = gtk::ListBox::builder().css_classes(["conversations"]).build();
     list.set_placeholder(Some(&gtk::Label::builder().label(empty).css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
     list
+}
+
+/// Takes the rows out of [list], leaving what it says when empty, which remove_all takes out too.
+pub(super) fn remove_rows(list: &gtk::ListBox) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
 }
 
 pub(super) fn on_activate<T: 'static>(scope: &Scope, list: &gtk::ListBox, handle: &Rc<T>, open: impl Fn(&T, usize) + 'static) {

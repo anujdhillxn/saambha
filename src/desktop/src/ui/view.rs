@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use crate::agent::Context;
 use crate::agents::team::Worker;
+use crate::artifacts::{Artifacts, Listed};
 use crate::history::{Page, Summary};
 use crate::tasks::Task;
 
@@ -149,6 +150,46 @@ pub struct View {
     pub context: Option<Context>,
     /// Who works on the open conversation, if it's an agent's task.
     pub worker: Option<Worker>,
+    /// The artifacts saved, in order, and the one open.
+    pub artifacts: Vec<Listed>,
+    pub artifact: Option<ArtifactPage>,
+}
+
+/// An artifact to open, at [version] (None: its latest, whichever that comes to be).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    pub slug: String,
+    pub version: Option<i64>,
+}
+
+/// An artifact open in the main pane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArtifactPage {
+    pub slug: String,
+    pub title: String,
+    pub subtitle: String,
+    pub body: json_blocks::Component,
+    pub version: i64,
+    /// Those kept, the newest first.
+    pub versions: Vec<i64>,
+}
+
+impl ArtifactPage {
+    /// The page [opening] is of, of [artifacts], if it's there: its latest version if the one asked for is gone.
+    pub(super) fn of(artifacts: &Artifacts, opening: &Opening) -> Option<ArtifactPage> {
+        let latest = artifacts.get(&opening.slug)?;
+        let older = opening.version.filter(|version| *version != latest.version).and_then(|version| artifacts.revision(&opening.slug, version));
+        let (title, subtitle, body, version) = match older {
+            Some(older) => (older.title, older.subtitle, older.body, older.version),
+            None => (latest.title, latest.subtitle, latest.body, latest.version),
+        };
+        let body = serde_json::from_value(body).inspect_err(|e| log::warn!("Can't show the artifact {}: {e}", opening.slug)).ok()?;
+        Some(ArtifactPage { slug: latest.slug, title, subtitle, body, version, versions: latest.versions })
+    }
+
+    pub fn latest(&self) -> bool {
+        self.versions.first() == Some(&self.version)
+    }
 }
 
 /// The conversation open in the chat.
@@ -232,7 +273,7 @@ pub(super) fn gather(conversations: &[Summary], first: &First, page: Option<Page
         let now = gtk::glib::DateTime::now_local().expect("the time now");
         crate::ui::chat::tagged(&c.page.entries, c.page.earlier, &now)
     }).unwrap_or_default();
-    View { current, listings: nest(&own, subtasks, &name), tasks, conversation, rows, task, task_runs, run_task, context, worker }
+    View { current, listings: nest(&own, subtasks, &name), tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts: Vec::new(), artifact: None }
 }
 
 #[cfg(test)]

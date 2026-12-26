@@ -18,6 +18,7 @@ impl Panel {
     pub(super) fn open_task(self: &Rc<Self>, name: &str) {
         self.tasks.mark_seen(name);
         self.state.viewing.replace(Some(name.to_string()));
+        self.close_artifact();
         self.server.services.new_conversation();
         self.show(None);
     }

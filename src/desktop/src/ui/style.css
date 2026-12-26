@@ -56,7 +56,10 @@ window.overlay {
 .agents-section .agent-about { font-size: var(--text-small); }
 .agents-section .agent-repo, .agents-section .agent-setting { font-size: var(--text-tiny); color: @text_muted; }
 .settings-page { padding: var(--edge); }
-.settings-title { font-size: var(--text-title); font-weight: bold; }
+.artifact-head { padding: var(--edge) var(--edge) var(--space-m); }
+.artifact-subtitle { color: @text_muted; }
+.artifact-body { padding: var(--space-xs) var(--edge) var(--edge); }
+.settings-title, .artifact-title { font-size: var(--text-title); font-weight: bold; }
 .setting-name { font-weight: 600; }
 .setting-note { color: @text_muted; font-size: var(--text-tiny); }
 .conversations {

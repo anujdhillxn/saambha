@@ -332,6 +332,10 @@ impl App {
 
     /// Runs the `saambha` binary against this instance's port and CA.
     pub fn cli(&self, args: &[&str], env: &[(&str, &str)], cwd: Option<&Path>) -> std::process::Output {
+        self.cli_command(args, env, cwd).output().unwrap()
+    }
+
+    pub fn cli_command(&self, args: &[&str], env: &[(&str, &str)], cwd: Option<&Path>) -> Command {
         let port = self.url.rsplit_once(':').unwrap().1;
         let mut cmd = Command::new(binary());
         cmd.args(args)
@@ -345,7 +349,7 @@ impl App {
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
         }
-        cmd.output().unwrap()
+        cmd
     }
 
     /// A client connecting from [ip], trusting only the app's CA.
@@ -491,14 +495,14 @@ fn text(v: &Value) -> String {
     }
 }
 
-/// Writes [history] to a new database at [path] in the schema of specs/history.sql (HIST-1). Each entry is
+/// Writes [history] to a new database at [path] in the schema of specs/saambha.sql (HIST-1). Each entry is
 /// an exchange, in insertion order: session, time (Unix seconds), said, reply, details, next, steps, usage,
 /// automatic, origin, and title (its conversation's, from the first entry that gives one).
 pub fn seed_history(path: &Path, history: &[Value]) {
-    let schema = std::fs::read_to_string(repo().join("specs/history.sql")).expect("specs/history.sql, the history database's schema (HIST-1)");
+    let schema = std::fs::read_to_string(repo().join("specs/saambha.sql")).expect("specs/saambha.sql, the history database's schema (HIST-1)");
     let mut db = rusqlite::Connection::open(path).unwrap();
     db.execute_batch(&schema).unwrap();
-    db.execute_batch("PRAGMA user_version = 1;").unwrap();
+    db.execute_batch("PRAGMA user_version = 2;").unwrap();
     let tx = db.transaction().unwrap();
     for e in history {
         let session = text(&e["session"]);
@@ -540,7 +544,7 @@ pub fn read_history(path: &Path) -> Vec<Value> {
         "SELECT c.session, c.title, e.asked_at, e.automatic, e.said, e.reply, e.details, e.next_command, e.steps_json, e.usage_json, e.origin,
                 e.id = (SELECT min(id) FROM exchanges WHERE conversation_id = c.id)
          FROM exchanges e JOIN conversations c ON c.id = e.conversation_id ORDER BY e.id",
-    ).unwrap_or_else(|e| panic!("HIST-1: reading the history database {} in the specs/history.sql schema failed: {e}", path.display()));
+    ).unwrap_or_else(|e| panic!("HIST-1: reading the history database {} in the specs/saambha.sql schema failed: {e}", path.display()));
     rows.query_map([], |r| {
         let mut e = serde_json::Map::new();
         e.insert("session".into(), json!(r.get::<_, String>(0)?));

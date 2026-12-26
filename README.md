@@ -10,6 +10,7 @@ Saambha is a highly optimized agentic harness for the Linux desktop: a single na
 - **Local voice, only when you use it.** Speech-to-text (`whisper.cpp`) and speech output (`piper`) start for each turn and exit when done—nothing sits around burning CPU.
 - **Bring any AI.** Run Saambha's built-in agent with local models via Ollama, or plug in [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google/docs/cli), or [Codex CLI](https://developers.openai.com/codex/cli). Switch harnesses, models, or effort mid-conversation and carry your history across.
 - **Hands work to other agents.** Subtasks run in the background in conversations of their own and report back when done. A repo can define its own agents, each limited to the paths it may read and change, working in a sandboxed copy.
+- **Keeps what's worth keeping.** Artifacts are live boards and documents of their own, in the chat's sidebar: an agent or a script writes them with `saambha artifact`, and every version can be brought back.
 - **Learns new skills.** Skills are plain folders with a `SKILL.md` in your own git repo—or just ask Saambha to learn something and it writes the skill itself.
 
 ## Optimized end to end

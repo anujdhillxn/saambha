@@ -3,11 +3,9 @@ use crate::ui::view::Listing;
 use super::*;
 use super::faded::Faded;
 use super::listing::{ListedConversation, ListedSubtask, SidebarRow, order_conversations};
-use super::reveal::{Reveal, menu_shown, toggle_shown};
-use super::sidebar::{accordion_toggle, list, on_activate, row_mark, select};
+use super::reveal::{Reveal, row_menu, toggle_shown};
+use super::sidebar::{accordion_toggle, list, on_activate, remove_rows, row_mark, select};
 use super::widgets::menu_item;
-
-const ROW_MENU: &str = "Conversation menu";
 
 /// Inputs and panel callbacks for mounting the Conversations list.
 pub(super) struct ConversationList {
@@ -82,7 +80,7 @@ impl Conversations {
         *self.nested.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
         let rows = order_conversations(conversations, &self.pinned.borrow(), &self.pending.borrow(), &self.expanded.borrow(), activity);
         if *self.listed.borrow() != rows {
-            self.list.remove_all();
+            remove_rows(&self.list);
             let now = glib::DateTime::now_local().expect("the time now");
             for item in &rows {
                 match item {
@@ -154,28 +152,12 @@ impl Conversations {
     /// The menu button at the end of the time line of the row for [session], shown by [reveal], offering to pin or unpin
     /// it, branch it or delete it, without opening it.
     fn row_menu(self: &Rc<Self>, reveal: &Rc<Reveal>, session: &str, title: &str, pinned: bool) -> gtk::Button {
-        let button = gtk::Button::builder().child(&icon::new(icon::MENU)).css_classes(["row-menu"]).tooltip_text(ROW_MENU).build();
-        button.update_property(&[gtk::accessible::Property::Label(ROW_MENU)]);
-        let items = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let pin = menu_item(icon::PIN, if pinned { "Unpin" } else { "Pin" },
                             if pinned { "Unpin this conversation" } else { "Pin this conversation to the top" });
         let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
         let delete = menu_item(icon::DELETE, "Delete", "Delete this conversation");
         delete.add_css_class("danger");
-        for item in [&pin, &branch, &delete] {
-            items.append(item);
-        }
-        // Below the button and lined up with its right edge, like the models' popup above the model.
-        let menu = gtk::Popover::builder().child(&items).css_classes(["menu"]).position(gtk::PositionType::Bottom)
-            .halign(gtk::Align::End).has_arrow(false).build();
-        menu.set_parent(&button);
-        button.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
-        button.connect_clicked(glib::clone!(#[weak] menu, #[weak] reveal, move |_| {
-            reveal.set(|row| row.open = true);
-            menu.popup();
-        }));
-        menu.connect_closed(glib::clone!(#[weak] reveal, move |_| reveal.set(|row| row.open = false)));
-        reveal.then(glib::clone!(#[weak] button, move |row| button.set_visible(menu_shown(row))));
+        let (button, menu) = row_menu(reveal, "Conversation menu", &[&pin, &branch, &delete]);
         let session = session.to_string();
         self.on_pick(&pin, &menu, glib::clone!(#[strong] session, move |rows| rows.toggle_pin(&session)));
         self.on_pick(&branch, &menu, glib::clone!(#[strong] session, move |rows| {

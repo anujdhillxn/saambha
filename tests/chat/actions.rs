@@ -127,3 +127,34 @@ async fn invalid_actions(){
         shown(&app,&sent,&[&ok,"Send"],&["Stop"]).await;
     }
 }
+
+/// ART-4, COMP-8, COMP-9, SKILL-5
+#[tokio::test]
+async fn artifact_action_receives_edited_state() {
+    let titles = Model::start(Answer::Fail).await;
+    let skill = word();
+    let app = setup(&titles.url, &skill).await;
+    fs::create_dir_all(app.path(".local/share/saambha/out")).unwrap();
+    let [slug, title, initial, edited, label, save] = std::array::from_fn(|_| word());
+    let action = format!("{skill}.save");
+    let button = json!({"type":"button","label":save,"action":action,"inputs":["name","ok"]});
+    let doc = json!({"title":title,"body":{"type":"stack","children":[
+        {"type":"input","id":"name","value":initial},
+        {"type":"check","id":"ok","text":label,"done":false},
+        {"type":"text","text":"Hello ${name} $ok"},button
+    ]}});
+    let sent = format!("ART-4: PUT {slug} {doc}");
+    let c = app.device(HERE);
+    let (status, got) = c.send(c.http.put(format!("{}/artifacts/{slug}",app.url)).json(&doc)).await;
+    assert_eq!(status, StatusCode::OK, "{sent}; expected registered action accepted, got {status} {got}");
+    app.click("Artifacts").await;
+    app.pick(&title).await;
+    shown(&app,&sent,&[&save,&format!("Hello {initial} false")],&["Send"]).await;
+    interact(&app,&["type",&edited,&initial],&sent).await;
+    interact(&app,&["click",&label],&sent).await;
+    shown(&app,&sent,&[&format!("Hello {edited} true")],&[]).await;
+    interact(&app,&["click",&save],&sent).await;
+    let expected = json!({"action":action,"source":button,"inputs":{"name":edited,"ok":true}});
+    assert!(eventually(async || serde_json::from_str::<Value>(&app.file("received")).ok().as_ref()==Some(&expected)).await,
+        "{sent}; clicked {save} after editing; expected skill stdin {expected}, got {:?}", app.file("received"));
+}

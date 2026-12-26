@@ -24,6 +24,7 @@ use crate::services::{Command, Services, Source, VoiceError};
 
 type Shared = State<Arc<Services>>;
 
+mod artifacts;
 mod command;
 
 use command::{CommandRequest, StopOnDrop, answered, max_turns, mcp_servers};
@@ -42,6 +43,9 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/agents", get(agents))
         .route("/subtasks", post(subtask))
         .route("/subtasks/continue", post(continue_subtask))
+        .route("/artifacts", get(artifacts::list))
+        .route("/artifacts/{slug}", get(artifacts::get).put(artifacts::put).delete(artifacts::delete))
+        .route("/artifacts/{slug}/versions/{version}", get(artifacts::revision))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
         .layer(middleware::from_fn(require_local))
         .layer(middleware::from_fn(log_request))
@@ -363,6 +367,8 @@ pub mod tests {
             (Method::POST, "/reset"), (Method::GET, "/status"), (Method::POST, "/restart"),
             (Method::POST, "/stop"), (Method::POST, "/watch"), (Method::GET, "/agents"),
             (Method::POST, "/subtasks"), (Method::POST, "/subtasks/continue"), (Method::GET, "/docs"),
+            (Method::GET, "/artifacts"), (Method::GET, "/artifacts/a"), (Method::PUT, "/artifacts/a"), (Method::DELETE, "/artifacts/a"),
+            (Method::GET, "/artifacts/a/versions/1"),
         ] {
             assert_eq!(call(&w, method.clone(), path, None, remote()).await.0, StatusCode::FORBIDDEN, "{method} {path}");
         }

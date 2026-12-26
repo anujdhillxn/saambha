@@ -285,6 +285,81 @@ paths:
               schema: { $ref: "#/components/schemas/Subtask" }
         "400": { description: Empty text or not a subtask's conversation }
         "422": { description: A body that isn't valid }
+  /artifacts:
+    get:
+      summary: Lists all saved artifacts ordered alphabetically by title (specs/artifacts.md, ART-2).
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ArtifactSummary" }
+  /artifacts/{slug}:
+    get:
+      summary: Returns the latest revision of an artifact and its retained version numbers (ART-2).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Artifact" }
+        "404": { description: Unknown artifact }
+    put:
+      summary: Creates or updates an artifact as a new version, pruning beyond SAAMBHA_ARTIFACT_MAX_VERSIONS (ART-1, ART-2).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, body]
+              properties:
+                title: { type: string, minLength: 1 }
+                subtitle: { type: string, default: "" }
+                body: { description: "A valid json-blocks component (no ref components)" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Artifact" }
+        "422": { description: Invalid slug, empty title, invalid component, disallowed ref, or unregistered action }
+    delete:
+      summary: Deletes an artifact and all of its retained revisions (ART-2).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown artifact }
+  /artifacts/{slug}/versions/{version}:
+    get:
+      summary: Returns a specific retained revision of an artifact (ART-2).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: version
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ArtifactVersion" }
+        "404": { description: Unknown artifact or revision }
 components:
   schemas:
     Subtask:
@@ -292,3 +367,36 @@ components:
       required: [conversation]
       properties:
         conversation: { type: string, description: "The subtask's conversation" }
+    ArtifactSummary:
+      type: object
+      required: [slug, title, subtitle, version, updated_at]
+      properties:
+        slug: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        version: { type: integer, minimum: 1 }
+        updated_at: { type: number }
+    Artifact:
+      type: object
+      required: [slug, title, subtitle, body, version, updated_at, versions]
+      properties:
+        slug: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        body: { description: "The artifact's json-blocks component" }
+        version: { type: integer, minimum: 1 }
+        updated_at: { type: number }
+        versions:
+          type: array
+          items: { type: integer, minimum: 1 }
+          description: Retained version numbers, newest first
+    ArtifactVersion:
+      type: object
+      required: [slug, title, subtitle, body, version, created_at]
+      properties:
+        slug: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        body: { description: "The revision's json-blocks component" }
+        version: { type: integer, minimum: 1 }
+        created_at: { type: number }

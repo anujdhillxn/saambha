@@ -82,13 +82,12 @@ pub(super) fn content_starts_on_the_edge(world: &World) -> Result<(), String> {
         let title = bounds(&all(&sidebar, "sidebar-title").into_iter().find(|t| shown_in(t, &sidebar)).unwrap(), &world.card);
         on("the conversations' title", title.x(), side.x() + edge);
         let names = first_of::<gtk::ListBox>(&sidebar).unwrap();
-        let mut row = names.first_child();
-        while let Some(this) = row {
+        for this in (0..).map_while(|at| names.row_at_index(at)) {
+            let this: gtk::Widget = this.upcast();
             let label = first_of::<gtk::Label>(&this).unwrap();
             // a subtask nested under the conversation that started it
             let nest = if find(&this, "nested").is_some() { theme::NEST as f32 } else { 0.0 };
             on(&format!("the conversation {:?}", label.label()), bounds(&label, &world.card).x(), side.x() + edge + nest);
-            row = this.next_sibling();
         }
     }
     report(problems)
@@ -145,13 +144,13 @@ pub(super) fn the_header_spans_the_card_above_the_sidebar_and_conversation(world
     if (toggle_gap - theme::RAIL_GAP as f32).abs() > EPSILON {
         problems.push(format!("gap from sidebar toggle to Conversations is {toggle_gap}, not {}", theme::RAIL_GAP));
     }
-    for (i, pair) in rail_buttons[..3].windows(2).enumerate() {
+    for (i, pair) in rail_buttons[..4].windows(2).enumerate() {
         let gap = pair[1].y() - (pair[0].y() + pair[0].height());
         if (gap - toggle_gap).abs() > EPSILON {
             problems.push(format!("gap between rail buttons {i} and {} is {gap}, not {toggle_gap}", i + 1));
         }
     }
-    let (logs, gear) = (rail_buttons[3], rail_buttons[4]);
+    let (logs, gear) = (rail_buttons[4], rail_buttons[5]);
     let gap = gear.y() - (logs.y() + logs.height());
     if (gap - toggle_gap).abs() > EPSILON {
         problems.push(format!("gap between Logs and Settings is {gap}, not {toggle_gap}"));

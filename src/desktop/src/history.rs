@@ -1,20 +1,15 @@
 //! The chat history: each command, kept as it's sent, and Saambha's reply once it comes, by the
-//! conversation it's in, in a SQLite database of its own (schema.sql). Each conversation's summary
+//! conversation it's in, in Saambha's database (database/history.sql). Each conversation's summary
 //! (title, times, whether it was answered) is kept apart from its exchanges, so the sidebar never
 //! reads them and a chat reads only the page it shows.
 
-use std::path::Path;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::Arc;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::agent::Usage;
 use crate::agent::reply::Reply;
-
-mod startup;
-
-pub use startup::open;
+use crate::database::Database;
 
 /// A command and its reply (none yet while it runs).
 #[derive(Clone, Debug, PartialEq)]
@@ -87,17 +82,8 @@ impl Page {
     }
 }
 
-/// How the database is used.
-#[derive(Clone, Debug)]
-pub struct Tuning {
-    /// How long a command waits for another holding the database.
-    pub busy: Duration,
-    /// How much of the database SQLite keeps in memory, in KiB.
-    pub cache_kib: u64,
-}
-
 pub struct ChatHistory {
-    db: Mutex<Connection>,
+    db: Arc<Database>,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
 }
 
@@ -109,11 +95,15 @@ const EXCHANGE: &str = "e.id, e.asked_at, e.automatic, CASE WHEN e.automatic = 0
                         e.next_command, e.steps_json, e.usage_json, e.origin";
 
 impl ChatHistory {
+    pub fn new(db: Arc<Database>, clock: impl Fn() -> f64 + Send + Sync + 'static) -> ChatHistory {
+        ChatHistory { db, clock: Box::new(clock) }
+    }
+
     /// Keeps [said] (the user's, or Saambha's own if [automatic]) as it's sent in [conversation]: the
     /// exchange's id, which answered() goes by.
     pub fn asked(&self, said: &str, automatic: bool, conversation: &str) -> i64 {
         let time = (self.clock)();
-        let kept = self.write(|tx| {
+        let kept = self.db.write(|tx| {
             let id: i64 = tx.query_row(
                 "INSERT INTO conversations(session, first_at, last_at) VALUES (?1, ?2, ?2) \
                  ON CONFLICT(session) DO UPDATE SET last_at = excluded.last_at RETURNING id",
@@ -132,7 +122,7 @@ impl ChatHistory {
     pub fn answered(&self, conversation: &str, id: i64, reply: &Reply, steps: Vec<String>, usage: Option<Usage>) -> bool {
         let steps = serde_json::to_string(&steps).expect("steps as JSON");
         let usage = usage.map(|usage| serde_json::to_string(&usage).expect("usage as JSON"));
-        let kept = self.write(|tx| {
+        let kept = self.db.write(|tx| {
             let changed = tx.execute(
                 "UPDATE exchanges SET reply = ?1, details = ?2, next_command = ?3, steps_json = ?4, usage_json = ?5 \
                  WHERE id = ?6 AND conversation_id = (SELECT id FROM conversations WHERE session = ?7)",
@@ -152,13 +142,13 @@ impl ChatHistory {
 
     /// Whether [conversation] has anything in the history.
     pub fn has(&self, conversation: &str) -> bool {
-        self.read(|db| db.query_row("SELECT 1 FROM conversations WHERE session = ?1", [conversation], |_| Ok(())).optional())
+        self.db.read(|db| db.query_row("SELECT 1 FROM conversations WHERE session = ?1", [conversation], |_| Ok(())).optional())
             .is_some_and(|found| found.is_some())
     }
 
     /// Every conversation's summary, the latest first.
     pub fn summaries(&self) -> Vec<Summary> {
-        self.read(|db| {
+        self.db.read(|db| {
             let mut query = db.prepare_cached("SELECT session, title, first_at, last_at, first_answered FROM conversations ORDER BY last_at DESC, id ASC")?;
             query.query_map([], |row| Ok(Summary {
                 session: row.get(0)?, title: row.get(1)?, first_at: row.get(2)?, last_at: row.get(3)?, first_answered: row.get(4)?,
@@ -168,7 +158,7 @@ impl ChatHistory {
 
     /// What the user started [conversation] with, if they did (not Saambha itself).
     pub fn first_said(&self, conversation: &str) -> Option<String> {
-        self.read(|db| {
+        self.db.read(|db| {
             db.prepare_cached(&format!("SELECT said, automatic FROM exchanges WHERE {FIRST}"))?
                 .query_row([conversation], |row| (!row.get::<_, bool>(1)?).then(|| row.get(0)).transpose()).optional()
         }).flatten().flatten()
@@ -176,7 +166,7 @@ impl ChatHistory {
 
     /// The reply (spoken, and shown) to [conversation]'s first exchange, if it has one.
     pub fn first_reply(&self, conversation: &str) -> Option<(String, String)> {
-        self.read(|db| {
+        self.db.read(|db| {
             db.prepare_cached(&format!("SELECT reply, details FROM exchanges WHERE {FIRST}"))?
                 .query_row([conversation], |row| Ok((row.get(0)?, row.get(1)?))).optional()
         }).flatten()
@@ -184,7 +174,7 @@ impl ChatHistory {
 
     /// [conversation]'s latest [size] exchanges before the exchange [before] (None: its latest).
     pub fn page(&self, conversation: &str, before: Option<i64>, size: usize) -> Page {
-        self.read(|db| {
+        self.db.read(|db| {
             let mut query = db.prepare_cached(&format!(
                 "SELECT {EXCHANGE} FROM exchanges e WHERE e.conversation_id = (SELECT id FROM conversations WHERE session = ?1) \
                  AND e.id < ?2 ORDER BY e.id DESC LIMIT ?3"))?;
@@ -200,7 +190,7 @@ impl ChatHistory {
     /// [conversation]'s first [size] exchanges from the exchange [from] on, up to the exchange [to] if
     /// it's given.
     pub fn forwards(&self, conversation: &str, from: i64, to: Option<i64>, size: usize) -> Page {
-        self.read(|db| {
+        self.db.read(|db| {
             let mut query = db.prepare_cached(&format!(
                 "SELECT {EXCHANGE} FROM exchanges e WHERE e.conversation_id = (SELECT id FROM conversations WHERE session = ?1) \
                  AND e.id >= ?2 ORDER BY e.id LIMIT ?3"))?;
@@ -222,7 +212,7 @@ impl ChatHistory {
 
     /// What was said in [conversation], the latest first, to [keep] until it says it has enough.
     pub fn backwards(&self, conversation: &str, mut keep: impl FnMut(Said) -> bool) {
-        self.read(|db| {
+        self.db.read(|db| {
             let mut query = db.prepare_cached(
                 "SELECT automatic, CASE WHEN automatic = 0 THEN said ELSE '' END, reply, details FROM exchanges \
                  WHERE conversation_id = (SELECT id FROM conversations WHERE session = ?1) ORDER BY id DESC")?;
@@ -239,7 +229,7 @@ impl ChatHistory {
 
     /// Copies the conversation [from], with its title, as [to]'s beginning: a branch of it.
     pub fn branch(&self, from: &str, to: &str) {
-        let copied = self.write(|tx| {
+        let copied = self.db.write(|tx| {
             let Some(id) = tx.query_row(
                 "INSERT INTO conversations(session, title, first_at, last_at, first_answered) \
                  SELECT ?2, title, first_at, last_at, first_answered FROM conversations WHERE session = ?1 RETURNING id",
@@ -259,7 +249,7 @@ impl ChatHistory {
     /// Titles [conversation] [title], and the branches copied from it since: those whose first exchange
     /// was had in it.
     pub fn titled(&self, conversation: &str, title: &str) {
-        let titled = self.write(|tx| tx.execute(
+        let titled = self.db.write(|tx| tx.execute(
             "UPDATE conversations SET title = ?1 WHERE session = ?2 \
              OR ?2 = (SELECT origin FROM exchanges WHERE conversation_id = conversations.id ORDER BY id LIMIT 1)",
             params![title, conversation]));
@@ -272,7 +262,7 @@ impl ChatHistory {
 
     /// Erases [session] and its exchanges from the history: whether it was there.
     pub fn delete(&self, session: &str) -> bool {
-        self.write(|tx| tx.execute("DELETE FROM conversations WHERE session = ?1", [session])).map_or_else(|e| {
+        self.db.write(|tx| tx.execute("DELETE FROM conversations WHERE session = ?1", [session])).map_or_else(|e| {
             log::error!("Can't delete {session} from the chat history: {e}");
             false
         }, |deleted| deleted > 0)
@@ -281,7 +271,7 @@ impl ChatHistory {
     /// Changes the details of the exchange [id] in [session] with [change] (None: leave them): whether
     /// it did.
     pub fn change_details(&self, session: &str, id: i64, change: impl FnOnce(&str) -> Option<String>) -> bool {
-        let changed = self.write(|tx| {
+        let changed = self.db.write(|tx| {
             let found: Option<String> = tx.query_row(
                 "SELECT details FROM exchanges WHERE id = ?1 AND conversation_id = (SELECT id FROM conversations WHERE session = ?2)",
                 params![id, session], |row| row.get(0)).optional()?;
@@ -299,45 +289,13 @@ impl ChatHistory {
     /// Every exchange, oldest first.
     #[cfg(test)]
     pub fn entries(&self) -> Vec<Entry> {
-        let db = self.db.lock().unwrap();
-        let mut query = db.prepare(
-            "SELECT e.id, e.asked_at, e.automatic, e.said, e.reply, e.details, e.next_command, e.steps_json, e.usage_json, e.origin, c.session \
-             FROM exchanges e JOIN conversations c ON c.id = e.conversation_id ORDER BY e.id").unwrap();
-        query.query_map([], |row| entry(row, &row.get::<_, String>(10)?)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        self.db.read(|db| {
+            let mut query = db.prepare(
+                "SELECT e.id, e.asked_at, e.automatic, e.said, e.reply, e.details, e.next_command, e.steps_json, e.usage_json, e.origin, c.session \
+                 FROM exchanges e JOIN conversations c ON c.id = e.conversation_id ORDER BY e.id")?;
+            query.query_map([], |row| entry(row, &row.get::<_, String>(10)?))?.collect()
+        }).unwrap()
     }
-
-    fn read<T>(&self, query: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Option<T> {
-        query(&self.db.lock().unwrap()).inspect_err(|e| log::error!("Can't read the chat history: {e}")).ok()
-    }
-
-    /// Makes [change] in one transaction, kept on disk once it returns: all of it, or on an error none.
-    fn write<T>(&self, change: impl FnOnce(&Transaction) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
-        let mut db = self.db.lock().unwrap();
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = change(&tx)?;
-        tx.commit()?;
-        Ok(changed)
-    }
-}
-
-/// Opens the database at [path] as [tuning] says, each change on disk before it's done (before, say,
-/// the command that shuts the PC down).
-fn connect(path: &Path, tuning: &Tuning, flags: OpenFlags) -> rusqlite::Result<Connection> {
-    let db = Connection::open_with_flags(path, flags)?;
-    db.busy_timeout(tuning.busy)?;
-    db.pragma_update(None, "foreign_keys", true)?;
-    if !db.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))? {
-        return Err(refused("this SQLite can't enforce foreign keys"));
-    }
-    db.pragma_update(None, "cache_size", -(tuning.cache_kib as i64))?;
-    db.pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get::<_, String>(0))?;
-    db.pragma_update(None, "synchronous", "FULL")?;
-    Ok(db)
-}
-
-/// An error saying [why] the database isn't used.
-fn refused(why: &str) -> rusqlite::Error {
-    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE), Some(why.into()))
 }
 
 /// Marks whether [session]'s first exchange has a reply.
@@ -373,10 +331,10 @@ fn json<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+    use crate::database::tests::database;
 
     // HIST-1
     #[test]
@@ -389,7 +347,7 @@ mod tests {
             history.answered("a", odd, &reply("Odd", ""), vec!["skill spotify".into()], None);
             let fine = history.asked("fine", false, "a");
             history.answered("a", fine, &reply("Fine", ""), vec!["skill spotify".into()], None);
-            history.db.lock().unwrap().execute("UPDATE exchanges SET steps_json = ?1, usage_json = ?2 WHERE id = ?3", params![steps, usage, odd]).unwrap();
+            history.db.write(|tx| tx.execute("UPDATE exchanges SET steps_json = ?1, usage_json = ?2 WHERE id = ?3", params![steps, usage, odd])).unwrap();
 
             let shown = history.page("a", None, 10).entries;
 
@@ -578,9 +536,7 @@ mod tests {
     fn history(dir: &tempfile::TempDir) -> (ChatHistory, Arc<AtomicU64>) {
         let now = Arc::new(AtomicU64::new(1000));
         let clock = now.clone();
-        let tuning = Tuning { busy: Duration::from_secs(1), cache_kib: 64 };
-        let history = open(&dir.path().join("history.sqlite3"), &tuning,
-                           move || clock.load(Ordering::SeqCst) as f64).unwrap();
+        let history = ChatHistory::new(database(dir.path()), move || clock.load(Ordering::SeqCst) as f64);
         (history, now)
     }
 

@@ -39,6 +39,7 @@ pub struct Services {
     /// A new conversation's id.
     pub new_conversation_id: Box<dyn Fn() -> String + Send + Sync>,
     pub history: ChatHistory,
+    pub artifacts: crate::artifacts::Artifacts,
     /// Titles each conversation from its first message.
     pub titler: Arc<crate::titles::Titler>,
     pub log: LogFile,
@@ -417,6 +418,7 @@ impl Services {
     }
 }
 
+mod artifacts;
 mod conversations;
 mod output;
 mod picks;

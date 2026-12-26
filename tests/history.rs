@@ -1,4 +1,4 @@
-//! The desktop's history (specs/history.md): its SQLite database (specs/history.sql), refusing a database
+//! The desktop's history (specs/history.md): its SQLite database (specs/saambha.sql), refusing a database
 //! it can't use, and long histories in the chat.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus. HIST-5 measures memory, so it runs
 //! on demand: `cargo test --test history -- --ignored`.
@@ -73,15 +73,15 @@ fn bytes(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// Why the database at [path] isn't in specs/history.sql's schema version 1, if it isn't.
+/// Why the database at [path] isn't in specs/saambha.sql's schema version 2, if it isn't.
 fn schema_problem(path: &Path) -> Option<String> {
     let db = match rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(db) => db,
         Err(e) => return Some(format!("it doesn't open as SQLite: {e}")),
     };
     match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
-        Ok(1) => {}
-        Ok(v) => return Some(format!("its user_version is {v}, not 1")),
+        Ok(2) => {}
+        Ok(v) => return Some(format!("its user_version is {v}, not 2")),
         Err(e) => return Some(format!("it isn't SQLite: {e}")),
     }
     let columns = |table: &str| -> Vec<String> {
@@ -89,6 +89,8 @@ fn schema_problem(path: &Path) -> Option<String> {
             .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     };
     for (table, wanted) in [
+        ("artifacts", &["slug", "latest_version", "updated_at"][..]),
+        ("artifact_versions", &["slug", "version", "title", "subtitle", "body_json", "created_at"][..]),
         ("conversations", &["id", "session", "title", "first_at", "last_at", "first_answered"][..]),
         ("exchanges", &["id", "conversation_id", "asked_at", "automatic", "said", "reply", "details", "next_command", "steps_json", "usage_json", "origin"][..]),
     ] {
@@ -105,12 +107,12 @@ fn schema_problem(path: &Path) -> Option<String> {
 #[tokio::test]
 async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_changes() {
     let work = prepare_work(&[]);
-    let db = work.path().join(".local/share/saambha/history.sqlite3");
+    let db = work.path().join(".local/share/saambha/saambha.sqlite3");
     let what = "a fresh profile, no SAAMBHA_HISTORY_DATABASE set";
     let app = start(work, &[("HISTORY_DATABASE", "")], what).await;
-    assert!(eventually(async || db.is_file()).await, "HIST-1: {what}; expected it to make its database at ~/.local/share/saambha/history.sqlite3; not there");
+    assert!(eventually(async || db.is_file()).await, "HIST-1: {what}; expected it to make its database at ~/.local/share/saambha/saambha.sqlite3; not there");
     if let Some(why) = schema_problem(&db) {
-        panic!("HIST-1: {what}; expected the database it made in specs/history.sql's schema (user_version 1); {why}");
+        panic!("HIST-1: {what}; expected the database it made in specs/saambha.sql's schema (user_version 2); {why}");
     }
     assert_eq!(read_history(&db), Vec::<Value>::new(), "HIST-1: {what}; expected an empty history");
     let typed = format!("{} {}", word(), word());
@@ -132,7 +134,7 @@ async fn a_seeded_database_is_shown_and_kept_across_restarts() {
     let other = seeded[1]["session"].as_str().unwrap().to_string();
     let title = format!("{} {}", word(), word());
     seeded[0]["title"] = json!(title);
-    // Steps and usage as the app writes them (specs/history.sql leaves their JSON to it): the fake agent's
+    // Steps and usage as the app writes them (specs/saambha.sql leaves their JSON to it): the fake agent's
     // Skill step and usage, from an exchange it keeps.
     let (steps, usage) = steps_and_usage().await;
     seeded[2]["steps"] = steps;
@@ -146,7 +148,7 @@ async fn a_seeded_database_is_shown_and_kept_across_restarts() {
     seeded[odd]["steps"] = json!({"unreadable": word(), "n": number(1000)});
     seeded[odd]["usage"] = json!([word(), number(1000)]);
     let last = seeded.iter().rev().find(|e| e["session"] == json!(session)).unwrap()["reply"].as_str().unwrap().to_string();
-    let what = format!("started on a database in specs/history.sql's schema holding {} exchanges in 2 conversations, written by the test, opening {session}", seeded.len());
+    let what = format!("started on a database in specs/saambha.sql's schema holding {} exchanges in 2 conversations, written by the test, opening {session}", seeded.len());
     let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &seeded).await;
     show_chat(&app).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
@@ -217,12 +219,12 @@ async fn a_history_file_that_isnt_sqlite_stops_startup() {
 /// HIST-2
 #[tokio::test]
 async fn a_database_of_another_schema_version_stops_startup() {
-    let version = 2 + number(1000) as i64;
+    let version = 3 + number(1000) as i64;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");
     seed_history(&path, &exchanges(3));
     rusqlite::Connection::open(&path).unwrap().execute_batch(&format!("PRAGMA user_version = {version};")).unwrap();
-    refused(&format!("started with a history database in specs/history.sql's tables but user_version {version}"), std::fs::read(&path).unwrap()).await;
+    refused(&format!("started with a history database in specs/saambha.sql's tables but user_version {version}"), std::fs::read(&path).unwrap()).await;
 }
 
 /// HIST-4, CHAT-8, CHAT-9, CHAT-14
@@ -488,4 +490,42 @@ async fn switching_rapidly_shows_the_last_pick_once() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(shown(&app, &replies).await, [2, 3],
         "{what}; expected last pick to stay shown once (indices in {replies:?}); saw {:?}", app.on_screen().await);
+}
+
+/// HIST-1, HIST-2
+#[tokio::test]
+async fn legacy_default_moves_and_migrates_with_uncheckpointed_history() {
+    let seeded = exchanges(18);
+    let work = prepare_work(&seeded);
+    let dir = work.path().join(".local/share/saambha");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = dir.join("history.sqlite3");
+    let new = dir.join("saambha.sqlite3");
+    let source = work.path().join(HISTORY_DATABASE);
+    let db = rusqlite::Connection::open(&source).unwrap();
+    db.execute_batch("DROP TABLE artifact_versions; DROP TABLE artifacts; PRAGMA user_version=1;
+        PRAGMA journal_mode=WAL; UPDATE exchanges SET reply='pending' WHERE id=(SELECT max(id) FROM exchanges);").unwrap();
+    let expected = read_history(&source);
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::copy(work.path().join(format!("{HISTORY_DATABASE}{suffix}")), dir.join(format!("history.sqlite3{suffix}"))).unwrap();
+    }
+    drop(db);
+    let what = "legacy default v1 history.sqlite3 with last reply in WAL";
+    let _app = start(work, &[("HISTORY_DATABASE", "")], what).await;
+    assert!(!old.exists() && !dir.join("history.sqlite3-wal").exists() && !dir.join("history.sqlite3-shm").exists(),
+        "HIST-1: {what}; expected all legacy files moved; found {:?}", std::fs::read_dir(dir).unwrap().collect::<Vec<_>>());
+    assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v2 saambha.sqlite3");
+    check_kept("HIST-2", what, &expected, &read_history(&new));
+}
+
+/// HIST-1
+#[tokio::test]
+async fn database_overrides_history_database() {
+    let work = prepare_work(&exchanges(2));
+    let path = work.path().join(word());
+    let seeded = exchanges(7);
+    seed_history(&path, &seeded);
+    let _app = start(work, &[("DATABASE", path.to_str().unwrap()), ("OPEN_CONVERSATION", seeded[0]["session"].as_str().unwrap())], "both database settings").await;
+    assert!(eventually(async || _app.on_screen().await.contains(&seeded[0]["reply"].as_str().unwrap().to_owned())).await,
+        "HIST-1: both paths set; expected DATABASE reply {}, saw {:?}", seeded[0]["reply"], _app.on_screen().await);
 }

@@ -4,6 +4,8 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::ui::icon;
+
 /// What's going on with a conversation's row, which decides which of its controls show.
 #[derive(Clone, Copy, Default)]
 pub(super) struct RowState {
@@ -129,6 +131,29 @@ impl Reveal {
             show(state);
         }
     }
+}
+
+/// The menu button of a row, called [name], shown by [reveal], and the menu of [items] it opens, without
+/// opening the row.
+pub(super) fn row_menu(reveal: &Rc<Reveal>, name: &str, items: &[&gtk::Button]) -> (gtk::Button, gtk::Popover) {
+    let button = gtk::Button::builder().child(&icon::new(icon::MENU)).css_classes(["row-menu"]).tooltip_text(name).build();
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    for item in items {
+        listed.append(*item);
+    }
+    // Below the button and lined up with its right edge, like the models' popup above the model.
+    let menu = gtk::Popover::builder().child(&listed).css_classes(["menu"]).position(gtk::PositionType::Bottom)
+        .halign(gtk::Align::End).has_arrow(false).build();
+    menu.set_parent(&button);
+    button.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
+    button.connect_clicked(glib::clone!(#[weak] menu, #[weak] reveal, move |_| {
+        reveal.set(|row| row.open = true);
+        menu.popup();
+    }));
+    menu.connect_closed(glib::clone!(#[weak] reveal, move |_| reveal.set(|row| row.open = false)));
+    reveal.then(glib::clone!(#[weak] button, move |row| button.set_visible(menu_shown(row))));
+    (button, menu)
 }
 
 #[cfg(test)]

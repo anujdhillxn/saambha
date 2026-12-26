@@ -164,7 +164,7 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
     click("Delete this conversation");
     w.panel.quitting(); // as Saambha does when it exits
     settle(&w);
-    let history = rusqlite::Connection::open(w._dir.path().join("history.sqlite3")).unwrap();
+    let history = rusqlite::Connection::open(w._dir.path().join("saambha.sqlite3")).unwrap();
     let kept: i64 = history.query_row("SELECT count(*) FROM conversations WHERE session = 'current'", [], |row| row.get(0)).unwrap();
     if kept != 0 {
         problems.push("  exiting with the toast up didn't erase the conversation".into());

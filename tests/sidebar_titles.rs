@@ -249,3 +249,21 @@ fn dotted_letters_do_not_count_as_extra_lines() {
         .expect("CHAT-20: run the fixed title measurements");
     assert!(out.status.success(), "CHAT-20: fixed title measurements failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr));
 }
+
+/// ART-3, CHAT-20
+#[tokio::test]
+async fn long_artifact_titles_fade() {
+    let session = word();
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &[json!({"time":1700000000,"session":session,"said":word(),"reply":word()})]).await;
+    let title = words(16).join(" ");
+    let key = title.split_whitespace().next().unwrap();
+    let sent = json!({"title":title,"body":{"type":"text","text":word()}});
+    let client = app.device(HERE);
+    let (status, got) = client.send(client.http.put(format!("{}/artifacts/{}", app.url, word())).json(&sent)).await;
+    assert_eq!(status, StatusCode::OK, "ART-2: PUT {sent}; expected 200, got {status} {got}");
+    app.click("Artifacts").await;
+    for state in ["as it rests", "hovered", "selected"] {
+        if state == "selected" { pick(&app, key).await; }
+        check(&app, key, "artifact", state, state == "hovered", &format!("saved {sent}")).await;
+    }
+}

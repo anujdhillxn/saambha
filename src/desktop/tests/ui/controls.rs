@@ -85,7 +85,7 @@ pub(super) fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), S
     let rail = find(&world.card, "rail").unwrap();
     let buttons = shown_children(&rail);
     let names: Vec<String> = buttons.iter().filter_map(|b| b.tooltip_text()).map(|t| t.split(':').next().unwrap().to_string()).collect();
-    if names != ["Conversations", "Tasks", "Agents", "Logs", "Settings"] {
+    if names != ["Conversations", "Tasks", "Artifacts", "Agents", "Logs", "Settings"] {
         problems.push(format!("the rail has {names:?}"));
     }
     let tops: Vec<f32> = buttons.iter().map(|b| bounds(b, &world.card).y()).collect();
@@ -112,12 +112,13 @@ pub(super) fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), S
     let header_toggle = find(&world.card, "header").and_then(|bar| bar.first_child()).unwrap();
     for (what, clicked, expected) in [
         ("Tasks", &buttons[1], section(1, "Tasks")),
-        ("Agents", &buttons[2], section(2, "Agents")),
-        ("Agents again", &buttons[2], section(2, "Agents")),
+        ("Artifacts", &buttons[2], section(2, "Artifacts")),
+        ("Agents", &buttons[3], section(3, "Agents")),
+        ("Agents again", &buttons[3], section(3, "Agents")),
         ("the header's toggle", &header_toggle, (false, None, vec![])),
-        ("the header's toggle again", &header_toggle, section(2, "Agents")),
-        ("Logs", &buttons[3], section(2, "Agents")),
-        ("Settings", &buttons[4], section(4, "Settings")),
+        ("the header's toggle again", &header_toggle, section(3, "Agents")),
+        ("Logs", &buttons[4], section(3, "Agents")),
+        ("Settings", &buttons[5], section(5, "Settings")),
         ("Conversations", &buttons[0], section(0, "Conversations")),
     ] {
         click(clicked);
@@ -146,7 +147,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
     let listed = find(&world.card, "sidebar").unwrap().get_visible();
     let mut problems = Vec::new();
     let rail = shown_children(&find(&world.card, "rail").unwrap());
-    rail[4].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    rail[5].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
     show_listing(world, true);
     let sidebar = find(&world.card, "sidebar").unwrap();
     let list = find(&sidebar, "settings-list").unwrap();
@@ -178,7 +179,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         let notify = glib::subclass::SignalId::lookup("notify", gtk::Window::static_type()).unwrap();
         assert!(!glib::signal::signal_has_handler_pending(&world._window, notify, Some(glib::Quark::from_str("is-active")), true));
         wait_for(|| root.upgrade().is_none() && widgets.iter().all(|w| w.upgrade().is_none()), "Settings component and groups freed");
-        if sidebar { show_listing(world, true); } else { rail[4].clone().downcast::<gtk::Button>().unwrap().emit_clicked(); }
+        if sidebar { show_listing(world, true); } else { rail[5].clone().downcast::<gtk::Button>().unwrap().emit_clicked(); }
     };
     for (row, expected) in rows.iter().zip([
         &["Harnesses", "Model", "Effort"][..],
@@ -266,7 +267,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         problems.push("going back to Conversations still shows the Settings page".to_string());
     }
     for loading in [true, false] {
-        rail[2].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
+        rail[3].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
         let page = find(&sidebar, "agents-section").unwrap();
         if loading {
             assert!(page.first_child().unwrap().next_sibling().is_none());
