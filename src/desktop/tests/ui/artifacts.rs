@@ -376,7 +376,8 @@ pub(super) fn a_stream_runs_while_its_artifact_shows(_: &World) -> Result<(), St
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(skill.join("SKILL.md"), "---\nname: jobs\ndescription: Jobs\nactions:\n  watch: [sh, watch.sh]\n  mark: [sh, mark.sh]\n---\n").unwrap();
     // Says what it's given and what process it is, then goes on printing what comes to be in lines, unless it's to finish.
-    std::fs::write(skill.join("watch.sh"), "echo \"$(cat)\" >> runs\nif [ -e finish ]; then cat lines; exit; fi\ntail -n +1 -f lines &\necho $! >> processes\nwait\n").unwrap();
+    // Without inotify, as in some containers, tail looks only once a second unless told otherwise.
+    std::fs::write(skill.join("watch.sh"), "echo \"$(cat)\" >> runs\nif [ -e finish ]; then cat lines; exit; fi\ntail -n +1 -s 0.01 -f lines &\necho $! >> processes\nwait\n").unwrap();
     std::fs::write(skill.join("mark.sh"), "touch marked\n").unwrap();
     std::fs::write(skill.join("lines"), "").unwrap();
     let print = |lines: &str| std::io::Write::write_all(&mut std::fs::File::options().append(true).open(skill.join("lines")).unwrap(), lines.as_bytes()).unwrap();
