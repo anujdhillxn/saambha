@@ -8,7 +8,7 @@ use json_blocks::theme::Rgba;
 /// The components' stylesheet, with the look of [theme], to add to a display's styles.
 pub fn css(theme: &Theme) -> String {
     let Theme { palette, spacing, radii, .. } = theme;
-    let colour = |Rgba { red, green, blue, alpha }| RGBA::new(red, green, blue, alpha).to_string();
+    let colour = |its| colour(its).to_string();
     let px = |length: i32| format!("{length}px");
     fill(include_str!("blocks.css"), |name| match name {
         "surface" => colour(palette.surface),
@@ -29,6 +29,10 @@ pub fn css(theme: &Theme) -> String {
         "text-tiny" => px(theme.text_tiny),
         _ => panic!("no --{name} in the theme"),
     })
+}
+
+pub fn colour(Rgba { red, green, blue, alpha }: Rgba) -> RGBA {
+    RGBA::new(red, green, blue, alpha)
 }
 
 /// [css] with each var(--name) the [value] of that name.

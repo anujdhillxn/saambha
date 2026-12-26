@@ -97,3 +97,25 @@ How the chat draws the components of a reply (see the system prompt's component 
   `value` that isn't among them, is rejected as invalid.
 - **COMP-14** `each`, `template`, `search`, `empty`, and `when` are rejected as invalid in a reply, where
   dotted references remain as COMP-8 has them.
+- **COMP-15** When a shown `table` gets new `rows` (from an artifact's data, a new version of it, or a live
+  `ref`), it changes in place: a row stands for the earlier row with the same first cell, wherever either is,
+  and only the cells whose text differs are drawn again. Rows are added, removed and moved without drawing the
+  others again, so text selected in a cell that stays the same stays selected. A table whose `columns` change
+  is drawn again whole.
+- **COMP-16** A `chart` component (`{"type": "chart", "kind": "<optional: line|bar>", "title": "<optional>", "unit": "<optional>", "labels": ["<text>", ...], "series": [{"name": "<non-empty>", "values": [<number or null>, ...]}, ...]}`)
+  draws each series over the `labels`, along the horizontal axis, as a line (the default) or as bars side by
+  side. It is valid at top level and nested wherever a `table` is, in replies, live `ref`s and artifacts, where
+  any of its values may come from data (COMP-10). It is rejected as invalid with no `series`, another `kind`, or
+  a series whose `values` aren't as many as the `labels`. A `null` value is a gap.
+  Wherever a chart writes out a value, it is rounded to 6 significant digits, with no trailing zeros, though
+  its whole part is always given in full (`199.785316` as `199.785`, `1234567.8` as `1234568`).
+- **COMP-17** A chart is as wide as its container, at a fixed height, with the hairline border and corner radius
+  of cards. It shows its `title` above it, a scale of round numbers with its `unit` at the side, and as many
+  `labels` below as fit without overlapping, always with the first and last where there is room for both. Bars
+  start from zero; a line chart's scale fits its values. With several series, each has its own colour, told
+  apart in both light and dark, and a legend names them. Pointing at a chart shows the nearest label with each
+  series' value there. A chart whose series have no values shows "No data".
+- **COMP-18** A chart's accessible name is its `title`, or "Chart" without one, and its accessible description
+  gives, for each series, `<name>: latest <value>, low <value>, high <value>`, joined by "; ", with the `unit`
+  right after each value, with no space of its own, if there is one. Nulls are left out, and a series with no values reads `<name>: no data`.
+  When its data changes, the chart and its description change in place.

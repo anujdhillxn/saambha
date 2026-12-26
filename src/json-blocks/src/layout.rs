@@ -378,6 +378,9 @@ impl Checker<'_> {
     /// [own], a component's fields, with something that fits in place of each reference, so the rest can be checked.
     fn stand_in(&self, own: &Map<String, Value>, in_template: bool) -> Map<String, Value> {
         let refers = |value: &Value| self.reference(value, in_template).is_some();
+        if own.get("type").is_some_and(|kind| kind == "chart") {
+            return self.chart_stand_in(own, in_template);
+        }
         let has_reference = |field: &str| own.get(field).is_some_and(|value| refers(value) || value.as_array().is_some_and(|values| values.iter().any(refers)));
         own.iter().filter_map(|(key, value)| {
             let is_table = own.get("type").is_some_and(|kind| kind == "table");
@@ -398,6 +401,30 @@ impl Checker<'_> {
             };
             Some((key.clone(), fits))
         }).collect()
+    }
+
+    /// As stand_in, of a chart: as many labels and values as those written out, if any are.
+    fn chart_stand_in(&self, own: &Map<String, Value>, in_template: bool) -> Map<String, Value> {
+        let refers = |value: &Value| self.reference(value, in_template).is_some();
+        let written = |field: Option<&Value>| field.and_then(Value::as_array).map(Vec::len);
+        let several = own.get("series").and_then(Value::as_array);
+        let count = written(own.get("labels")).or_else(|| several?.iter().find_map(|one| written(one.get("values")))).unwrap_or_default();
+        let fits_any = || json!({"name": "x", "values": vec![Value::Null; count]});
+        own.iter().filter_map(|(key, value)| Some((key.clone(), match (key.as_str(), value) {
+            ("kind", value) if refers(value) => return None,
+            ("labels", value) if refers(value) => vec!["x"; count].into(),
+            ("series", value) if refers(value) => json!([fits_any()]),
+            ("series", Value::Array(series)) => series.iter().map(|one| {
+                let mut one = if refers(one) { fits_any() } else { one.clone() };
+                match one.get_mut("values") {
+                    Some(values) if refers(values) => *values = vec![Value::Null; count].into(),
+                    Some(Value::Array(values)) => values.iter_mut().filter(|value| refers(value)).for_each(|value| *value = Value::Null),
+                    _ => {}
+                }
+                one
+            }).collect(),
+            _ => value.clone(),
+        }))).collect()
     }
 }
 
@@ -440,6 +467,8 @@ mod tests {
             json!({"type": "list", "items": ["$board.a", "x $board.b", {"type": "text", "text": "x", "when": ["$jobs", "!$board.a"]}]}),
             json!({"type": "select", "options": "$board.options", "value": "A"}), json!({"type": "select", "options": ["A", "B"], "value": "$board.option"}),
             json!({"type": "table", "columns": "$board.columns", "rows": [["1"]]}), json!({"type": "table", "columns": ["A", "B"], "rows": ["$board.row", ["$board.a", "2"]]}),
+            json!({"type": "chart", "kind": "$board.kind", "title": "$board.a", "labels": "$board.labels", "series": [{"name": "$board.a", "values": [1, 2]}, {"name": "B", "values": "$board.b"}]}),
+            json!({"type": "chart", "labels": ["$board.a", "b"], "series": ["$board.one", {"name": "B", "values": ["$board.b", null]}]}), json!({"type": "chart", "labels": ["a"], "series": "$board.all"}),
             json!({"type": "fields", "fields": "$board"}), json!({"type": "stack", "children": "$board.parts"}), json!({"type": "text", "text": "It's $5, in $HOME"}),
             json!([{"children": [{"id": "l", "type": "list", "each": "jobs", "template": {"type": "text", "text": "$item"}}, {"id": "c", "type": "check"}, {"id": "t", "type": "text", "text": "$l.count"}]},
                 {"id": "c", "done": "$board.done"}]),
@@ -463,6 +492,9 @@ mod tests {
             (json!({"type": "card", "title": "A", "each": "jobs", "template": {"type": "text", "text": "x"}}), "a card can't have \"each\""),
             (json!({"type": "stack", "children": ["text"]}), "isn't a component"), (json!({"type": "stack", "id": "s", "children": []}), "unknown field `id`"),
             (json!({"type": "select", "options": []}), "no options"), (json!({"type": "select", "options": ["A"], "value": "B"}), "isn't one of its options"),
+            (json!({"type": "chart", "labels": "$board.labels", "series": []}), "no series"), (json!({"type": "chart", "kind": "pie", "labels": "$board.labels", "series": "$board.all"}), "unknown variant `pie`"),
+            (json!({"type": "chart", "labels": ["a"], "series": [{"name": "A", "values": [1, "$board.a"]}]}), "2 values, but there are 1"),
+            (json!({"type": "chart", "labels": "$board.labels", "series": [{"name": "A", "values": [1]}, {"name": "B", "values": [1, 2]}]}), "2 values"), (json!({"type": "chart", "labels": [], "series": "$nobody"}), "refers to nothing"),
             (json!({"type": "check", "done": "yes $board.a"}), "expected a boolean"), (json!({"type": "badge", "text": "x", "tone": "loud"}), "unknown variant `loud`"),
         ] {
             let refused = read(body.clone()).expect_err(&body.to_string());

@@ -73,6 +73,7 @@ impl Panel {
     fn mount_artifact(self: &Rc<Self>) -> Mounted<Rc<ArtifactView>> {
         Mounted::new(|root| self.artifact_pane.set_child(Some(root)), ArtifactPane {
             server: self.server.clone(),
+            open: self.open.clone(),
             pick: Box::new(glib::clone!(#[weak(rename_to = panel)] self, move |version| {
                 let open = panel.state.artifact.borrow().clone();
                 if let Some(open) = open { panel.open_artifact(&open.slug, version); }

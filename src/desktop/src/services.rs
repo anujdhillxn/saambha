@@ -352,6 +352,11 @@ impl Services {
         skill_actions::registry(&self.skills_dir.skills(), self.on_done_timeout)
     }
 
+    /// The skills' action [name], to run as a stream with what it's [given].
+    pub fn streamed(&self, name: &str, given: serde_json::Value) -> skill_actions::Streamed {
+        skill_actions::Streamed { skills: self.skills_dir.clone(), name: name.into(), given }
+    }
+
     /// The reply [answer] is. One that isn't valid goes back to the agent (in [conversation]) with what's
     /// wrong, up to reply_tries times.
     async fn checked(&self, agent: &dyn Assistant, conversation: &str, mut answer: Answer, options: &Options, steps: &StepTracker, run: &Run) -> Reply {

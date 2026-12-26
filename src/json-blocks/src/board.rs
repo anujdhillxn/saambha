@@ -20,7 +20,7 @@ pub type Data = BTreeMap<String, Datum>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Datum {
     Value(Arc<Value>),
-    /// What the host gets from elsewhere.
+    /// What the host gets from elsewhere, once or again and again.
     Source(Fed),
 }
 
@@ -469,15 +469,40 @@ impl<'a> Maker<'a> {
             ("text" | "check" | "choices", "text") | ("card", "body") => (Some(0), true),
             ("fields" | "card", "fields") => (Some(1), true),
             ("table", "rows") => (Some(2), true),
-            ("table", "columns") | (_, "tags" | "options" | "inputs") => (Some(1), false),
-            (_, "columns" | "done" | "multiple" | "check") => (None, false),
+            ("table", "columns") | (_, "tags" | "options" | "inputs" | "labels") => (Some(1), false),
+            (_, "series" | "columns" | "done" | "multiple" | "check") => (None, false),
             _ => (Some(0), false),
         };
-        let mut value = if scope.data { written.clone() } else { self.value(written, markdown, text == Some(0), self.known(scope), scope, used)? };
+        let mut value = match written {
+            _ if scope.data => written.clone(),
+            Value::Array(several) if (kind, key) == ("chart", "labels") => self.each_kept(several, scope, used),
+            Value::Array(series) if (kind, key) == ("chart", "series") => self.series(series, scope, used),
+            _ => self.value(written, markdown, text == Some(0), self.known(scope), scope, used)?,
+        };
+        if (kind, key) == ("chart", "series") {
+            value.as_array_mut().into_iter().flatten().filter_map(|one| one.get_mut("name")).for_each(|name| texts(name, 0));
+        }
         if let Some(depth) = text {
             texts(&mut value, depth);
         }
         Some(value)
+    }
+
+    /// Each of [several], null in the place of one that refers to nothing, so the others keep theirs.
+    fn each_kept(&self, several: &[Value], scope: &Scope<'a>, used: &mut Sources) -> Value {
+        several.iter().map(|one| self.value(one, false, false, self.known(scope), scope, used).unwrap_or_default()).collect()
+    }
+
+    /// A chart's [series], as written.
+    fn series(&self, series: &[Value], scope: &Scope<'a>, used: &mut Sources) -> Value {
+        series.iter().filter_map(|one| {
+            let values = one.get("values").and_then(Value::as_array).map(|values| self.each_kept(values, scope, used));
+            let mut one = self.value(one, false, false, self.known(scope), scope, used)?;
+            if let Some(values) = values {
+                one["values"] = values;
+            }
+            Some(one)
+        }).collect()
     }
 
     /// [written] with what it refers to in place, in [markdown] or not; [text]: where a list held shows as text.
@@ -765,6 +790,21 @@ mod tests {
         assert_eq!(shown(json!({"type": "badge", "text": "$a.n of ${a.tags.length}: $a.tags, $a.yes$a.nothing$a.none."}))["text"], "3 of 2: x, 2, true.");
         assert_eq!(shown(json!({"type": "badge", "text": "$a.text"}))["text"], "$q and **$a**", "data refers to nothing");
         assert_eq!(shown(json!({"type": "badge", "text": "$b $5"}))["text"], "$b $5");
+    }
+
+    // COMP-16
+    #[test]
+    fn a_charts_values_come_from_data_each_in_its_place() {
+        let its = json!({"a": {"names": [2025, "x"], "cpu": [1, null], "one": 3, "none": null, "id": 7, "all": [{"name": 8, "values": [1, 2]}]}});
+        let chart = |rest: Value| {
+            let mut chart = json!({"type": "chart", "labels": ["a", "b"], "title": "$a.one of them"});
+            chart.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+            shows(json!({"type": "stack", "children": [chart]}), its.clone())
+        };
+        assert_eq!(chart(json!({"labels": "$a.names", "series": [{"name": "$a.id", "values": "$a.cpu"}]})), "3 of them\n7: latest 1, low 1, high 1");
+        assert_eq!(chart(json!({"labels": ["$a.none", "$a.one"], "series": [{"name": "x$a.id", "values": ["$a.one", "$a.none"]}, "$a.none"]})), "3 of them\nx7: latest 3, low 3, high 3");
+        assert_eq!(chart(json!({"series": "$a.all", "unit": "$a.id"})), "3 of them\n8: latest 27, low 17, high 27");
+        assert!(chart(json!({"labels": [], "series": "$a.all"})).contains("can't be shown: the series \"8\" of a chart has 2 values"));
     }
 
     // COMP-10

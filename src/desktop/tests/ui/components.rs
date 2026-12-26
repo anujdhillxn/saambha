@@ -336,6 +336,8 @@ pub(super) fn a_slot_refilled_is_as_if_drawn_afresh(_: &World) -> Result<(), Str
     let full = json!({"type": "card", "title": "A $name", "subtitle": "$ok", "link": "https://x.org", "id": "ok", "check": {"done": true, "action": "a"},
         "tags": ["x", "y"], "fields": {"K": "V"}, "body": "**B** $name", "children": [input("name", "Ada"), check("in it", false)]});
     let table = |cell: &str| json!({"type": "table", "columns": ["A"], "rows": [[cell]]});
+    let chart = |title: &str, series: &[&str]| json!({"type": "chart", "title": title, "labels": ["a", "b"],
+        "series": series.iter().map(|name| json!({"name": name, "values": [1, null]})).collect::<Vec<_>>()});
     let button = |label: &str, tone: &str| json!({"type": "button", "label": label, "action": "a", "tone": tone});
     let snapshots = [
         json!({"type": "text", "text": "One"}),
@@ -347,6 +349,9 @@ pub(super) fn a_slot_refilled_is_as_if_drawn_afresh(_: &World) -> Result<(), Str
         stack(&[check("A", false), full.clone(), check("B", true), input("other", "Ada")]),
         stack(&[full.clone(), check("B", false), input("other", "Grace"), check("C", true), table("1")]),
         json!({"type": "stack", "direction": "horizontal", "children": [check("C", false), check("A", false), table("2")]}),
+        stack(&[json!({"type": "table", "columns": ["A"], "rows": [["3"], ["2"], ["**1**"]]}), chart("Load", &["CPU", "GPU"])]),
+        stack(&[json!({"type": "table", "columns": ["A"], "rows": []}), chart("", &["CPU"])]),
+        stack(&[json!({"type": "table", "columns": ["B", "C"], "rows": [["1", "2"]]}), chart("Heat", &["A", "B", "C"])]),
         json!({"type": "grid", "columns": 1, "children": []}),
         json!({"type": "grid", "columns": 2, "children": [check("A", false), button("Go", "good"), check("B", false)]}),
         json!({"type": "grid", "columns": 3, "children": [button("Stop", "bad"), check("B", true), check("A", false), check("D", false)]}),

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::mem::{Discriminant, discriminant};
 
-use json_blocks::{Component, Direction, Item};
+use json_blocks::{Chart, Component, Direction, Item};
 
 /// What a container holds: a component, or a list's item that's only text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,7 +43,7 @@ impl<'a> Child<'a> {
             Child::Component(Component::Framed(framed)) => return Child::Component(&framed.component).named(),
             Child::Component(Component::Text { text } | Component::Badge { text, .. }) => text,
             Child::Component(Component::Check(check)) => &check.text,
-            Child::Component(Component::Card { title, .. }) => title,
+            Child::Component(Component::Card { title, .. } | Component::Chart(Chart { title, .. })) => title,
             Child::Component(Component::Button { label, .. }) => label,
             Child::Component(Component::Input { placeholder, .. }) => placeholder.as_deref().unwrap_or_default(),
             _ => "",
@@ -53,7 +53,7 @@ impl<'a> Child<'a> {
 
     /// Whether what it's drawn as can show another of its kind; the others are drawn again whole.
     fn changes(self) -> bool {
-        !matches!(self, Child::Component(Component::Table { .. } | Component::Fields { .. } | Component::Choices { .. }
+        !matches!(self, Child::Component(Component::Fields { .. } | Component::Choices { .. }
             | Component::Image { .. } | Component::Slot(_) | Component::Skeleton | Component::Failed { .. }))
     }
 
@@ -61,9 +61,14 @@ impl<'a> Child<'a> {
         matches!(self, Child::Component(Component::Framed(_)))
     }
 
+    /// A table's headings, which its rows are drawn under.
+    fn columns(self) -> Option<&'a [String]> {
+        if let Child::Component(Component::Table { columns, .. }) = self { Some(columns) } else { None }
+    }
+
     /// Whether what [self] is drawn as can come to show [new].
     pub fn becomes(self, new: Child) -> bool {
-        self == new || self.is_framed() == new.is_framed() && self.changes() && self.kind() == new.kind()
+        self == new || self.is_framed() == new.is_framed() && self.changes() && self.kind() == new.kind() && self.columns() == new.columns()
     }
 }
 
@@ -77,6 +82,16 @@ pub fn children(component: &Component) -> Vec<Child<'_>> {
         }).collect(),
         _ => Vec::new(),
     }
+}
+
+/// For each of the [new] rows of a table, the index of the one of [was] it stands for, if any: the first left with
+/// the same first cell.
+pub fn reuse_rows(was: &[Vec<String>], new: &[Vec<String>]) -> Vec<Option<usize>> {
+    let mut left: HashMap<Option<&String>, VecDeque<usize>> = HashMap::new();
+    for (at, row) in was.iter().enumerate() {
+        left.entry(row.first()).or_default().push_back(at);
+    }
+    new.iter().map(|row| left.get_mut(&row.first())?.pop_front()).collect()
 }
 
 /// For each of [new], the index of the one of [was] whose widgets come to show it, if any: the same one if
@@ -161,8 +176,25 @@ mod tests {
     // COMP-6
     #[test]
     fn those_drawn_whole_are_kept_only_as_they_are() {
-        let [one, two] = ["1", "2"].map(|cell| json!({"type": "table", "columns": ["A"], "rows": [[cell]]}));
+        let [one, two] = ["1", "2"].map(|value| json!({"type": "fields", "fields": {"A": value}}));
         assert_eq!(reused(json!([one]), json!([two])), [None]);
         assert_eq!(reused(json!([one, two]), json!([two])), [Some(1)]);
+    }
+
+    // COMP-15
+    #[test]
+    fn a_table_comes_to_show_one_with_its_columns_row_by_row() {
+        let table = |column: &str, cell: &str| json!({"type": "table", "columns": [column], "rows": [[cell]]});
+        assert_eq!(reused(json!([table("A", "1"), table("B", "1")]), json!([table("B", "2"), table("C", "1")])), [Some(1), None]);
+        let rows = |rows: &[&[&str]]| rows.iter().map(|row| row.iter().map(|cell| cell.to_string()).collect()).collect::<Vec<Vec<_>>>();
+        assert_eq!(reuse_rows(&rows(&[&["a", "1"], &["b", "1"], &["b", "2"]]), &rows(&[&["b", "3"], &["c", "1"], &["a", "1"], &["b", "2"], &["b", "4"]])),
+                   [Some(1), None, Some(0), Some(2), None]);
+    }
+
+    // COMP-18
+    #[test]
+    fn a_chart_comes_to_show_another() {
+        let chart = |title: &str, value: u32| json!({"type": "chart", "title": title, "labels": ["a"], "series": [{"name": "x", "values": [value]}]});
+        assert_eq!(reused(json!([chart("A", 1), chart("B", 1)]), json!([chart("B", 2), chart("C", 1)])), [Some(1), Some(0)]);
     }
 }

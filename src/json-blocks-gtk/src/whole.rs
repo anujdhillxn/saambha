@@ -195,27 +195,6 @@ pub fn option(select: &gtk::DropDown) -> String {
     select.selected_item().and_downcast::<gtk::StringObject>().map(|option| option.string().into()).unwrap_or_default()
 }
 
-/// [rows] of cells (markdown) under the [columns]' headings.
-pub fn table(columns: &[String], rows: &[Vec<String>]) -> gtk::Grid {
-    let table = gtk::Grid::builder().overflow(gtk::Overflow::Hidden).css_classes(["ui-table"]).build();
-    let cells = std::iter::once(columns.iter().map(|heading| label(&glib_escape(heading), "ui-heading")).collect::<Vec<_>>())
-        .chain(rows.iter().map(|row| row.iter().map(|cell| text_label(cell, "ui-cell")).collect()));
-    for (y, row) in cells.enumerate() {
-        for (x, cell) in row.iter().enumerate() {
-            // Each cell draws the lines on its right and below; the outline closes the last ones.
-            if x + 1 == row.len() {
-                cell.add_css_class("last-column");
-            }
-            if y == rows.len() {
-                cell.add_css_class("last-row");
-            }
-            cell.set_yalign(0.0);
-            table.attach(cell, x as i32, y as i32, 1, 1);
-        }
-    }
-    table
-}
-
 /// A row of [tags], wrapping.
 pub fn tags(tags: &[String], space: &Spacing) -> gtk::FlowBox {
     let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(space.xs as u32)

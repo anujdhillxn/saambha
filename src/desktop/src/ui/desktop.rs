@@ -402,6 +402,7 @@ impl Desktop {
     }
 
     fn release_soon(self: &Rc<Self>) {
+        self.panel().closed();
         let timer = glib::timeout_add_local_once(RELEASE_AFTER, glib::clone!(#[weak(rename_to = d)] self, move || {
             d.release.take();
             // Closing the card mustn't shorten the time to undo a deletion.

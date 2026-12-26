@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::chart::Chart;
 use crate::rules::Rules;
 
 /// A standard UI component. Those with children nest any others. The interactive ones (inputs, selects,
@@ -53,6 +54,8 @@ pub enum Component {
     },
     /// Rows of cells (markdown) under the [columns]' headings.
     Table { columns: Vec<String>, rows: Vec<Vec<String>> },
+    /// Numbers drawn as lines or bars.
+    Chart(Chart),
     /// A bulleted list: each item text (markdown) or a component.
     List { items: Vec<Item> },
     /// Names and their values, side by side.
@@ -247,6 +250,7 @@ impl Component {
                     None => Ok(()),
                 }
             }
+            Component::Chart(chart) => chart.validate(),
             Component::Card { children, .. } | Component::Stack { children, .. } => children.iter().try_for_each(Component::validate_but_actions),
             Component::Choices { options, chosen, .. } => {
                 if options.is_empty() {
@@ -363,6 +367,7 @@ impl Component {
             }
             Component::Grid { children, .. } | Component::Stack { children, .. } => children.iter().map(Component::text).collect(),
             Component::Table { columns, rows } => std::iter::once(columns.join(" | ")).chain(rows.iter().map(|row| row.join(" | "))).collect(),
+            Component::Chart(chart) => vec![chart.title.clone(), chart.description()],
             Component::List { items } => items.iter().map(|item| match item {
                 Item::Text(text) => format!("- {text}"),
                 Item::Component(c) => format!("- {}", c.text()),

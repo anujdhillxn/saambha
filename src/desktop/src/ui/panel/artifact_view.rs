@@ -2,7 +2,7 @@
 //! body, which is changed in place as the artifact is saved again and its data comes (see sources).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,7 +11,8 @@ use gtk::prelude::*;
 use json_blocks::Layout;
 use json_blocks_gtk::{Drawn, Host};
 
-use crate::sources::{Due, Run, Sources};
+use crate::sources::{self, Due, Run, Sources};
+use crate::streams::{Stream, Told};
 use crate::ui::column::Column;
 use crate::ui::component::{Component, Scope};
 use crate::ui::server::Server;
@@ -23,9 +24,14 @@ use super::widgets::fitted;
 /// How long an input goes without a change before what's run with it is (ART-8).
 const TYPED: Duration = Duration::from_millis(300);
 
+/// How long after a stream's data shows that its next can (ART-12).
+const REFRESH: Duration = Duration::from_millis(100);
+
 /// Inputs and panel callbacks for mounting the artifact view.
 pub(super) struct ArtifactPane {
     pub server: Server,
+    /// Whether the chat is open.
+    pub open: Rc<Cell<bool>>,
     /// Shows this version of it (None: the latest).
     pub pick: Box<dyn Fn(Option<i64>)>,
 }
@@ -41,6 +47,8 @@ pub(super) struct ArtifactView {
     shown: RefCell<Option<ArtifactPage>>,
     body: RefCell<Option<Rc<Drawn>>>,
     sources: RefCell<Sources>,
+    /// The streams running, or finished, by their names, each with which run it is.
+    streams: RefCell<BTreeMap<String, (u64, Stream)>>,
     /// How many times each input has been typed in, by its id.
     typed: RefCell<HashMap<String, u64>>,
     /// Whether the versions are being listed, which picks none.
@@ -48,7 +56,7 @@ pub(super) struct ArtifactView {
 }
 
 impl Component<Rc<ArtifactView>> for ArtifactPane {
-    fn build(self, _: Rc<Scope>) -> (gtk::Widget, Rc<ArtifactView>) {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<ArtifactView>) {
         let wrapped = |class: &str| fitted(gtk::Label::builder().css_classes([class]).xalign(0.0).wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar).hexpand(true).build());
         let (title, subtitle) = (wrapped("artifact-title"), wrapped("artifact-subtitle"));
@@ -70,8 +78,9 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
 
         let view = Rc::new(ArtifactView {
             ui: self, title, subtitle, versions, restore, scroller, shown: RefCell::default(), body: RefCell::default(),
-            sources: RefCell::default(), typed: RefCell::default(), listing: Cell::default(),
+            sources: RefCell::default(), streams: RefCell::default(), typed: RefCell::default(), listing: Cell::default(),
         });
+        scope.defer(glib::clone!(#[weak] view, move || view.stop_streams()));
         view.versions.connect_selected_notify(glib::clone!(#[weak] view, move |versions| {
             if view.listing.get() { return; }
             let at = versions.selected() as usize;
@@ -90,7 +99,7 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
 
 impl ArtifactView {
     /// Shows [page]. If it's the latest version of the artifact whose latest is shown, only what differs is
-    /// drawn again, and only new sources run; shown again as it was, it stays as it's been used.
+    /// drawn again, and only new sources and streams run; shown again as it was, it stays as it's been used.
     pub(super) fn show(self: &Rc<Self>, page: ArtifactPage) {
         let before = self.shown.replace(Some(page.clone()));
         if before.as_ref() == Some(&page) {
@@ -105,13 +114,15 @@ impl ArtifactView {
         let latest = page.latest();
         let same = before.is_some_and(|before| before.slug == page.slug && if latest { before.latest() } else { before.version == page.version });
         if !same {
+            self.stop_streams();
             self.sources.borrow_mut().open(page.data.clone());
             self.draw(page.body, latest);
-            self.run(Due::All);
+            self.run(Due::Opened);
         } else if latest && let Some(drawn) = self.drawn() {
             let data = {
                 let mut sources = self.sources.borrow_mut();
                 sources.define(page.data);
+                self.streams.borrow_mut().retain(|name, (number, _)| sources.is_latest(name, *number));
                 sources.data()
             };
             drawn.put(page.body, data);
@@ -119,30 +130,45 @@ impl ArtifactView {
         }
     }
 
-    /// Runs the sources again of the artifact shown, if that's [slug].
+    /// Runs the sources again of the artifact shown, and its streams that have finished, if that's [slug].
     pub(super) fn refresh(self: &Rc<Self>, slug: Option<&str>) {
         if self.shown.borrow().as_ref().map(|page| page.slug.as_str()) == slug {
-            self.run(Due::All);
+            let finished = self.streams.borrow().iter().filter(|(_, (_, stream))| stream.has_finished()).map(|(name, _)| name.clone()).collect();
+            self.run(Due::Refreshed { finished: &finished });
         }
+    }
+
+    /// Runs its sources and streams again, as the chat opens with it showing.
+    pub(super) fn reopened(self: &Rc<Self>) {
+        self.run(Due::Opened);
+    }
+
+    pub(super) fn stop_streams(&self) {
+        self.streams.borrow_mut().clear();
     }
 
     fn drawn(&self) -> Option<Rc<Drawn>> {
         self.body.borrow().clone()
     }
 
-    /// Runs the sources [due], and shows what each gives, if it's still its latest run then.
+    /// Runs the sources and streams [due], and shows what each gives, if it's still its latest run then. While the
+    /// chat is closed none is run, as all are once it opens.
     fn run(self: &Rc<Self>, due: Due) {
-        let Some(drawn) = self.drawn() else { return };
+        let Some(drawn) = self.drawn().filter(|_| self.ui.open.get()) else { return };
         let started = self.sources.borrow_mut().start(due, &drawn.values());
         if started.is_empty() {
             return;
         }
         let data = self.sources.borrow().data();
         drawn.feed(data, None);
-        for Run { name, number, action, given } in started {
+        for Run { name, number, streams, action, given } in started {
+            if streams {
+                self.stream(name, number, &action, given);
+                continue;
+            }
             let ran = self.ui.server.act(&action, given);
             glib::spawn_future_local(glib::clone!(#[weak(rename_to = view)] self, async move {
-                let gave = ran.await.and_then(|printed| serde_json::from_str(&printed).map_err(|e| format!("what it printed isn't JSON: {e}")));
+                let gave = ran.await.and_then(|printed| sources::printed(printed.as_bytes()));
                 let reloaded = gave.is_ok();
                 let data = {
                     let mut sources = view.sources.borrow_mut();
@@ -154,6 +180,36 @@ impl ArtifactView {
                 }
             }));
         }
+    }
+
+    /// Starts the run [number] of the stream [name], in place of any before, and shows what it gives as it comes.
+    fn stream(self: &Rc<Self>, name: String, number: u64, action: &str, given: serde_json::Value) {
+        self.streams.borrow_mut().remove(&name);
+        let stream = self.ui.server.stream(action, given);
+        let mut told = stream.told();
+        self.streams.borrow_mut().insert(name.clone(), (number, stream));
+        let view = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            // The last it's told of comes even once the stream has ended.
+            while told.changed().await.is_ok() {
+                let now = told.borrow_and_update().clone();
+                if !view.upgrade().is_some_and(|view| view.told(&name, number, now)) { return; }
+                glib::timeout_future(REFRESH).await;
+            }
+        });
+    }
+
+    /// Shows what the run [number] of the stream [name] has come to: whether it's still its latest.
+    fn told(&self, name: &str, number: u64, told: Told) -> bool {
+        let (is_new, data) = {
+            let mut sources = self.sources.borrow_mut();
+            let Some(is_new) = sources.told(name, number, told) else { return false };
+            (is_new, sources.data())
+        };
+        if let Some(drawn) = self.drawn() {
+            drawn.feed(data, is_new.then_some(name));
+        }
+        true
     }
 
     /// The values of the components [ids] have changed: what's run with them is again, once any [typing] rests.
@@ -227,7 +283,7 @@ impl ArtifactView {
                     outcome(how);
                     // Another may be open by then.
                     let still = drawn.and_then(|drawn| drawn.upgrade()).zip(view.drawn()).is_some_and(|(was, now)| Rc::ptr_eq(&was, &now));
-                    if succeeded && still { view.run(Due::All); }
+                    if succeeded && still { view.run(Due::Acted); }
                 }));
             })),
             slot: Box::new(|_, _| {}),

@@ -1,4 +1,4 @@
-/* The components, by the names node.rs and whole.rs give them. The colours and lengths come from the host's theme
+/* The components, by the names node.rs, chart.rs and whole.rs give them. The colours and lengths come from the host's theme
    (json_blocks::Theme). */
 .ui-card {
   padding: var(--space-m) var(--card-inset);
@@ -24,6 +24,14 @@
 .ui-table .ui-heading { background-color: var(--surface); }
 .ui-table .last-column { border-right: none; }
 .ui-table .last-row { border-bottom: none; }
+.ui-chart {
+  padding: var(--space-s) var(--space-m);
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-card);
+  font-size: var(--text-tiny);
+  color: var(--muted);
+}
+.ui-legend { font-size: var(--text-small); }
 .ui-image {
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-card);

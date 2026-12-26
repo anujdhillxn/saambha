@@ -124,7 +124,7 @@ impl Panel {
                 open: Box::new(glib::clone!(#[strong] panel, move |slug| if let Some(panel) = panel.upgrade() { panel.open_artifact(slug, None); })),
                 delete: Box::new(glib::clone!(#[strong] panel, move |artifact| if let Some(panel) = panel.upgrade() { panel.delete_artifact(artifact); })),
             }),
-            artifact: RefCell::default(), artifact_pane, pane,
+            artifact: RefCell::default(), artifact_pane, open: Rc::new(std::cell::Cell::new(true)), pane,
             server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();

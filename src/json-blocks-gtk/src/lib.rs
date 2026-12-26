@@ -6,6 +6,7 @@
 //! takes its data as it comes; the host is told of the values that change in it. The host adds [css] to its display's styles, and styles
 //! GTK's own controls itself: entries, buttons (and `button.primary`), check buttons and links.
 
+mod chart;
 mod draw;
 pub mod markdown;
 mod node;

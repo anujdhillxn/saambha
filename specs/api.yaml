@@ -326,7 +326,7 @@ paths:
                 title: { type: string, minLength: 1 }
                 subtitle: { type: string, default: "" }
                 body: { description: "A valid json-blocks component (no ref components)" }
-                data: { type: object, default: {}, description: "Values and sources the body can show (ART-7)" }
+                data: { type: object, default: {}, description: "Values, sources and streams the body can show (ART-7)" }
       responses:
         "200":
           content:
@@ -345,7 +345,7 @@ paths:
         "404": { description: Unknown artifact }
   /artifacts/{slug}/refresh:
     post:
-      summary: Reruns the artifact's sources if it is open (ART-2, ART-8).
+      summary: Reruns the artifact's sources, and starts its finished streams, if it is open (ART-2, ART-8, ART-13).
       parameters:
         - name: slug
           in: path
@@ -396,7 +396,7 @@ components:
         title: { type: string }
         subtitle: { type: string }
         body: { description: "The artifact's json-blocks component" }
-        data: { type: object, description: "Values and sources the body can show (ART-7)" }
+        data: { type: object, description: "Values, sources and streams the body can show (ART-7)" }
         version: { type: integer, minimum: 1 }
         updated_at: { type: number }
         versions:
@@ -411,6 +411,6 @@ components:
         title: { type: string }
         subtitle: { type: string }
         body: { description: "The revision's json-blocks component" }
-        data: { type: object, description: "Values and sources the body can show (ART-7)" }
+        data: { type: object, description: "Values, sources and streams the body can show (ART-7)" }
         version: { type: integer, minimum: 1 }
         created_at: { type: number }
