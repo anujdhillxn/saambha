@@ -119,11 +119,24 @@ How the chat draws the components of a reply (see the system prompt's component 
   gives, for each series, `<name>: latest <value>, low <value>, high <value>`, joined by "; ", with the `unit`
   right after each value, with no space of its own, if there is one. Nulls are left out, and a series with no values reads `<name>: no data`.
   When its data changes, the chart and its description change in place.
-- **COMP-19** A `table` may have `"flash": true` (`false` by default). When its rows then change in place
-  (COMP-15), each cell whose number rises flashes green behind its text, and each whose number falls flashes
+- **COMP-19** A `table`'s number, money and percent columns (COMP-20) may have `"flash": true` (`false` by
+  default; rejected as invalid on a text column). When the table's rows then change in place (COMP-15), each
+  cell of such a column whose value rises flashes green behind its text, and each whose value falls flashes
   red: the colour shows at once and fades away within a second, without moving anything or changing the text's
-  colour. A cell's number is the first in its text as shown, with its sign, even if a currency's sign or code is
-  between them, and any thousands separators (`-$1,204.50 (-0.4%)` is -1204.5). A cell whose number changes
-  again while it flashes starts over, in the colour of the new change. Cells without a number before or after,
-  or whose number is the same, don't flash, nor do those of rows just added, or of a table just drawn. With the
-  desktop's animations turned off, the colour shows for as long, without fading.
+  colour. A cell whose value changes again while it flashes starts over, in the colour of the new change. Cells
+  with no value or another currency before or after don't flash, nor do those of rows just added, or of a table
+  just drawn. With the desktop's animations turned off, the colour shows for as long, without fading.
+- **COMP-20** Each of a `table`'s `columns` is its heading, a text column's, or
+  `{"name": "<heading>", "type": "<optional: text|number|money|percent>", "currency": "<optional>", "signed": <optional>, "flash": <optional>}`,
+  a text column too without a `type`. A text column's cells are markdown. The others' cells are JSON numbers, or
+  `null` for no value, shown as `–`; a money column's may also be `{"value": <number or null>, "currency": "<code>"}`.
+  They are aligned to the right, as are their headings, and written with commas between thousands and a `-`
+  before negative ones, or with `"signed": true` a `+` before positive ones too:
+  - `number`: rounded as a chart's values are (COMP-16), so `1234567.8` is `1,234,568`.
+  - `money`: in the cell's `currency`, else the column's, else `USD`, with two decimals, or four for amounts
+    under 1 other than 0. `USD`, `EUR`, `GBP`, `INR` and `JPY` are written `$`, `€`, `£`, `₹` and `¥` right
+    before the amount, and other codes before it with a space: `-$1,204.50`, `ILS 133.00`.
+  - `percent`: with two decimals and a `%`, so `0.95` is `0.95%`.
+  A table is rejected as invalid with another `type`, `currency` on a column that isn't money, `signed` on a
+  text column, or a cell that doesn't fit its column. In an artifact, `columns` and cells may come from data
+  (COMP-10), and a number from data in a text column shows as text.
