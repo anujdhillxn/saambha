@@ -40,8 +40,8 @@ section (CHAT-10).
 - **ART-4** Clicking an artifact in the *Artifacts* sidebar opens it in the main pane (replacing the
   conversation view), showing its `title`, optional `subtitle`, and scrollable `json-blocks` `body`. All
   interactive component features work inside an artifact's latest revision: `$id` / `${id}` live state
-  bindings (COMP-8), `input`, `button`, `check`, `card` with `check`, `choices`, registered `<skill>.<action>`
-  triggers (COMP-9, SKILL-5), and `on_done`. When an artifact has more than one retained revision, its header
+  bindings (COMP-8), `input`, `button`, `check`, `card` with `check`, `choices`, and registered
+  `<skill>.<action>` triggers (COMP-9, SKILL-5). When an artifact has more than one retained revision, its header
   shows a version selector (`v<n>`) listing retained revisions newest-first; selecting an older revision
   renders that revision read-only alongside a *Restore* button that saves that revision's title, subtitle,
   and body as a new latest version (subject to the normal version cap).
@@ -53,3 +53,8 @@ section (CHAT-10).
   keeps the open artifact visible at full width; switching to *Conversations*, *Tasks*, or *Settings* (or
   opening a conversation or task) returns to that view. If the currently open artifact is deleted via the
   API or CLI, the main pane returns to the conversation view cleanly.
+- **ART-6** Using an artifact never changes what is stored: only a `PUT` (or `saambha artifact set`) and
+  *Restore* write to it. Ticking or unticking a check, or a card's, shows at once and runs its action, if it
+  has one; submitting `choices` sends the answer to the open conversation, with the artifact left on screen.
+  Neither changes the artifact's `body`, `version`, or `updated_at`, and reopening the artifact shows its
+  stored `body`. A `PUT` to the open artifact shows each check as the new `body`'s `done` says.
