@@ -1,4 +1,4 @@
-/* The components, by the names draw.rs gives them. The colours and lengths come from the host's theme
+/* The components, by the names node.rs and whole.rs give them. The colours and lengths come from the host's theme
    (json_blocks::Theme). */
 .ui-card {
   padding: var(--space-m) var(--card-inset);

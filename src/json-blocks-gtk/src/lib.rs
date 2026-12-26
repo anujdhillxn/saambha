@@ -7,8 +7,11 @@
 
 mod draw;
 pub mod markdown;
+mod node;
+mod reuse;
 mod style;
 pub mod tooltip;
+mod whole;
 
 pub use draw::{Host, OnAct, OnChoose, OnDone, OnSlot, SlotHandle, draw};
 pub use style::{css, fill};
