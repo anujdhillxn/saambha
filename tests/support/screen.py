@@ -121,18 +121,32 @@ def background(shot, x0, y0, x1, y1):
     return counts.most_common(1)[0][0] if counts else None
 
 
-def text_box(shot, x0, y0, x1, y1, bg):
+def text_box(shot, x0, y0, x1, y1, bg, threshold=TEXT):
     """The box around what differs from [bg] as text does, inside the region."""
     xs, ys = [], []
     for y in range(y0, y1 + 1):
         for x in range(x0, x1 + 1):
-            if diff(shot.px(x, y), bg) > TEXT:
+            if diff(shot.px(x, y), bg) > threshold:
                 xs.append(x)
                 ys.append(y)
     return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
 
 def main(pid, command, png, *columns):
+    if command == "cells":
+        shot = Shot(png)
+        samples = []
+        for l, t, r, b in json.loads(columns[0]):
+            pixels = Counter(shot.px(x, y) for y in range(t+3, b-3) for x in range(l+3, r-3))
+            bg = pixels.most_common(1)[0][0]
+            ink = max(pixels, key=lambda c: diff(c, bg))
+            # Compare fully inked pixels only: blended edges vary with the background.
+            core = [(x, y) for y in range(t+3, b-3) for x in range(l+3, r-3)
+                    if shot.px(x, y) == ink]
+            xs, ys = zip(*core)
+            samples.append([bg, ink, [min(xs), min(ys), max(xs), max(ys)]])
+        print(json.dumps(samples))
+        return 0
     if pid == "file":
         return analyse(Shot(command, saved=True), int(png), int(columns[0]))
     if command == "slot":
@@ -172,15 +186,15 @@ def main(pid, command, png, *columns):
                 if width >= min_width:
                     return 0
         return 2
-    assert command == "table"
+    assert command in ("table", "aligned")
     root = app(int(pid))
     size = table_size(root, columns) if root else None
     if size is None:
         return 2
-    return analyse(Shot(png), *size)
+    return analyse(Shot(png), *size, strict=command == "aligned")
 
 
-def analyse(shot, w, h):
+def analyse(shot, w, h, strict=False):
     report = {"size": [w, h], "screen": [shot.w, shot.h]}
     rows = cluster(runs(shot, True, 24))
     cols = cluster(runs(shot, False, 12))
@@ -224,7 +238,7 @@ def analyse(shot, w, h):
         for i in range(len(xs) - 1):
             cx0, cx1 = xs[i] + (2 if i else 0), xs[i + 1] - (2 if i < len(xs) - 2 else 0)
             bg = background(shot, cx0, y0, cx1, y1)
-            box = text_box(shot, cx0, y0, cx1, y1, bg)
+            box = text_box(shot, cx0, y0, cx1, y1, bg, 180 if strict else TEXT)
             cells.append({"background": bg, "edges": [left if i == 0 else xs[i], y0 - 3, right if i == len(xs) - 2 else xs[i + 1], y1 + 3], "text": box})
         report["rows"].append({"top": y0 - 3, "bottom": y1 + 3, "background": background(shot, left + 3, y0, right - 3, y1),
                                "column_lines": lines, "cells": cells})

@@ -52,8 +52,8 @@ pub enum Component {
         direction: Direction,
         children: Vec<Component>,
     },
-    /// Rows of cells (markdown) under the [columns]' headings.
-    Table { columns: Vec<String>, rows: Vec<Vec<String>> },
+    /// Rows of markdown or numbers under the [columns]' headings.
+    Table { columns: Vec<crate::Column>, rows: Vec<Vec<crate::TableCell>> },
     /// Numbers drawn as lines or bars.
     Chart(Chart),
     /// A bulleted list: each item text (markdown) or a component.
@@ -245,6 +245,8 @@ impl Component {
                 children.iter().try_for_each(Component::validate_but_actions)
             }
             Component::Table { columns, rows } => {
+                if !columns.iter().all(crate::Column::valid) { return Err("invalid table column".into()); }
+                if rows.iter().any(|row| columns.iter().zip(row).any(|(column, cell)| !column.accepts(cell))) { return Err("cell does not fit its column".into()); }
                 match rows.iter().position(|row| row.len() != columns.len()) {
                     Some(i) => Err(format!("row {} of a table has {} cells, but it has {} columns", i + 1, rows[i].len(), columns.len())),
                     None => Ok(()),
@@ -366,7 +368,12 @@ impl Component {
                 parts
             }
             Component::Grid { children, .. } | Component::Stack { children, .. } => children.iter().map(Component::text).collect(),
-            Component::Table { columns, rows } => std::iter::once(columns.join(" | ")).chain(rows.iter().map(|row| row.join(" | "))).collect(),
+            Component::Table { columns, rows } => {
+                let headings = columns.iter().map(crate::Column::name).collect::<Vec<_>>().join(" | ");
+                std::iter::once(headings).chain(rows.iter().map(|row| {
+                    columns.iter().zip(row).map(|(col, cell)| col.write(cell)).collect::<Vec<_>>().join(" | ")
+                })).collect()
+            }
             Component::Chart(chart) => vec![chart.title.clone(), chart.description()],
             Component::List { items } => items.iter().map(|item| match item {
                 Item::Text(text) => format!("- {text}"),
@@ -394,6 +401,19 @@ impl Component {
 mod tests {
     use crate::saved::as_text;
     use crate::testing::kept;
+
+    #[test]
+    fn tables_keep_numbers_and_reject_mismatches() {
+        let table = r#"{"type":"table","columns":["A",{"name":"B","format":{"prefix":"$"}}],"rows":[["x",null],["y",{"value":2,"format":{"decimals":1}}]]}"#;
+        let saved = kept(table).unwrap();
+        assert_eq!(as_text(&saved), "A | B\nx | –\ny | $2.0");
+        for bad in [r#"{"decimals":11}"#, r#"{"unknown":1}"#, r#"{"signed":1}"#] {
+            assert!(kept(&table.replace(r#"{"prefix":"$"}"#, bad)).is_err());
+        }
+        assert!(kept(r#"{"type":"table","columns":[{"name":"A","flash":true}],"rows":[]}"#).is_err());
+        assert!(kept(&table.replace("null", r#""x""#)).is_err());
+        assert!(kept(&table.replace(r#""x""#, "1")).is_err());
+    }
 
     #[test]
     fn an_image_needs_a_src_wherever_it_is() {

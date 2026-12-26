@@ -62,7 +62,7 @@ impl<'a> Child<'a> {
     }
 
     /// A table's headings, which its rows are drawn under.
-    fn columns(self) -> Option<&'a [String]> {
+    fn columns(self) -> Option<&'a [json_blocks::Column]> {
         if let Child::Component(Component::Table { columns, .. }) = self { Some(columns) } else { None }
     }
 
@@ -86,8 +86,8 @@ pub fn children(component: &Component) -> Vec<Child<'_>> {
 
 /// For each of the [new] rows of a table, the index of the one of [was] it stands for, if any: the first left with
 /// the same first cell.
-pub fn reuse_rows(was: &[Vec<String>], new: &[Vec<String>]) -> Vec<Option<usize>> {
-    let mut left: HashMap<Option<&String>, VecDeque<usize>> = HashMap::new();
+pub fn reuse_rows(was: &[Vec<json_blocks::TableCell>], new: &[Vec<json_blocks::TableCell>]) -> Vec<Option<usize>> {
+    let mut left: HashMap<Option<&json_blocks::TableCell>, VecDeque<usize>> = HashMap::new();
     for (at, row) in was.iter().enumerate() {
         left.entry(row.first()).or_default().push_back(at);
     }
@@ -186,7 +186,7 @@ mod tests {
     fn a_table_comes_to_show_one_with_its_columns_row_by_row() {
         let table = |column: &str, cell: &str| json!({"type": "table", "columns": [column], "rows": [[cell]]});
         assert_eq!(reused(json!([table("A", "1"), table("B", "1")]), json!([table("B", "2"), table("C", "1")])), [Some(1), None]);
-        let rows = |rows: &[&[&str]]| rows.iter().map(|row| row.iter().map(|cell| cell.to_string()).collect()).collect::<Vec<Vec<_>>>();
+        let rows = |rows: &[&[&str]]| rows.iter().map(|row| row.iter().map(|cell| json_blocks::TableCell::Text(cell.to_string())).collect()).collect::<Vec<Vec<_>>>();
         assert_eq!(reuse_rows(&rows(&[&["a", "1"], &["b", "1"], &["b", "2"]]), &rows(&[&["b", "3"], &["c", "1"], &["a", "1"], &["b", "2"], &["b", "4"]])),
                    [Some(1), None, Some(0), Some(2), None]);
     }

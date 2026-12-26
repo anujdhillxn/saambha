@@ -60,3 +60,12 @@ button.ui-button.bad:hover { background: alpha(var(--bad), 0.3); }
 .ui-badge.good { background-color: alpha(var(--good), 0.2); }
 .ui-badge.warn { background-color: alpha(var(--warn), 0.2); }
 .ui-badge.bad { background-color: alpha(var(--bad), 0.2); }
+
+.ui-table .ui-cell.rise { background-color: var(--rise); }
+.ui-table .ui-cell.fall { background-color: var(--fall); }
+
+/* Alternating names restart even when the next change goes the same way. */
+@keyframes ui-fade-a { to { background-color: transparent; } }
+@keyframes ui-fade-b { to { background-color: transparent; } }
+.ui-cell.fade-a { animation: ui-fade-a var(--flash-time) linear forwards; }
+.ui-cell.fade-b { animation: ui-fade-b var(--flash-time) linear forwards; }

@@ -66,6 +66,9 @@ pub const ASKING: Rgba = Rgba::hex(0x63d0df);
 pub const STOP: Rgba = Rgba::hex(0xfda1a0);
 pub const STOP_HOVER: Rgba = Rgba::hex(0xfeb6b5);
 
+pub const FLASH_RISE: Rgba = Rgba::hex_alpha(0x40d96b, 0.4);
+pub const FLASH_FALL: Rgba = Rgba::hex_alpha(0xf55252, 0.4);
+pub const FLASH_MS: u64 = 800;
 /// A chart's series, in order.
 pub const SERIES: [Rgba; 8] = [
     Rgba::hex(0x3f8fd2), Rgba::hex(0xd9742b), Rgba::hex(0x3a9d5d), Rgba::hex(0xd4588c),
@@ -265,6 +268,8 @@ pub fn blocks() -> json_blocks::Theme {
             good: READY.into(),
             warn: ASKING.into(),
             bad: STOP.into(),
+            rise: FLASH_RISE.into(),
+            fall: FLASH_FALL.into(),
             series: SERIES.map(Into::into),
         },
         spacing: Spacing { xxs: SPACE_XXS, xs: SPACE_XS, s: SPACE_S, m: SPACE_M, l: SPACE_L },
@@ -276,6 +281,7 @@ pub fn blocks() -> json_blocks::Theme {
         image_tallest: IMAGE_TALLEST,
         chart_height: CHART_HEIGHT,
         skeleton_height: SKELETON_HEIGHT,
+        flash_ms: FLASH_MS,
     }
 }
 

@@ -319,3 +319,7 @@ async fn sorted_live_rows_and_full_width() {
 }
 #[path = "artifacts/live.rs"]
 mod live;
+#[path = "artifacts/flash.rs"]
+mod flash;
+#[path = "artifacts/formats.rs"]
+mod formats;

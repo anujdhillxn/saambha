@@ -381,6 +381,14 @@ impl Checker<'_> {
         if own.get("type").is_some_and(|kind| kind == "chart") {
             return self.chart_stand_in(own, in_template);
         }
+        let stand_in_format = |object: &mut Value| {
+            if let Some(format) = object.get_mut("format") {
+                if refers(format) { *format = json!({}); }
+                if let Some(options) = format.as_object_mut() {
+                    options.retain(|key, value| !matches!(key.as_str(), "decimals" | "signed" | "compact") || !refers(value));
+                }
+            }
+        };
         let has_reference = |field: &str| own.get(field).is_some_and(|value| refers(value) || value.as_array().is_some_and(|values| values.iter().any(refers)));
         own.iter().filter_map(|(key, value)| {
             let is_table = own.get("type").is_some_and(|kind| kind == "table");
@@ -388,7 +396,21 @@ impl Checker<'_> {
                 ("check", Value::Object(check)) => self.stand_in(check, in_template).into(),
                 ("value", _) if refers(value) || has_reference("options") => return None,
                 ("rows", _) if has_reference("columns") => json!([]),
-                ("rows", Value::Array(rows)) => rows.iter().filter(|row| !refers(row)).cloned().collect(),
+                ("columns", Value::Array(columns)) if is_table => columns.iter().cloned().map(|mut column| {
+                    stand_in_format(&mut column);
+                    if column.get("flash").is_some_and(refers) { column["flash"] = false.into(); }
+                    column
+                }).collect(),
+                ("rows", Value::Array(rows)) if is_table => rows.iter().filter(|row| !refers(row)).cloned().map(|mut row| {
+                    for (i, cell) in row.as_array_mut().into_iter().flatten().enumerate() {
+                        if own.get("columns").and_then(|cols| cols.get(i)).and_then(|col| col.get("format")).is_some() {
+                            if refers(cell) { *cell = Value::Null; }
+                            if cell.get("value").is_some_and(refers) { cell["value"] = Value::Null; }
+                            stand_in_format(cell);
+                        }
+                    }
+                    row
+                }).collect(),
                 _ if !refers(value) => value.clone(),
                 ("done", _) => false.into(),
                 ("check", _) => json!({"done": false}),
@@ -466,6 +488,8 @@ mod tests {
             json!({"type": "list", "each": "board.names", "template": {"type": "stack", "each": "item.tags", "template": {"type": "text", "text": "$item"}}}),
             json!({"type": "list", "items": ["$board.a", "x $board.b", {"type": "text", "text": "x", "when": ["$jobs", "!$board.a"]}]}),
             json!({"type": "select", "options": "$board.options", "value": "A"}), json!({"type": "select", "options": ["A", "B"], "value": "$board.option"}),
+            json!({"type":"table","columns":[{"name":"Price","format":{"decimals":"$board.d"},"flash":"$board.live"}],
+                "rows":[["$board.price"], [{"value":"$board.n","format":"$board.format"}]]}),
             json!({"type": "table", "columns": "$board.columns", "rows": [["1"]]}), json!({"type": "table", "columns": ["A", "B"], "rows": ["$board.row", ["$board.a", "2"]]}),
             json!({"type": "chart", "kind": "$board.kind", "title": "$board.a", "labels": "$board.labels", "series": [{"name": "$board.a", "values": [1, 2]}, {"name": "B", "values": "$board.b"}]}),
             json!({"type": "chart", "labels": ["$board.a", "b"], "series": ["$board.one", {"name": "B", "values": ["$board.b", null]}]}), json!({"type": "chart", "labels": ["a"], "series": "$board.all"}),

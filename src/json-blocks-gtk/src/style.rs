@@ -16,6 +16,9 @@ pub fn css(theme: &Theme) -> String {
         "border" => colour(palette.border),
         "muted" => colour(palette.muted),
         "good" => colour(palette.good),
+        "flash-time" => format!("{}ms", theme.flash_ms),
+        "rise" => colour(palette.rise),
+        "fall" => colour(palette.fall),
         "warn" => colour(palette.warn),
         "bad" => colour(palette.bad),
         "space-xxs" => px(spacing.xxs),
@@ -59,6 +62,7 @@ mod tests {
         theme.palette.border = Rgba::new(1.0, 0.0, 0.0, 1.0);
         let css = css(&theme);
         assert!(css.contains("border: 3px solid rgb(255,0,0);"), "{css}");
+        assert!(css.contains(&format!("{}ms", theme.flash_ms)));
         assert!(!css.contains("var("));
     }
 
