@@ -119,24 +119,31 @@ How the chat draws the components of a reply (see the system prompt's component 
   gives, for each series, `<name>: latest <value>, low <value>, high <value>`, joined by "; ", with the `unit`
   right after each value, with no space of its own, if there is one. Nulls are left out, and a series with no values reads `<name>: no data`.
   When its data changes, the chart and its description change in place.
-- **COMP-19** A `table`'s number, money and percent columns (COMP-20) may have `"flash": true` (`false` by
-  default; rejected as invalid on a text column). When the table's rows then change in place (COMP-15), each
-  cell of such a column whose value rises flashes green behind its text, and each whose value falls flashes
-  red: the colour shows at once and fades away within a second, without moving anything or changing the text's
-  colour. A cell whose value changes again while it flashes starts over, in the colour of the new change. Cells
-  with no value or another currency before or after don't flash, nor do those of rows just added, or of a table
-  just drawn. With the desktop's animations turned off, the colour shows for as long, without fading.
-- **COMP-20** Each of a `table`'s `columns` is its heading, a text column's, or
-  `{"name": "<heading>", "type": "<optional: text|number|money|percent>", "currency": "<optional>", "signed": <optional>, "flash": <optional>}`,
-  a text column too without a `type`. A text column's cells are markdown. The others' cells are JSON numbers, or
-  `null` for no value, shown as `–`; a money column's may also be `{"value": <number or null>, "currency": "<code>"}`.
-  They are aligned to the right, as are their headings, and written with commas between thousands and a `-`
-  before negative ones, or with `"signed": true` a `+` before positive ones too:
-  - `number`: rounded as a chart's values are (COMP-16), so `1234567.8` is `1,234,568`.
-  - `money`: in the cell's `currency`, else the column's, else `USD`, with two decimals, or four for amounts
-    under 1 other than 0. `USD`, `EUR`, `GBP`, `INR` and `JPY` are written `$`, `€`, `£`, `₹` and `¥` right
-    before the amount, and other codes before it with a space: `-$1,204.50`, `ILS 133.00`.
-  - `percent`: with two decimals and a `%`, so `0.95` is `0.95%`.
-  A table is rejected as invalid with another `type`, `currency` on a column that isn't money, `signed` on a
-  text column, or a cell that doesn't fit its column. In an artifact, `columns` and cells may come from data
-  (COMP-10), and a number from data in a text column shows as text.
+- **COMP-19** A `table`'s column with a `format` (COMP-20) may have `"flash": true` (`false` by default;
+  rejected as invalid without a `format`). When the table's rows then change in place (COMP-15), each cell of
+  such a column whose value rises flashes green behind its text, and each whose value falls flashes red: the
+  colour shows at once and fades away within a second, without moving anything or changing the text's colour. A
+  cell whose value changes again while it flashes starts over, in the colour of the new change. Cells with no
+  value, or another format, before or after don't flash, nor do those of rows just added, or of a table just
+  drawn. With the desktop's animations turned off, the colour shows for as long, without fading.
+- **COMP-20** Each of a `table`'s `columns` is its heading, or
+  `{"name": "<heading>", "format": <optional format>, "flash": <optional>}`. Without a `format` (COMP-21) its
+  cells are markdown. With one they are JSON numbers, which the format writes, or `null` for no value, shown as
+  `–`, or `{"value": <number or null>, "format": <format>}` for one written in a format of its own; they and
+  their heading are aligned to the right. A table is rejected as invalid with a cell that doesn't fit its
+  column. In an artifact, `columns` and cells may come from data (COMP-10), and a number from data in a column
+  without a `format` shows as text.
+- **COMP-21** A format says how a number is written: the name of a formatter, or `{"type": "<formatter>", ...}`
+  with its options. An unknown formatter, or an option it doesn't have, is rejected as invalid. The formatters:
+  - `number`: with commas between thousands, rounded as a chart's values are (COMP-16): `1234567.8` is `1,234,568`.
+  - `money`: in its `currency`, `USD` by default, with two decimals, or four for amounts under 1 other than 0.
+    `USD`, `EUR`, `GBP`, `INR` and `JPY` are written `$`, `€`, `£`, `₹` and `¥` right before the amount, and
+    other codes before it with a space: `$1,204.50`, `ILS 133.00`.
+  - `percent`: with two decimals, and `%` right after: `0.95` is `0.95%`.
+  - `compact`: to 3 significant digits, with `K`, `M`, `B` or `T` for thousands to trillions: `1234567` is `1.23M`.
+  - `bytes`: a number of bytes, to 3 significant digits, in `B`, `kB`, `MB`, `GB` or `TB`, each 1000 of the one
+    before: `1530000` is `1.53 MB`.
+  - `duration`: a number of seconds, as its two largest units of `d`, `h`, `m` and `s`, rounded down, without one
+    that's 0: `7265` is `2h 1m`, `120` is `2m`, `0.4` is `0s`.
+  Each takes `"signed": true`, which writes `+` before those above 0. `number`, `money` and `percent` take
+  `decimals`, from 0 to 10, for exactly that many. Negative ones have a `-` before all else: `-$1,204.50`.
