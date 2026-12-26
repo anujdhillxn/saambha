@@ -2,7 +2,11 @@ use super::*;
 use std::fs;
 
 async fn setup(url: &str, skill: &str) -> App {
-    let work = support::prepare_work(&[]);
+    streaming_in(url, profile(skill, &[]), &[("SKILLS_DIR","")]).await
+}
+
+fn profile(skill: &str, history: &[Value]) -> tempfile::TempDir {
+    let work = support::prepare_work(history);
     let home = work.path();
     let dirs = [home.join(word()), home.join(word())];
     let prefs = home.join(".local/share/saambha/preferences.json");
@@ -23,7 +27,7 @@ if "name" in values:
     (home / ".local/share/saambha/out/result.json").write_text(json.dumps(dict(type="text",text="Saved "+values["name"])))
 "#)).unwrap();
     }
-    streaming_in(url,work,&[("SKILLS_DIR","")]).await
+    work
 }
 
 async fn interact(app:&App, args:&[&str], sent:&str) {
@@ -108,7 +112,16 @@ async fn invalid_actions(){
     let skill = word();
     let app = setup(&titles.url,&skill).await;
     let button = |label:&str,action:&str|json!({"type":"button","label":label,"action":action});
+    let action = format!("{skill}.save");
+    let prefs: Value = serde_json::from_str(&app.file(".local/share/saambha/preferences.json")).unwrap();
+    let base = prefs["advanced"]["skills_dir"][1].as_str().unwrap();
+    let command = json!(["python3",format!("{base}/{skill}/save.py")]);
     for (i,bad) in [
+        json!({"type":"card","title":word(),"check":{"done":false},"action":action}),
+        json!({"type":"card","title":word(),"check":{"done":false},"inputs":["name"]}),
+        json!({"type":"card","title":word(),"check":{"done":false,"action":word()}}),
+        json!({"type":"card","title":word(),"check":{"done":false,"on_done":command}}),
+        json!({"type":"check","text":word(),"done":false,"on_done":command}),
         button("",&format!("{skill}.save")),button(&word(),""),
         button(&word(),&format!("{skill}.{}",word())),
         button(&word(),&format!("{skill}.missing")),
@@ -118,7 +131,8 @@ async fn invalid_actions(){
     ].into_iter().enumerate(){
         app.type_in_chat(&word()).await;
         let run = 2*i+1;
-        finish(&app,run,1,&json!({"say":word(),"reply":bad})).await;
+        let reply = json!({"type":"stack","children":[{"type":"input","id":"name","value":word()},bad]});
+        finish(&app,run,1,&json!({"say":word(),"reply":reply})).await;
         let sent=format!("COMP-7 COMP-9 SKILL-5: {bad}");
         assert!(eventually(async || app.path(&format!("run{}",run+1)).exists()).await,
             "{sent}; expected rejection and retry; got {:?}",app.on_screen().await);
@@ -128,7 +142,7 @@ async fn invalid_actions(){
     }
 }
 
-/// ART-4, COMP-8, COMP-9, SKILL-5
+/// ART-4, ART-6, COMP-8, COMP-9, SKILL-5
 #[tokio::test]
 async fn artifact_action_receives_edited_state() {
     let titles = Model::start(Answer::Fail).await;
@@ -138,23 +152,154 @@ async fn artifact_action_receives_edited_state() {
     let [slug, title, initial, edited, label, save] = std::array::from_fn(|_| word());
     let action = format!("{skill}.save");
     let button = json!({"type":"button","label":save,"action":action,"inputs":["name","ok"]});
-    let doc = json!({"title":title,"body":{"type":"stack","children":[
-        {"type":"input","id":"name","value":initial},
-        {"type":"check","id":"ok","text":label,"done":false},
-        {"type":"text","text":"Hello ${name} $ok"},button
+    let check = json!({"type":"check","id":"ok","text":label,"done":false,"action":action,"inputs":["ok"]});
+    let card = json!({"type":"card","title":word(),"id":"card","check":{"done":false,"action":action,"inputs":["name"]}});
+    // The unnamed checkbox click targets the first check; the standalone one has its own label.
+    let mut doc = json!({"title":title,"body":{"type":"stack","children":[
+        {"type":"input","id":"name","value":initial},card,check,
+        {"type":"text","text":"Hello ${name} $ok $card"},button
     ]}});
-    let sent = format!("ART-4: PUT {slug} {doc}");
+    let sent = format!("ART-4 ART-6 COMP-9: PUT {slug} {doc}");
     let c = app.device(HERE);
-    let (status, got) = c.send(c.http.put(format!("{}/artifacts/{slug}",app.url)).json(&doc)).await;
-    assert_eq!(status, StatusCode::OK, "{sent}; expected registered action accepted, got {status} {got}");
+    let put = async |body:&Value| {
+        let (status,saved) = c.send(c.http.put(format!("{}/artifacts/{slug}",app.url)).json(body)).await;
+        assert_eq!(status,StatusCode::OK,"{sent}; expected {body} accepted; got {status} {saved}");
+        saved
+    };
+    let saved = put(&doc).await;
+    let unchanged = async || {
+        let (code,latest) = c.get(&format!("/artifacts/{slug}")).await;
+        assert!(code == StatusCode::OK && latest == saved,
+            "{sent}; expected unchanged {saved}; GET returned {code} {latest}");
+    };
+    let verify = async |source:Value, inputs:Value| {
+        let expected = json!({"action":action,"source":source,"inputs":inputs});
+        assert!(eventually(async || {
+            let mut data = serde_json::from_str::<Value>(&app.file("received")).unwrap_or_default();
+            if matches!(source["type"].as_str(), Some("check" | "card"))
+                && let Some(fields) = data["source"].as_object_mut()
+            {
+                fields.retain(|key, v| source.get(key).is_some()
+                    || !(v.is_null() || v == "" || v.as_array().is_some_and(Vec::is_empty)));
+            }
+            data == expected
+        }).await,"{sent}; expected {expected}, got {:?}",app.file("received"));
+        unchanged().await;
+    };
+    let open = async || {
+        app.click("Artifacts").await;
+        app.pick(&title).await;
+        shown(&app,&sent,&[&save,&format!("Hello {initial} false false")],&["Send"]).await;
+    };
+    open().await;
+    interact(&app,&["type",&edited,&initial],&sent).await;
+    for done in [true,false,true] {
+        interact(&app,&["click",&label],&sent).await;
+        shown(&app,&sent,&[&format!("Hello {edited} {done} {}",!done)],&[]).await;
+        let mut source = check.clone();
+        source["done"] = json!(done);
+        verify(source,json!({"ok":done})).await;
+
+        interact(&app,&["click-check"],&sent).await;
+        shown(&app,&sent,&[&format!("Hello {edited} {done} {done}")],&[]).await;
+        let mut source = card.clone();
+        source["check"]["done"] = json!(done);
+        verify(source,json!({"name":edited})).await;
+    }
+    interact(&app,&["click",&save],&sent).await;
+    verify(button,json!({"name":edited,"ok":true})).await;
+    app.click("Conversations").await;
+    shown(&app,&sent,&["Send"],&[&save]).await;
+    open().await;
+    unchanged().await;
+    for done in [true,false] {
+        doc["body"]["children"][1]["check"]["done"] = json!(done);
+        doc["body"]["children"][2]["done"] = json!(done);
+        put(&doc).await;
+        shown(&app,&format!("{sent}; updated to {doc}"),&[&format!("Hello {initial} {done} {done}")],&[]).await;
+    }
+}
+
+/// SKILL-3, COMP-6, COMP-9
+#[tokio::test]
+async fn refs_from_both_skill_directories() {
+    let titles = Model::start(Answer::Fail).await;
+    let skill = word();
+    let work = profile(&skill, &[]);
+    let prefs: Value = serde_json::from_slice(&fs::read(work.path().join(".local/share/saambha/preferences.json")).unwrap()).unwrap();
+    let labels = [word(), word()];
+    let mut refs = vec![];
+    for (dir, label) in prefs["advanced"]["skills_dir"].as_array().unwrap().iter().zip(&labels) {
+        let path = std::path::Path::new(dir.as_str().unwrap()).join(&skill).join(format!("{}.json",word()));
+        fs::write(&path,json!({"type":"text","text":label}).to_string()).unwrap();
+        refs.push(json!({"type":"ref","path":path}));
+    }
+    let app = streaming_in(&titles.url,work,&[("SKILLS_DIR","")]).await;
+    let title = word();
+    let action = format!("{skill}.save");
+    refs.push(json!({"type":"input","id":"field","value":word()}));
+    refs.push(json!({"type":"card","title":title,"id":"ok","check":{"done":false,"action":action,"inputs":["field"]}}));
+    let reply = json!({"say":word(),"reply":{"type":"stack","children":refs}});
+    app.type_in_chat(&word()).await;
+    finish(&app,1,1,&reply).await;
+    let sent = format!("SKILL-3 COMP-6 COMP-9: {reply}");
+    shown(&app,&sent,&[&labels[0],&labels[1],&title,"Send"],&["Stop"]).await;
+    verify_card(&app,&sent,&title,&action,refs[2]["value"].as_str().unwrap()).await;
+}
+
+/// COMP-9: legacy saved card alongside its check, not a new reply.
+#[tokio::test]
+async fn saved_card_action() {
+    let [skill, title, value] = std::array::from_fn(|_| word());
+    let action = format!("{skill}.save");
+    let card = json!({"type":"card","title":title,"id":"box","check":{"done":false},"action":action,"inputs":["field"]});
+    let details = json!({"type":"stack","children":[{"type":"input","id":"field","value":value},card]});
+    let (session,_,mut history) = conversation(5);
+    history[0]["details"] = json!(details.to_string());
+    let app = App::start_with_files(profile(&skill,&history),"claude",&[("SKILLS_DIR",""),("OPEN_CONVERSATION",&session)]).await;
+    let sent = format!("COMP-9: loaded saved {details}");
+    shown(&app,&sent,&[&title],&[]).await;
+    verify_card(&app,&sent,&title,&action,&value).await;
+}
+
+async fn verify_card(app:&App,sent:&str,title:&str,action:&str,value:&str) {
+    interact(app,&["click-check"],sent).await;
+    assert!(eventually(async || {
+        let data = serde_json::from_str::<Value>(&app.file("received")).unwrap_or_default();
+        data["action"] == action && data["inputs"] == json!({"field":value})
+            && data["source"]["title"] == title && data["source"]["check"]["done"] == true
+    }).await,"{sent}; expected ticked card invoking {action} with field={value} only, got {:?}",app.file("received"));
+}
+
+/// ART-4, ART-6
+#[tokio::test]
+async fn artifact_choices_answer_in_open_chat() {
+    let titles = Model::start(Answer::Fail).await;
+    let app = streaming(&titles.url).await;
+    let [slug,title,marker,answer,previous] = std::array::from_fn(|_| word());
+    app.type_in_chat(&previous).await;
+    finish(&app,1,1,&json!({"say":word()})).await;
+    shown(&app,"ART-6: established open conversation",&[&previous,"Send"],&["Stop"]).await;
+    let doc = json!({"title":title,"body":{"type":"stack","children":[
+        {"type":"text","text":marker},{"type":"choices","options":[word(),answer]}]}});
+    let sent = format!("ART-4 ART-6: PUT {slug} {doc}");
+    let c = app.device(HERE);
+    let (status,saved) = c.send(c.http.put(format!("{}/artifacts/{slug}",app.url)).json(&doc)).await;
+    assert_eq!(status,StatusCode::OK,"{sent}; expected choices accepted, got {status} {saved}");
     app.click("Artifacts").await;
     app.pick(&title).await;
-    shown(&app,&sent,&[&save,&format!("Hello {initial} false")],&["Send"]).await;
-    interact(&app,&["type",&edited,&initial],&sent).await;
-    interact(&app,&["click",&label],&sent).await;
-    shown(&app,&sent,&[&format!("Hello {edited} true")],&[]).await;
-    interact(&app,&["click",&save],&sent).await;
-    let expected = json!({"action":action,"source":button,"inputs":{"name":edited,"ok":true}});
-    assert!(eventually(async || serde_json::from_str::<Value>(&app.file("received")).ok().as_ref()==Some(&expected)).await,
-        "{sent}; clicked {save} after editing; expected skill stdin {expected}, got {:?}", app.file("received"));
+    shown(&app,&sent,&[&marker,&answer,"Submit"],&["Send"]).await;
+    interact(&app,&["click",&answer],&sent).await;
+    interact(&app,&["click","Submit"],&sent).await;
+    assert!(eventually(async || app.path("run2").exists()).await,
+        "{sent}; submitting {answer} should start a run, saw {:?}",app.on_screen().await);
+    finish(&app,2,1,&json!({"say":word()})).await;
+    assert!(eventually(async || {
+        let h = app.history();
+        h.len()==2 && h[0]["session"]==h[1]["session"] && h[1]["said"].as_str().is_some_and(|s|s.contains(&answer))
+    }).await,"{sent}; expected {answer} in conversation with {previous}, got {:?}",app.history());
+    shown(&app,&sent,&[&marker],&["Send"]).await;
+    let (code,latest) = c.get(&format!("/artifacts/{slug}")).await;
+    assert!(code==StatusCode::OK && latest==saved,
+        "{sent}; expected unchanged {saved} after submitting {answer}, got {code} {latest}");
 }

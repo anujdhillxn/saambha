@@ -13,16 +13,11 @@ use crate::tree::Tree;
 /// put another there later. Else what's wrong with it.
 pub type Resolve = Arc<dyn Fn(&mut Value, &Rules) -> Result<(), String> + Send + Sync>;
 
-/// Whether a command is one the host runs, else what's wrong with it.
-pub type OnDoneRule = Arc<dyn Fn(&[String]) -> Result<(), String> + Send + Sync>;
-
 /// What the host lets components point to.
 #[derive(Clone)]
 pub struct Rules {
     /// Given each component as it's put together.
     pub resolve: Resolve,
-    /// For a check's "on_done".
-    pub on_done: OnDoneRule,
     /// The only ones a component's "action" can name.
     pub actions: Registered,
 }

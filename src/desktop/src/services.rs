@@ -46,11 +46,11 @@ pub struct Services {
     pub transcriber: Box<dyn Transcriber>,
     /// Commands run on a schedule, each in a conversation of its own.
     pub tasks: crate::tasks::Tasks,
-    /// Where the skills are: the only scripts a check's on_done or an action may run.
+    /// Where the skills are: the only scripts an action may run.
     pub skills_dir: crate::agent::SkillsDirs,
     /// Where scripts write the components a reply's refs point to, besides the skills folder.
     pub refs_dir: std::path::PathBuf,
-    /// How long a check's on_done or an action may run.
+    /// How long a skill's action may run.
     pub on_done_timeout: std::time::Duration,
     /// Times a reply that isn't valid goes back to the agent to fix.
     pub reply_tries: u64,
@@ -379,21 +379,6 @@ impl Services {
         }
     }
 
-    /// Runs the on_done of [ticked]'s check, if it has one: [ticked] (a check, or the card holding it, as
-    /// JSON with "done" as it is now) goes to the script on its input.
-    pub async fn ticked(&self, ticked: json_blocks::Component) {
-        let Some(check) = ticked.checkbox() else { return };
-        if check.on_done.is_empty() {
-            return;
-        }
-        let (command, folder) = match reply::hook(&check.on_done, &self.skills_dir.all()) {
-            Ok(hook) => hook,
-            Err(why) => return log::warn!("Not running an on_done: {why}"),
-        };
-        let input = serde_json::to_vec(&ticked).expect("a component as JSON");
-        skill_actions::run("on_done", &command, &folder, &input, self.on_done_timeout).await;
-    }
-
     /// Stops the user's commands running, and any speech.
     pub fn stop_commands(&self) {
         self.runs.stop_commands();
@@ -453,24 +438,6 @@ mod tests {
         w.services.auto_compact.set(0.4);
         w.services.run_command("hi again", false, Source::Typed).await;
         assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn ticking_a_card_runs_its_on_done_with_the_card() {
-        let w = world();
-        let skills = w.services.skills_dir.own();
-        std::fs::create_dir_all(&skills).unwrap();
-        let (script, out) = (skills.join("mark.sh"), skills.join("ticked.json"));
-        std::fs::write(&script, format!("cat > {}\n", out.display())).unwrap();
-        let check = json_blocks::Check { done: true, on_done: vec!["sh".into(), script.display().to_string()], ..Default::default() };
-        let card = json_blocks::Component::Card { title: "A".into(), check: Some(check.into()),
-            subtitle: String::new(), link: "https://a".into(), fields: Default::default(), tags: Vec::new(), body: String::new(),
-            id: None, action: None, inputs: None, children: Vec::new() };
-
-        w.services.ticked(card).await;
-
-        let ticked: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
-        assert_eq!((ticked["check"]["done"].clone(), ticked["link"].clone()), (json!(true), json!("https://a")));
     }
 
     // COMP-9, SKILL-5

@@ -77,8 +77,6 @@ impl Panel {
                 let open = panel.state.artifact.borrow().clone();
                 if let Some(open) = open { panel.open_artifact(&open.slug, version); }
             })),
-            // So a view read before it was isn't shown.
-            used: Rc::new(glib::clone!(#[weak(rename_to = panel)] self, move || panel.show(None))),
         })
     }
 

@@ -61,10 +61,14 @@ How the chat draws the components of a reply (see the system prompt's component 
   `${<id>}` (where `<id>` matches an interactive component's `id` in that message). Whenever an interactive
   component's value changes, every display widget referencing its ID updates in place immediately.
   Unmatched `$<name>` tokens remain literal.
-- **COMP-9** `button`, `input` (on Enter), `check`, and `card` (with `check`) accept `"action": "<name>"`
-  and optional `"inputs": ["<id>", ...]` naming interactive component IDs in the same message. A reply
-  referencing an unregistered `"action"` name is rejected as invalid. When triggered, the registered action
-  receives a JSON object with `"action"` (the action name), `"inputs"` (an object mapping each requested
-  `id` to its current value in that message's state, or all state values when `"inputs"` is omitted), and
-  `"source"` (the triggering component's serialized JSON—optional empty fields on checks and cards may be
-  omitted—with `"done"` reflecting the current checked state for checks and cards).
+- **COMP-9** `button`, `input` (on Enter), and `check` accept `"action": "<name>"` and optional `"inputs":
+  ["<id>", ...]` naming interactive component IDs in the same message. A card's check takes them inside its
+  `"check"` (`{"type": "card", "title": "...", "check": {"done": false, "action": "<name>", "inputs":
+  ["<id>", ...]}}`); a reply with either directly on a `card`, or with `"on_done"` on any check, is rejected
+  as invalid, as is one referencing an unregistered `"action"` name. A check's action runs on each tick and
+  untick. When triggered, the registered action receives a JSON object with `"action"` (the action name),
+  `"inputs"` (an object mapping each requested `id` to its current value in that message's state, or all
+  state values when `"inputs"` is omitted), and `"source"` (the triggering component's serialized
+  JSON—optional empty fields on checks and cards may be omitted—with `"done"` reflecting the current checked
+  state for checks and cards). For a card's check, `"source"` is the whole card. A saved message whose card
+  holds `"action"` and `"inputs"` beside its `"check"` displays, and runs them as the check's.

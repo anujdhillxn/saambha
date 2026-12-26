@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
-use json_blocks::{Component as Block, Slot};
+use json_blocks::{Component as Block, Slot, saved};
 use json_blocks_gtk::{Host, SlotHandle};
+use serde_json::json;
 
 use crate::ui::column::Column;
 use crate::ui::component::{Component, Scope};
@@ -22,8 +23,6 @@ pub(super) struct ArtifactPane {
     pub server: Server,
     /// Shows this version of it (None: the latest).
     pub pick: Box<dyn Fn(Option<i64>)>,
-    /// Told once it's been used, which changes its body as kept.
-    pub used: Rc<dyn Fn()>,
 }
 
 /// The panel's handle for showing an artifact.
@@ -34,9 +33,7 @@ pub(super) struct ArtifactView {
     versions: gtk::DropDown,
     restore: gtk::Button,
     scroller: gtk::ScrolledWindow,
-    shown: RefCell<Option<ArtifactPage>>,
-    /// The version drawn as the latest, whose body is changed as it's used.
-    version: Rc<Cell<i64>>,
+    shown: Rc<RefCell<Option<ArtifactPage>>>,
     /// What the latest version's body is drawn again by.
     body: Rc<RefCell<Option<SlotHandle>>>,
     /// Whether the versions are being listed, which picks none.
@@ -65,7 +62,7 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
         root.append(&scroller);
 
         let view = Rc::new(ArtifactView {
-            ui: self, title, subtitle, versions, restore, scroller, shown: RefCell::default(), version: Rc::default(), body: Rc::default(), listing: Cell::default(),
+            ui: self, title, subtitle, versions, restore, scroller, shown: Rc::default(), body: Rc::default(), listing: Cell::default(),
         });
         view.versions.connect_selected_notify(glib::clone!(#[weak] view, move |versions| {
             if view.listing.get() { return; }
@@ -85,10 +82,10 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
 
 impl ArtifactView {
     /// Shows [page]. If it's the latest version of the artifact whose latest is shown, only what differs is
-    /// drawn again.
+    /// drawn again; shown again as it was, it stays as it's been used.
     pub(super) fn show(&self, page: ArtifactPage) {
         let before = self.shown.replace(Some(page.clone()));
-        if before.as_ref() == Some(&page) && !page.latest() {
+        if before.as_ref() == Some(&page) {
             return;
         }
         self.title.set_label(&page.title);
@@ -98,12 +95,9 @@ impl ArtifactView {
         self.restore.set_visible(!page.latest());
 
         let (body, latest) = (slot(&page.body), page.latest());
-        if latest {
-            self.version.set(page.version);
-        }
         let same = before.is_some_and(|before| before.slug == page.slug && if latest { before.latest() } else { before.version == page.version });
         if !same {
-            self.draw(&page.slug, body, latest);
+            self.draw(body, latest);
         } else if latest && let Some(drawn) = &*self.body.borrow() {
             drawn.refill(&body);
         }
@@ -124,9 +118,9 @@ impl ArtifactView {
     }
 
     /// Draws [body] afresh, from its top: to use if it's the [latest], else only to read.
-    fn draw(&self, slug: &str, body: Slot, latest: bool) {
+    fn draw(&self, body: Slot, latest: bool) {
         self.body.take();
-        let drawn = json_blocks_gtk::draw(&Block::Slot(body), &if latest { self.host(slug) } else { inert() });
+        let drawn = json_blocks_gtk::draw(&Block::Slot(body), &if latest { self.host() } else { inert() });
         drawn.set_sensitive(latest);
         drawn.set_valign(gtk::Align::Start);
         let content = gtk::Box::builder().css_classes(["artifact-body"]).build();
@@ -135,20 +129,16 @@ impl ArtifactView {
         self.scroller.vadjustment().set_value(0.0);
     }
 
-    /// What using the latest version of the artifact [slug] does: ticking a check changes it as it's kept, and
-    /// submitting choices does too, then sends the answer as the user's command; an action runs.
-    fn host(&self, slug: &str) -> Rc<Host> {
-        let (server, version, used, slug) = (self.ui.server.clone(), self.version.clone(), self.ui.used.clone(), slug.to_string());
+    /// What using the latest version of the artifact does, which leaves it as it's kept: submitting choices
+    /// sends the answer as the user's command, and an action runs.
+    fn host(&self) -> Rc<Host> {
+        let server = self.ui.server.clone();
         Rc::new(Host {
             theme: theme::blocks(),
-            done: Box::new(glib::clone!(#[strong] server, #[strong] version, #[strong] used, #[strong] slug, move |path, done| {
-                server.set_artifact_done(&slug, version.get(), path, done);
-                used();
-            })),
-            choose: Box::new(glib::clone!(#[strong] server, move |path, chosen| {
-                let answer = server.choose_in_artifact(&slug, version.get(), path, chosen);
-                used();
-                let Some(answer) = answer else { return };
+            done: Box::new(|_, _| {}),
+            choose: Box::new(glib::clone!(#[strong] server, #[strong(rename_to = shown)] self.shown, move |path, chosen| {
+                let answered = shown.borrow().as_ref().and_then(|page| saved::choose(&json!(page.body).to_string(), path, chosen));
+                let Some((_, answer)) = answered else { return };
                 let server = server.clone();
                 glib::spawn_future_local(async move {
                     let conversation = server.services.open.shown();

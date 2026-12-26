@@ -129,7 +129,7 @@ pub fn draft(components: Value, unfinished: bool, rules: &Rules) -> Option<Compo
         if (rules.resolve)(&mut node.value, rules).is_err() { node.value = Value::Null; }
     }
     let component: Component = serde_json::from_value(tree.build(readable)?).ok()?;
-    component.validate_but_actions(rules).ok()?;
+    component.validate_but_actions().ok()?;
     Some(component)
 }
 
@@ -168,7 +168,6 @@ fn prepare_component(value: &mut Value) -> bool {
         Some("button") if !labelled("label") => return false,
         Some("check") => {
             object.entry("done").or_insert(false.into());
-            object.remove("on_done");
             without_action(object);
         }
         Some("card") if !labelled("title") => return false,
@@ -178,9 +177,8 @@ fn prepare_component(value: &mut Value) -> bool {
             object.insert("action".into(), "".into());
         }
         Some("stack" | "grid" | "card") => {
-            without_action(object);
             if let Some(check) = object.get_mut("check").and_then(Value::as_object_mut) {
-                check.remove("on_done");
+                without_action(check);
             }
             if object.get("check").is_some_and(|c| !c["done"].is_boolean()) { object.remove("check"); }
             if !matches!(object.get("direction").and_then(Value::as_str), Some("horizontal" | "vertical")) {
@@ -267,7 +265,7 @@ mod tests {
             let Some(Component::Button { label, action, tone, .. }) = preview(&format!(r#"{{"reply":{{"type":"button","label":"G{rest}"#)) else { panic!("{rest}") };
             assert_eq!((label.trim_end_matches('o'), action.as_str(), tone), ("G", "", None));
         }
-        for checked in [r#"{"type":"check","text":"x","#, r#"{"type":"card","title":"x","check":{"done":false},"id":"c","#, r#"{"type":"card","title":"x","id":"c","#] {
+        for checked in [r#"{"type":"check","text":"x","#, r#"{"type":"card","title":"x","id":"c","check":{"done":false,"#, r#"{"type":"card","title":"x","check":{"#] {
             assert!(preview(&format!(r#"{{"reply":{checked}"action":"jobs.ma"#)).is_some(), "{checked}");
         }
         let flat = preview(r#"{"reply": [{"children": [{"id": "n", "type": "input"}, {"id": "b", "type": "button"}, {"id": "g", "type": "button", "label": "Go"}"#).unwrap();

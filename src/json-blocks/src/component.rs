@@ -19,8 +19,7 @@ pub enum Component {
     /// A box to tick done, by its [text] (markdown), if any.
     Check(Check),
     /// A tile: a title (a link if [link]), what it is, its fields, tags, some markdown and more inside.
-    /// With a [check], it has its box by the title, and dims while ticked; [id], [action] and [inputs] are
-    /// that box's.
+    /// With a [check], it has its box by the title, and dims while ticked; [id] is that box's.
     Card {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,10 +36,6 @@ pub enum Component {
         body: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        action: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        inputs: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         children: Vec<Component>,
     },
@@ -134,15 +129,12 @@ pub struct Slot {
 }
 
 /// Something to tick done: ticking it changes [done] in the component itself, as the host keeps it (see
-/// saved::set_done). [on_done] is a command for the host to run, if given, each time it's ticked or
-/// unticked, if its rules allow it. A card's has no [id], [action] or [inputs]: the card does.
+/// saved::set_done), and triggers its [action], as does unticking it. A card's has no [id]: the card does.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Check {
     pub done: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub on_done: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,30 +185,21 @@ fn two() -> u32 {
     2
 }
 
-impl Check {
-    fn validate(&self, rules: &Rules) -> Result<(), String> {
-        if self.on_done.is_empty() { Ok(()) } else { (rules.on_done)(&self.on_done) }
-    }
-}
-
 impl Component {
     /// Whether it makes sense beyond its shape: what serde can't tell.
     pub fn validate(&self, rules: &Rules) -> Result<(), String> {
-        self.validate_but_actions(rules)?;
+        self.validate_but_actions()?;
         let mut actions = Vec::new();
         let mut misplaced = None;
         self.each(&mut |c| {
             actions.extend(c.action());
-            if let Component::Card { title, check, id, action, inputs, .. } = c {
-                let (its, checks) = (id.is_some() || action.is_some() || inputs.is_some(),
-                    check.as_ref().is_some_and(|c| c.id.is_some() || c.action.is_some() || c.inputs.is_some()));
-                if checks || its && check.is_none() {
-                    misplaced = Some(title);
-                }
+            if let Component::Card { title, check, id, .. } = c
+                && check.as_ref().map_or(id.is_some(), |check| check.id.is_some()) {
+                misplaced = Some(title);
             }
         });
         if let Some(title) = misplaced {
-            return Err(format!("the \"id\", \"action\" and \"inputs\" of the card {title:?} go on the card itself, and only with a \"check\""));
+            return Err(format!("the \"id\" of the card {title:?} goes on the card itself, and only with a \"check\""));
         }
         if actions.is_empty() {
             return Ok(());
@@ -226,13 +209,13 @@ impl Component {
     }
 
     /// As validate, of a draft, whose actions are still being written.
-    pub(crate) fn validate_but_actions(&self, rules: &Rules) -> Result<(), String> {
+    pub(crate) fn validate_but_actions(&self) -> Result<(), String> {
         match self {
             Component::Grid { columns, children } => {
                 if *columns == 0 || *columns > MAX_COLUMNS {
                     return Err(format!("a grid has {columns} columns: give it 1 to {MAX_COLUMNS}"));
                 }
-                children.iter().try_for_each(|c| c.validate_but_actions(rules))
+                children.iter().try_for_each(Component::validate_but_actions)
             }
             Component::Table { columns, rows } => {
                 match rows.iter().position(|row| row.len() != columns.len()) {
@@ -240,12 +223,7 @@ impl Component {
                     None => Ok(()),
                 }
             }
-            Component::Check(check) => check.validate(rules),
-            Component::Card { check, children, .. } => {
-                check.iter().try_for_each(|c| c.validate(rules))?;
-                children.iter().try_for_each(|c| c.validate_but_actions(rules))
-            }
-            Component::Stack { children, .. } => children.iter().try_for_each(|c| c.validate_but_actions(rules)),
+            Component::Card { children, .. } | Component::Stack { children, .. } => children.iter().try_for_each(Component::validate_but_actions),
             Component::Choices { options, chosen, .. } => {
                 if options.is_empty() {
                     return Err("choices have no options".into());
@@ -259,7 +237,7 @@ impl Component {
                 Ok(())
             }
             Component::List { items } => items.iter().try_for_each(|item| match item {
-                Item::Component(c) => c.validate_but_actions(rules),
+                Item::Component(c) => c.validate_but_actions(),
                 Item::Text(_) => Ok(()),
             }),
             Component::Image { src, .. } if src.trim().is_empty() => Err("an image has an empty \"src\": give a file path or an http(s) URL".into()),
@@ -295,7 +273,8 @@ impl Component {
     pub(crate) fn action(&self) -> Option<&str> {
         match self {
             Component::Button { action, .. } => Some(action),
-            Component::Input { action, .. } | Component::Check(Check { action, .. }) | Component::Card { action, .. } => action.as_deref(),
+            Component::Input { action, .. } | Component::Check(Check { action, .. }) => action.as_deref(),
+            Component::Card { check, .. } => check.as_ref()?.action.as_deref(),
             _ => None,
         }
     }
@@ -303,8 +282,8 @@ impl Component {
     /// The ids whose values its action is given: all if None.
     pub(crate) fn inputs(&self) -> Option<&[String]> {
         match self {
-            Component::Button { inputs, .. } | Component::Input { inputs, .. } | Component::Check(Check { inputs, .. })
-            | Component::Card { inputs, .. } => inputs.as_deref(),
+            Component::Button { inputs, .. } | Component::Input { inputs, .. } | Component::Check(Check { inputs, .. }) => inputs.as_deref(),
+            Component::Card { check, .. } => check.as_ref()?.inputs.as_deref(),
             _ => None,
         }
     }
@@ -330,14 +309,6 @@ impl Component {
     }
 
     /// Its check, if it can be ticked.
-    pub fn checkbox(&self) -> Option<&Check> {
-        match self {
-            Component::Check(check) => Some(check),
-            Component::Card { check, .. } => check.as_deref(),
-            _ => None,
-        }
-    }
-
     pub(crate) fn checkbox_mut(&mut self) -> Option<&mut Check> {
         match self {
             Component::Check(check) => Some(check),
@@ -398,19 +369,6 @@ mod tests {
         assert!(kept(r#"{"type": "image", "alt": "A"}"#).is_err());
         assert!(kept(r#"{"type": "image", "src": "a.png", "width": 3}"#).is_err());
         assert_eq!(as_text(&kept(image).unwrap()), "Mine");
-    }
-
-    #[test]
-    fn an_on_done_is_the_hosts_to_allow_wherever_it_is() {
-        for (command, allowed) in [("mark", true), ("rm", false)] {
-            let check = format!(r#"{{"done": false, "on_done": ["{command}"]}}"#);
-            let card = format!(r#"{{"type": "card", "title": "A", "check": {check}}}"#);
-            for written in [card.clone(), format!(r#"{{"type": "card", "title": "B", "children": [{card}]}}"#),
-                format!(r#"{{"type": "check", "done": false, "on_done": ["{command}"]}}"#)] {
-                assert_eq!(kept(&written).err(), (!allowed).then(|| "not rm".to_string()), "{written}");
-            }
-        }
-        assert!(kept(r#"{"type": "check", "on_done": ["mark"]}"#).unwrap_err().contains("missing field `done`"));
     }
 
     #[test]
@@ -480,7 +438,7 @@ mod tests {
         for (action, registered) in [("jobs.mark", true), ("jobs.sweep", false)] {
             for component in [format!(r#"{{"type": "input", "action": "{action}"}}"#), format!(r#"{{"type": "button", "label": "Go", "action": "{action}"}}"#),
                 format!(r#"{{"type": "check", "done": false, "action": "{action}"}}"#),
-                format!(r#"{{"type": "card", "title": "A", "check": {{"done": false}}, "action": "{action}"}}"#)] {
+                format!(r#"{{"type": "card", "title": "A", "check": {{"done": false, "action": "{action}"}}}}"#)] {
                 for written in everywhere(&component) {
                     assert_eq!(kept(&written).err(), (!registered).then(|| "the action \"jobs.sweep\" isn't registered: there's jobs.mark".to_string()), "{written}");
                 }
@@ -488,19 +446,39 @@ mod tests {
         }
     }
 
+    // COMP-9
     #[test]
-    fn a_cards_id_and_action_go_with_its_check_on_the_card() {
-        for card in [r#"{"type": "card", "title": "A", "action": "jobs.mark"}"#, r#"{"type": "card", "title": "A", "id": "a"}"#,
-                     r#"{"type": "card", "title": "A", "check": {"done": false, "action": "jobs.mark"}}"#] {
-            assert!(kept(card).unwrap_err().contains("go on the card itself, and only with a \"check\""), "{card}");
+    fn a_cards_action_goes_in_its_check_and_its_id_on_the_card() {
+        for (card, wrong) in [
+            (r#"{"type": "card", "title": "A", "id": "a", "check": {"done": false, "action": "jobs.mark", "inputs": ["a"]}}"#, None),
+            (r#"{"type": "card", "title": "A", "check": {"done": false}, "action": "jobs.mark"}"#, Some("unknown field `action`")),
+            (r#"{"type": "card", "title": "A", "check": {"done": false}, "inputs": []}"#, Some("unknown field `inputs`")),
+            (r#"{"type": "card", "title": "A", "id": "a"}"#, Some("goes on the card itself, and only with a \"check\"")),
+            (r#"{"type": "card", "title": "A", "check": {"done": false, "id": "a"}}"#, Some("goes on the card itself, and only with a \"check\"")),
+        ] {
+            match (kept(card), wrong) {
+                (Ok(_), None) => {}
+                (Err(why), Some(wrong)) if why.contains(wrong) => {}
+                (other, _) => panic!("{card}: {other:?}"),
+            }
         }
-        assert!(kept(r#"{"type": "card", "title": "A", "id": "a", "inputs": ["a"], "check": {"done": false}, "action": "jobs.mark"}"#).is_ok());
+    }
+
+    // COMP-9
+    #[test]
+    fn a_check_has_no_on_done() {
+        for check in [r#"{"type": "check", "done": false, "on_done": ["mark"]}"#, r#"{"type": "check", "done": false, "on_done": []}"#,
+                      r#"{"type": "card", "title": "A", "check": {"done": false, "on_done": ["mark"]}}"#] {
+            assert!(kept(check).unwrap_err().contains("unknown field `on_done`"), "{check}");
+            assert!(everywhere(check).iter().all(|written| kept(written).is_err()), "{check}");
+        }
     }
 
     #[test]
     fn what_is_wrong_is_said() {
         assert!(kept(r#"{"type": "carousel"}"#).unwrap_err().contains("unknown variant `carousel`"));
         assert!(kept(r#"{"type": "card"}"#).unwrap_err().contains("missing field `title`"));
+        assert!(kept(r#"{"type": "check", "text": "x"}"#).unwrap_err().contains("missing field `done`"));
         assert_eq!(kept(r#"{"type": "table", "columns": ["a", "b"], "rows": [["1", "2"], ["3"]]}"#).unwrap_err(),
                    "row 2 of a table has 1 cells, but it has 2 columns");
         assert_eq!(kept(r#"{"type": "stack", "children": [{"type": "grid", "columns": 9, "children": []}]}"#).unwrap_err(),

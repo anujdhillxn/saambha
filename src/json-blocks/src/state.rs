@@ -271,4 +271,14 @@ mod tests {
             "source": {"type": "check", "id": "ok", "done": true, "action": "jobs.mark", "inputs": ["ok"]}}));
         assert_eq!(state.triggered(&[1]), None);
     }
+
+    // COMP-9
+    #[test]
+    fn a_cards_checks_action_is_given_the_whole_card() {
+        let state = State::new(&component(json!({"type": "card", "title": "A", "id": "a", "check": {"done": true, "action": "jobs.mark", "inputs": []}})));
+        state.tick(&[], false);
+
+        assert_eq!(state.triggered(&[]), Some(("jobs.mark".into(), json!({"action": "jobs.mark", "inputs": {},
+            "source": {"type": "card", "title": "A", "id": "a", "check": {"done": false, "action": "jobs.mark", "inputs": []}}}))));
+    }
 }

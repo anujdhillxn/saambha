@@ -21,7 +21,7 @@ mod tree;
 
 pub use actions::{ActionRegistry, Handler, Registered, Run};
 pub use component::{Check, Component, Direction, Item, Slot, Tone, choice};
-pub use rules::{OnDoneRule, Resolve, Rules, assemble};
+pub use rules::{Resolve, Rules, assemble};
 pub use state::State;
 pub use theme::Theme;
 
@@ -33,7 +33,7 @@ mod testing {
 
     use super::*;
 
-    /// A ref "to" some text is a slot of it, any on_done goes but "rm", and there's the action "jobs.mark".
+    /// A ref "to" some text is a slot of it, and there's the action "jobs.mark".
     pub fn rules() -> Rules {
         let resolve = |value: &mut Value, _: &Rules| {
             if value["type"] == "ref" {
@@ -42,13 +42,12 @@ mod testing {
             }
             Ok(())
         };
-        let on_done = |command: &[String]| if command[0] == "rm" { Err("not rm".into()) } else { Ok(()) };
         let actions = || {
             let mut registry = ActionRegistry::default();
             registry.register("jobs.mark".into(), Box::new(|_| Box::pin(async {})));
             registry
         };
-        Rules { resolve: Arc::new(resolve), on_done: Arc::new(on_done), actions: Arc::new(actions) }
+        Rules { resolve: Arc::new(resolve), actions: Arc::new(actions) }
     }
 
     pub fn slot(to: &str) -> Slot {

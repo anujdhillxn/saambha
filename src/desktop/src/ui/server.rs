@@ -95,34 +95,9 @@ impl Server {
     }
 
     /// Ticks the check (or card with one) at [path] in the reply [exchange] in [session] [done], in the history: the
-    /// reply's details now. Then runs its on_done, if it has one, in the background.
+    /// reply's details now.
     pub fn set_done(&self, session: &str, exchange: i64, path: &[usize], done: bool) -> Option<String> {
-        let (now, ()) = change(&self.services, session, exchange, &self.reply(exchange), |details| Some((saved::set_done(details, path, done)?, ())))?;
-        if let Some(ticked) = saved::tickable_at(&now, path) { self.ticked(ticked); }
-        Some(now)
-    }
-
-    /// Runs the on_done of [ticked], if it has one, in the background.
-    fn ticked(&self, ticked: json_blocks::Component) {
-        let services = self.services.clone();
-        self.runtime.spawn(async move { services.ticked(ticked).await });
-    }
-
-    /// Ticks the check (or card with one) at [path] in the artifact [slug] [done], if [version] is its latest,
-    /// which stays the latest. Then runs its on_done, if it has one, in the background.
-    pub fn set_artifact_done(&self, slug: &str, version: i64, path: &[usize], done: bool) {
-        let ticked = self.services.artifacts.change(slug, version, |body| {
-            let now = saved::set_done(body, path, done)?;
-            let ticked = saved::tickable_at(&now, path)?;
-            Some((now, ticked))
-        });
-        if let Some(ticked) = ticked { self.ticked(ticked); }
-    }
-
-    /// Answers the choices at [path] in the artifact [slug] with [chosen], if [version] is its latest, which
-    /// stays the latest: the answer to send as the user's command.
-    pub fn choose_in_artifact(&self, slug: &str, version: i64, path: &[usize], chosen: &[String]) -> Option<String> {
-        self.services.artifacts.change(slug, version, |body| saved::choose(body, path, chosen))
+        change(&self.services, session, exchange, &self.reply(exchange), |details| Some((saved::set_done(details, path, done)?, ()))).map(|(now, ())| now)
     }
 
     /// Answers the choices at [path] in the reply [exchange] in [session] with [chosen], in the history:
@@ -254,40 +229,4 @@ fn change<T>(services: &Services, session: &str, exchange: i64, reply: &Reply, c
         reply.kept(write, details);
     }
     changed
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::services::fakes::{soon, world};
-
-    // ART-4
-    #[tokio::test]
-    async fn using_an_artifact_is_kept_in_its_latest_version_and_runs_its_on_done() {
-        let w = world();
-        let skills = w.services.skills_dir.own();
-        std::fs::create_dir_all(&skills).unwrap();
-        let (script, out) = (skills.join("mark.sh"), skills.join("ticked.json"));
-        std::fs::write(&script, format!("cat > {0}.part && mv {0}.part {0}\n", out.display())).unwrap();
-        let body = json!({"type": "stack", "children": [
-            {"type": "check", "text": "One", "done": false, "on_done": ["sh", script]}, {"type": "choices", "options": ["A", "B"]}]});
-        let draft = w.services.draft_artifact("a", "A", "", body).unwrap();
-        w.services.save_artifact(&draft).unwrap();
-        let settings = crate::settings::Settings::new(w.dir.path(), w.dir.path(), |_| None).unwrap();
-        let server = Server::new(w.services.clone(), Handle::current(), &settings);
-
-        server.set_artifact_done("a", 1, &[0], true);
-        assert_eq!(server.choose_in_artifact("a", 1, &[1], &["B".into()]).as_deref(), Some("B"));
-
-        let kept = w.services.artifacts.get("a").unwrap();
-        assert_eq!((kept.version, &kept.body["children"][0]["done"], &kept.body["children"][1]["chosen"]), (1, &json!(true), &json!(["B"])));
-        soon(|| out.exists()).await;
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&out).unwrap()).unwrap()["done"], json!(true));
-
-        w.services.save_artifact(&draft).unwrap();
-        server.set_artifact_done("a", 1, &[0], true);
-        assert_eq!(w.services.artifacts.get("a").unwrap().body["children"][0]["done"], json!(false), "it's been saved since");
-    }
 }

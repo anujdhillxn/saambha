@@ -183,7 +183,10 @@ impl ArtifactPage {
             Some(older) => (older.title, older.subtitle, older.body, older.version),
             None => (latest.title, latest.subtitle, latest.body, latest.version),
         };
-        let body = serde_json::from_value(body).inspect_err(|e| log::warn!("Can't show the artifact {}: {e}", opening.slug)).ok()?;
+        let Some(body) = json_blocks::saved::from_json(&body.to_string()) else {
+            log::warn!("Can't show the artifact {}: its body isn't a component", opening.slug);
+            return None;
+        };
         Some(ArtifactPage { slug: latest.slug, title, subtitle, body, version, versions: latest.versions })
     }
 

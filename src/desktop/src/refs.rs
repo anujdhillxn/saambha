@@ -145,10 +145,9 @@ mod tests {
 
     use super::*;
 
-    /// Refs to files in [folders], and any on_done but "rm".
+    /// Refs to files in [folders], and no actions.
     fn rules(folders: &[&Path]) -> Rules {
-        let on_done = |command: &[String]| if command[0] == "rm" { Err("not rm".into()) } else { Ok(()) };
-        Rules { resolve: resolver(paths(folders)), on_done: Arc::new(on_done), actions: Arc::new(ActionRegistry::default) }
+        Rules { resolve: resolver(paths(folders)), actions: Arc::new(ActionRegistry::default) }
     }
 
     fn paths(folders: &[&Path]) -> Vec<PathBuf> {
@@ -200,8 +199,8 @@ mod tests {
         assert!(read(&path, &[refs.path()]).is_ok());
         assert_eq!(read(&path, &["/nonexistent".as_ref(), "/other".as_ref()]).unwrap_err(),
                    format!("a ref's path {path} isn't a file in /nonexistent or /other"));
-        std::fs::write(&path, r#"{"type": "check", "done": false, "on_done": ["rm"]}"#).unwrap();
-        assert!(read(&path, &[refs.path()]).unwrap_err().contains("not rm"));
+        std::fs::write(&path, r#"{"type": "check", "done": false, "action": "jobs.mark"}"#).unwrap();
+        assert!(read(&path, &[refs.path()]).unwrap_err().contains("isn't registered"));
     }
 
     /// A folder for refs, with [json] in its live.json, whose path is the second.

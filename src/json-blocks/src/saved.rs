@@ -1,11 +1,36 @@
 //! A component as the host keeps it, in JSON, and what using it changes there.
 
+use serde::Deserialize;
+use serde_json::Value;
+
 use crate::component::{Component, Slot};
 use crate::tree::TOO_DEEP;
 
 /// The component [json] holds, if any.
 pub fn from_json(json: &str) -> Option<Component> {
-    serde_json::from_str(json).ok()
+    serde_json::from_str(json).ok().or_else(|| from_older(json))
+}
+
+/// The component [json] holds, kept when a card's "action" and "inputs" were beside its "check".
+fn from_older(json: &str) -> Option<Component> {
+    let mut root: Value = serde_json::from_str(json).ok()?;
+    let mut pending = vec![&mut root];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(object) => {
+                // Text under this name is a field's.
+                if object.get("check").is_some_and(Value::is_object) {
+                    for name in ["action", "inputs"] {
+                        if let Some(its) = object.remove(name) { object["check"][name] = its; }
+                    }
+                }
+                pending.extend(object.values_mut());
+            }
+            Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    Component::deserialize(root).ok()
 }
 
 /// Plain text for clients that cannot draw the components in [json].
@@ -17,13 +42,6 @@ pub fn as_text(json: &str) -> String {
 pub fn to_json(component: &Component) -> Result<String, String> {
     let json = serde_json::to_string(component).expect("a component as JSON");
     if from_json(&json).is_none() { Err(TOO_DEEP.into()) } else { Ok(json) }
-}
-
-/// The component at [path] in [json] that can be ticked (a check, or a card with one), if there is one.
-pub fn tickable_at(json: &str, path: &[usize]) -> Option<Component> {
-    let mut root = from_json(json)?;
-    let at = root.at(path)?.shown();
-    at.checkbox().is_some().then(|| at.clone())
 }
 
 /// [json] with the check, or card with one, at [path] ticked [done], if there's one there. A path is the
@@ -85,14 +103,19 @@ mod tests {
     use super::*;
     use crate::testing;
 
+    // COMP-9
     #[test]
-    fn what_can_be_ticked_at_a_path() {
-        let details = r#"{"type":"stack","children":[{"type":"check","done":false,"text":"x"},{"type":"grid","children":[
-            {"type":"card","title":"A"},{"type":"card","title":"B","check":{"done":false}}]}]}"#;
+    fn a_message_kept_with_a_cards_action_beside_its_check_has_it_in_it() {
+        let card = |rest: &str| format!(r#"{{"type":"card","title":"A","fields":{{"action":"x","check":"y"}},{rest}}}"#);
+        let within = |card: &str| format!(r#"{{"type":"stack","direction":"vertical","children":[{{"type":"list","items":["x",{card}]}},{{"type":"ref","to":"x","snapshot":{card}}}]}}"#);
+        let now = within(&card(r#""id":"a","check":{"done":false,"action":"jobs.mark","inputs":["a"]}"#));
 
-        assert!(matches!(tickable_at(details, &[1, 1]), Some(Component::Card { title, .. }) if title == "B"));
-        assert!(matches!(tickable_at(details, &[0]), Some(Component::Check(_))));
-        assert_eq!(tickable_at(details, &[1, 0]), None);
+        let older = from_json(&within(&card(r#""id":"a","check":{"done":false},"action":"jobs.mark","inputs":["a"]"#)));
+
+        assert!(older.is_some());
+        assert_eq!(older, from_json(&now));
+        let ticked = set_done(r#"{"type":"card","title":"A","check":{"done":false},"action":"jobs.mark"}"#, &[], true);
+        assert_eq!(ticked.as_deref(), Some(r#"{"type":"card","title":"A","check":{"done":true,"action":"jobs.mark"}}"#));
     }
 
     #[test]
@@ -116,7 +139,6 @@ mod tests {
         let ticked = set_done(&details, &[0, 0], true).unwrap();
 
         assert_eq!(as_text(&ticked), "[x] one");
-        assert!(matches!(tickable_at(&ticked, &[0, 0]), Some(Component::Check(_))));
     }
 
     #[test]
@@ -156,7 +178,7 @@ mod tests {
         let json = testing::kept(r#"{"type": "grid", "children": [{"type": "card", "title": "DRW", "tags": ["quant"]}]}"#).unwrap();
         assert_eq!(from_json(&json), Some(Component::Grid { columns: 2, children: vec![Component::Card {
             title: "DRW".into(), check: None, subtitle: String::new(), link: String::new(), fields: BTreeMap::new(), tags: vec!["quant".into()],
-            body: String::new(), id: None, action: None, inputs: None, children: Vec::new() }] }));
+            body: String::new(), id: None, children: Vec::new() }] }));
     }
 
     #[test]

@@ -160,7 +160,7 @@ def click_box(pid, root, name):
         for node in showing(window):
             if node.get_role_name() != "check box":
                 continue
-            if node.get_name() != name:
+            if name is not None and node.get_name() != name:
                 # Reply checks may have their text in a sibling label.
                 parent = node.get_parent()
                 if node.get_name() or not any(parent.get_child_at_index(j).get_name() == name
@@ -273,6 +273,8 @@ def main(pid, command, *args):
             if node.get_description():
                 print(node.get_description().replace("\n", " "))
         return 0
+    if command == "click-check":  # First check, card title may be outside its row.
+        return click_box(pid, root, None)
     if command == "click":
         for node in everything(root):
             # "push button" before AT-SPI 2.56, "button" since

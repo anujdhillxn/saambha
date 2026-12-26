@@ -332,7 +332,7 @@ pub(super) fn a_slot_refilled_is_as_if_drawn_afresh(_: &World) -> Result<(), Str
     };
     let check = |text: &str, done: bool| json!({"type": "check", "text": text, "done": done, "action": "a"});
     let input = |id: &str, value: &str| json!({"type": "input", "id": id, "value": value, "placeholder": "Name"});
-    let full = json!({"type": "card", "title": "A $name", "subtitle": "$ok", "link": "https://x.org", "id": "ok", "check": {"done": true}, "action": "a",
+    let full = json!({"type": "card", "title": "A $name", "subtitle": "$ok", "link": "https://x.org", "id": "ok", "check": {"done": true, "action": "a"},
         "tags": ["x", "y"], "fields": {"K": "V"}, "body": "**B** $name", "children": [input("name", "Ada"), check("in it", false)]});
     let table = |cell: &str| json!({"type": "table", "columns": ["A"], "rows": [[cell]]});
     let button = |label: &str, tone: &str| json!({"type": "button", "label": label, "action": "a", "tone": tone});
@@ -420,7 +420,7 @@ pub(super) fn what_is_typed_and_ticked_shows_and_reaches_actions(world: &World) 
             {"id": "board", "type": "choices", "options": ["Google", "Meta"]},
             {"type": "badge", "text": "$name!"}]},
         {"id": "cards", "children": [
-            {"id": "card", "type": "card", "title": "For $name", "subtitle": "$name's", "body": "`$name`", "check": {"done": false}, "action": "jobs.mark", "inputs": ["card"],
+            {"id": "card", "type": "card", "title": "For $name", "subtitle": "$name's", "body": "`$name`", "check": {"done": false, "action": "jobs.mark", "inputs": ["card"]},
              "children": [{"type": "input", "placeholder": "In a card"}]},
             {"type": "button", "label": "Go", "action": "jobs.mark"}]}]});
     let details = reply::check(&reply.to_string(), &reply::rules(&[], &skill, actions))?.details;
