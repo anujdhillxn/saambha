@@ -104,7 +104,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
 - **SETUP-9** Setup runs only on the first launch, and nothing reopens it. A launch is the first when
   there are no saved preferences and no conversation history yet, and `SAAMBHA_HARNESS` isn't set. Everything it sets can be
   changed afterwards in Settings (CHAT-21, CHAT-22). A missing harness or expired login in chat links to
-  Settings → *Harnesses*. Changing settings leaves existing conversations' selections intact, and creates
+  Settings → *Harnesses & models*. Changing settings leaves existing conversations' selections intact, and creates
   no duplicate launchers, services or downloads.
 - **SETUP-10** The app creates its local HTTPS identity per installation without administrator access.
 
