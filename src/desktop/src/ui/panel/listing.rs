@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use crate::artifact_chats::Chats;
 use crate::status::{Activity, Step, Work};
+use crate::ui::icon::{self, Strokes};
 use crate::ui::view::{Kind, Listing, TaskListing};
 
 use super::paginator::subtask_page;
@@ -52,12 +53,26 @@ pub(super) struct ListedConversation {
     pub(super) when: String,
     pub(super) mark: Mark,
     pub(super) pinned: bool,
-    /// Whether its row has a menu: a task's or an artifact's is neither pinned, branched nor deleted.
-    pub(super) menu: bool,
+    pub(super) kind: Kind,
     /// Number of subtask conversations nested under this parent.
     pub(super) subtask_count: usize,
     /// Whether any subtask conversation nested under this parent is running.
     pub(super) subtasks_running: bool,
+}
+
+impl ListedConversation {
+    /// A task's or an artifact's is neither pinned, branched nor deleted.
+    pub(super) fn has_menu(&self) -> bool {
+        self.kind == Kind::Own
+    }
+
+    pub(super) fn kind_icon(&self) -> Option<(Strokes, &'static str)> {
+        match self.kind {
+            Kind::Own => None,
+            Kind::TaskRun => Some((icon::TASKS, "Task")),
+            Kind::Artifact => Some((icon::ARTIFACTS, "Artifact")),
+        }
+    }
 }
 
 /// A subtask conversation listed under its expanded parent in the sidebar.
@@ -174,7 +189,7 @@ pub(super) fn page_rows(top: &[(&Listing, bool)], shown: Range<usize>, expanded:
             when: when(l.time),
             mark: Mark::of(activity, Some(&l.session), activity.running.contains(&l.session)),
             pinned,
-            menu: l.kind == Kind::Own,
+            kind: l.kind,
             subtask_count: l.subtasks.len(),
             subtasks_running: l.subtasks.iter().any(|a| activity.running.contains(&a.session)),
         }));
@@ -371,9 +386,12 @@ mod tests {
 
         let empty = HashSet::new();
         let top = order_conversations(sought(&conversations, &chats, &Category::ALL, ""), &empty, &empty);
-        let menus: Vec<bool> = page_rows(&top, 0..top.len(), &empty, &HashMap::new(), &Activity::default(), |t| t.to_string())
-            .iter().map(|row| matches!(row, SidebarRow::Conversation(c) if c.menu)).collect();
-        assert_eq!(menus, [true, false, true, false]);
+        let rows = page_rows(&top, 0..top.len(), &empty, &HashMap::new(), &Activity::default(), |t| t.to_string());
+        let told: Vec<_> = rows.iter().map(|row| match row {
+            SidebarRow::Conversation(c) => (c.has_menu(), c.kind_icon()),
+            other => panic!("not a conversation: {other:?}"),
+        }).collect();
+        assert_eq!(told, [(true, None), (false, Some((icon::TASKS, "Task"))), (true, None), (false, Some((icon::ARTIFACTS, "Artifact")))]);
     }
 
     // CHAT-19

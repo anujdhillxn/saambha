@@ -5,7 +5,7 @@ use gtk::pango;
 
 use crate::artifact_chats::Chats;
 use crate::artifacts::Listed;
-use crate::ui::view::Listing;
+use crate::ui::view::{Kind, Listing};
 
 use super::*;
 use super::faded::Faded;
@@ -162,7 +162,7 @@ impl Conversations {
     fn heights(self: &Rc<Self>) -> (i32, i32) {
         *self.heights.get_or_init(|| {
             let conversation = ListedConversation { session: String::new(), title: "Title".into(), agent: None, when: "00:00".into(), mark: Mark::Idle,
-                                                    pinned: false, menu: true, subtask_count: 0, subtasks_running: false };
+                                                    pinned: false, kind: Kind::Own, subtask_count: 0, subtasks_running: false };
             let height = |row| row_height(&self.list, &self.row(&row));
             (height(SidebarRow::Conversation(conversation)), height(SidebarRow::Heading("Recent")))
         })
@@ -203,17 +203,28 @@ impl Conversations {
     }
 
     fn conversation(self: &Rc<Self>, listed: &ListedConversation) -> gtk::ListBoxRow {
-        let ListedConversation { session, title, agent, when, mark, pinned, menu, subtask_count, subtasks_running } = listed;
+        let ListedConversation { session, title, agent, when, mark, pinned, subtask_count, subtasks_running, .. } = listed;
+        let (has_menu, kind_icon) = (listed.has_menu(), listed.kind_icon());
         let row = gtk::Box::builder().spacing(theme::GAP).build();
         let listed = gtk::ListBoxRow::builder().child(&row).build();
         let reveal = Reveal::on(&listed);
         let text = named(title, agent.as_deref());
         let meta = gtk::Box::builder().spacing(theme::SPACE_XS).height_request(theme::ROW_CONTROL).build();
-        meta.append(&gtk::Label::builder().label(when).css_classes(["when"]).xalign(0.0).hexpand(true).valign(gtk::Align::Center).build());
+        meta.append(&gtk::Label::builder().label(when).css_classes(["when"]).xalign(0.0).hexpand(kind_icon.is_none()).valign(gtk::Align::Center).build());
+        if let Some((strokes, name)) = kind_icon {
+            let icon = icon::new(strokes);
+            icon.set_accessible_role(gtk::AccessibleRole::Img);
+            icon.update_property(&[gtk::accessible::Property::Label(name)]);
+            icon.add_css_class("kind");
+            // The spare width goes here so the controls stay at the row's end.
+            icon.set_hexpand(true);
+            icon.set_halign(gtk::Align::Start);
+            meta.append(&icon);
+        }
         if *subtask_count > 0 {
             meta.append(&self.toggle(&reveal, session, title, *subtask_count, *subtasks_running));
         }
-        if *menu {
+        if has_menu {
             meta.append(&self.row_menu(&reveal, session, title, *pinned));
         }
         text.append(&meta);
