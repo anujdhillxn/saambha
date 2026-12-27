@@ -303,9 +303,9 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     input.set_text("add a row");
     button(&w.card, "Send").and_downcast::<gtk::Button>().unwrap().emit_clicked();
     let chat = w.services.artifact_conversation("a");
-    wait_for(|| w.services.history.has(&chat), "the message in the artifact's conversation");
-    told(&w);
-    assert_eq!(said(), ["add a row"]);
+    // It's kept before the status says its command runs, which is what has the panel read it.
+    wait_for(|| { told(&w); said() == ["add a row"] }, "the message in the artifact's chat");
+    assert!(w.services.history.has(&chat), "it's in another conversation");
     assert_eq!(w.services.open.shown().as_deref(), Some("current"));
     input.set_text("for a");
     show_listing(&w, true);
