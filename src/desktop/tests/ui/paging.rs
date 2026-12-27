@@ -121,7 +121,9 @@ pub(super) fn sidebar_lists_come_in_pages_that_fit() -> Result<(), String> {
         for _ in 0..pages { pager.step("Previous").emit_clicked(); }
         if pager.place() != (1, pages) { problems.push(format!("back to {:?}", pager.place())); }
         lay_out(&w, 60);
-        if rows(&list).len() != 1 { problems.push(format!("{} rows with no room for one", rows(&list).len())); }
+        let view = list.ancestor(gtk::ScrolledWindow::static_type()).unwrap().height();
+        let row = rows(&list).first().map_or(0, |r| r.measure(gtk::Orientation::Vertical, -1).1);
+        if view < row { if rows(&list).len() != 1 { problems.push(format!("{} rows with no room for one", rows(&list).len())); } } else { check_filled(&list, &mut problems); }
         lay_out(&w, 1048);
     }
     report(problems)
