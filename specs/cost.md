@@ -17,8 +17,8 @@ release build at its quietest over a few 5-second windows, with its processes' m
 - **COST-6** Left alone with the chat open on a conversation just switched to, not scrolled, within 10 seconds of
   switching: under 2% of a core, 40 wakeups a second and 50 MB, swapped-out memory included. This holds however
   many conversations of 30 exchanges, each with every kind of component, were shown before it, scrolled all
-  the way through. The switch itself, from picking the conversation to its latest message showing, takes under
-  0.45 seconds of CPU, even when its latest replies are long ones: several paragraphs and lists with bold text,
-  code and links.
+  the way through. The switch itself takes the app's interface under 0.65 seconds of CPU, over the 3 seconds
+  after picking the conversation, even when its latest replies are long ones: several paragraphs and lists
+  with bold text, code and links.
 - **COST-7** However much its harness has kept of the conversation shown (tens of megabytes, after days of
   work), the chat open on it stays within COST-2's CPU and wakeups and 60 MB, swapped-out memory included.
