@@ -41,16 +41,17 @@ section (CHAT-10).
   revisions if clicked before the toast dismisses (otherwise permanently deleting it from SQLite on dismiss
   or exit).
 - **ART-4** Clicking an artifact in the *Artifacts* sidebar opens it in the main pane (replacing the
-  conversation view), showing its `title`, optional `subtitle`, and scrollable `json-blocks` `body`. All
-  interactive component features work inside an artifact's latest revision: `$id` / `${id}` live state
-  bindings (COMP-8), `input`, `button`, `check`, `card` with `check`, `choices`, and registered
-  `<skill>.<action>` triggers (COMP-9, SKILL-5). When an artifact has more than one retained revision, its header
-  shows a version selector (`v<n>`) listing retained revisions newest-first; selecting an older revision
-  renders that revision read-only alongside a *Restore* button that saves that revision's title, subtitle,
-  body, and data as a new latest version (subject to the normal version cap).
+  conversation view), showing its `title` only in the chat's top header bar (CHAT-6) and its optional
+  `subtitle` and scrollable `json-blocks` `body` in the artifact pane. All interactive component features work inside an artifact's latest revision: `$id` / `${id}` live
+  state bindings (COMP-8), `input`, `button`, `check`, `card` with `check`, `choices`, and registered
+  `<skill>.<action>` triggers (COMP-9, SKILL-5). When an artifact has more than one retained revision, the
+  top header bar shows a version selector (`v<n>`) listing retained revisions newest-first; selecting an
+  older revision renders that revision read-only alongside a *Restore* button in the top header bar that
+  saves that revision's title, subtitle, body, and data as a new latest version (subject to the normal
+  version cap).
 - **ART-5** When `PUT /artifacts/{slug}` updates the currently open artifact while the user is viewing its
-  latest revision, the header and rendered body update immediately in place, preserving scroll position and
-  focus on unchanged interactive controls (as in COMP-6). If the user is
+  latest revision, the title bar, subtitle, and rendered body update immediately in place, preserving scroll
+  position and focus on unchanged interactive controls (as in COMP-6). If the user is
   viewing an older revision, the view stays on that revision (while updating the available version list)
   until the user switches back to latest or clicks *Restore*. Closing the sidebar via the header toggle
   keeps the open artifact visible at full width; switching to *Conversations*, *Tasks*, or *Settings* (or
@@ -104,8 +105,9 @@ section (CHAT-10).
   (via `DELETE /artifacts/{slug}`, `saambha artifact delete`, or when the *Delete* toast dismisses or Saambha
   exits, ART-3) removes its conversation too; clicking *Undo* before dismissal restores both the artifact and
   its conversation.
-- **ART-15** An open artifact has a *Chat* toggle button in its header (with tooltip and accessible name)
-  that shows or hides a side chat pane beside the artifact, separated by a vertical hairline border. Whether
+- **ART-15** While an artifact is open, the chat's top header bar (CHAT-6) has a *Chat* toggle button
+  (with tooltip and accessible name) that shows or hides a side chat pane beside the artifact, separated by
+  a vertical hairline border. Whether
   the side chat pane is open is remembered across artifacts and restarts, starting open by default. The side
   chat pane shows that artifact's conversation with its message history, live activity (CHAT-5), streaming
   and component replies, per-artifact unsent drafts and attachments (CHAT-17), context bar and compaction

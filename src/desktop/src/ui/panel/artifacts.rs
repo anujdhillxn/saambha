@@ -15,6 +15,23 @@ impl Panel {
         self.show(None);
     }
 
+    pub(super) fn pick_version(self: &Rc<Self>, version: Option<i64>) {
+        let open = self.state.artifact.borrow().clone();
+        if let Some(open) = open { self.open_artifact(&open.slug, version); }
+    }
+
+    pub(super) fn restore_version(self: &Rc<Self>) {
+        let open = self.state.artifact.borrow().clone();
+        let Some((slug, version)) = open.and_then(|open| Some((open.slug, open.version?))) else { return };
+        self.server.services.restore_artifact(&slug, version);
+        self.open_artifact(&slug, None);
+    }
+
+    pub(super) fn set_side_chat(self: &Rc<Self>, open: bool) {
+        self.side_chat.save(&open);
+        self.show_sidebar();
+    }
+
     /// [opening] is the artifact open from now on, or none is: messages in its conversation are about it.
     fn set_opening(&self, opening: Option<Opening>) {
         let older = opening.as_ref().and_then(|open| Some((open.slug.clone(), open.version?)));
@@ -33,6 +50,7 @@ impl Panel {
         self.set_opening(None);
         if self.artifact.take().is_some() {
             self.artifact_pane.set_child(gtk::Widget::NONE);
+            self.header.show_artifact(None);
             self.show_sidebar();
         }
     }
@@ -77,6 +95,7 @@ impl Panel {
                 self.show_sidebar();
             }
             let view: Rc<ArtifactView> = self.artifact.borrow().as_deref().cloned().expect("just mounted");
+            self.header.show_artifact(Some(&page));
             view.show(page);
         } else {
             self.close_artifact();
@@ -88,15 +107,6 @@ impl Panel {
         Mounted::new(|root| self.artifact_pane.set_child(Some(root)), ArtifactPane {
             server: self.server.clone(),
             open: self.open.clone(),
-            pick: Box::new(glib::clone!(#[weak(rename_to = panel)] self, move |version| {
-                let open = panel.state.artifact.borrow().clone();
-                if let Some(open) = open { panel.open_artifact(&open.slug, version); }
-            })),
-            chatting: self.side_chat.load().unwrap_or(true),
-            chat: Box::new(glib::clone!(#[weak(rename_to = panel)] self, move |open| {
-                panel.side_chat.save(&open);
-                panel.show_sidebar();
-            })),
         })
     }
 

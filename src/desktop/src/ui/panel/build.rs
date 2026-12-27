@@ -86,6 +86,7 @@ impl Panel {
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
         card.append(&body);
 
+        let side_chat = listing.sibling("artifact_chat.json");
         let panel = Rc::new_cyclic(|panel: &std::rc::Weak<Self>| Panel {
             header: Mounted::new(|root| card.prepend(root), header::Header {
                 close: Box::new(close), pop: Box::new(pop),
@@ -93,6 +94,10 @@ impl Panel {
                     panel.set_listed(!panel.sidebar.get_visible());
                 })),
                 details: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.toggle_details(); })),
+                pick: Box::new(glib::clone!(#[strong] panel, move |version| if let Some(panel) = panel.upgrade() { panel.pick_version(version); })),
+                restore: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.restore_version(); })),
+                chatting: side_chat.load().unwrap_or(true),
+                chat: Box::new(glib::clone!(#[strong] panel, move |open| if let Some(panel) = panel.upgrade() { panel.set_side_chat(open); })),
             }),
             composer: Mounted::new(|root| main.append(&Column::new(root)), composer::Footer {
                 server: server.clone(), state: state.clone(),
@@ -121,7 +126,7 @@ impl Panel {
                 open: Box::new(glib::clone!(#[strong] panel, move |slug| if let Some(panel) = panel.upgrade() { panel.open_artifact(slug, None); })),
                 delete: Box::new(glib::clone!(#[strong] panel, move |artifact| if let Some(panel) = panel.upgrade() { panel.delete_artifact(artifact); })),
             }),
-            artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat: listing.sibling("artifact_chat.json"), open: Rc::new(std::cell::Cell::new(true)), pane,
+            artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat, open: Rc::new(std::cell::Cell::new(true)), pane,
             server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
