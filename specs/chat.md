@@ -254,20 +254,21 @@
   reply or markdown fence. JSON reply documents and fenced JSON blocks do not appear as intermediate notes
   (CHAT-33 handles live reply drafts). Intermediate notes clear when the reply arrives or the run stops,
   and are neither spoken nor saved as chat messages.
-- **CHAT-35** The sidebar's *Conversations* header has *Search* and *Filter* icon buttons beside *New
+- **CHAT-35** The sidebar's *Conversations* header has *Search* and *Show* icon buttons beside *New
   conversation* (each with a tooltip and accessible name, supporting keyboard activation):
   - Clicking *Search* toggles a search input directly below the *Conversations* header and focuses it. Typing
     filters the shown conversations live by title (case-insensitive substring match; a parent matches if its
     title or any of its nested subtasks' titles matches). Pressing Escape in the search input or clicking
     *Search* again clears the query and hides the input.
-  - Clicking *Filter* opens a menu with three toggles: *Tasks* (scheduled task run conversations, TASK-4),
+  - Clicking *Show* opens a menu with four checkboxes: *Conversations* (checked by default: regular
+    conversations, including those linked to an artifact), *Tasks* (scheduled task run conversations, TASK-4),
     *Artifacts* (artifact-owned conversations, ART-14), and *Linked* (conversations linked to at least one
-    artifact, ART-17). While no filter is active, the list shows regular conversations (with *Pinned* and
-    *Recent* headings, CHAT-8). While one or more filters are active, the *Filter* button is highlighted and
-    the list shows only conversations matching any active filter (combining with the search query when
-    non-empty). Clicking any listed conversation opens it in the chat view; task run and artifact-owned rows
-    have no row menu (CHAT-8). When a search or filter leaves no conversations to show, the list reads *No
-    matching conversations*.
+    artifact, ART-17). The list shows every conversation matching any checked category (combining with the
+    search query when non-empty), keeping *Pinned* and *Recent* headings when pinned conversations are shown
+    (CHAT-8). While the checked set differs from the default (only *Conversations* checked), the *Show* button
+    is highlighted. Clicking any listed conversation opens it in the chat view; task run and artifact-owned
+    rows have no row menu (CHAT-8). When a search or the checked categories leave no conversations to show,
+    the list reads *No matching conversations*.
 - **CHAT-36** The sidebar's *Conversations* list paginates top-level conversations so each page holds as
   many top-level rows as fit in the visible list height (at least 1). Top-level conversations are ordered
   newest first, with pinned conversations first under *Pinned* and unpinned conversations following under
