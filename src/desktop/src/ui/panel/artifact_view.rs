@@ -108,7 +108,7 @@ impl ArtifactView {
         widget.set_valign(gtk::Align::Start);
         let content = gtk::Box::builder().css_classes(["artifact-body"]).build();
         content.append(&widget);
-        self.scroller.set_child(Some(&Column::new(&content)));
+        self.scroller.set_child(Some(&Column::scrolled(&content)));
         self.scroller.vadjustment().set_value(0.0);
     }
 

@@ -171,3 +171,39 @@ pub(super) fn the_header_spans_the_card_above_the_sidebar_and_conversation(world
     }
     report(problems)
 }
+
+/// WIN-5: however small the window is made, the conversation is never narrower than in the card.
+pub(super) fn the_smallest_window_keeps_the_conversations_width(world: &World) -> Result<(), String> {
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let chat = || bounds(&find(&main_widget(world), "chat").unwrap(), &world.card).width();
+    let in_card = chat();
+    world.panel.set_windowed(true);
+    let (width, ..) = world.card.measure(gtk::Orientation::Horizontal, -1);
+    let (height, ..) = world.card.measure(gtk::Orientation::Vertical, width);
+    world.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+    let in_window = chat();
+    world.panel.set_windowed(false);
+    show_listing(world, listed);
+    if in_window + EPSILON < in_card {
+        return Err(format!("  the conversation is {in_window} wide in the smallest window, {in_card} in the card"));
+    }
+    Ok(())
+}
+
+/// COST-6: sizes never shown don't lay out what a scroller holds.
+pub(super) fn a_scrolled_column_measures_only_its_height_at_a_width() -> Result<(), String> {
+    use gtk::Orientation::{Horizontal, Vertical};
+    use saambha::ui::column::Column;
+
+    let text = gtk::Label::builder().label("some words to wrap ".repeat(100)).wrap(true).build();
+    let column = Column::scrolled(&text);
+    let size = |orientation, for_size| { let (minimum, natural, ..) = column.measure(orientation, for_size); (minimum, natural) };
+    let narrowest = theme::CONVERSATION_NARROWEST;
+    assert_eq!(size(Horizontal, -1), (narrowest, narrowest));
+    assert_eq!(size(Vertical, -1), (0, 0));
+    for (width, inner) in [(narrowest, narrowest), (theme::CONVERSATION_WIDEST + 300, theme::CONVERSATION_WIDEST)] {
+        let (minimum, natural, ..) = text.measure(Vertical, inner);
+        assert_eq!(size(Vertical, width), (minimum, natural));
+    }
+    Ok(())
+}

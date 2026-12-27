@@ -21,7 +21,7 @@ The chat can leave its card by the dot for an ordinary window, and come back.
   put away or left fullscreen comes back as it was before F11.
 - **WIN-5** In a window wider than the card, the conversation stays a readable width (at most about 900
   pixels), centred. The sidebar, the command field, the context bar and everything else work as in the
-  card.
+  card. However small the window is made, the conversation is never narrower than in the card.
 - **WIN-6** The window's header shows the status as a coloured dot (for ready, listening, speaking, asking),
   or an amber badge with the number of running tasks (1–9, 9+) while work is running, and voice input and
   spoken replies keep working while the chat is in the window.
