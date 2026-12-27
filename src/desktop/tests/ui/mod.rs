@@ -53,6 +53,8 @@ struct World {
 }
 
 type Check = fn(&World) -> Result<(), String>;
+/// One that makes its own worlds.
+type Alone = fn() -> Result<(), String>;
 
 /// The exchanges in the long conversation.
 const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
@@ -128,11 +130,17 @@ pub(super) fn run() -> std::process::ExitCode {
             }
         }
     }
-    match a_rows_menu_pins_and_deletes_its_conversation() {
-        Ok(()) => println!("ok     a_rows_menu_pins_and_deletes_its_conversation"),
-        Err(why) => {
-            failed += 1;
-            println!("FAILED a_rows_menu_pins_and_deletes_its_conversation:\n{why}");
+    let alone: [(&str, Alone); 2] = [
+        ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
+        ("conversations_are_searched_and_filtered", conversations_are_searched_and_filtered),
+    ];
+    for (name, check) in alone {
+        match check() {
+            Ok(()) => println!("ok     {name}"),
+            Err(why) => {
+                failed += 1;
+                println!("FAILED {name}:\n{why}");
+            }
         }
     }
     // COST-5: close before the queued command even starts, so it cannot have finished.

@@ -245,6 +245,7 @@ popover.models > contents, popover.menu > contents {
   border-radius: var(--radius-field);
   background-color: @surface_deep;
   box-shadow: 0 6px 18px @shadow;
+  color: @text; /* not that of the button it's on */
 }
 .card .model-list button.choice, .card .menu button.item { padding: var(--space-s) var(--field-x); background: none; font-size: var(--text-small); }
 .card .model-list button.choice:hover, .card .menu button.item:hover { background: @control; }
@@ -252,7 +253,7 @@ popover.models > contents, popover.menu > contents {
 .card .menu button.item.danger:hover { background: alpha(@stop, 0.15); }
 dropdown popover listview, dropdown popover listview > row { background: @surface_deep; color: @text; }
 dropdown popover listview > row:hover { background: @control; }
-dropdown popover listview > row:selected, .card .model-list button.choice:checked {
+dropdown popover listview > row:selected, .card .model-list button.choice:checked, .card .menu button.item:checked {
   background: @control_hover;
   color: @text;
   font-weight: 600;
@@ -296,6 +297,12 @@ dropdown popover listview > row:selected, .card .model-list button.choice:checke
   outline: none;
   color: inherit;
   transition: border-color 150ms;
+}
+/* Lined up with the rows it searches. */
+.card .sidebar entry {
+  margin: 0 var(--list-inset) var(--space-m);
+  padding: var(--space-s) var(--row-inset);
+  font-size: var(--text-small);
 }
 .card entry:focus-within { border-color: @accent; }
 .card entry > text > placeholder { color: @text_faint; }

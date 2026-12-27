@@ -366,3 +366,6 @@ mod flash;
 mod formats;
 #[path = "artifacts/chat.rs"]
 mod chat;
+
+#[path="support/search.rs"]
+mod search;

@@ -213,3 +213,80 @@ async fn shared_link_context_unlink_and_deletion() {
     screen(&app,"ART-17: exited during Delete; switcher should retain only owned chats",
         &[&second],&[name]).await;
 }
+
+async fn toggle_filter(app:&App,name:&str) {
+    use search::action;
+    if !app.on_screen().await.iter().any(|s|s=="Linked"){
+        action(app,&["click","Filter"]).await;
+    }
+    action(app,&["filter-option",name]).await;
+    if app.on_screen().await.iter().any(|s|s=="Linked"){
+        action(app,&["clickaway"]).await;
+    }
+}
+
+async fn open_filtered(app:&App,title:&str,reply:&str,owned:bool) {
+    if owned {
+        let row=app.hover(title,"0").await;
+        assert!(row.as_ref().is_some_and(|r|!r.iter().any(|s|s=="Conversation menu")),
+            "CHAT-35: hovered {title}, expected row without Conversation menu; got {row:?}");
+    }
+    search::action(app,&["pick",title]).await;
+    screen(app,&format!("CHAT-35: opened {title}"),&[reply,"Send"],&[]).await;
+}
+
+/// CHAT-35
+#[tokio::test]
+async fn conversation_filter_union_search_and_open() {
+    use search::{action,rows};
+    let (session,regular,name,response)=(word(),word(),word(),word());
+    let linked=name.as_str();
+    let reply=response.as_str();
+    let app=App::start("claude",&[("OPEN_CONVERSATION",&session)],&[
+        json!({"time":1700000000,"session":session,"said":linked,"reply":reply}),
+        json!({"time":1700000001,"session":word(),"said":regular,"reply":word()})
+    ]).await;
+    action(&app,&["click","Artifacts"]).await;
+    let d=document();
+    put(&app,&word(),&d,200).await;
+    show(&app,&d).await;
+    let (owned,answer)=(word(),word());
+    app.write("agent/claude_reply",&json!({"say":word(),"reply":{"type":"text","text":answer}}).to_string());
+    action(&app,&["send",&owned]).await;
+    screen(&app,"CHAT-35: owned chat",&[&answer,"Send"],&["Stop"]).await;
+    choose(&app,"Link",linked).await;
+    screen(&app,"CHAT-35: linked seed",&[reply],&[]).await;
+    let name=word();
+    let task=format!("{}{}",name[..1].to_uppercase(),&name[1..]);
+    let task_reply=word();
+    app.write("agent/claude_reply",&json!({"say":word(),"reply":{"type":"text","text":task_reply}}).to_string());
+    let request=json!({"text":word(),"task":name,"speak":"none"});
+    let result=app.device(HERE).post("/command",Some(request.clone())).await;
+    assert_eq!(result.0,200,"CHAT-35: POST /command {request} expected task run; got {result:?}");
+    let app=app.restart(&[("OPEN_CONVERSATION",&session)]).await;
+    let all=[linked,&owned,&task];
+    rows(&app,"default",&[linked,&regular],&[&owned,&task]).await;
+    toggle_filter(&app,"Tasks").await;
+    rows(&app,"Tasks",&[&task],&[linked,&owned]).await;
+    toggle_filter(&app,"Artifacts").await;
+    rows(&app,"Tasks + Artifacts",&[&task,&owned],&[linked]).await;
+    action(&app,&["click","Search"]).await;
+    for (query,yes) in [(owned.as_str(),vec![owned.as_str()]),(linked,vec![])] {
+        action(&app,&["search-text",query]).await;
+        let no=all.into_iter().filter(|s|!yes.contains(s)).collect::<Vec<_>>();
+        rows(&app,&format!("Tasks + Artifacts searching {query}"),&yes,&no).await;
+    }
+    action(&app,&["key","Escape"]).await;
+    rows(&app,"Escape keeps filters",&[&task,&owned],&[linked]).await;
+    toggle_filter(&app,"Tasks").await;
+    rows(&app,"Artifacts",&[&owned],&[linked,&task]).await;
+    open_filtered(&app,&owned,&answer,true).await;
+    toggle_filter(&app,"Linked").await;
+    toggle_filter(&app,"Artifacts").await;
+    rows(&app,"Linked",&[linked],&[&owned,&task,&regular]).await;
+    open_filtered(&app,linked,reply,false).await;
+    toggle_filter(&app,"Linked").await;
+    toggle_filter(&app,"Tasks").await;
+    rows(&app,"Tasks again",&[&task],&[&owned,linked]).await;
+    open_filtered(&app,&task,&task_reply,true).await;
+}
