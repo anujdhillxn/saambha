@@ -3,7 +3,7 @@
 //! it fills and the harness and model under it, and what else can be done about it.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -36,6 +36,7 @@ mod faded;
 mod header;
 mod listing;
 mod live;
+mod paginator;
 mod reveal;
 mod settings;
 mod side_chat;
@@ -130,6 +131,10 @@ pub struct Panel {
     toast: Rc<Toast>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
+    /// The page of its runs the task view is on.
+    runs_page: std::cell::Cell<usize>,
+    /// The page of its subtasks each task run is on, the first if it's not here.
+    run_subtask_pages: RefCell<HashMap<String, usize>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
     /// The tasks whose card is folded away, kept across restarts.
@@ -442,9 +447,9 @@ impl Panel {
         if before.is_some_and(|before| before != current) {
             self.composer.refresh_choices(); // this one can run in another harness
         }
-        self.conversations.update(&self.activity.borrow(), &listings, current.as_deref());
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
         self.switcher.update(current.as_deref(), chats, &listings, |session| self.conversations.hidden(session));
+        self.conversations.update(&self.activity.borrow(), listings, current.as_deref());
         let open_artifact = artifact.as_ref().map(|page| page.title.clone());
         self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");

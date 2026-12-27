@@ -71,6 +71,12 @@ window.overlay {
   margin-bottom: 0;
 }
 .conversations > row.section-heading:hover { background-color: transparent; }
+/* Previous and Next around which page is shown, under what comes in pages. */
+.pager { padding: var(--space-xs) 0; color: @text_muted; font-size: var(--text-tiny); }
+.card .pager button.icon { padding: var(--space-xs); }
+.card .pager button.icon:disabled { color: @text_faint; opacity: 0.5; }
+.conversations > row.pages { padding: 0 var(--row-inset); }
+.conversations > row.pages:hover { background-color: transparent; }
 .conversations .section-label {
   font-size: var(--text-tiny);
   font-weight: 600;

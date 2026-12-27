@@ -73,6 +73,7 @@ fn check_layout(w: &World, problems: &mut Vec<String>) {
 
 fn delete(w: &World, at: i32) {
     let row = list(w).row_at_index(at).unwrap();
+    find(row.upcast_ref(), "row-menu").and_downcast::<gtk::Button>().unwrap().emit_clicked();
     find(row.upcast_ref(), "danger").and_downcast::<gtk::Button>().unwrap().emit_clicked();
     settle(w);
 }

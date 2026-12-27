@@ -74,6 +74,7 @@ pub(super) fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
 pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), String> {
     let mut problems = Vec::new();
     let w = world(); // its own, as it deletes the conversation open
+    show_listing(&w, true);
     settle(&w);
     if button(&find(&w.card, "header").unwrap(), "Menu").is_some() {
         problems.push("  the header has a menu".into());
@@ -135,6 +136,7 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
     }
     let click = |tooltip: &str| {
         let Some(row) = list().selected_row() else { return false };
+        find(row.upcast_ref(), "row-menu").and_downcast::<gtk::Button>().unwrap().emit_clicked();
         let Some(item) = all(row.upcast_ref(), "item").into_iter().find(|b| b.tooltip_text().as_deref() == Some(tooltip)) else { return false };
         item.downcast::<gtk::Button>().unwrap().emit_clicked();
         settle(&w);
@@ -233,7 +235,7 @@ pub(super) fn delete_conversation_with_undo_and_commit(w: &World) -> Result<(), 
     report(problems)
 }
 
-/// TASK-3, TASK-4: Opening a task shows its details card and chronological run links with clean
+/// TASK-3, TASK-4: Opening a task shows its details card and run links, the newest first, with clean
 /// geometry and hidden composer; clicking a run opens its full conversation with a back link.
 pub(super) fn task_view_shows_linked_runs_and_opens_a_run_conversation(shared: &World) -> Result<(), String> {
     let mut problems = Vec::new();
@@ -274,20 +276,20 @@ pub(super) fn task_view_shows_linked_runs_and_opens_a_run_conversation(shared: &
     if runs.len() != 2 {
         problems.push(format!("expected 2 run links, got {}", runs.len()));
     } else {
-        let first = labels_in(&runs[0]);
-        let second = labels_in(&runs[1]);
-        if !first.iter().any(|l| l == "Finished") || !first.iter().any(|l| l.contains("Two new roles")) {
-            problems.push(format!("first run link missing Finished/preview: {first:?}"));
+        let newest = labels_in(&runs[0]);
+        let oldest = labels_in(&runs[1]);
+        if !newest.iter().any(|l| l == "Running") {
+            problems.push(format!("the newest run's link, first, is missing Running state: {newest:?}"));
         }
-        if !second.iter().any(|l| l == "Running") {
-            problems.push(format!("second run link missing Running state: {second:?}"));
+        if !oldest.iter().any(|l| l == "Finished") || !oldest.iter().any(|l| l.contains("Two new roles")) {
+            problems.push(format!("the oldest run's link, last, is missing Finished/preview: {oldest:?}"));
         }
     }
     walk(&w.card, &w.card, &mut problems);
 
-    // Clicking the first run opens its conversation with reply, back button, and composer.
-    if let Some(first_run) = runs.into_iter().next().and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
-        first_run.emit_clicked();
+    // Clicking the oldest run opens its conversation with reply, back button, and composer.
+    if let Some(oldest_run) = runs.into_iter().next_back().and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
+        oldest_run.emit_clicked();
         settle(&w);
         show_listing(&w, listed);
         if find(&w.card, "task-back").is_none() {

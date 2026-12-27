@@ -13,13 +13,13 @@ impl Panel {
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
         let (list, settings) = SettingsSection::widgets(server.clone(), state.clone());
-        let scrolled = || gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
-        let conversations = scrolled();
-        let tasks = scrolled();
-        let artifacts = scrolled();
-        for (section, content, extra) in [(Section::Conversations, conversations.clone(), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                          (Section::Tasks, tasks.clone(), None), (Section::Artifacts, artifacts.clone(), None),
-                                          (Section::Settings, list, None)] {
+        let place = || gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let conversations = place();
+        let tasks = place();
+        let artifacts = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
+        for (section, content, extra) in [(Section::Conversations, conversations.clone().upcast::<gtk::Widget>(), Some(new_button.clone().upcast::<gtk::Widget>())),
+                                          (Section::Tasks, tasks.clone().upcast(), None), (Section::Artifacts, artifacts.clone().upcast(), None),
+                                          (Section::Settings, list.upcast(), None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
             page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
@@ -104,7 +104,7 @@ impl Panel {
                 sent: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.scroll_to_end(); })),
                 refresh: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.show(None); })),
             }),
-            conversations: Mounted::new(|root| conversations.set_child(Some(root)), conversations::ConversationList {
+            conversations: Mounted::new(|root| conversations.append(root), conversations::ConversationList {
                 server: server.clone(), pins: listing.sibling("pinned.json"),
                 opened: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
                     panel.state.viewing.replace(None);
@@ -112,12 +112,11 @@ impl Panel {
                     panel.show(None);
                     panel.focus();
                 })),
-                refresh: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.show(None); })),
                 delete: Box::new(glib::clone!(#[strong] panel, move |session, title| if let Some(panel) = panel.upgrade() {
                     panel.delete_conversation(session, title);
                 })),
             }),
-            tasks: Mounted::new(|root| tasks.set_child(Some(root)), task_list::TaskList {
+            tasks: Mounted::new(|root| tasks.append(root), task_list::TaskList {
                 server: server.clone(), button: tasks_button, mark: tasks_mark,
                 open: Box::new(glib::clone!(#[strong] panel, move |name| if let Some(panel) = panel.upgrade() { panel.open_task(name); })),
             }),
@@ -133,7 +132,7 @@ impl Panel {
                 unlink: Box::new(glib::clone!(#[strong] panel, move |session| if let Some(panel) = panel.upgrade() { panel.unlink_chat(session); })),
             }),
             artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat, open: Rc::new(std::cell::Cell::new(true)), pane,
-            server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::default(), runs_page: Default::default(), run_subtask_pages: RefCell::default(), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
         for (button, section) in panel.rail.iter().zip(Section::ALL) {

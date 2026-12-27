@@ -6,6 +6,11 @@ pub(super) const AGENT_MD: &str = "agent-repo/.saambha/agents/ui-agent/AGENT.md"
 /// The panel of a server with a local model (for the context count and model list), a history of two
 /// conversations, and a fake Ollama with two models made for Saambha.
 pub(super) fn world() -> World {
+    world_with(|_| {})
+}
+
+/// That, with what [seed] adds to its folder first.
+pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let ollama = runtime.block_on(async {
         let app = axum::Router::new().route("/api/tags", axum::routing::get(|| async {
@@ -70,6 +75,7 @@ pub(super) fn world() -> World {
     std::fs::write(dir.path().join("subtasks.json"), json!({"plain-subtask": "current"}).to_string()).unwrap();
     std::fs::create_dir_all(dir.path().join("agent-repo/.saambha/agents/ui-agent")).unwrap();
     std::fs::write(dir.path().join(AGENT_MD), "---\nname: ui-agent\ndescription: Lays out panels\nharness: claude\nwrites: src\nmemory: 2G\n---\nYou lay out panels.\n").unwrap();
+    seed(dir.path());
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
         ("DATABASE", path("saambha.sqlite3")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
@@ -195,7 +201,7 @@ fn check_first_run(server: &Server, dir: &Path) {
 
 /// Writes [exchanges] (each as JSON: time, said, reply, details, session, automatic, steps, usage) into
 /// a new database at [path], as any program in its schema could.
-fn seed_history(path: &Path, exchanges: &[String]) {
+pub(super) fn seed_history(path: &Path, exchanges: &[String]) {
     drop(saambha::database::Database::open(path, &saambha::database::Tuning { busy: std::time::Duration::from_secs(5), cache_kib: 64 }).unwrap());
     let db = rusqlite::Connection::open(path).unwrap();
     for exchange in exchanges {

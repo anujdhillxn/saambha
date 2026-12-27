@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use gtk::glib;
@@ -127,33 +127,45 @@ impl Reveal {
         let mut state = self.state.get();
         change(&mut state);
         self.state.set(state);
+        self.changed();
+    }
+
+    /// Calls what follows the row again, as something else it goes by changed.
+    pub(super) fn changed(&self) {
         for show in self.shows.borrow().iter() {
-            show(state);
+            show(self.state.get());
         }
     }
 }
 
-/// The menu button of a row, called [name], shown by [reveal], and the menu of [items] it opens, without
-/// opening the row.
-pub(super) fn row_menu(reveal: &Rc<Reveal>, name: &str, items: &[&gtk::Button]) -> (gtk::Button, gtk::Popover) {
+/// The menu button of a row, called [name], shown by [reveal]. It opens a menu of [items], without opening
+/// the row; a menu is slow to build, so each row's is only once it's first opened.
+pub(super) fn row_menu(reveal: &Rc<Reveal>, name: &str, items: impl Fn(&gtk::Popover) -> Vec<gtk::Button> + 'static) -> gtk::Button {
     let button = gtk::Button::builder().child(&icon::new(icon::MENU)).css_classes(["row-menu"]).tooltip_text(name).build();
     button.update_property(&[gtk::accessible::Property::Label(name)]);
-    let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-    for item in items {
-        listed.append(*item);
-    }
-    // Below the button and lined up with its right edge, like the models' popup above the model.
-    let menu = gtk::Popover::builder().child(&listed).css_classes(["menu"]).position(gtk::PositionType::Bottom)
-        .halign(gtk::Align::End).has_arrow(false).build();
-    menu.set_parent(&button);
-    button.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
-    button.connect_clicked(glib::clone!(#[weak] menu, #[weak] reveal, move |_| {
+    let built = OnceCell::new();
+    button.connect_clicked(glib::clone!(#[weak] reveal, move |button| {
+        let menu = built.get_or_init(|| menu(button, &reveal, &items));
         reveal.set(|row| row.open = true);
         menu.popup();
     }));
-    menu.connect_closed(glib::clone!(#[weak] reveal, move |_| reveal.set(|row| row.open = false)));
     reveal.then(glib::clone!(#[weak] button, move |row| button.set_visible(menu_shown(row))));
-    (button, menu)
+    button
+}
+
+/// The menu of [items] that [button] opens, telling [reveal] when it closes.
+fn menu(button: &gtk::Button, reveal: &Rc<Reveal>, items: impl Fn(&gtk::Popover) -> Vec<gtk::Button>) -> gtk::Popover {
+    let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    // Below the button and lined up with its right edge, like the models' popup above the model.
+    let menu = gtk::Popover::builder().child(&listed).css_classes(["menu"]).position(gtk::PositionType::Bottom)
+        .halign(gtk::Align::End).has_arrow(false).build();
+    for item in items(&menu) {
+        listed.append(&item);
+    }
+    menu.set_parent(button);
+    button.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
+    menu.connect_closed(glib::clone!(#[weak] reveal, move |_| reveal.set(|row| row.open = false)));
+    menu
 }
 
 #[cfg(test)]
