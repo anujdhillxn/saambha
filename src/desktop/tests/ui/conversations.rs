@@ -284,6 +284,25 @@ pub(super) fn conversations_are_searched_and_shown_by_category() -> Result<(), S
     tasks.set_active(false);
     expect("Artifacts", sessions(), &[&owned]);
     assert_eq!(menus(), 0);
+
+    conversations.set_active(true);
+    tasks.set_active(true);
+    show_listing(&w, true);
+    assert_eq!(rows().len(), everything.len() + 3);
+    let height = bounds(&rows()[0], &w.card).height();
+    for row in rows() {
+        let row = row.upcast_ref();
+        let (time, icons) = (bounds(&find(row, "when").unwrap(), &w.card), all(row, "kind"));
+        assert_eq!(icons.is_empty(), find(row, "row-menu").is_some(), "only the user's own have a menu, and only the others an icon");
+        for icon in icons {
+            let icon = bounds(&icon, &w.card);
+            assert!(icon.x() >= time.x() + time.width() - EPSILON, "the icon {} isn't right of the time {}", show(&icon), show(&time));
+        }
+        assert!((bounds(row, &w.card).height() - height).abs() <= EPSILON, "the rows aren't one height");
+    }
+    conversations.set_active(false);
+    tasks.set_active(false);
+
     search.emit_clicked();
     entry.set_text("BUDGET");
     expect("Artifacts, searched", sessions(), &[&owned]);

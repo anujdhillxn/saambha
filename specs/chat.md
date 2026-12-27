@@ -302,8 +302,10 @@
     the search query when non-empty), keeping *Pinned* and *Recent* headings when pinned conversations are
     shown (CHAT-8). While the checked set differs from the default (only *Conversations* checked), the *Show*
     button is highlighted. Clicking any listed conversation opens it in the chat view; task run and artifact
-    rows have no row menu (CHAT-8). When a search or the checked categories leave no conversations to show,
-    the list reads *No matching conversations*.
+    rows have no row menu (CHAT-8). In the *Conversations* list, task run rows show a *Tasks* icon (with
+    accessible name *Task*) and artifact rows show an *Artifacts* icon (with accessible name *Artifact*) to
+    the right of their timestamp, distinguishing them from regular conversations. When a search or the
+    checked categories leave no conversations to show, the list reads *No matching conversations*.
 - **CHAT-36** The sidebar's *Conversations* list paginates top-level conversations so each page holds as
   many top-level rows as fit in the visible list height (at least 1). Top-level conversations are ordered
   newest first, with pinned conversations first under *Pinned* and unpinned conversations following under

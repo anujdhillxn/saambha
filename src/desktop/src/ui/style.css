@@ -84,6 +84,7 @@ window.overlay {
 }
 .conversations .pin-mark { color: @accent; }
 .conversations .when { margin-top: 0; }
+.conversations .kind { color: @text_faint; }
 /* What a task is, above its chat: set off from it as the footer is, by a hairline. */
 .pinned {
   padding: var(--space-xs) var(--edge) var(--space-m);

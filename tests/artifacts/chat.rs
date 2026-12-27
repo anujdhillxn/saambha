@@ -227,6 +227,25 @@ async fn open_filtered(app:&App,title:&str,reply:&str,owned:bool) {
     screen(app,&format!("CHAT-35: opened {title}"),&[reply,"Send"],&[]).await;
 }
 
+async fn row_icon(app:&App,title:&str,expected:Option<&str>) {
+    assert!(eventually(async || {
+        let tree=support::nodes(app).await;
+        let Some(row)=tree.iter().find(|r|r.role=="list item" &&
+            tree.iter().any(|n|n.name==title && r.holds(n))) else {return false};
+        let mut cells=tree.iter().filter(|n|n.shown() && row.holds(n));
+        let mut icons=cells.clone().filter(|n|matches!(n.name.as_str(),"Task"|"Artifact"));
+        match (expected,icons.next()) {
+            (None,None)=>true,
+            (Some(name),Some(icon)) if icon.name==name && icons.next().is_none()=>{
+                // These fresh runs have only title and timestamp labels.
+                cells.any(|n|n.role=="label" && n.name!=title &&
+                    n.level_with(icon) && n.right()<=icon.at[0])
+            }
+            _=>false,
+        }
+    }).await,"CHAT-35: showing all categories, row {title:?}; expected category icon {expected:?} to the right of the timestamp (None means neither Task nor Artifact); got {:?}",support::nodes(app).await);
+}
+
 /// CHAT-35
 #[tokio::test]
 async fn conversation_filter_union_search_and_open() {
@@ -266,6 +285,10 @@ async fn conversation_filter_union_search_and_open() {
     rows(&app,"Conversations + Tasks",&[ordinary,&regular,&task],&[&owned]).await;
     toggle_filter(&app,"Artifacts").await;
     rows(&app,"Conversations + Tasks + Artifacts",&all,&[]).await;
+    row_icon(&app,&task,Some("Task")).await;
+    row_icon(&app,&owned,Some("Artifact")).await;
+    row_icon(&app,ordinary,None).await;
+    row_icon(&app,&regular,None).await;
     toggle_filter(&app,"Conversations").await;
     rows(&app,"Tasks + Artifacts only",&[&task,&owned],&[ordinary,&regular]).await;
     toggle_filter(&app,"Artifacts").await;
