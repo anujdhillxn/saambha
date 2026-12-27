@@ -65,7 +65,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 46] = [
+    let checks: [(&str, Check); 47] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -105,6 +105,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("artifacts_are_listed_and_deleted_with_undo", artifacts_are_listed_and_deleted_with_undo),
         ("an_open_artifact_changes_in_place", an_open_artifact_changes_in_place),
         ("using_an_artifact_leaves_it_as_its_kept", using_an_artifact_leaves_it_as_its_kept),
+        ("an_artifact_has_its_own_chat_beside_it", an_artifact_has_its_own_chat_beside_it),
         ("an_artifact_shows_its_data_as_it_comes", an_artifact_shows_its_data_as_it_comes),
         ("a_stream_runs_while_its_artifact_shows", a_stream_runs_while_its_artifact_shows),
         ("a_table_and_a_chart_change_in_place", a_table_and_a_chart_change_in_place),
@@ -181,8 +182,16 @@ fn show_listing(world: &World, listed: bool) {
         toggle.downcast::<gtk::Button>().unwrap().emit_clicked();
     }
     world.card.set_visible(false);
-    world.placed.set(world.panel.fit(1048));
+    place(world);
     world.card.set_visible(true);
+    allocate(world);
+}
+
+fn place(world: &World) {
+    world.placed.set(world.panel.fit(1048));
+}
+
+fn allocate(world: &World) {
     // A gtk::Fixed (the stage) gives its child its natural size.
     let (_, width, _, _) = world.card.measure(gtk::Orientation::Horizontal, -1);
     let (_, height, _, _) = world.card.measure(gtk::Orientation::Vertical, width);

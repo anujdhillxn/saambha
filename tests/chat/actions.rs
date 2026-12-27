@@ -196,7 +196,7 @@ async fn artifact_action_receives_edited_state() {
     let open = async || {
         app.click("Artifacts").await;
         app.pick(&title).await;
-        shown(&app,&sent,&[&save,&format!("Hello {initial} false false")],&["Send"]).await;
+        shown(&app,&sent,&[&save,&format!("Hello {initial} false false"),"Chat","Send"],&[]).await;
     };
     open().await;
     interact(&app,&["type",&edited,&initial],&sent).await;
@@ -278,9 +278,9 @@ async fn verify_card(app:&App,sent:&str,title:&str,action:&str,value:&str) {
     }).await,"{sent}; expected ticked card invoking {action} with field={value} only, got {:?}",app.file("received"));
 }
 
-/// ART-4, ART-6
+/// ART-4, ART-6, ART-14, ART-15
 #[tokio::test]
-async fn artifact_choices_answer_in_open_chat() {
+async fn artifact_choices_answer_in_artifact_chat() {
     let titles = Model::start(Answer::Fail).await;
     let app = streaming(&titles.url).await;
     let [slug,title,marker,answer,previous] = std::array::from_fn(|_| word());
@@ -295,17 +295,18 @@ async fn artifact_choices_answer_in_open_chat() {
     assert_eq!(status,StatusCode::OK,"{sent}; expected choices accepted, got {status} {saved}");
     app.click("Artifacts").await;
     app.pick(&title).await;
-    shown(&app,&sent,&[&marker,&answer,"Submit"],&["Send"]).await;
+    shown(&app,&sent,&[&marker,&answer,"Submit","Send"],&[&previous]).await;
     interact(&app,&["click",&answer],&sent).await;
     interact(&app,&["click","Submit"],&sent).await;
     assert!(eventually(async || app.path("run2").exists()).await,
         "{sent}; submitting {answer} should start a run, saw {:?}",app.on_screen().await);
-    finish(&app,2,1,&json!({"say":word()})).await;
+    let reply = word();
+    finish(&app,2,1,&json!({"say":reply})).await;
     assert!(eventually(async || {
         let h = app.history();
-        h.len()==2 && h[0]["session"]==h[1]["session"] && h[1]["said"].as_str().is_some_and(|s|s.contains(&answer))
-    }).await,"{sent}; expected {answer} in conversation with {previous}, got {:?}",app.history());
-    shown(&app,&sent,&[&marker],&["Send"]).await;
+        h.len()==2 && h[0]["session"]!=h[1]["session"] && h[1]["said"].as_str().is_some_and(|s|s.contains(&answer))
+    }).await,"{sent}; expected {answer} in separate conversation from {previous}, got {:?}",app.history());
+    shown(&app,&sent,&[&marker,&reply,"Send"],&[&previous]).await;
     let (code,latest) = c.get(&format!("/artifacts/{slug}")).await;
     assert!(code==StatusCode::OK && latest==saved,
         "{sent}; expected unchanged {saved} after submitting {answer}, got {code} {latest}");
@@ -329,4 +330,33 @@ async fn reply_select_keeps_dots_literal() {
     interact(&app,&["clicknode",&a],&did).await;
     interact(&app,&["clicknode",&b],&did).await;
     shown(&app,&did,&[&line(&b)],&[&line(&a)]).await;
+}
+
+/// ART-14, ART-15
+#[tokio::test]
+async fn artifact_stream_finishes_away_from_board() {
+    let titles = Model::start(Answer::Fail).await;
+    let app = streaming(&titles.url).await;
+    let [slug,title,marker,message,partial,reply] = std::array::from_fn(|_| word());
+    let doc = json!({"title":title,"body":{"type":"text","text":marker}});
+    let sent = format!("ART-14 ART-15: sent {message} beside {slug} {doc}");
+    let c = app.device(HERE);
+    let (status,saved) = c.send(c.http.put(format!("{}/artifacts/{slug}",app.url)).json(&doc)).await;
+    assert_eq!(status,StatusCode::OK,"{sent}; expected board accepted, got {status} {saved}");
+    app.click("Artifacts").await;
+    app.pick(&title).await;
+    shown(&app,&sent,&[&marker,"Send"],&[]).await;
+    app.type_in_chat(&message).await;
+    shown(&app,&sent,&[&marker,"Thinking","Stop"],&[]).await;
+    delta(&app,1,1,&format!(r#"{{"say":"{partial}"#)).await;
+    shown(&app,&sent,&[&marker,&partial],&["Thinking"]).await;
+    app.click("Conversations").await;
+    shown(&app,&sent,&["New conversation"],&[&marker,&partial]).await;
+    finish(&app,1,2,&json!({"say":reply})).await;
+    assert!(eventually(async || app.history().iter().any(|e|e["said"]==message && e["reply"]==reply)).await,
+        "{sent}; expected background completion {reply}, got {:?}",app.history());
+    shown(&app,&sent,&["New conversation"],&[&message,&reply]).await;
+    app.click("Artifacts").await;
+    app.pick(&title).await;
+    shown(&app,&sent,&[&marker,&message,&reply,"Send"],&["Stop",&partial]).await;
 }

@@ -157,7 +157,7 @@ async fn open() -> App {
 fn title(doc:&Value)->&str {doc["title"].as_str().unwrap()}
 fn body(doc:&Value)->&str {doc["body"]["text"].as_str().unwrap()}
 
-/// ART-3, ART-4, ART-5
+/// ART-3, ART-4, ART-5, ART-14, ART-15
 #[tokio::test]
 async fn live_sidebar_delete_and_undo() {
     let app = open().await;
@@ -169,7 +169,8 @@ async fn live_sidebar_delete_and_undo() {
     let saved = put(&app,&slug,&second,200).await;
     screen(&app,"renamed via API",&[title(&second),second["subtitle"].as_str().unwrap()],&[title(&first)]).await;
     act(&app,&["pick",title(&second)]).await;
-    screen(&app,"opened artifact",&[body(&second)],&["Send"]).await;
+    screen(&app,"opened artifact",&[body(&second),"Chat","Send"],&[]).await;
+    let message=chat::send(&app,&second).await;
     act(&app,&["rowclick",title(&second),"0","artifact"]).await;
     act(&app,&["press","Delete"]).await;
     let toast = format!("Deleted {}",title(&second));
@@ -184,27 +185,41 @@ async fn live_sidebar_delete_and_undo() {
     let old = get(&app,&format!("/{slug}/versions/1"),200).await;
     assert_eq!(old["body"],first["body"],"ART-3: Undo {slug} expected v1 {first}, got {old}");
     act(&app,&["pick",title(&second)]).await;
-    screen(&app,"reopened",&[body(&second)],&[]).await;
+    screen(&app,"ART-14: reopened after Undo",&[body(&second),&message],&[]).await;
     cli(&app,&["artifact","delete",&slug],&[]);
     screen(&app,"CLI deleted open artifact",&["Send"],&[title(&second),body(&second)]).await;
     let empty = eventually(async || app.on_screen().await.iter().any(|s|s=="No artifacts")).await;
     assert!(empty && pending.iter().any(|s|s=="No artifacts"),
         "ART-3: deleting last artifact {slug}; expected No artifacts during Undo and after CLI deletion; during Undo {pending:?}, after CLI {:?}", app.on_screen().await);
+    assert!(eventually(async || !app.history().iter().any(|e|e["said"]==message)).await,
+        "ART-14: CLI delete {slug} should remove {message}; history {:?}",app.history());
+    put(&app,&slug,&second,200).await;
+    act(&app,&["pick",title(&second)]).await;
+    screen(&app,"ART-14: reused slug",&[body(&second),"Send"],&[&message]).await;
+    let fresh=chat::send(&app,&second).await;
+    let result=app.device(HERE).delete(&format!("/artifacts/{slug}")).await;
+    assert!(result.0==200 && eventually(async || !app.history().iter().any(|e|e["said"]==fresh)).await,
+        "ART-14: DELETE {slug} should remove {fresh}; got {result:?}, history {:?}",app.history());
 }
 
-/// ART-4, ART-5
+/// ART-4, ART-5, ART-15, ART-16
 #[tokio::test]
 async fn older_revision_stays_put_and_restores_as_new() {
     let app = open().await;
     let slug = word();
     let [mut a,b,c] = [document(),document(),document()];
     a["data"] = json!({"note":{"value":word()}});
-    for d in [&a,&b] { put(&app,&slug,d,200).await; }
-    act(&app,&["pick",title(&b)]).await;
+    put(&app,&slug,&a,200).await;
+    act(&app,&["pick",title(&a)]).await;
+    screen(&app,"ART-16: opened v1",&[body(&a),"Send"],&[]).await;
+    chat::check_context(&app,&slug,&a,1).await;
+    put(&app,&slug,&b,200).await;
     screen(&app,"opened latest",&[body(&b),"v2"],&["Restore"]).await;
+    chat::check_context(&app,&slug,&b,2).await;
     act(&app,&["clicknode","v2"]).await;
     act(&app,&["clicknode","v1"]).await;
     screen(&app,"selected v1",&[title(&a),body(&a),"Restore"],&[body(&b)]).await;
+    chat::check_context(&app,&slug,&a,1).await;
     put(&app,&slug,&c,200).await;
     screen(&app,"PUT v3 while reading v1",&[title(&c),body(&a),"Restore"],&[body(&c)]).await;
     act(&app,&["click","Restore"]).await;
@@ -299,7 +314,8 @@ async fn sorted_live_rows_and_full_width() {
         .min_by_key(|n|n.at[0]).unwrap_or_else(||panic!("CHAT-6: expected header toggle above rail; got {tree:?}"));
     act(&app,&["pick",&names[0]]).await;
     let text = body(&docs[0]);
-    screen(&app,"opened first saved board",&[text],&["Send"]).await;
+    screen(&app,"opened first saved board",&[text,"Chat","Send"],&[]).await;
+    act(&app,&["click","Chat"]).await;
     act(&app,&["click",&toggle.name]).await;
     screen(&app,"closed sidebar",&[text,&names[0],docs[0]["subtitle"].as_str().unwrap()],&[&names[1],"Send"]).await;
     // The card can shrink. Its content row must allocate exactly the rail width
@@ -323,3 +339,5 @@ mod live;
 mod flash;
 #[path = "artifacts/formats.rs"]
 mod formats;
+#[path = "artifacts/chat.rs"]
+mod chat;

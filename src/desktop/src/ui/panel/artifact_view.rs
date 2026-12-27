@@ -12,6 +12,7 @@ use json_blocks_gtk::{Drawn, Host};
 
 use crate::ui::column::Column;
 use crate::ui::component::{Component, Scope};
+use crate::ui::icon;
 use crate::ui::server::Server;
 use crate::ui::theme;
 use crate::ui::view::ArtifactPage;
@@ -25,6 +26,9 @@ pub(super) struct ArtifactPane {
     pub open: Rc<Cell<bool>>,
     /// Shows this version of it (None: the latest).
     pub pick: Box<dyn Fn(Option<i64>)>,
+    /// Whether the chat beside it is open at first, and what opens it, or puts it away.
+    pub chatting: bool,
+    pub chat: Box<dyn Fn(bool)>,
 }
 
 /// The panel's handle for showing an artifact.
@@ -55,6 +59,10 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
         named.append(&title);
         named.append(&restore);
         named.append(&versions);
+        let chat = gtk::ToggleButton::builder().child(&icon::new(icon::CHATS)).css_classes(["icon"]).valign(gtk::Align::Start)
+            .tooltip_text("Chat").active(self.chatting).build();
+        chat.update_property(&[gtk::accessible::Property::Label("Chat")]);
+        named.append(&chat);
         let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["artifact-head"]).spacing(theme::SPACE_XS).build();
         head.append(&named);
         head.append(&subtitle);
@@ -75,6 +83,7 @@ impl Component<Rc<ArtifactView>> for ArtifactPane {
             let picked = view.shown.borrow().as_ref().and_then(|page| page.versions.get(at).copied());
             if let Some(picked) = picked { (view.ui.pick)((at > 0).then_some(picked)); }
         }));
+        chat.connect_toggled(glib::clone!(#[weak] view, move |chat| (view.ui.chat)(chat.is_active())));
         view.restore.connect_clicked(glib::clone!(#[weak] view, move |_| {
             let older = view.shown.borrow().as_ref().map(|page| (page.slug.clone(), page.version));
             let Some((slug, version)) = older else { return };
@@ -160,18 +169,16 @@ impl ArtifactView {
     }
 
     /// What using the artifact does, which leaves it as it's kept: submitting choices sends the answer as the
-    /// user's command, and an action runs, then the sources again if it succeeds.
+    /// user's command in its conversation, and an action runs, then the sources again if it succeeds.
     fn host(self: &Rc<Self>) -> Rc<Host> {
         let server = self.ui.server.clone();
         Rc::new(Host {
             theme: theme::blocks(),
             done: Box::new(|_, _| {}),
-            choose: Box::new(glib::clone!(#[strong] server, move |_, _, answer| {
+            choose: Box::new(glib::clone!(#[strong] server, #[weak(rename_to = view)] self, move |_, _, answer| {
+                let conversation = view.shown.borrow().as_ref().map(|page| page.conversation.clone());
                 let (server, answer) = (server.clone(), answer.to_string());
-                glib::spawn_future_local(async move {
-                    let conversation = server.services.open.shown();
-                    server.send_command(conversation.as_deref(), &answer, crate::services::Source::Typed).await;
-                });
+                glib::spawn_future_local(async move { server.send_command(conversation.as_deref(), &answer, crate::services::Source::Typed).await });
             })),
             act: Box::new(glib::clone!(#[weak(rename_to = view)] self, move |action, given, outcome| {
                 let ran = server.act(action, given);

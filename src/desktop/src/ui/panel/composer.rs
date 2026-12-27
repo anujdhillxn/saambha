@@ -1,4 +1,5 @@
 use gtk::pango;
+use crate::agent::preferences::Picks;
 use crate::agents::team::Worker;
 use super::tasks::running;
 use super::widgets::{clear, context_bar, drag_mark, effort_slider, harness_segments, icon_button, model_list};
@@ -135,10 +136,10 @@ impl Component<Rc<Composer>> for Footer {
             composer.mark.set(to);
             composer.show_context();
         }), glib::clone!(#[weak] composer, move |to| composer.server.services.auto_compact.set(to)));
-        composer.context.connect_clicked(glib::clone!(#[weak] composer, move |_| if !dragged.get() {
-            composer.server.compact();
+        composer.context.connect_clicked(glib::clone!(#[weak] composer, move |_| if !dragged.get() && let Some(conversation) = composer.current() {
+            composer.server.compact(conversation);
         }));
-        composer.stop.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.server.stop(composer.server.services.open.shown().as_deref())));
+        composer.stop.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.server.stop(composer.current().as_deref())));
         composer.pause.connect_toggled(glib::clone!(#[weak] composer, move |pause| composer.server.services.speaker.pause(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
         let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -185,6 +186,9 @@ impl Component<Rc<Composer>> for Footer {
 
 impl Composer {
     pub(super) fn current(&self) -> Option<String> { self.current.borrow().clone() }
+
+    /// What the conversation shown runs with, or the one its next message starts.
+    fn picks(&self) -> Picks { self.server.services.harnesses.picks(self.current().as_deref()) }
 
     pub(super) fn focus(&self) { self.text.grab_focus(); }
 
@@ -315,12 +319,11 @@ impl Composer {
 
     /// Lists the current harness's models again and offers them, keeping the keyboard where it is.
     pub(super) fn refresh_choices(self: &Rc<Self>) {
-        let (composer, server) = (Rc::downgrade(self), self.server.clone());
+        let (composer, server, conversation, harness) = (Rc::downgrade(self), self.server.clone(), self.current(), self.picks().harness);
         glib::spawn_future_local(async move {
-            let harness = server.harness().0;
-            let models = server.models().await;
+            let models = server.models(conversation).await;
             let Some(composer) = composer.upgrade() else { return };
-            if composer.server.harness().0 == harness {
+            if composer.picks().harness == harness {
                 composer.show_choices(models);
             }
         });
@@ -329,7 +332,7 @@ impl Composer {
     /// Names the harness, model and effort the next command runs with on the button, which offers
     /// them to switch unless an agent's task is shown: that runs as its AGENT.md says.
     fn show_running(&self) {
-        let ((harness, _), model, (effort, _)) = (self.server.harness(), self.server.services.shown_picks().model, self.server.effort());
+        let Picks { harness, model, effort } = self.picks();
         let (label, tip) = running(self.worker.borrow().as_ref(), &harness, &model, &effort);
         self.model_name.set_label(&label);
         self.model.set_tooltip_text(Some(&tip));
@@ -345,25 +348,27 @@ impl Composer {
     /// efforts, each under its heading; with nothing to switch, the harness and model are only named.
     /// The popup stays open on a switch, so several can be made in a row.
     fn show_choices(self: &Rc<Self>, models: Vec<String>) {
-        let ((harness, harnesses), model, (effort, efforts)) = (self.server.harness(), self.server.services.shown_picks().model, self.server.effort());
+        let offered = &self.server.services.harnesses;
+        let (harnesses, efforts) = (offered.names(), offered.efforts(self.current().as_deref()));
+        let Picks { harness, model, effort } = self.picks();
         self.switchable.set(harnesses.len() > 1 || !models.is_empty() || efforts.len() > 1);
         self.show_running();
         clear(&self.models);
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         self.models.append(&heading("Harness"));
         let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
-            composer.server.services.switch_harness(name);
+            composer.server.services.harnesses.switch_harness(name, composer.current().as_deref());
             composer.refresh_choices();
         }));
         self.models.append(&segments);
         self.models.append(&heading("Model"));
         let list = model_list(models, &model, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
             let model = name.to_string();
-            let (composer, server) = (Rc::downgrade(&composer), composer.server.clone());
+            let (composer, server, conversation) = (Rc::downgrade(&composer), composer.server.clone(), composer.current());
             glib::spawn_future_local(async move {
-                server.switch_model(&model).await;
+                server.switch_model(&model, conversation).await;
                 let Some(composer) = composer.upgrade() else { return };
-                if composer.server.services.shown_picks().model == model {
+                if composer.picks().model == model {
                     composer.show_running();
                 } else {
                     composer.refresh_choices();
@@ -378,8 +383,8 @@ impl Composer {
             self.models.append(&heading("Effort"));
             // Keep the slider in place while dragging. Only the button's label follows.
             let slider = effort_slider(efforts, &effort, glib::clone!(#[weak(rename_to = composer)] self, move |picked| {
-                if picked != composer.server.effort().0 {
-                    composer.server.services.switch_effort(picked);
+                if picked != composer.picks().effort {
+                    composer.server.services.harnesses.switch_effort(picked, composer.current().as_deref());
                     composer.show_running();
                 }
             }));

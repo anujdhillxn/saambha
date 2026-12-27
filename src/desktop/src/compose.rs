@@ -271,6 +271,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         new_conversation_id: Box::new(sessions::uuid),
         history: ChatHistory::new(database.clone(), now),
         artifacts: Artifacts::new(database, settings.artifact_max_versions, now),
+        artifact_chats: crate::artifact_chats::ArtifactChats::new(settings.artifact_chats_file.clone()),
         titler,
         log: LogFile::new(settings.log_file.clone(), settings.log_view_bytes),
         transcriber: Box::new(Whisper { binary: settings.whisper_bin.clone(), model: settings.whisper_model.clone() }),

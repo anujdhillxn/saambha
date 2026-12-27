@@ -40,6 +40,7 @@ pub struct Services {
     pub new_conversation_id: Box<dyn Fn() -> String + Send + Sync>,
     pub history: ChatHistory,
     pub artifacts: crate::artifacts::Artifacts,
+    pub artifact_chats: crate::artifact_chats::ArtifactChats,
     /// Titles each conversation from its first message.
     pub titler: Arc<crate::titles::Titler>,
     pub log: LogFile,
@@ -206,12 +207,13 @@ impl Services {
             }
             None => self.harnesses.running(&conversation),
         };
+        let about = if options.raw { String::new() } else { self.about_artifact(&conversation) };
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = match source {
             _ if options.raw => text.to_string(),
-            Source::Spoken => text.to_string(),
+            Source::Spoken => format!("{about}{text}"),
             Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
-            Source::Typed | Source::Saambha => format!("[typed] {text}"),
+            Source::Typed | Source::Saambha => format!("[typed] {about}{text}"),
         };
         let exchange = if options.ephemeral {
             None
@@ -411,7 +413,6 @@ impl Services {
 mod artifacts;
 mod conversations;
 mod output;
-mod picks;
 mod steps;
 mod subtasks;
 mod tasks;
