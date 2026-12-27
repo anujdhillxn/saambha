@@ -171,18 +171,21 @@ pub(super) fn drag_mark(bar: &gtk::DrawingArea, mark: Rc<Cell<f64>>, moved: impl
     dragged
 }
 
-/// A choice in a popup, its icon before its name.
 pub(super) fn menu_item(strokes: icon::Strokes, label: &str, tooltip: &str) -> gtk::Button {
+    let button = gtk::Button::builder().child(&menu_label(strokes, label)).css_classes(["item"]).build();
+    if !tooltip.is_empty() {
+        button.set_tooltip_text(Some(tooltip));
+    }
+    button
+}
+
+pub(super) fn menu_label(strokes: icon::Strokes, label: &str) -> gtk::Box {
     let parts = gtk::Box::builder().spacing(theme::SPACE_S).build();
     let mark = icon::new(strokes);
     mark.set_width_request(theme::ICON); // icons of any width, names lined up
     parts.append(&mark);
     parts.append(&gtk::Label::builder().label(label).xalign(0.0).build());
-    let button = gtk::Button::builder().child(&parts).css_classes(["item"]).build();
-    if !tooltip.is_empty() {
-        button.set_tooltip_text(Some(tooltip));
-    }
-    button
+    parts
 }
 
 pub(super) fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button {

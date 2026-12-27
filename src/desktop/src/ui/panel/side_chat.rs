@@ -3,7 +3,7 @@
 
 use gtk::pango;
 
-use crate::ui::view::{Listing, SideChat};
+use crate::ui::view::{Kind, Listing, SideChat};
 
 use super::*;
 use super::widgets::{bar, clear, fitted, icon_button, menu_item};
@@ -68,7 +68,7 @@ impl Component<Rc<Switcher>> for SideChatBar {
 
 impl Switcher {
     /// Lists [chats], the open artifact's conversations (none if none is open, when the bar goes), [shown] picked,
-    /// and offers the others of [conversations] to link; but none that's [hidden].
+    /// and offers the others of the user's own [conversations] to link; but none that's [hidden].
     pub(super) fn update(&self, shown: Option<&str>, mut chats: Vec<SideChat>, conversations: &[Listing], hidden: impl Fn(&str) -> bool) {
         self.bar.set_visible(!chats.is_empty());
         if chats.is_empty() {
@@ -76,7 +76,7 @@ impl Switcher {
             return;
         }
         chats.retain(|chat| !hidden(&chat.session));
-        self.linkable.replace(conversations.iter().filter(|c| !hidden(&c.session) && !chats.iter().any(|chat| chat.session == c.session))
+        self.linkable.replace(conversations.iter().filter(|c| c.kind == Kind::Own && !hidden(&c.session) && !chats.iter().any(|chat| chat.session == c.session))
             .map(|c| (c.session.clone(), c.title.clone())).collect());
         self.shown.replace(shown.map(String::from));
         let at = chats.iter().position(|chat| Some(chat.session.as_str()) == shown);

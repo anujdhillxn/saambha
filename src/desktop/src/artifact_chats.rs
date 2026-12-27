@@ -1,7 +1,7 @@
 //! Each artifact's conversations (specs/artifacts.md, ART-14, ART-17), by its slug: its own, and those linked to it
 //! from the others. Kept in a file, so they're carried on after a restart.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,11 @@ impl ArtifactChats {
 
     pub fn owner(&self, conversation: &str) -> Option<String> {
         self.0.all().into_iter().find(|(_, chats)| chats.owns(conversation)).map(|(slug, _)| slug)
+    }
+
+    /// Every artifact's conversations, by its slug.
+    pub fn all(&self) -> HashMap<String, Chats> {
+        self.0.all()
     }
 
     /// Every artifact's own conversations.

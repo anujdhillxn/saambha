@@ -1,25 +1,41 @@
+use std::collections::HashMap;
+
+use crate::artifact_chats::Chats;
 use crate::ui::view::Listing;
 
 use super::*;
 use super::faded::Faded;
-use super::listing::{ListedConversation, ListedSubtask, SidebarRow, order_conversations};
+use super::finder::Finder;
+use super::listing::{ListedConversation, ListedSubtask, SidebarRow, order_conversations, sought};
 use super::reveal::{Reveal, row_menu, toggle_shown};
-use super::sidebar::{accordion_toggle, list, on_activate, remove_rows, row_mark, select};
+use super::sidebar::{accordion_toggle, list, on_activate, remove_rows, row_mark, say_empty, select};
 use super::widgets::menu_item;
 
 /// Inputs and panel callbacks for mounting the Conversations list.
 pub(super) struct ConversationList {
     pub server: Server,
+    pub finder: Finder,
     pub pins: Saved<HashSet<String>>,
     pub opened: Box<dyn Fn()>,
     pub refresh: Box<dyn Fn()>,
     pub delete: Box<dyn Fn(String, String)>,
 }
 
+/// What the list is drawn from, kept to draw it again as it's searched and filtered.
+#[derive(Default)]
+struct Given {
+    activity: Activity,
+    conversations: Vec<Listing>,
+    /// Each artifact's conversations, by its slug.
+    chats: HashMap<String, Chats>,
+    current: Option<String>,
+}
+
 /// The panel's handle for updating Conversations and resolving pending deletions.
 pub(super) struct Conversations {
     ui: ConversationList,
     list: gtk::ListBox,
+    given: RefCell<Given>,
     /// Headings, conversations and expanded subtasks in display order.
     listed: RefCell<Vec<SidebarRow>>,
     /// Sessions pinned across restarts, saved in [ConversationList::pins].
@@ -32,12 +48,14 @@ pub(super) struct Conversations {
     nested: RefCell<HashSet<String>>,
 }
 
+const NONE_YET: &str = "No conversations yet";
+
 impl Component<Rc<Conversations>> for ConversationList {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<Conversations>) {
-        let list = list("No conversations yet");
+        let list = list(NONE_YET);
         let rows = Rc::new(Conversations {
             pinned: RefCell::new(self.pins.load().unwrap_or_default()), ui: self, list: list.clone(),
-            listed: RefCell::default(), pending: RefCell::default(), expanded: RefCell::default(), nested: RefCell::default(),
+            given: RefCell::default(), listed: RefCell::default(), pending: RefCell::default(), expanded: RefCell::default(), nested: RefCell::default(),
         });
         on_activate(&scope, &list, &rows, |rows, index| {
             let session = rows.listed.borrow().get(index).and_then(session).map(str::to_owned);
@@ -46,6 +64,7 @@ impl Component<Rc<Conversations>> for ConversationList {
                 (rows.ui.opened)();
             }
         });
+        rows.ui.finder.on_change(glib::clone!(#[weak] rows, move || rows.draw()));
         (list.upcast(), rows)
     }
 }
@@ -76,10 +95,21 @@ impl Conversations {
         (self.ui.refresh)();
     }
 
-    /// Lists [conversations], [current] (a session) selected.
-    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: &[Listing], current: Option<&str>) {
+    /// Lists those of [conversations] searched and filtered for, [chats] being each artifact's by its slug,
+    /// [current] (a session) selected.
+    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, chats: HashMap<String, Chats>, current: Option<&str>) {
         *self.nested.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
-        let rows = order_conversations(conversations, &self.pinned.borrow(), &self.pending.borrow(), &self.expanded.borrow(), activity);
+        self.given.replace(Given { activity: activity.clone(), conversations, chats, current: current.map(String::from) });
+        self.draw();
+    }
+
+    fn draw(self: &Rc<Self>) {
+        let Given { activity, conversations, chats, current } = &*self.given.borrow();
+        let (filters, query) = (self.ui.finder.filters(), self.ui.finder.query());
+        let rows = order_conversations(sought(conversations, chats, &filters, &query), &self.pinned.borrow(), &self.pending.borrow(), &self.expanded.borrow(), activity);
+        if rows.is_empty() {
+            say_empty(&self.list, if filters.is_empty() && query.is_empty() { NONE_YET } else { "No matching conversations" });
+        }
         if *self.listed.borrow() != rows {
             remove_rows(&self.list);
             let now = glib::DateTime::now_local().expect("the time now");
@@ -90,7 +120,7 @@ impl Conversations {
                         let row = gtk::ListBoxRow::builder().child(&heading).selectable(false).activatable(false).css_classes(["section-heading"]).build();
                         self.list.append(&row);
                     }
-                    SidebarRow::Conversation(ListedConversation { session, title, agent, time, mark, pinned, subtask_count, subtasks_running, expanded }) => {
+                    SidebarRow::Conversation(ListedConversation { session, title, agent, time, mark, pinned, menu, subtask_count, subtasks_running, expanded }) => {
                         let row = gtk::Box::builder().spacing(theme::GAP).build();
                         let listed = gtk::ListBoxRow::builder().child(&row).build();
                         let reveal = Reveal::on(&listed);
@@ -113,7 +143,9 @@ impl Conversations {
                             reveal.then(glib::clone!(#[weak] toggle, move |row| toggle.set_visible(toggle_shown(row, expanded, running))));
                             meta.append(&toggle);
                         }
-                        meta.append(&self.row_menu(&reveal, session, title, *pinned));
+                        if *menu {
+                            meta.append(&self.row_menu(&reveal, session, title, *pinned));
+                        }
                         text.append(&meta);
                         row.append(&text);
                         if *pinned {
@@ -145,7 +177,7 @@ impl Conversations {
             }
             *self.listed.borrow_mut() = rows;
         }
-        let at = current.and_then(|id| self.listed.borrow().iter().position(|row| session(row) == Some(id)));
+        let at = current.as_deref().and_then(|id| self.listed.borrow().iter().position(|row| session(row) == Some(id)));
         select(&self.list, at);
     }
 

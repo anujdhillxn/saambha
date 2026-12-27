@@ -42,6 +42,10 @@ impl Artifacts {
     pub(super) fn hide(&self, artifact: &Listed) { self.pending.borrow_mut().insert(key(artifact)); }
     pub(super) fn restore(&self, artifact: &Listed) { self.pending.borrow_mut().remove(&key(artifact)); }
 
+    pub(super) fn hidden<'a>(&self, artifacts: &'a [Listed]) -> Vec<&'a str> {
+        artifacts.iter().filter(|artifact| self.pending.borrow().contains(&key(artifact))).map(|artifact| artifact.slug.as_str()).collect()
+    }
+
     pub(super) fn commit(&self, artifact: &Listed) {
         self.restore(artifact);
         if let Err(why) = self.ui.server.services.delete_artifact(&artifact.slug, Some(artifact.version)) {
