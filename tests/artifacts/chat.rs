@@ -139,88 +139,68 @@ async fn choose(app:&App,menu:&str,target:&str) {
         "ART-15 ART-17: expected selectable {target} under {menu}, saw {:?}",app.on_screen().await);
 }
 
-/// ART-14, ART-15, ART-16, ART-17, CHAT-9
+/// ART-14, ART-15, ART-16, ART-17, CHAT-8, CHAT-35
 #[tokio::test]
-async fn shared_link_context_unlink_and_deletion() {
-    let app=open().await;
-    let seed=&app.history()[0];
+async fn move_pinned_conversation_to_artifact() {
+    let session=word();
+    let seed=&json!({"session":word(),"time":1700000000,"said":word(),"reply":word()});
+    let app=App::start("claude",&[("OPEN_CONVERSATION",&session)],&[
+        seed.clone(),json!({"session":session,"time":1700000001,"said":word(),"reply":word()})
+    ]).await;
+    act(&app,&["click","Artifacts"]).await;
     let name=seed["said"].as_str().unwrap();
     let reply=seed["reply"].as_str().unwrap();
-    let (a,b,x,y)=(document(),document(),word(),word());
-    for (d,slug) in [(&a,&x),(&b,&y)] {
-        put(&app,slug,d,200).await;
-        show(&app,d).await;
-        choose(&app,"Link",name).await;
-        screen(&app,"ART-17: linked and selected",&[body(d),reply],&[]).await;
-        check_context(&app,slug,d,1).await;
-    }
-    let app=app.restart(&[("OPEN_CONVERSATION",seed["session"].as_str().unwrap())]).await;
-    act(&app,&["click","Artifacts"]).await;
-    for d in [&b,&a] {
-        show(&app,d).await;
-        screen(&app,"ART-17: shared link after restart",&[reply],&[]).await;
-    }
-    choose(&app,"Link","Unlink").await;
-    screen(&app,"ART-17: detached from first",&[body(&a),"Send"],&[reply,name]).await;
-    show(&app,&b).await;
-    screen(&app,"ART-17: still attached to second",&[reply],&[]).await;
+    let mut docs=[document(),document(),document()];
+    docs.sort_by_key(|d|title(d).to_owned());
+    let [a,b,c]=&docs;
+    let slug=word();
+    put(&app,&slug,b,200).await;
+    put(&app,&word(),c,200).await;
+    put(&app,&word(),a,200).await;
+    show(&app,b).await;
+    let original=send(&app,b).await;
+    act(&app,&["click","Chat"]).await;
+    screen(&app,"ART-15: hid side chat",&[body(b)],&["Send"]).await;
     act(&app,&["click","Conversations"]).await;
-    act(&app,&["pick",name]).await;
-    let msg=word();
-    act(&app,&["send",&msg]).await;
-    screen(&app,"ART-16: ordinary turn while still linked",&[&msg,"Send"],&["Stop"]).await;
-    let calls=app.file("agent/claude_calls.jsonl");
-    let request=calls.lines().rev().filter_map(|s|serde_json::from_str::<Value>(s).ok())
-        .find(|r|r["input"].as_str().is_some_and(|s|s.contains(&msg))).unwrap_or_default();
-    assert!(request["input"].as_str().is_some_and(|s|[&x,&y,title(&a),title(&b)].iter().all(|w|!s.contains(w))),
-        "ART-16: sent {msg} from Conversations; expected no context for {x} or {y}, got {request}");
-    let result=app.device(HERE).delete(&format!("/artifacts/{y}")).await;
-    assert!(result.0==200 && app.history().iter().any(|e|e["said"]==msg && e["session"]==seed["session"]),
-        "ART-17: DELETE {y} should retain {name} with {msg}, got {result:?} {:?}",app.history());
-
+    act(&app,&["click","New conversation"]).await;
+    app.row_menu(name,"0","Pin").await.unwrap_or_else(|why|panic!("CHAT-8: pin {name}: {why}"));
+    screen(&app,"CHAT-8: pinned source",&["Pinned",name],&[]).await;
+    app.row_menu(name,"0","Open in artifact").await.unwrap_or_else(|why|panic!("ART-17 CHAT-8: move {name}: {why}"));
+    let titles=docs.each_ref().map(title);
+    screen(&app,"ART-17: artifact picker",&titles,&[]).await;
+    let shown=app.on_screen().await;
+    let order=titles.map(|t|shown.iter().position(|s|s==t));
+    assert!(order[0].is_some() && order[0]<order[1] && order[1]<order[2],
+        "ART-17: Open in artifact on {name}; expected {titles:?} alphabetically, saw {shown:?}");
+    assert!(eventually(async || desktop(app.pid(),&["press",title(b)]).await.status.success()
+        || desktop(app.pid(),&["clicknode",title(b)]).await.status.success()).await,
+        "ART-17: moving {name}; expected selectable {}, saw {:?}",title(b),app.on_screen().await);
+    screen(&app,&format!("ART-17: moved {name} to {}",title(b)),&[body(b),reply,"Send"],&[&original]).await;
+    check_context(&app,&slug,b,1).await;
+    act(&app,&["click","Conversations"]).await;
+    act(&app,&["click","New conversation"]).await;
+    screen(&app,"ART-17: moved out of Conversations",&["New conversation"],&[name,"Pinned"]).await;
+    let app=app.restart(&[("OPEN_CONVERSATION",&session)]).await;
+    screen(&app,"ART-17: restarted after move",&["New conversation"],&[name,"Pinned"]).await;
+    toggle_filter(&app,"Artifacts").await;
+    search::rows(&app,"ART-17: moved chat under Artifacts",&[name,&original],&[]).await;
+    screen(&app,"ART-17: moved chat unpinned",&[name],&["Pinned","Recent"]).await;
     act(&app,&["click","Artifacts"]).await;
-    show(&app,&a).await;
-    let owned=send(&app,&a).await;
-    choose(&app,"Link",name).await;
-    screen(&app,"ART-17: linked",&[&msg],&[&owned]).await;
-    act(&app,&["click","New chat"]).await;
-    screen(&app,"ART-15: fresh after link",&["Send"],&[reply,&owned]).await;
-    let second=send(&app,&a).await;
-    act(&app,&["rowclick",title(&a),"0","artifact"]).await;
-    act(&app,&["press","Delete"]).await;
-    act(&app,&["click","Undo"]).await;
-    show(&app,&a).await;
-    screen(&app,"ART-14: Undo restored second chat",&[&second],&[]).await;
-    choose(&app,&second,&owned).await;
-    for undo in [true,false] {
-        choose(&app,&owned,name).await;
-        screen(&app,"ART-17: restored link",&[&msg],&[&owned]).await;
-        choose(&app,name,&owned).await;
-        act(&app,&["click","Conversations"]).await;
-        act(&app,&["rowclick",name,"0"]).await;
-        act(&app,&["press","Delete"]).await;
-        screen(&app,"ART-17 CHAT-9: deleted linked row",&["Undo"],&[name]).await;
-        if undo {
-            act(&app,&["click","Undo"]).await;
-            act(&app,&["click","Artifacts"]).await;
-            show(&app,&a).await;
-        }
-    }
-    let app=app.restart(&[("OPEN_CONVERSATION",&word())]).await;
-    act(&app,&["click","Artifacts"]).await;
-    show(&app,&a).await;
-    act(&app,&["clicknode",&owned]).await;
-    screen(&app,"ART-17: exited during Delete; switcher should retain only owned chats",
-        &[&second],&[name]).await;
+    show(&app,b).await;
+    screen(&app,"ART-14 ART-17: restored selection",&[body(b),reply,"Send"],&[&original]).await;
+    choose(&app,name,&original).await;
+    screen(&app,"ART-17: original chat retained",&[&original],&[reply]).await;
+    choose(&app,&original,name).await;
+    screen(&app,"ART-17: moved chat in switcher",&[reply],&[&original]).await;
 }
 
 async fn toggle_filter(app:&App,name:&str) {
     use search::action;
-    if !app.on_screen().await.iter().any(|s|s=="Linked"){
+    if !desktop(app.pid(),&["filter-option","visible"]).await.status.success(){
         action(app,&["click","Show"]).await;
     }
     action(app,&["filter-option",name]).await;
-    if app.on_screen().await.iter().any(|s|s=="Linked"){
+    if desktop(app.pid(),&["filter-option","visible"]).await.status.success(){
         action(app,&["clickaway"]).await;
     }
 }
@@ -240,10 +220,10 @@ async fn open_filtered(app:&App,title:&str,reply:&str,owned:bool) {
 async fn conversation_filter_union_search_and_open() {
     use search::{action,rows};
     let (session,regular,name,response)=(word(),word(),word(),word());
-    let linked=name.as_str();
+    let ordinary=name.as_str();
     let reply=response.as_str();
     let app=App::start("claude",&[("OPEN_CONVERSATION",&session)],&[
-        json!({"time":1700000000,"session":session,"said":linked,"reply":reply}),
+        json!({"time":1700000000,"session":session,"said":ordinary,"reply":reply}),
         json!({"time":1700000001,"session":word(),"said":regular,"reply":word()})
     ]).await;
     action(&app,&["click","Artifacts"]).await;
@@ -254,8 +234,6 @@ async fn conversation_filter_union_search_and_open() {
     app.write("agent/claude_reply",&json!({"say":word(),"reply":{"type":"text","text":answer}}).to_string());
     action(&app,&["send",&owned]).await;
     screen(&app,"CHAT-35: owned chat",&[&answer,"Send"],&["Stop"]).await;
-    choose(&app,"Link",linked).await;
-    screen(&app,"CHAT-35: linked seed",&[reply],&[]).await;
     let name=word();
     let task=format!("{}{}",name[..1].to_uppercase(),&name[1..]);
     let task_reply=word();
@@ -264,41 +242,38 @@ async fn conversation_filter_union_search_and_open() {
     let result=app.device(HERE).post("/command",Some(request.clone())).await;
     assert_eq!(result.0,200,"CHAT-35: POST /command {request} expected task run; got {result:?}");
     let app=app.restart(&[("OPEN_CONVERSATION",&session)]).await;
-    let all=[linked,&owned,&task,&regular];
-    rows(&app,"default",&[linked,&regular],&[&owned,&task]).await;
+    let all=[ordinary,&owned,&task,&regular];
+    rows(&app,"default",&[ordinary,&regular],&[&owned,&task]).await;
+    open_filtered(&app,ordinary,reply,false).await;
     action(&app,&["click","Show"]).await;
     let defaults=["filter-option","checked","Conversations"];
     assert!(eventually(async ||desktop(app.pid(),&defaults).await.status.success()).await,
-        "CHAT-35: opened Show; expected Conversations checked and Tasks, Artifacts, Linked unchecked; got {:?}",
+        "CHAT-35: opened Show; expected Conversations checked and Tasks and Artifacts unchecked; got {:?}",
         desktop(app.pid(),&defaults).await);
     toggle_filter(&app,"Tasks").await;
-    rows(&app,"Conversations + Tasks",&[linked,&regular,&task],&[&owned]).await;
+    rows(&app,"Conversations + Tasks",&[ordinary,&regular,&task],&[&owned]).await;
     toggle_filter(&app,"Artifacts").await;
     rows(&app,"Conversations + Tasks + Artifacts",&all,&[]).await;
     toggle_filter(&app,"Conversations").await;
-    rows(&app,"Tasks + Artifacts only",&[&task,&owned],&[linked,&regular]).await;
+    rows(&app,"Tasks + Artifacts only",&[&task,&owned],&[ordinary,&regular]).await;
     toggle_filter(&app,"Artifacts").await;
-    rows(&app,"Tasks",&[&task],&[linked,&owned,&regular]).await;
+    rows(&app,"Tasks",&[&task],&[ordinary,&owned,&regular]).await;
     toggle_filter(&app,"Artifacts").await;
-    rows(&app,"Tasks + Artifacts",&[&task,&owned],&[linked]).await;
+    rows(&app,"Tasks + Artifacts",&[&task,&owned],&[ordinary]).await;
     action(&app,&["click","Search"]).await;
-    for (query,yes) in [(owned.as_str(),vec![owned.as_str()]),(linked,vec![])] {
+    for (query,yes) in [(owned.as_str(),vec![owned.as_str()]),(ordinary,vec![])] {
         action(&app,&["search-text",query]).await;
         let no=all.into_iter().filter(|s|!yes.contains(s)).collect::<Vec<_>>();
         rows(&app,&format!("Tasks + Artifacts searching {query}"),&yes,&no).await;
     }
     action(&app,&["key","Escape"]).await;
-    rows(&app,"Escape keeps filters",&[&task,&owned],&[linked]).await;
+    rows(&app,"Escape keeps filters",&[&task,&owned],&[ordinary]).await;
     toggle_filter(&app,"Tasks").await;
-    rows(&app,"Artifacts",&[&owned],&[linked,&task]).await;
+    rows(&app,"Artifacts",&[&owned],&[ordinary,&task]).await;
     open_filtered(&app,&owned,&answer,true).await;
-    toggle_filter(&app,"Linked").await;
     toggle_filter(&app,"Artifacts").await;
-    rows(&app,"Linked",&[linked],&[&owned,&task,&regular]).await;
-    open_filtered(&app,linked,reply,false).await;
-    toggle_filter(&app,"Linked").await;
     rows(&app,"nothing checked",&[],&all).await;
     toggle_filter(&app,"Tasks").await;
-    rows(&app,"Tasks again",&[&task],&[&owned,linked]).await;
+    rows(&app,"Tasks again",&[&task],&[&owned,ordinary]).await;
     open_filtered(&app,&task,&task_reply,true).await;
 }

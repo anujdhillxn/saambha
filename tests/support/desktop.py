@@ -640,16 +640,17 @@ def main(pid, command, *args):
         print_item(item)
         return 0
     if command == "filter-option":
-        # Tasks and Artifacts also name sidebar sections. Start at Linked
-        # and find the smallest container holding all four options.
+        # Locate the three checkboxes rather than like-named sidebar sections.
         for node in everything(root):
-            if node.get_name() != "Linked":
+            if node.get_name() != "Conversations" or node.get_role_name() not in ("check box", "check menu item"):
                 continue
             group = node.get_parent()
             while group and group != root:
                 children = list(showing(group))
                 checks = [n for n in children if n.get_role_name() in ("check box", "check menu item")]
-                if sorted(n.get_name() for n in checks) == ["Artifacts", "Conversations", "Linked", "Tasks"]:
+                if sorted(n.get_name() for n in checks) == ["Artifacts", "Conversations", "Tasks"]:
+                    if args[0] == "visible":
+                        return 0
                     if args[0] == "checked":
                         checked = sorted(n.get_name() for n in checks
                                          if n.get_state_set().contains(Atspi.StateType.CHECKED))

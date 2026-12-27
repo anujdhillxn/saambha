@@ -10,9 +10,7 @@ use super::*;
 impl Panel {
     /// Opens the artifact [slug] at [version] (None: its latest) in place of the conversation.
     pub(super) fn open_artifact(self: &Rc<Self>, slug: &str, version: Option<i64>) {
-        let chats = self.server.services.chats_of_artifact(slug);
-        // One deleted that can still be undone shows nowhere.
-        let conversation = if self.conversations.hidden(&chats.selected) { chats.latest_owned().into() } else { chats.selected };
+        let conversation = self.server.services.chats_of_artifact(slug).selected;
         self.state.artifact.replace(Some(Opening { slug: slug.into(), version, conversation }));
         self.show(None);
     }
@@ -38,17 +36,15 @@ impl Panel {
         self.focus();
     }
 
-    pub(super) fn link_chat(self: &Rc<Self>, session: &str) {
-        let Some((slug, _)) = self.opened() else { return };
-        self.server.services.artifact_chats.link(&slug, session);
-        self.show_beside(session.into());
+    /// Moves the conversation [session] from Conversations to the artifact [slug], and opens that with it beside.
+    pub(super) fn open_in_artifact(self: &Rc<Self>, session: &str, slug: &str) {
+        // It may have been deleted since the menu listed it.
+        if !self.server.services.move_to_artifact(session, slug) { return }
+        self.conversations.unpin(session);
+        self.open_section(Section::Artifacts);
+        self.header.open_chat();
+        self.open_artifact(slug, None);
         self.focus();
-    }
-
-    pub(super) fn unlink_chat(self: &Rc<Self>, session: &str) {
-        let Some((slug, _)) = self.opened() else { return };
-        self.server.services.artifact_chats.unlink(&slug, session);
-        self.show_beside(self.server.services.chats_of_artifact(&slug).selected);
     }
 
     pub(super) fn pick_version(self: &Rc<Self>, version: Option<i64>) {

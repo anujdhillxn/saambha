@@ -115,26 +115,23 @@ impl Mark {
 /// What the sidebar's Conversations can list, each while it's checked in the Show menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Category {
-    /// The user's own, linked to an artifact or not.
+    /// The user's own.
     Conversations,
     Tasks,
     Artifacts,
-    Linked,
 }
 
 impl Category {
-    pub(super) const ALL: [Category; 4] = [Category::Conversations, Category::Tasks, Category::Artifacts, Category::Linked];
+    pub(super) const ALL: [Category; 3] = [Category::Conversations, Category::Tasks, Category::Artifacts];
     /// Those checked at first.
     pub(super) const DEFAULT: [Category; 1] = [Category::Conversations];
 
     /// Whether it lists [conversation], [chats] being each artifact's conversations.
     fn lists(self, conversation: &Listing, chats: &HashMap<String, Chats>) -> bool {
-        let session = &conversation.session;
         match self {
             Category::Conversations => conversation.kind == Kind::Own,
             Category::Tasks => conversation.kind == Kind::TaskRun,
-            Category::Artifacts => conversation.kind == Kind::Artifact && chats.values().any(|chats| chats.owns(session)),
-            Category::Linked => conversation.kind == Kind::Own && chats.values().any(|chats| chats.links(session)),
+            Category::Artifacts => conversation.kind == Kind::Artifact && chats.values().any(|chats| chats.owns(&conversation.session)),
         }
     }
 }
@@ -354,22 +351,20 @@ mod tests {
         let conversations = [
             Listing { subtasks: vec![subtask], ..of("mine", Kind::Own, "Été plans") },
             of("run", Kind::TaskRun, "Job search"),
-            of("linked", Kind::Own, "Budget"),
+            of("other", Kind::Own, "Budget"),
             of("owned", Kind::Artifact, "Chart hours"),
             of("deleted", Kind::Artifact, "Of an artifact being deleted"),
         ];
-        let chats = HashMap::from([("a".to_string(), Chats { owned: vec!["owned".into()], linked: vec!["linked".into()], selected: "owned".into() })]);
+        let chats = HashMap::from([("a".to_string(), Chats { owned: vec!["owned".into()], selected: "owned".into() })]);
         let shown = |categories: &[Category], query: &str| sought(&conversations, &chats, categories, query).iter().map(|c| c.session.as_str()).collect::<Vec<_>>();
 
-        assert_eq!(shown(&Category::DEFAULT, ""), ["mine", "linked"]);
+        assert_eq!(shown(&Category::DEFAULT, ""), ["mine", "other"]);
         assert_eq!(shown(&Category::DEFAULT, "éTÉ"), ["mine"]);
         assert_eq!(shown(&Category::DEFAULT, "hours"), ["mine"], "by its subtask's title");
         assert_eq!(shown(&[Category::Tasks], ""), ["run"]);
         assert_eq!(shown(&[Category::Artifacts], ""), ["owned"]);
-        assert_eq!(shown(&[Category::Linked], ""), ["linked"]);
-        assert_eq!(shown(&[Category::Tasks, Category::Linked], ""), ["run", "linked"]);
-        assert_eq!(shown(&[Category::Conversations, Category::Linked], ""), ["mine", "linked"], "each once");
-        assert_eq!(shown(&Category::ALL, ""), ["mine", "run", "linked", "owned"]);
+        assert_eq!(shown(&[Category::Tasks, Category::Artifacts], ""), ["run", "owned"]);
+        assert_eq!(shown(&Category::ALL, ""), ["mine", "run", "other", "owned"]);
         assert_eq!(shown(&Category::ALL, "HOURS"), ["mine", "owned"]);
         assert!(shown(&[], "").is_empty());
         assert!(shown(&[Category::Tasks], "hours").is_empty());

@@ -124,6 +124,9 @@ impl Panel {
                 delete: Box::new(glib::clone!(#[strong] panel, move |session, title| if let Some(panel) = panel.upgrade() {
                     panel.delete_conversation(session, title);
                 })),
+                open_in_artifact: Box::new(glib::clone!(#[strong] panel, move |session, slug| if let Some(panel) = panel.upgrade() {
+                    panel.open_in_artifact(&session, &slug);
+                })),
             }),
             tasks: Mounted::new(|root| tasks.append(root), task_list::TaskList {
                 server: server.clone(), button: tasks_button, mark: tasks_mark,
@@ -137,8 +140,6 @@ impl Panel {
             switcher: Mounted::new(|root| main.prepend(root), side_chat::SideChatBar {
                 pick: Box::new(glib::clone!(#[strong] panel, move |session| if let Some(panel) = panel.upgrade() { panel.pick_chat(session); })),
                 new: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.new_chat(); })),
-                link: Box::new(glib::clone!(#[strong] panel, move |session| if let Some(panel) = panel.upgrade() { panel.link_chat(session); })),
-                unlink: Box::new(glib::clone!(#[strong] panel, move |session| if let Some(panel) = panel.upgrade() { panel.unlink_chat(session); })),
             }),
             artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat, open: Rc::new(std::cell::Cell::new(true)), pane,
             server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::default(), runs_page: Default::default(), run_subtask_pages: RefCell::default(), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),

@@ -6,6 +6,8 @@ use gtk::prelude::*;
 
 use crate::ui::icon;
 
+use super::widgets::clear;
+
 /// What's going on with a conversation's row, which decides which of its controls show.
 #[derive(Clone, Copy, Default)]
 pub(super) struct RowState {
@@ -138,14 +140,18 @@ impl Reveal {
     }
 }
 
-/// The menu button of a row, called [name], shown by [reveal]. It opens a menu of [items], without opening
-/// the row; a menu is slow to build, so each row's is only once it's first opened.
-pub(super) fn row_menu(reveal: &Rc<Reveal>, name: &str, items: impl Fn(&gtk::Popover) -> Vec<gtk::Button> + 'static) -> gtk::Button {
+/// The menu button of a row, called [name], shown by [reveal]. It opens a menu of what [items] then are,
+/// without opening the row; a menu is slow to build, so each row's is only once it's first opened.
+pub(super) fn row_menu(reveal: &Rc<Reveal>, name: &str, items: impl Fn(&gtk::Popover) -> Vec<gtk::Widget> + 'static) -> gtk::Button {
     let button = gtk::Button::builder().child(&icon::new(icon::MENU)).css_classes(["row-menu"]).tooltip_text(name).build();
     button.update_property(&[gtk::accessible::Property::Label(name)]);
     let built = OnceCell::new();
     button.connect_clicked(glib::clone!(#[weak] reveal, move |button| {
-        let menu = built.get_or_init(|| menu(button, &reveal, &items));
+        let (menu, listed) = built.get_or_init(|| menu(button, &reveal));
+        clear(listed);
+        for item in items(menu) {
+            listed.append(&item);
+        }
         reveal.set(|row| row.open = true);
         menu.popup();
     }));
@@ -153,19 +159,16 @@ pub(super) fn row_menu(reveal: &Rc<Reveal>, name: &str, items: impl Fn(&gtk::Pop
     button
 }
 
-/// The menu of [items] that [button] opens, telling [reveal] when it closes.
-fn menu(button: &gtk::Button, reveal: &Rc<Reveal>, items: impl Fn(&gtk::Popover) -> Vec<gtk::Button>) -> gtk::Popover {
+/// The menu that [button] opens, telling [reveal] when it closes, and what holds its items.
+fn menu(button: &gtk::Button, reveal: &Rc<Reveal>) -> (gtk::Popover, gtk::Box) {
     let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     // Below the button and lined up with its right edge, like the models' popup above the model.
     let menu = gtk::Popover::builder().child(&listed).css_classes(["menu"]).position(gtk::PositionType::Bottom)
         .halign(gtk::Align::End).has_arrow(false).build();
-    for item in items(&menu) {
-        listed.append(&item);
-    }
     menu.set_parent(button);
     button.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
     menu.connect_closed(glib::clone!(#[weak] reveal, move |_| reveal.set(|row| row.open = false)));
-    menu
+    (menu, listed)
 }
 
 #[cfg(test)]
