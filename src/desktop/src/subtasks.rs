@@ -5,40 +5,32 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+
+use crate::kept_map::KeptMap;
 
 pub struct Subtasks {
-    path: PathBuf,
     /// Each subtask's conversation's parent.
-    parents: Mutex<HashMap<String, String>>,
+    parents: KeptMap,
 }
 
 impl Subtasks {
-    /// Those kept at [path]: none if there's no file there yet.
     pub fn new(path: PathBuf) -> Subtasks {
-        let parents = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        Subtasks { path, parents: Mutex::new(parents) }
+        Subtasks { parents: KeptMap::new(path) }
     }
 
     /// [conversation] is a subtask of [parent].
     pub fn start(&self, conversation: &str, parent: &str) {
-        let mut parents = self.parents.lock().unwrap();
-        parents.insert(conversation.into(), parent.into());
-        let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&self.path, serde_json::to_string_pretty(&*parents).expect("plain data")));
-        if let Err(e) = written {
-            log::error!("Can't keep the subtasks in {}: {e}", self.path.display());
-        }
+        self.parents.insert(conversation, parent);
     }
 
     /// The parent of [conversation], if it's a plain subtask.
     pub fn parent(&self, conversation: &str) -> Option<String> {
-        self.parents.lock().unwrap().get(conversation).cloned()
+        self.parents.get(conversation)
     }
 
     /// Every plain subtask's parent, by its conversation.
     pub fn parents(&self) -> HashMap<String, String> {
-        self.parents.lock().unwrap().clone()
+        self.parents.all()
     }
 }
 

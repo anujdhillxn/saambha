@@ -14,16 +14,16 @@ and what comes back from them.
   and left files behind, and whatever the repo's commit hooks would run or fail on (its checks run when the
   change is merged, not on the agent's branch).
 
-## The Agents section
+## The Agents page
 
-What the sidebar's *Agents* section (CHAT-10) shows and lets the user change.
+What *Settings*'s *Agents* page (CHAT-21) shows and lets the user change.
 
-- **AGENT-6** The *Agents* section lists every agent main Saambha can hand tasks
+- **AGENT-6** The *Agents* page in *Settings* lists every agent main Saambha can hand tasks
   to (as `saambha agents` lists them: those in Saambha's repo and in `agent_repos`), each as its own entry
   showing its name, its description, and the repo it belongs to. With no agents, it reads *No agents*.
 - **AGENT-7** Each agent's entry shows the settings its `AGENT.md` gives it: its harness and model (the
   harness's default when it names no model), the network and path permissions it requests, its CPU,
-  memory and time limits, tools and credentials. The section reads these settings from `AGENT.md` each
+  memory and time limits, tools and credentials. The page reads these settings from `AGENT.md` each
   time it opens and shows them read-only. When the sandbox is off, the entry marks the network and path
   restrictions as unenforced.
 - **AGENT-8** When the chat shows an agent's task conversation, the footer's harness and model label shows
@@ -42,7 +42,7 @@ What the sidebar's *Agents* section (CHAT-10) shows and lets the user change.
 
 ## Per-agent sandboxing
 
-- **AGENT-11** Each named agent has a *Sandbox* switch in *Agents*. It defaults to on for new and
+- **AGENT-11** Each named agent has a *Sandbox* switch on *Settings*'s *Agents* page. It defaults to on for new and
   existing agents. The user's choice persists across restarts for that agent in that repository only.
   Neither a repository's `AGENT.md` nor a task request can turn the sandbox off.
 - **AGENT-12** With the sandbox on, Saambha enforces the agent's configured read, write and network

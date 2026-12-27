@@ -17,19 +17,17 @@ pub(super) enum Section {
     Conversations,
     Tasks,
     Artifacts,
-    Agents,
     Settings,
 }
 
 impl Section {
-    pub(super) const ALL: [Section; 5] = [Section::Conversations, Section::Tasks, Section::Artifacts, Section::Agents, Section::Settings];
+    pub(super) const ALL: [Section; 4] = [Section::Conversations, Section::Tasks, Section::Artifacts, Section::Settings];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Section::Conversations => "Conversations",
             Section::Tasks => "Tasks",
             Section::Artifacts => "Artifacts",
-            Section::Agents => "Agents",
             Section::Settings => "Settings",
         }
     }
@@ -39,7 +37,6 @@ impl Section {
             Section::Conversations => icon::CHATS,
             Section::Tasks => icon::TASKS,
             Section::Artifacts => icon::ARTIFACTS,
-            Section::Agents => icon::AGENTS,
             Section::Settings => icon::SETTINGS,
         }
     }

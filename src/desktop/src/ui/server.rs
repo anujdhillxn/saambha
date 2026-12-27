@@ -33,11 +33,15 @@ impl Server {
     /// What the panel shows, gathered on the server's runtime so the main loop goes on drawing: the
     /// conversations' summaries, and only the open one's [read] span, if it's the one read, else its
     /// latest page. [viewing] is a task opened before it has a conversation, and
-    /// [artifact] the artifact open.
+    /// [artifact] the artifact open, whose conversation is then the open one.
     pub async fn view(&self, viewing: Option<String>, read: Option<Span>, artifact: Option<Opening>) -> View {
         let (services, size, kept) = (self.services.clone(), HISTORY_PAGE, HISTORY_KEPT_PAGES);
         self.runtime.spawn_blocking(move || {
-            let current = services.open.shown();
+            let chats = &services.artifact_chats;
+            // Deleted and saved again since, it's another.
+            let artifact = artifact.filter(|artifact| chats.is_of(&artifact.conversation, &artifact.slug))
+                .and_then(|artifact| ArtifactPage::of(&services.artifacts, &artifact));
+            let current = artifact.as_ref().map(|page| page.conversation.clone()).or_else(|| services.open.shown());
             let context = current.as_deref().and_then(|current| services.harnesses.assistant(&services.harnesses.picks_for(current)).context(current));
             let agents = services.team.tasks().into_iter().map(|(conversation, task)| (conversation, task.agent)).collect();
             let subtasks = Subtasks { parents: services.subtask_parents(), agents };
@@ -49,11 +53,10 @@ impl Server {
                 None => history.page(current, None, size),
             }).filter(|page| !page.entries.is_empty());
             let first = First { said: &|session| history.first_said(session), reply: &|session| history.first_reply(session) };
-            View {
-                artifacts: services.artifacts.list(),
-                artifact: artifact.and_then(|artifact| ArtifactPage::of(&services.artifacts, &artifact)),
-                ..gather(&history.summaries(), &first, page, services.tasks.list(), &subtasks, current, viewing.as_deref(), context, worker)
-            }
+            let mut view = gather(&history.summaries(), &first, page, services.tasks.list(), &subtasks, current, viewing.as_deref(), context, worker);
+            // With the subtasks nested under them.
+            view.listings.retain(|listing| chats.slug(&listing.session).is_none());
+            View { artifacts: services.artifacts.list(), artifact, ..view }
         }).await.expect("gathering what the panel shows")
     }
 
@@ -142,32 +145,23 @@ impl Server {
         reply.details()
     }
 
-    /// Compacts the conversation the chat shows, in the background.
-    pub fn compact(&self) {
+    /// Compacts [conversation], in the background.
+    pub fn compact(&self, conversation: String) {
         let services = self.services.clone();
-        self.runtime.spawn(async move { services.compact().await });
+        self.runtime.spawn(async move { services.compact(&conversation).await });
     }
 
-    /// The harness the shown conversation runs in, and those it can be switched to.
-    pub fn harness(&self) -> (String, Vec<&'static str>) {
-        (self.services.shown_picks().harness, self.services.harnesses.names())
-    }
-
-    /// The models the shown conversation's harness can be switched to: none if it can't.
-    pub async fn models(&self) -> Vec<String> {
+    /// The models the harness of [conversation] (None: the new one about to start) can be switched to: none if
+    /// it can't.
+    pub async fn models(&self, conversation: Option<String>) -> Vec<String> {
         let services = self.services.clone();
-        self.runtime.spawn(async move { services.harnesses.models(services.open.shown().as_deref()).await }).await.unwrap_or_default()
+        self.runtime.spawn(async move { services.harnesses.models(conversation.as_deref()).await }).await.unwrap_or_default()
     }
 
-    pub async fn switch_model(&self, model: &str) {
+    /// Switches [conversation]'s (None: the new one's) harness to [model].
+    pub async fn switch_model(&self, model: &str, conversation: Option<String>) {
         let (services, model) = (self.services.clone(), model.to_string());
-        let _ = self.runtime.spawn(async move { services.switch_model(&model).await }).await;
-    }
-
-    /// The effort the shown conversation runs at, and those its harness can run at.
-    pub fn effort(&self) -> (String, &'static [&'static str]) {
-        let shown = self.services.open.shown();
-        (self.services.shown_picks().effort, self.services.harnesses.efforts(shown.as_deref()))
+        let _ = self.runtime.spawn(async move { services.harnesses.switch_model(&model, conversation.as_deref()).await }).await;
     }
 
     /// What new conversations start with, the models of its harness (none if it has no list) and its efforts.
@@ -239,4 +233,44 @@ fn change<T>(services: &Services, session: &str, exchange: i64, reply: &Reply, c
         reply.kept(write, details);
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::agent::harnesses::Overrides;
+    use crate::services::Source;
+    use crate::services::fakes::{soon, world};
+
+    // ART-14, ART-15
+    #[tokio::test]
+    async fn an_artifacts_conversation_shows_only_with_it_and_its_subtasks_are_listed_nowhere() {
+        let w = world();
+        let services = &w.services;
+        let save = || services.save_artifact(&services.draft_artifact("a", "A", "", json!({"type": "text", "text": "x"}), json!({})).unwrap()).unwrap();
+        save();
+        let chat = services.artifact_conversation("a");
+        services.run_in_shown(None, "mine", Source::Typed).await;
+        services.run_in_shown(Some(&chat), "about it", Source::Typed).await;
+        let subtask = services.subtask(&chat, "Look it up", None, &Overrides::default()).await.unwrap();
+        soon(|| w.assistant.asked.lock().unwrap().len() == 4).await;
+        assert!(services.history.has(&subtask));
+        let settings = crate::settings::Settings::new(w.dir.path(), w.dir.path(), |_| None).unwrap();
+        let server = Server::new(services.clone(), Handle::current(), &settings);
+        let opening = Opening { slug: "a".into(), version: None, conversation: chat.clone() };
+        let mine = services.open.shown();
+
+        let beside = server.view(None, None, Some(opening.clone())).await;
+        assert_eq!((beside.current.as_ref(), beside.conversation.map(|c| c.session).as_ref()), (Some(&chat), Some(&chat)));
+        assert_eq!(beside.listings.iter().map(|l| Some(&l.session)).collect::<Vec<_>>(), [mine.as_ref()]);
+        assert_eq!(server.view(None, None, None).await.current, mine);
+
+        services.delete_artifact("a", None).unwrap();
+        save();
+        services.artifact_conversation("a");
+        let gone = server.view(None, None, Some(opening)).await;
+        assert!(gone.artifact.is_none() && gone.current == mine, "another by its slug took its place");
+    }
 }

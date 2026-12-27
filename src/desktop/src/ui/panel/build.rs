@@ -1,4 +1,3 @@
-use crate::ui::component::while_mapped;
 use crate::ui::column::Column;
 use super::widgets::{bar, icon_button};
 use super::*;
@@ -13,12 +12,6 @@ impl Panel {
             .visible(listing.load().unwrap_or(true)).build();
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
-        let agents = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).build();
-        while_mapped(&agents, glib::clone!(#[strong] server, move |view| {
-            let place = Place::new(view);
-            place.show(agents::Agents(server.clone()));
-            place
-        }));
         let (list, settings) = SettingsSection::widgets(server.clone(), state.clone());
         let scrolled = || gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
         let conversations = scrolled();
@@ -26,7 +19,6 @@ impl Panel {
         let artifacts = scrolled();
         for (section, content, extra) in [(Section::Conversations, conversations.clone(), Some(new_button.clone().upcast::<gtk::Widget>())),
                                           (Section::Tasks, tasks.clone(), None), (Section::Artifacts, artifacts.clone(), None),
-                                          (Section::Agents, agents, None),
                                           (Section::Settings, list, None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
@@ -43,7 +35,7 @@ impl Panel {
         });
         let tasks_mark = gtk::Box::builder().css_classes(["mark"]).width_request(theme::MARK).height_request(theme::MARK)
             .halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
-        let [_, tasks_button, _, _, settings_button] = &rail;
+        let [_, tasks_button, _, settings_button] = &rail;
         // Above Settings, at the rail's foot: it opens a window of its own rather than a section.
         let logs_button = icon_button(icon::LOGS, "Logs");
         logs_button.set_halign(gtk::Align::Center);
@@ -80,15 +72,21 @@ impl Panel {
         body.append(&rail_box);
         body.append(&sidebar);
         let views = gtk::Stack::builder().hexpand(true).vexpand(true).build();
-        let artifact_pane = gtk::Overlay::new();
-        views.add_named(&main, Some("chat"));
-        views.add_named(&artifact_pane, Some("artifact"));
+        let artifact_pane = gtk::Overlay::builder().hexpand(true).visible(false).build();
+        let side = gtk::Overlay::builder().hexpand(true).build();
+        side.add_overlay(&main);
+        side.set_measure_overlay(&main, true);
+        let split = gtk::Box::default();
+        split.append(&artifact_pane);
+        split.append(&side);
+        views.add_named(&split, Some("chat"));
         views.add_named(&settings, Some("settings"));
         body.append(&views);
         // The header spans the card, above the conversations as well as the conversation.
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["card"]).overflow(gtk::Overflow::Hidden).build();
         card.append(&body);
 
+        let side_chat = listing.sibling("artifact_chat.json");
         let panel = Rc::new_cyclic(|panel: &std::rc::Weak<Self>| Panel {
             header: Mounted::new(|root| card.prepend(root), header::Header {
                 close: Box::new(close), pop: Box::new(pop),
@@ -96,6 +94,10 @@ impl Panel {
                     panel.set_listed(!panel.sidebar.get_visible());
                 })),
                 details: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.toggle_details(); })),
+                pick: Box::new(glib::clone!(#[strong] panel, move |version| if let Some(panel) = panel.upgrade() { panel.pick_version(version); })),
+                restore: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.restore_version(); })),
+                chatting: side_chat.load().unwrap_or(true),
+                chat: Box::new(glib::clone!(#[strong] panel, move |open| if let Some(panel) = panel.upgrade() { panel.set_side_chat(open); })),
             }),
             composer: Mounted::new(|root| main.append(&Column::new(root)), composer::Footer {
                 server: server.clone(), state: state.clone(),
@@ -124,15 +126,16 @@ impl Panel {
                 open: Box::new(glib::clone!(#[strong] panel, move |slug| if let Some(panel) = panel.upgrade() { panel.open_artifact(slug, None); })),
                 delete: Box::new(glib::clone!(#[strong] panel, move |artifact| if let Some(panel) = panel.upgrade() { panel.delete_artifact(artifact); })),
             }),
-            artifact: RefCell::default(), artifact_pane, open: Rc::new(std::cell::Cell::new(true)), pane,
+            artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat, open: Rc::new(std::cell::Cell::new(true)), pane,
             server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
                 panel.state.section.set(section);
-                if !matches!(section, Section::Artifacts | Section::Agents) {
+                if section != Section::Artifacts {
                     panel.close_artifact();
+                    panel.show(None);
                 }
                 panel.set_listed(true);
             }));

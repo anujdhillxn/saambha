@@ -40,26 +40,17 @@ window.overlay {
 }
 /* Align the sidebar toggle (24px wide) on the 36px rail's centre line: (36 - 24) / 2 = 6px. */
 .bar.header { padding-left: var(--space-s); }
-.bar > :not(button) { margin: 0 var(--icon-pad); }
-.sidebar-title, .agents-heading {
+.bar > :not(.icon) { margin: 0 var(--icon-pad); }
+.sidebar-title {
   font-size: var(--text-small);
   font-weight: 600;
   color: @text_muted;
 }
-.agents-section { padding: 0 var(--edge) var(--edge); }
-.agents-section .agent {
-  padding: var(--space-m) var(--row-inset);
-  border-radius: var(--radius-control);
-  background-color: @control;
-}
-.agents-section .agent-name { font-weight: 600; }
-.agents-section .agent-about { font-size: var(--text-small); }
-.agents-section .agent-repo, .agents-section .agent-setting { font-size: var(--text-tiny); color: @text_muted; }
 .settings-page { padding: var(--edge); }
-.artifact-head { padding: var(--edge) var(--edge) var(--space-m); }
-.artifact-subtitle { color: @text_muted; }
-.artifact-body { padding: var(--space-xs) var(--edge) var(--edge); }
-.settings-title, .artifact-title { font-size: var(--text-title); font-weight: bold; }
+.beside { border-left: var(--hairline) solid @border; }
+.artifact-subtitle { padding: var(--edge) var(--edge) var(--space-xs); color: @text_muted; }
+.artifact-body { padding: var(--edge); }
+.settings-title { font-size: var(--text-title); font-weight: bold; }
 .setting-name { font-weight: 600; }
 .setting-note { color: @text_muted; font-size: var(--text-tiny); }
 .conversations {
@@ -173,7 +164,7 @@ window.overlay {
 .card button.primary:hover { background: @accent_hover; }
 .card button.icon { padding: var(--icon-pad); background: none; }
 .card button.icon:hover { background: @control; }
-.card button.icon.on { color: @accent; }
+.card button.icon.on, .card .header button.icon:checked { color: @accent; }
 .card .rail button.icon.on { background: @control; }
 .card button.icon.toggle, .card button.icon.toggle:hover { color: @text; opacity: 1; } /* as its task's name */
 /* Send, Stop and Pause: one size, whatever their icons' widths. */
