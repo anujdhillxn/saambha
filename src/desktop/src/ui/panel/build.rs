@@ -1,4 +1,5 @@
 use crate::ui::column::Column;
+use super::finder::Finder;
 use super::widgets::{bar, icon_button};
 use super::*;
 
@@ -17,12 +18,19 @@ impl Panel {
         let conversations = place();
         let tasks = place();
         let artifacts = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
-        for (section, content, extra) in [(Section::Conversations, conversations.clone().upcast::<gtk::Widget>(), Some(new_button.clone().upcast::<gtk::Widget>())),
-                                          (Section::Tasks, tasks.clone().upcast(), None), (Section::Artifacts, artifacts.clone().upcast(), None),
-                                          (Section::Settings, list.upcast(), None)] {
+        let finder = Finder::new();
+        new_button.update_property(&[gtk::accessible::Property::Label("New conversation")]);
+        let found = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        found.append(&finder.entry);
+        found.append(&conversations);
+        for (section, content, buttons) in [
+            (Section::Conversations, found.upcast::<gtk::Widget>(), vec![finder.search.clone(), finder.filter.clone(), new_button.clone()]),
+            (Section::Tasks, tasks.clone().upcast(), vec![]), (Section::Artifacts, artifacts.clone().upcast(), vec![]),
+            (Section::Settings, list.upcast(), vec![]),
+        ] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
-            page.append(&bar(&std::iter::once(title.upcast()).chain(extra).collect::<Vec<_>>()));
+            page.append(&bar(&std::iter::once(title.upcast()).chain(buttons.into_iter().map(|button| button.upcast())).collect::<Vec<_>>()));
             page.append(&content);
             sections.add_named(&page, Some(section.name()));
         }
@@ -105,7 +113,7 @@ impl Panel {
                 refresh: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.show(None); })),
             }),
             conversations: Mounted::new(|root| conversations.append(root), conversations::ConversationList {
-                server: server.clone(), pins: listing.sibling("pinned.json"),
+                server: server.clone(), finder, pins: listing.sibling("pinned.json"),
                 opened: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
                     panel.state.viewing.replace(None);
                     panel.close_artifact();

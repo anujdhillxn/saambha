@@ -15,7 +15,7 @@ use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
 use crate::refs::Reply;
 use crate::services::Services;
-use crate::ui::view::{ArtifactPage, First, Opening, SideChat, Span, Subtasks, View, gather};
+use crate::ui::view::{ArtifactPage, First, Kind, Opening, SideChat, Span, Subtasks, View, gather};
 
 #[derive(Clone)]
 pub struct Server {
@@ -58,9 +58,10 @@ impl Server {
             let mut view = gather(&history.summaries(), &first, page, services.tasks.list(), &subtasks, current, viewing.as_deref(), context, worker);
             let beside = artifact.as_ref().map(|page| SideChat::list(&services.chats_of_artifact(&page.slug), &view.listings)).unwrap_or_default();
             let owned = chats.owned();
-            // With the subtasks nested under them.
-            view.listings.retain(|listing| !owned.contains(&listing.session));
-            View { artifacts: services.artifacts.list(), artifact, chats: beside, ..view }
+            for listing in view.listings.iter_mut().filter(|listing| owned.contains(&listing.session)) {
+                listing.kind = Kind::Artifact;
+            }
+            View { artifacts: services.artifacts.list(), artifact, chats: beside, artifact_chats: chats.all(), ..view }
         }).await.expect("gathering what the panel shows")
     }
 
@@ -251,7 +252,7 @@ mod tests {
 
     // ART-14, ART-15
     #[tokio::test]
-    async fn an_artifacts_conversation_shows_only_with_it_and_its_subtasks_are_listed_nowhere() {
+    async fn an_artifacts_conversation_shows_with_it_and_is_told_from_the_users_own() {
         let w = world();
         let services = &w.services;
         let save = || services.save_artifact(&services.draft_artifact("a", "A", "", json!({"type": "text", "text": "x"}), json!({})).unwrap()).unwrap();
@@ -268,8 +269,14 @@ mod tests {
         let mine = services.open.shown();
 
         let beside = server.view(None, None, Some(opening.clone())).await;
-        assert_eq!((beside.current.as_ref(), beside.conversation.map(|c| c.session).as_ref()), (Some(&chat), Some(&chat)));
-        assert_eq!(beside.listings.iter().map(|l| Some(&l.session)).collect::<Vec<_>>(), [mine.as_ref()]);
+        assert_eq!((beside.current.as_ref(), beside.conversation.as_ref().map(|c| &c.session)), (Some(&chat), Some(&chat)));
+        let listed = |view: &View| {
+            let mut listed: Vec<_> = view.listings.iter().map(|l| (l.session.clone(), l.kind, l.subtasks.len())).collect();
+            listed.sort_by_key(|(_, kind, _)| *kind != Kind::Own);
+            listed
+        };
+        let expected = [(mine.clone().unwrap(), Kind::Own, 0), (chat.clone(), Kind::Artifact, 1)];
+        assert_eq!(listed(&beside), expected);
         assert_eq!(server.view(None, None, None).await.current, mine);
 
         // ART-17: linked, it shows with the artifact as well as where it was.
@@ -278,7 +285,8 @@ mod tests {
         let empty = services.new_artifact_conversation("a", &chat);
         let linked = server.view(None, None, Some(Opening { conversation: mine_id.clone(), ..opening.clone() })).await;
         assert_eq!(linked.current, mine);
-        assert_eq!(linked.listings.iter().map(|l| &l.session).collect::<Vec<_>>(), [&mine_id]);
+        assert_eq!(listed(&linked), expected);
+        assert!(linked.artifact_chats["a"].links(&mine_id));
         assert_eq!(linked.chats.iter().map(|c| (c.session.as_str(), c.title.as_str(), c.linked)).collect::<Vec<_>>(),
                    [(empty.as_str(), "New conversation", false), (chat.as_str(), "about it", false), (mine_id.as_str(), "mine", true)]);
 

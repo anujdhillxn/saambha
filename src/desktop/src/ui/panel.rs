@@ -14,14 +14,13 @@ use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
-use crate::ui::view::{NEW_CONVERSATION, Opening, TaskRun, View};
+use crate::ui::view::{NEW_CONVERSATION, Opening, TaskRun, View, task_title};
 use crate::artifact_chats::Viewed;
 use crate::ui::theme;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
 use super::component::{Component, Mounted, Place, Scope};
-use listing::task_title;
-use sidebar::{Section, mark_on};
+use sidebar::{Section, mark_on, mark_pressed};
 pub use toast::{Toast, ToastAction};
 
 mod artifact_list;
@@ -33,6 +32,7 @@ mod composer;
 mod conversations;
 mod drafts;
 mod faded;
+mod finder;
 mod header;
 mod listing;
 mod live;
@@ -318,9 +318,7 @@ impl Panel {
         self.show_main(listed && shown == Section::Settings);
         self.header.sidebar_open(listed);
         for (button, section) in self.rail.iter().zip(Section::ALL) {
-            let active = listed && section == shown;
-            mark_on(button, active);
-            button.update_state(&[gtk::accessible::State::Pressed(if active { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
+            mark_pressed(button, listed && section == shown);
         }
     }
 
@@ -437,7 +435,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact, chats } = view;
+        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact, chats, mut artifact_chats } = view;
         self.composer.shows(current.clone());
         if current.is_some() && artifact.is_none() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
@@ -449,7 +447,10 @@ impl Panel {
         }
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
         self.switcher.update(current.as_deref(), chats, &listings, |session| self.conversations.hidden(session));
-        self.conversations.update(&self.activity.borrow(), listings, current.as_deref());
+        for slug in self.artifacts.hidden(&artifacts) {
+            artifact_chats.remove(slug);
+        }
+        self.conversations.update(&self.activity.borrow(), listings, artifact_chats, current.as_deref());
         let open_artifact = artifact.as_ref().map(|page| page.title.clone());
         self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");

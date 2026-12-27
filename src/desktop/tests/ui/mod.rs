@@ -132,8 +132,9 @@ pub(super) fn run() -> std::process::ExitCode {
             }
         }
     }
-    let alone: [(&str, LoneCheck); 6] = [
+    let alone: [(&str, LoneCheck); 7] = [
         ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
+        ("conversations_are_searched_and_filtered", conversations_are_searched_and_filtered),
         ("sidebar_lists_come_in_pages_that_fit", sidebar_lists_come_in_pages_that_fit),
         ("pinned_conversations_lead_the_first_page", pinned_conversations_lead_the_first_page),
         ("a_conversations_subtasks_unfold_in_place", a_conversations_subtasks_unfold_in_place),

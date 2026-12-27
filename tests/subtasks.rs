@@ -545,9 +545,9 @@ async fn row(app: &App, text: &str) -> Option<Node> {
         .cloned()
 }
 
-/// CHAT-8, CHAT-19
+/// CHAT-8, CHAT-19, CHAT-35
 #[tokio::test]
-async fn a_rows_height_stays_the_same_when_hovered_with_and_without_subtasks() {
+async fn row_height_and_search_with_and_without_subtasks() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[("CONVERSATION_TTL", "0")], &[]).await;
     // Each command a conversation of its own (CHAT-1: a spoken command starts one once the last has gone
@@ -583,6 +583,36 @@ async fn a_rows_height_stays_the_same_when_hovered_with_and_without_subtasks() {
         assert_eq!(hovered.at[3], away.at[3],
             "CHAT-8: {did}; expected the row's height exactly the same with the pointer away (row at {:?}) and hovered, showing its menu button{} (row at {:?}) (x, y, width, height)",
             away.at, if kind.starts_with("with ") { " and subtask toggle" } else { "" }, hovered.at);
+    }
+    search_titles_including_collapsed_children(&app, &with_text, &plain_text, &task).await;
+}
+
+#[path="support/search.rs"]
+mod search;
+
+/// CHAT-35
+async fn search_titles_including_collapsed_children(app: &App, parent: &str, plain: &str, child: &str) {
+    use search::{action, rows};
+    rows(app,"before search",&[parent,plain],&[]).await;
+    let fields=async ||nodes(app).await.iter().filter(|n|matches!(n.role.as_str(),"text"|"entry")).count();
+    let baseline=fields().await;
+    for close in [["key","Escape"],["click","Search"]] {
+        action(app,&["click","Search"]).await;
+        assert!(eventually(async ||fields().await>baseline).await,
+            "CHAT-35: Search expected additional text field; saw {:?}",nodes(app).await);
+        rows(app,"opened blank search",&[parent,plain],&[]).await;
+        for (query,yes,no) in [
+            (plain[8..13].to_uppercase(),vec![plain],vec![parent]),
+            (child[8..13].to_uppercase(),vec![parent],vec![plain]),
+            (format!("{}{}",word(),word()),vec![],vec![parent,plain]),
+        ] {
+            action(app,&["search-text",&query]).await;
+            rows(app,&format!("focused search {query}, child {child} of {parent}"),&yes,&no).await;
+        }
+        action(app,&close).await;
+        rows(app,&format!("after {close:?}"),&[parent,plain],&[]).await;
+        assert!(eventually(async ||fields().await==baseline).await,
+            "CHAT-35: {close:?} expected search hidden; saw {:?}",nodes(app).await);
     }
 }
 

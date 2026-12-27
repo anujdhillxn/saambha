@@ -187,6 +187,126 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
     report(problems)
 }
 
+/// CHAT-35: Search and Filter sit in the Conversations header; the input opens under it, on the rows' sides, and
+/// what's listed follows it and the menu's toggles, laid out as cleanly as the whole list.
+pub(super) fn conversations_are_searched_and_filtered() -> Result<(), String> {
+    let mut problems = Vec::new();
+    let w = world(); // its own, as it gives an artifact conversations
+    let artifact = w.services.draft_artifact("a", "Alpha", "", json!({"type": "text", "text": "a"}), json!({})).unwrap();
+    w.services.save_artifact(&artifact).unwrap();
+    let owned = w.services.chats_of_artifact("a").selected;
+    w.services.history.asked("chart the budget", false, &owned);
+    w.services.artifact_chats.link("a", "earlier");
+    w.panel.show(None);
+    settle(&w);
+    show_listing(&w, true);
+
+    let sidebar = find(&w.card, "sidebar").unwrap();
+    let bar = all(&sidebar, "bar").into_iter().find(|bar| shown_in(bar, &w.card)).unwrap();
+    let list = all(&sidebar, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+    let entry = first_of::<gtk::SearchEntry>(&sidebar).unwrap();
+    let named = |name: &str| button(&bar, name).unwrap_or_else(|| panic!("no {name} in the header")).downcast::<gtk::Button>().unwrap();
+    let (search, filter) = (named("Search"), named("Filter"));
+    let menu = first_of::<gtk::Popover>(filter.upcast_ref()).unwrap();
+    let toggles: Vec<gtk::ToggleButton> = all(menu.upcast_ref(), "item").into_iter().map(|item| item.downcast().unwrap()).collect();
+    let rows = || (0..).map_while(|at| list.row_at_index(at)).collect::<Vec<_>>();
+    // Drawn titles aren't labels to read, so each row is told by the conversation it opens.
+    let sessions = || rows().iter().map(|row| {
+        row.emit_activate();
+        settle(&w);
+        w.services.open.shown().unwrap()
+    }).collect::<Vec<_>>();
+    let says_none = || all(list.upcast_ref(), "empty").iter().any(|label| shown_in(label, &w.card) && labels_in(label) == ["No matching conversations"]);
+    let check = |what: &str, problems: &mut Vec<String>| {
+        show_listing(&w, true);
+        walk(&w.card, &w.card, problems);
+        for check in [the_panel_is_the_size_its_placement_assumes, the_conversation_keeps_its_width, each_headers_items_share_its_centre_line,
+                      each_headers_items_are_evenly_spaced] {
+            problems.extend(check(&w).err().map(|why| format!("{what}: {why}")));
+        }
+    };
+    let mut expect = |what: &str, found: Vec<String>, expected: &[&str]| {
+        if found != expected { problems.push(format!("{what}: lists {found:?}, not {expected:?}")); }
+        check(what, &mut problems);
+    };
+
+    let everything = ["current", "earlier", "long"];
+    let buttons: Vec<String> = shown_children(&bar).iter().filter_map(|item| item.tooltip_text()).map(Into::into).collect();
+    assert_eq!(buttons, ["Search", "Filter", "New conversation"]);
+    assert!(!entry.get_visible());
+    expect("unfiltered", sessions(), &everything);
+
+    search.emit_clicked();
+    let focus = gtk::prelude::RootExt::focus(&w._window).expect("something has the focus");
+    assert!(entry.get_visible() && focus.is_ancestor(&entry), "the input doesn't take the focus");
+    expect("searching for nothing yet", sessions(), &everything);
+    let (header, input, first) = (bounds(&bar, &w.card), bounds(&entry, &w.card), bounds(&rows()[0], &w.card));
+    let under = |above: &graphene::Rect, below: &graphene::Rect| above.y() + above.height() <= below.y() + EPSILON;
+    assert!(under(&header, &input) && under(&input, &first), "header {}, input {}, first row {}", show(&header), show(&input), show(&first));
+    assert!((input.x() - first.x()).abs() <= EPSILON && (input.width() - first.width()).abs() <= EPSILON,
+            "the input {} isn't on the sides of the rows {}", show(&input), show(&first));
+
+    entry.set_text("GIT merge");
+    expect("by title", sessions(), &["earlier"]);
+    entry.set_text("opening HOURS");
+    expect("by a subtask's title", sessions(), &["current"]);
+    entry.set_text("nowhere");
+    expect("by what's in none", sessions(), &[]);
+    assert!(says_none());
+    entry.emit_by_name::<()>("stop-search", &[]); // as Escape does
+    assert!(!entry.get_visible() && entry.text().is_empty());
+    expect("after Escape", sessions(), &everything);
+    search.emit_clicked();
+    entry.set_text("nowhere");
+    search.emit_clicked();
+    assert!(!entry.get_visible() && entry.text().is_empty());
+    expect("after Search again", sessions(), &everything);
+
+    assert_eq!(toggles.iter().map(|toggle| labels_in(toggle.upcast_ref()).join("")).collect::<Vec<_>>(), ["Tasks", "Artifacts", "Linked"]);
+    let [tasks, artifacts, linked] = &toggles[..] else { unreachable!() };
+    let menus = || all(list.upcast_ref(), "row-menu").len();
+    tasks.set_active(true);
+    assert!(filter.has_css_class("on"));
+    expect("Tasks", sessions(), &["task-run-2", "task-run-1"]);
+    assert_eq!(menus(), 0);
+    artifacts.set_active(true);
+    tasks.set_active(false);
+    expect("Artifacts", sessions(), &[&owned]);
+    assert_eq!(menus(), 0);
+    linked.set_active(true);
+    expect("Artifacts and Linked", sessions().into_iter().filter(|session| *session != owned).collect(), &["earlier"]);
+    assert_eq!((rows().len(), menus()), (2, 1));
+    search.emit_clicked();
+    entry.set_text("budget");
+    expect("Artifacts and Linked, searched", sessions(), &[&owned]);
+    entry.set_text("");
+    artifacts.set_active(false);
+    expect("Linked", sessions(), &["earlier"]);
+    w.services.artifact_chats.unlink("a", "earlier");
+    w.panel.show(None);
+    settle(&w);
+    expect("Linked, with none", sessions(), &[]);
+    assert!(says_none());
+
+    w._window.present();
+    wait_for(|| filter.is_mapped() && filter.width() > 0, "the window");
+    filter.emit_clicked();
+    wait_for(|| menu.is_mapped() && toggles.iter().all(|toggle| toggle.width() > 0), "the filter menu");
+    walk(menu.upcast_ref(), menu.upcast_ref(), &mut problems);
+    let places: Vec<graphene::Rect> = toggles.iter().map(|toggle| bounds(toggle, menu.upcast_ref())).collect();
+    if places.windows(2).any(|pair| !under(&pair[0], &pair[1]) || pair[0].x() != pair[1].x() || pair[0].width() != pair[1].width()) {
+        problems.push(format!("the menu's toggles aren't in one column: {}", places.iter().map(show).collect::<Vec<_>>().join("; ")));
+    }
+    if tasks.color() != linked.color() {
+        problems.push("a toggle that's off is coloured by the highlighted Filter button".into());
+    }
+    menu.popdown();
+
+    linked.set_active(false);
+    assert!(!filter.has_css_class("on"));
+    report(problems)
+}
+
 /// CHAT-9: Deleting removes a conversation immediately and offers Undo; Undo restores it, while
 /// dismissing the toast permanently erases it from history.
 pub(super) fn delete_conversation_with_undo_and_commit(w: &World) -> Result<(), String> {

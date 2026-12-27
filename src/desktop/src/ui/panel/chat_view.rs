@@ -11,7 +11,7 @@ use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::theme;
 
-use super::listing::task_title;
+use crate::ui::view::task_title;
 use super::live::{self, Keeper};
 use super::widgets::{bubble, clear, taken};
 use super::window::{Edge, Window};

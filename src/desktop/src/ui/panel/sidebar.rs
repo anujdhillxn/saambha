@@ -44,8 +44,13 @@ impl Section {
 
 pub(super) fn list(empty: &str) -> gtk::ListBox {
     let list = gtk::ListBox::builder().css_classes(["conversations"]).build();
-    list.set_placeholder(Some(&gtk::Label::builder().label(empty).css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
+    say_empty(&list, empty);
     list
+}
+
+pub(super) fn say_empty(list: &gtk::ListBox, empty: &str) {
+    list.set_placeholder(Some(&fitted(gtk::Label::builder().label(empty).css_classes(["empty"]).margin_top(theme::SPACE_L)
+        .wrap(true).justify(gtk::Justification::Center).build())));
 }
 
 /// Takes the rows out of [list], leaving what it says when empty, which remove_all takes out too.
@@ -190,4 +195,9 @@ pub(super) fn accordion_toggle(count: usize, running: bool, expanded: bool, comp
 /// Marks [button] as on, or not.
 pub(super) fn mark_on(button: &gtk::Button, on: bool) {
     if on { button.add_css_class("on") } else { button.remove_css_class("on") }
+}
+
+pub(super) fn mark_pressed(button: &gtk::Button, on: bool) {
+    mark_on(button, on);
+    button.update_state(&[gtk::accessible::State::Pressed(if on { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
 }

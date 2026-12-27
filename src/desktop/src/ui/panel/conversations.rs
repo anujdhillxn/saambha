@@ -1,22 +1,35 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
+use crate::artifact_chats::Chats;
 use crate::ui::view::Listing;
 
 use super::*;
 use super::faded::Faded;
-use super::listing::{ListedConversation, ListedSubtask, Mark, SidebarRow, heading, order_conversations, page_rows};
+use super::finder::Finder;
+use super::listing::{ListedConversation, ListedSubtask, Mark, SidebarRow, heading, order_conversations, page_rows, sought};
 use super::paginator::{Paged, Paginator, subtask_page};
 use super::reveal::{Reveal, row_menu, toggle_shown};
-use super::sidebar::{accordion_toggle, list, on_activate, row_height, row_mark, select, set_expanded};
+use super::sidebar::{accordion_toggle, list, on_activate, row_height, row_mark, say_empty, select, set_expanded};
 use super::widgets::menu_item;
 
 /// Inputs and panel callbacks for mounting the Conversations list.
 pub(super) struct ConversationList {
     pub server: Server,
+    pub finder: Finder,
     pub pins: Saved<HashSet<String>>,
     pub opened: Box<dyn Fn()>,
     pub delete: Box<dyn Fn(String, String)>,
+}
+
+/// What the list is drawn from, kept to draw it again as it's searched and filtered.
+#[derive(Default)]
+struct Given {
+    activity: Activity,
+    conversations: Vec<Listing>,
+    /// Each artifact's conversations, by its slug.
+    chats: HashMap<String, Chats>,
+    current: Option<String>,
 }
 
 /// The panel's handle for updating Conversations and resolving pending deletions.
@@ -43,17 +56,11 @@ pub(super) struct Conversations {
     nested: RefCell<HashSet<String>>,
 }
 
-/// What the list was last given to show.
-#[derive(Default)]
-struct Given {
-    conversations: Vec<Listing>,
-    activity: Activity,
-    current: Option<String>,
-}
+const NONE_YET: &str = "No conversations yet";
 
 impl Component<Rc<Conversations>> for ConversationList {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<Conversations>) {
-        let list = list("No conversations yet");
+        let list = list(NONE_YET);
         let rows = Rc::new_cyclic(|rows: &std::rc::Weak<Conversations>| Conversations {
             paged: Paged::new(&scope, "Conversations", &list, glib::clone!(#[strong] rows, move || if let Some(rows) = rows.upgrade() { rows.draw(); })),
             given: RefCell::default(), heights: OnceCell::new(), subtask_pages: RefCell::default(), subtask_pagers: RefCell::default(),
@@ -67,6 +74,7 @@ impl Component<Rc<Conversations>> for ConversationList {
                 (rows.ui.opened)();
             }
         });
+        rows.ui.finder.on_change(glib::clone!(#[weak] rows, move || rows.draw()));
         (rows.paged.root.clone().upcast(), rows)
     }
 }
@@ -97,17 +105,22 @@ impl Conversations {
         self.draw();
     }
 
-    /// Lists [conversations], [current] (a session) selected.
-    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, current: Option<&str>) {
+    /// Lists those of [conversations] searched and filtered for, [chats] being each artifact's by its slug,
+    /// [current] (a session) selected.
+    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, chats: HashMap<String, Chats>, current: Option<&str>) {
         *self.nested.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
-        *self.given.borrow_mut() = Given { conversations, activity: activity.clone(), current: current.map(str::to_owned) };
+        self.given.replace(Given { activity: activity.clone(), conversations, chats, current: current.map(String::from) });
         self.draw();
     }
 
     /// Lists the page shown of what was last given, changing only the rows that differ.
     fn draw(self: &Rc<Self>) {
         let given = self.given.borrow();
-        let top = order_conversations(&given.conversations, &self.pinned.borrow(), &self.pending.borrow());
+        let (filters, query) = (self.ui.finder.filters(), self.ui.finder.query());
+        let top = order_conversations(sought(&given.conversations, &given.chats, &filters, &query), &self.pinned.borrow(), &self.pending.borrow());
+        if top.is_empty() {
+            say_empty(&self.list, if filters.is_empty() && query.is_empty() { NONE_YET } else { "No matching conversations" });
+        }
         let shown = self.paged.fit(top.len(), |at, first| {
             let (conversation, heading_height) = self.heights();
             conversation + if heading(&top, at, first).is_some() { heading_height } else { 0 }
@@ -140,7 +153,7 @@ impl Conversations {
     fn heights(self: &Rc<Self>) -> (i32, i32) {
         *self.heights.get_or_init(|| {
             let conversation = ListedConversation { session: String::new(), title: "Title".into(), agent: None, when: "00:00".into(), mark: Mark::Idle,
-                                                    pinned: false, subtask_count: 0, subtasks_running: false };
+                                                    pinned: false, menu: true, subtask_count: 0, subtasks_running: false };
             let height = |row| row_height(&self.list, &self.row(&row));
             (height(SidebarRow::Conversation(conversation)), height(SidebarRow::Heading("Recent")))
         })
@@ -181,7 +194,7 @@ impl Conversations {
     }
 
     fn conversation(self: &Rc<Self>, listed: &ListedConversation) -> gtk::ListBoxRow {
-        let ListedConversation { session, title, agent, when, mark, pinned, subtask_count, subtasks_running } = listed;
+        let ListedConversation { session, title, agent, when, mark, pinned, menu, subtask_count, subtasks_running } = listed;
         let row = gtk::Box::builder().spacing(theme::GAP).build();
         let listed = gtk::ListBoxRow::builder().child(&row).build();
         let reveal = Reveal::on(&listed);
@@ -191,7 +204,9 @@ impl Conversations {
         if *subtask_count > 0 {
             meta.append(&self.toggle(&reveal, session, title, *subtask_count, *subtasks_running));
         }
-        meta.append(&self.row_menu(&reveal, session, title, *pinned));
+        if *menu {
+            meta.append(&self.row_menu(&reveal, session, title, *pinned));
+        }
         text.append(&meta);
         row.append(&text);
         if *pinned {
