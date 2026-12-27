@@ -41,9 +41,8 @@ section (CHAT-10).
   revisions if clicked before the toast dismisses (otherwise permanently deleting it from SQLite on dismiss
   or exit).
 - **ART-4** Clicking an artifact in the *Artifacts* sidebar opens it in the main pane (replacing the
-  conversation view), showing its `title` in the chat's top header bar (CHAT-6) and its optional `subtitle`
-  and scrollable `json-blocks` `body` in the artifact pane (without repeating the title inside the artifact
-  pane). All interactive component features work inside an artifact's latest revision: `$id` / `${id}` live
+  conversation view), showing its `title` only in the chat's top header bar (CHAT-6) and its optional
+  `subtitle` and scrollable `json-blocks` `body` in the artifact pane. All interactive component features work inside an artifact's latest revision: `$id` / `${id}` live
   state bindings (COMP-8), `input`, `button`, `check`, `card` with `check`, `choices`, and registered
   `<skill>.<action>` triggers (COMP-9, SKILL-5). When an artifact has more than one retained revision, the
   top header bar shows a version selector (`v<n>`) listing retained revisions newest-first; selecting an
