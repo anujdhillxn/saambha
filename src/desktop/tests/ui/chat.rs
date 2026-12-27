@@ -293,5 +293,29 @@ pub(super) fn the_auto_compact_mark_is_dragged_along_the_context_bar(world: &Wor
     if kept().is_none_or(|kept| (kept - 0.75).abs() > 0.01) {
         problems.push(format!("dragging off the mark moved it to {:?}", kept()));
     }
+
+    // MODEL-3: a model with a threshold of its own has the mark there, and takes what it's dragged to.
+    let harnesses = &world.services.harnesses;
+    let pair = harnesses.picks(Some("current")).pair();
+    harnesses.update_properties(&pair, |properties| properties.auto_compact = Some(0.5));
+    let shown = || {
+        // A drag ends once the main loop is next idle.
+        let idle = Rc::new(Cell::new(false));
+        glib::idle_add_local_once(glib::clone!(#[strong] idle, move || idle.set(true)));
+        wait_for(|| idle.get(), "the drag to end");
+        world.panel.show(None);
+        wait_for(|| world.panel.settled(), "the panel to show");
+    };
+    shown();
+    if !tip().contains("Compacted past 50%") {
+        problems.push(format!("with 50% set for the model, the tip says {:?}", tip()));
+    }
+    drag_mark(&bar, width * 0.5, -width * 0.2);
+    let own = harnesses.properties(&pair).auto_compact;
+    if own.is_none_or(|own| (own - 0.30).abs() > 0.01) || kept().is_none_or(|kept| (kept - 0.75).abs() > 0.01) {
+        problems.push(format!("dragged to 30%, the model's is {own:?} and the global one {:?}", kept()));
+    }
+    harnesses.update_properties(&pair, |properties| properties.auto_compact = None);
+    shown();
     report(problems)
 }

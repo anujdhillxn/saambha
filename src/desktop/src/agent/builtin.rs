@@ -156,7 +156,7 @@ impl Builtin {
             turns += 1;
             let window = self.ollama.context_length(&picks.model).await.unwrap_or(UNKNOWN_WINDOW);
             conversation.set_window(window);
-            let past = (window as f64 * self.auto_compact.get()) as usize;
+            let past = (window as f64 * self.auto_compact.get(&picks.pair())) as usize;
             if let Err(why) = self.compact_past(&picks.model, conversation, &mut messages, &tools, Some((past, window / 4)), on_event).await {
                 log::warn!("Can't compact the conversation: {why}");
             }
@@ -802,7 +802,7 @@ mod tests {
         ask(&builtin, "under").await;
         assert_eq!(chat.requests.lock().unwrap().len(), 2, "60% is under 75%");
 
-        builtin.auto_compact.set(0.5);
+        builtin.auto_compact.set(&crate::agent::preferences::Pair { harness: "builtin".into(), model: "gemma4:e4b".into() }, 0.5);
         chat.says("## Facts and preferences\n- none");
         ask(&builtin, "over").await;
 

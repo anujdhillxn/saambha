@@ -92,16 +92,34 @@ async fn builtin_uses_the_context_length_ollama_reports_for_each_model() {
 /// nothing compacts (though far over 4096), at or above it the next message's request is compacted.
 #[tokio::test]
 async fn builtin_auto_compacts_against_the_reported_length() {
+    compaction(false).await;
+}
+
+/// MODEL-3, CHAT-3, CHAT-4, CHAT-15
+#[tokio::test]
+async fn builtin_auto_compacts_against_model_threshold() {
+    compaction(true).await;
+}
+
+async fn compaction(overrides: bool) {
     let window = length(60000, 60000);
     let ollama = Model::start(Answer::Text(json!({"say": word()}).to_string())).await;
     let name = format!("{}:latest", word());
     ollama.install(std::slice::from_ref(&name));
     ollama.context(&name, Context { num_ctx: Some(window), ..Default::default() });
-    let app = App::start("builtin", &[("OLLAMA_URL", ollama.url.as_str()), ("BUILTIN_MODEL", name.as_str()), ("AUTO_COMPACT", "0.5")], &[]).await;
+    let app = App::start("builtin", &[("OLLAMA_URL", ollama.url.as_str()), ("BUILTIN_MODEL", name.as_str()), ("AUTO_COMPACT", if overrides { "0.9" } else { "0.5" })], &[]).await;
     app.click_dot().await;
     let carrying = |text: &str| ollama.requests().into_iter().map(|(_, body)| body)
         .find(|body| body["messages"].as_array().and_then(|m| m.last()).is_some_and(|m| m["content"].as_str().is_some_and(|c| c.contains(text))));
-    let given = format!("builtin on {name}, Ollama reporting num_ctx {window}, SAAMBHA_AUTO_COMPACT 0.5");
+    let given = if overrides {
+        app.click("Settings").await;
+        threshold(&app, Some(("50", "Tab"))).await;
+        app.click("Conversations").await;
+        app.click("New conversation").await;
+        format!("builtin on {name}, detected window {window}, threshold 50% vs global 90%")
+    } else {
+        format!("builtin on {name}, Ollama reporting num_ctx {window}, SAAMBHA_AUTO_COMPACT 0.5")
+    };
 
     let first = format!("{} {}", word(), word());
     let below = window * 2 / 5;
@@ -129,4 +147,98 @@ async fn builtin_auto_compacts_against_the_reported_length() {
     let request = carrying(&fourth).unwrap();
     assert!(!request.to_string().contains(&first),
         "CHAT-4, CHAT-3: {given}; {third:?} used {above} tokens (over half of {window}), then sent {fourth:?}; expected the conversation compacted before it, so its request no longer carries {first:?} whole; it was {request}");
+}
+
+const LIMIT: &str = "Auto-compact threshold";
+
+async fn threshold(app: &App, edit: Option<(&str, &str)>) -> String {
+    if let Some((input, key)) = edit {
+        assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(LIMIT))
+            && support::desktop(app.pid(), &["focus-field"]).await.status.success()
+            && support::desktop(app.pid(), &["type", input]).await.status.success()).await
+            && support::desktop(app.pid(), &["key", key]).await.status.success(),
+            "MODEL-3: expected to enter {input:?} in {LIMIT} then {key}; saw {:?}", app.on_screen().await);
+    }
+    let out = support::desktop(app.pid(), &["field"]).await;
+    assert!(out.status.success(), "MODEL-3: expected {LIMIT} field; saw {:?}", app.on_screen().await);
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn prefs(app: &App) -> String {
+    app.file(".local/share/saambha/preferences.json")
+}
+
+async fn check_saved_threshold(app: &App, model: &str, entered: &str, expected: &str) {
+    app.click("Settings").await;
+    assert!(eventually(async || {
+        let shown = app.on_screen().await;
+        shown.iter().any(|s| s == model) && shown.iter().any(|s| s == LIMIT)
+            && threshold(app, None).await == expected
+    }).await, "MODEL-3, AGENT-5: builtin {model}: entered {entered:?}; expected {LIMIT} {expected:?} after reopening Settings, got {:?}; screen {:?}",
+        String::from_utf8_lossy(&support::desktop(app.pid(), &["field"]).await.stdout), app.on_screen().await);
+}
+
+/// MODEL-3, AGENT-5
+#[tokio::test]
+async fn invalid_overrides_leave_saved_values_and_empty_removes_them() {
+    let server = Model::start(Answer::Text(word())).await;
+    let model = format!("{}:latest", word());
+    server.install(std::slice::from_ref(&model));
+    let env = [("OLLAMA_URL", server.url.as_str()), ("BUILTIN_MODEL", model.as_str())];
+    let mut app = App::start("builtin", &env, &[]).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    for (good, key) in [("10", "Tab"), ("95", "Return")] {
+        threshold(&app, Some((good, key))).await;
+        app = app.restart(&env).await;
+        app.click_dot().await;
+        check_saved_threshold(&app, &model, good, good).await;
+        for invalid in ["9", "96", "oops"] {
+            let before = app.on_screen().await;
+            threshold(&app, Some((invalid, "Return"))).await;
+            assert!(eventually(async || app.on_screen().await.iter().any(|line|
+                !before.contains(line) && line != invalid && line.split_whitespace().count() > 1)).await,
+                "MODEL-3: builtin {model}: entered {invalid:?} in {LIMIT}; expected inline explanation; got {:?}", app.on_screen().await);
+            app.click("Conversations").await;
+            app.click("New conversation").await;
+            check_saved_threshold(&app, &model, invalid, good).await;
+        }
+        threshold(&app, Some(("", "Tab"))).await;
+        app = app.restart(&env).await;
+        app.click_dot().await;
+        check_saved_threshold(&app, &model, "", "").await;
+    }
+}
+
+/// MODEL-3, CHAT-3, CHAT-15, AGENT-5
+#[tokio::test]
+async fn builtin_keeps_detected_window_and_threshold_drag_stays_local() {
+    let server = Model::start(Answer::Text(json!({"say": word()}).to_string())).await;
+    let names = [word(), word()];
+    server.install(&names);
+    let window = length(30000, 20000);
+    server.context(&names[0], Context { num_ctx: Some(window), ..Default::default() });
+    let env = [("OLLAMA_URL", server.url.as_str()), ("BUILTIN_MODEL", names[0].as_str()), ("AUTO_COMPACT", "0.8")];
+    let app = App::start("builtin", &env, &[]).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    threshold(&app, Some(("30", "Tab"))).await;
+    let app = app.restart(&env).await;
+    app.click_dot().await;
+    app.click("New conversation").await;
+    let text = word();
+    app.type_in_chat(&text).await;
+    assert!(eventually(async || window_is(&context_bar(&app).await, window)).await,
+        "MODEL-3, CHAT-3: sent {text} after restarting; expected detected window {window}; got {:?}", context_bar(&app).await);
+    let global = || serde_json::from_str::<serde_json::Value>(&prefs(&app)).unwrap()["auto_compact"].clone();
+    let before = global();
+    assert!(support::desktop(app.pid(), &["drag", "Context:", "0.30", "0.61"]).await.status.success(),
+        "CHAT-15: expected draggable context mark at 30%; got {:?}", context_bar(&app).await);
+    app.click("Settings").await;
+    app.click(&names[0]).await;
+    let value = threshold(&app, None).await;
+    assert!(value.parse::<u32>().is_ok_and(|p| p.abs_diff(61) <= 3) && global() == before,
+        "CHAT-15: dragged override from 30% to 61%; expected local change only, global unchanged ({before}); got {value}, prefs {}", prefs(&app));
+    app.click(&names[1]).await;
+    assert!(eventually(async || threshold(&app, None).await.is_empty()).await, "MODEL-3: expected no {LIMIT} override on untouched {}, saw {:?}; prefs {}", names[1], threshold(&app, None).await, prefs(&app));
 }

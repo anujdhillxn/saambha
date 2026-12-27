@@ -324,9 +324,9 @@ fn main() {
     }
     let runs: usize = option("--runs").map_or(3, |n| n.parse().unwrap());
     let mut user = Settings::load(&app(), &glib::home_dir(), |name| std::env::var(name).ok()).unwrap();
-    use saambha::agent::preferences::{AutoCompact, Preferences};
+    use saambha::agent::preferences::{AutoCompact, Pair, Preferences};
     let preferences = Arc::new(Preferences::new(user.preferences_file.clone()));
-    user.auto_compact = AutoCompact::new(preferences, user.auto_compact).get();
+    user.auto_compact = AutoCompact::new(preferences, user.auto_compact).get(&Pair { harness: user.harness.clone(), model: String::new() });
     let models: Vec<(String, String)> = match option("--models") {
         Some(chosen) => chosen.split(',').map(|pair| pair.split_once(':').map(|(h, m)| (h.into(), m.into())).unwrap()).collect(),
         None => vec![("claude".into(), user.claude_model.clone()), ("builtin".into(), user.builtin_model.clone()), ("agy".into(), user.agy_model.clone())],

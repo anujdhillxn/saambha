@@ -10,6 +10,7 @@ use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::harnesses::{Harnesses, Overrides};
+use crate::agent::preferences::Picks;
 use crate::agent::reply::{self, Reply};
 use crate::refs;
 use crate::runs::{Run, Runs};
@@ -238,7 +239,7 @@ impl Services {
             self.harnesses.unload_stale(&picks.model).await;
         }
         if !options.ephemeral {
-            self.compact_if_full(&*assistant, &conversation, how.ui).await;
+            self.compact_if_full(&*assistant, &picks, &conversation, how.ui).await;
         }
         if how.ui {
             self.status.set_task(&conversation, "Thinking");
@@ -291,11 +292,11 @@ impl Services {
         self.in_history(move |history| history.answered(&conversation, exchange, &reply, steps, usage)).await
     }
 
-    /// Compacts [conversation] if it fills more than auto_compact of [agent]'s model's context, showing it
-    /// if [shown].
-    async fn compact_if_full(&self, agent: &dyn Assistant, conversation: &str, shown: bool) {
+    /// Compacts [conversation], which [agent] runs with [picks], if it fills more than auto_compact of its
+    /// model's context, showing it if [shown].
+    async fn compact_if_full(&self, agent: &dyn Assistant, picks: &Picks, conversation: &str, shown: bool) {
         let Some(context) = agent.context(conversation) else { return };
-        if (context.used as f64) < context.window as f64 * self.auto_compact.get() {
+        if (context.used as f64) < context.window as f64 * self.auto_compact.get(&picks.pair()) {
             return;
         }
         log::info!("The conversation fills {} of {} tokens: compacting it first", context.used, context.window);
@@ -441,9 +442,26 @@ mod tests {
         w.services.run_command("hi", false, Source::Typed).await;
         assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 0, "under the default 75%");
 
-        w.services.auto_compact.set(0.4);
+        w.services.auto_compact.set(&w.shown_picks().pair(), 0.4);
         w.services.run_command("hi again", false, Source::Typed).await;
         assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 1);
+    }
+
+    // MODEL-3
+    #[tokio::test]
+    async fn a_models_own_threshold_decides_when_its_conversations_are_compacted() {
+        let w = world();
+        *w.assistant.context.lock().unwrap() = Some(crate::agent::Context { used: 5000, window: 10000 });
+        let pair = w.shown_picks().pair();
+        w.services.auto_compact.set(&pair, 0.4);
+        w.services.harnesses.update_properties(&pair, |properties| properties.auto_compact = Some(0.6));
+
+        w.services.run_command("hi", false, Source::Typed).await;
+        assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 0, "50% is under its own 60%");
+
+        w.services.harnesses.update_properties(&pair, |properties| properties.auto_compact = None);
+        w.services.run_command("hi again", false, Source::Typed).await;
+        assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 1, "and past the global 40%");
     }
 
     // COMP-9, SKILL-5

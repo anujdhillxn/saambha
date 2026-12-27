@@ -13,11 +13,11 @@ use support::{App, Node, desktop, fake, nodes, prepare_work};
 /// while it wasn't (CHAT-22: dimmed, then brightened).
 const BRIGHTER: f64 = 1.25;
 
-const PAGES: [&str; 6] = ["Harnesses", "Agents", "Voice", "Desktop", "Advanced", "About"];
+const PAGES: [&str; 6] = ["Harnesses & models", "Agents", "Voice", "Desktop", "Advanced", "About"];
 const ROWS: [&str; 4] = ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"];
 const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
 const SWITCHES: [&str; 2] = ["switch", "check box"];
-const FIELDS: [&str; 2] = ["Model", "Effort"];
+const FIELDS: [&str; 1] = ["Model"];
 
 /// Whether the harness segment [segment] is the active one.
 async fn active(app: &App, segment: &str) -> bool {
@@ -26,7 +26,7 @@ async fn active(app: &App, segment: &str) -> bool {
 }
 
 async fn harnesses_selected(app: &App) -> bool {
-    let out = desktop(app.pid(), &["item", "Harnesses"]).await;
+    let out = desktop(app.pid(), &["item", "Harnesses & models"]).await;
     String::from_utf8_lossy(&out.stdout).lines().any(|l| l == "state: selected")
 }
 
@@ -92,7 +92,7 @@ async fn harness_segments_show_readiness_with_install_or_sign_in_for_the_selecte
             "CHAT-21: {did}; expected {page:?} listed as a row, not a button; tree: {tree:?}");
     }
     let switches: Vec<&Node> = tree.iter().filter(|n| SWITCHES.contains(&n.role.as_str())).collect();
-    assert!(switches.is_empty(), "CHAT-22: {did}; expected no switches on Harnesses (no per-harness switches); found {switches:?}");
+    assert!(switches.len() == 4, "CHAT-22: {did}; expected only four model switches (no per-harness switches); found {switches:?}");
     let shown = app.on_screen().await;
     for no in ROWS.iter().chain(&["Save", "Continue", "Skip", "Test connection"]) {
         assert!(!shown.iter().any(|s| s == no), "CHAT-22: {did}; expected no {no:?} on Harnesses (no per-harness rows, no steps); on screen: {shown:?}");
@@ -165,7 +165,7 @@ async fn harnesses_text_comes_in_three_sizes() {
     let tree = nodes(&app).await;
 
     // The page's content: what's right of the Settings list's Harnesses row.
-    let sidebar = tree.iter().filter(|n| n.name == "Harnesses").min_by_key(|n| n.at[0]).unwrap().right();
+    let sidebar = tree.iter().filter(|n| n.name == "Harnesses & models").min_by_key(|n| n.at[0]).unwrap().right();
     let holders: Vec<&Node> = tree.iter().filter(|n| BUTTONS.contains(&n.role.as_str()) || n.role == "list item").collect();
     let text: Vec<&Node> = tree.iter().filter(|n| n.role == "label" && n.at[0] >= sidebar && n.at[2] > 0 && n.at[3] > 0
         && !holders.iter().any(|h| h.holds(n))).collect();
@@ -191,4 +191,28 @@ async fn harnesses_text_comes_in_three_sizes() {
     let s = shade(&app, &["Model", &line]).await;
     assert!(s.get(line.as_str()).zip(s.get("Model")).is_some_and(|(l, h)| l < h),
         "CHAT-23: {did}; expected the readiness line {line:?} dimmer than the Model label; contrasts {s:?}");
+}
+
+/// CHAT-24, AGENT-4: compare the dominant RGB inside each option before and during hover.
+#[tokio::test]
+async fn inspected_segment_and_model_use_gray_on_a_darker_menu() {
+    let app = App::start("agy", &[], &[]).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    app.click("agy").await;
+    app.click("gemini-4-hydrogen").await;
+    for (picked, other) in [("agy", "claude"), ("gemini-4-hydrogen", "gemini-4-neon")] {
+        desktop(app.pid(), &["away"]).await;
+        let colors = async |action: &str| {
+            let out = desktop(app.pid(), &[action, other, picked]).await;
+            serde_json::from_slice::<HashMap<String, [i32; 3]>>(&out.stdout).unwrap_or_default()
+        };
+        let normal = colors("background").await;
+        let hovered = colors("mouseover").await;
+        let light = |rgb: &[i32; 3]| rgb.iter().sum::<i32>();
+        let gray = |[r,g,b]: &[i32; 3]| (r-g).abs().max((g-b).abs()).max((b-r).abs()) < 20;
+        assert!(normal.get(picked).zip(normal.get(other)).zip(hovered.get(other))
+            .is_some_and(|((p,o),h)| gray(p) && light(p) > light(o) && light(h) > light(o)),
+            "CHAT-24: selected {picked}, hovered {other}; expected gray selection and lighter hover than idle; RGB before {normal:?}, during {hovered:?}");
+    }
 }

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, TIMEOUT_REPLY, Usage, step};
 use crate::agent::preferences::Picks;
+use crate::agent::sessions::Sessions;
 use app_server::AppServer;
 
 /// The context window of a model models_cache.json doesn't list.
@@ -33,9 +34,37 @@ pub struct Codex {
     pub auth: Option<PathBuf>,
     /// The desktop speaks and draws structured replies. Named agents return plain text.
     pub structured_reply: bool,
+    /// Whether it can run commands and change files.
+    pub tools: bool,
 }
 
 impl Codex {
+    /// This Codex for one run on its own, its home and sessions in [dir]: told only [prompt], with no tools or skills.
+    fn alone(&self, dir: &Path, prompt: &str) -> std::io::Result<Codex> {
+        let system_prompt_file = dir.join("prompt.md");
+        std::fs::write(&system_prompt_file, prompt)?;
+        Ok(Codex {
+            base: Harness {
+                name: self.base.name,
+                workspace: self.base.workspace.clone(),
+                system_prompt_file,
+                prompt_vars: Vec::new(),
+                skills_dir: None,
+                picks: self.base.picks.clone(),
+                sessions: Sessions::new(dir.join("sessions")),
+                timeout: self.base.timeout,
+                sandbox: self.base.sandbox.clone(),
+                locks: Default::default(),
+            },
+            binary: self.binary.clone(),
+            home: dir.join("home"),
+            user_home: self.user_home.clone(),
+            auth: self.auth.clone(),
+            structured_reply: false,
+            tools: false,
+        })
+    }
+
     fn instructions(&self) -> String {
         format!("model_instructions_file={}", self.home.join("system-prompt.md").display())
     }
@@ -110,7 +139,7 @@ impl Codex {
         sessions.set(conversation, id);
         let mut params = json!({
             "threadId": id, "input": [{"type":"text", "text":text}], "model":model, "effort":effort,
-            "cwd":self.base.workspace, "approvalPolicy":"never", "sandboxPolicy":{"type":"dangerFullAccess"}
+            "cwd":self.base.workspace, "approvalPolicy":"never", "sandboxPolicy":{"type": if self.tools { "dangerFullAccess" } else { "readOnly" }}
         });
         if self.structured_reply {
             params["outputSchema"] = schema::schema();
@@ -181,8 +210,11 @@ impl Codex {
         self.prepare()?;
         let home = self.home.to_string_lossy().into_owned();
         let mut cmd = vec![self.binary.clone(), "app-server".into(), "-c".into(), self.instructions()];
-        if self.structured_reply {
+        if self.structured_reply || !self.tools {
             cmd.extend(["-c".into(), "project_doc_max_bytes=0".into()]);
+        }
+        if !self.tools {
+            cmd.extend(["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"].map(String::from));
         }
         let child = self.base.spawn(&cmd, conversation, &[("CODEX_HOME", &home)]).map_err(|e| format!("can't run {}: {e}", self.binary))?;
         AppServer::start(child).await
@@ -193,7 +225,7 @@ impl Codex {
             "model": model,
             "cwd": self.base.workspace,
             "approvalPolicy": "never",
-            "sandbox": "danger-full-access", // an agent's own sandbox holds it
+            "sandbox": if self.tools { "danger-full-access" } else { "read-only" }, // an agent's own sandbox holds it
         });
         if let Some(id) = thread { params["threadId"] = json!(id); }
         params
@@ -315,6 +347,16 @@ impl Assistant for Codex {
         Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
     }
 
+    fn ask_alone<'a>(&'a self, id: &'a str, prompt: &'a str, text: &'a str, picks: Picks) -> BoxFuture<'a, Answer> {
+        Box::pin(async move {
+            let made = tempfile::tempdir().and_then(|dir| Ok((self.alone(dir.path(), prompt)?, dir)));
+            match made {
+                Ok((codex, _dir)) => codex.ask_with(id, text, &Options { picks: Some(picks), ..Options::default() }, &|_| {}).await,
+                Err(e) => Answer::Error(format!("can't set Codex up: {e}")),
+            }
+        })
+    }
+
     fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(self.base.one_at_a_time(from, async move {
             tokio::time::timeout(self.base.timeout, self.fork_thread(from, to)).await
@@ -388,6 +430,7 @@ mod tests {
             user_home: fakes.dir.path().join("user-codex"),
             auth: Some(auth),
             structured_reply: true,
+            tools: true,
         }
     }
 
@@ -438,6 +481,28 @@ mod tests {
         assert_eq!(turn["input"][0]["text"], text);
         assert_eq!((call.cwd, call.conversation.as_str()), (fakes.workspace.clone(), "c1"));
         assert_eq!(PathBuf::from(&call.codex_home), fakes.dir.path().join("codex-home"));
+    }
+
+    // CHAT-13
+    #[tokio::test]
+    async fn asked_alone_it_has_only_the_prompt_given_no_tools_and_keeps_nothing() {
+        let fakes = Fakes::default();
+        std::fs::write(fakes.workspace.join("codex_reply"), r#"{"say":"ignored"}"#).unwrap();
+        let codex = codex(&fakes);
+        let picks = Picks { harness: "codex".into(), model: "gpt-title".into(), effort: "off".into() };
+
+        let reply = codex.ask_alone("c1-title", "Give a title.", "play music", picks).await;
+
+        assert_eq!(reply, Answer::Agent(r#"{"say":"ignored"}"#.into()));
+        let [call] = fakes.calls("codex").try_into().unwrap();
+        assert!(["project_doc_max_bytes=0", "features.shell_tool=false", "features.unified_exec=false"].iter().all(|set| call.args.iter().any(|a| a == set)));
+        assert!(!Path::new(&call.codex_home).exists() && !codex.home.exists());
+        let messages = rpc(&fakes);
+        assert_eq!((&messages[2]["method"], &messages[2]["params"]["sandbox"]), (&json!("thread/start"), &json!("read-only")));
+        let turn = &messages[3]["params"];
+        assert_eq!((&turn["model"], &turn["input"][0]["text"]), (&json!("gpt-title"), &json!("play music")));
+        assert_eq!((&turn["sandboxPolicy"]["type"], turn.get("outputSchema")), (&json!("readOnly"), None));
+        assert!(!codex.knows("c1-title"));
     }
 
     // CHAT-18

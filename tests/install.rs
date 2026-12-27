@@ -197,7 +197,7 @@ async fn settings_install_finishes_away_from_settings() {
     expect(&app, async || app.on_screen().await.iter().any(|s| s.contains(&line)),
         format!("HARN-1: {did}; clicked Install then Run; expected installer output {line:?}")).await;
     app.click("Conversations").await;
-    expect(&app, async || !app.on_screen().await.contains(&"Harnesses".into()),
+    expect(&app, async || !app.on_screen().await.contains(&"Harnesses & models".into()),
         format!("CHAT-21: {did}; clicked Conversations while installing; expected to leave Settings")).await;
     std::fs::write(&release, "").unwrap();
     expect(&app, async || bin.is_file(),

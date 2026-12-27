@@ -51,7 +51,10 @@ pub(super) fn model_list(mut models: Vec<String>, current: &str, pick: impl Fn(&
     let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["model-list"]).build();
     for name in &models {
         let label = gtk::Label::builder().label(name).xalign(0.).ellipsize(pango::EllipsizeMode::End).build();
-        let row = gtk::ToggleButton::builder().child(&label).css_classes(["choice"]).build();
+        label.set_hexpand(true);
+        let line = gtk::Box::builder().spacing(theme::SPACE_S).build();
+        line.append(&label);
+        let row = gtk::ToggleButton::builder().child(&line).css_classes(["choice"]).build();
         row.update_property(&[gtk::accessible::Property::Label(name)]);
         tooltip::set(&row, name);
         add_option(&list, &row, name, current, models.len(), pick.clone());
@@ -117,11 +120,9 @@ pub(super) fn context_bar(fill: Rc<Cell<(f64, theme::Rgba)>>, mark: Rc<Cell<f64>
 
 /// Lets [bar]'s mark be dragged along it: [moved] with each place it's dragged to, [dropped] where it's
 /// let go. A press on the mark that doesn't move past the drag threshold stays a click of the bar; one
-/// that does is a drag, which the button the bar is in learns from what's returned, true from the drag
+/// that does is a drag, which the button the bar is in learns from [dragged], true from the drag
 /// till it's let go: its own click gesture sees the release before the bar does, so it clicks anyway.
-pub(super) fn drag_mark(bar: &gtk::DrawingArea, mark: Rc<Cell<f64>>, moved: impl Fn(f64) + 'static, dropped: impl Fn(f64) + 'static)
-                        -> Rc<Cell<bool>> {
-    let dragged: Rc<Cell<bool>> = Rc::default();
+pub(super) fn drag_mark(bar: &gtk::DrawingArea, mark: Rc<Cell<f64>>, dragged: Rc<Cell<bool>>, moved: impl Fn(f64) + 'static, dropped: impl Fn(f64) + 'static) {
     const CURSOR: &str = "ew-resize";
     let press: Rc<RefCell<Option<chat::MarkPress>>> = Rc::default();
     let hover = gtk::EventControllerMotion::new();
@@ -168,7 +169,6 @@ pub(super) fn drag_mark(bar: &gtk::DrawingArea, mark: Rc<Cell<f64>>, moved: impl
         drag.widget().expect("the bar").set_cursor_from_name(None);
     }));
     bar.add_controller(drag);
-    dragged
 }
 
 /// A choice in a popup, its icon before its name.

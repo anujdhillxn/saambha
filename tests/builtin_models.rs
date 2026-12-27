@@ -1,6 +1,6 @@
 //! The `builtin` harness's model list (specs/chat.md, CHAT-28), from the desktop. A stand-in Ollama
 //! (support/model.rs) at SAAMBHA_OLLAMA_URL reports fresh, random models installed (`GET /api/tags`):
-//! plain, cloud (`…:cloud`, `…-cloud`) and `saambha-…` names alike, all of which it lists; the chat's picker and Defaults for new conversations are read through the accessibility tree.
+//! plain, cloud (`…:cloud`, `…-cloud`) and `saambha-…` names alike, all of which it lists; the chat's picker and Harnesses & models are read through the accessibility tree.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus.
 
 mod support;
@@ -55,7 +55,7 @@ async fn the_chat_lists_every_model_ollama_reports() {
     check_list(&app, &listed, "the chat's harness and model picker on builtin").await;
 }
 
-/// CHAT-28, AGENT-4: Defaults for new conversations lists, for builtin, the same models.
+/// CHAT-28, AGENT-4: Harnesses & models lists, for builtin, the same models.
 #[tokio::test]
 async fn defaults_list_every_model_ollama_reports() {
     let listed = installed();
@@ -65,7 +65,38 @@ async fn defaults_list_every_model_ollama_reports() {
     app.click_dot().await;
     app.click("Settings").await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "Model")).await,
-        "AGENT-4: clicked the rail's Settings; expected Defaults for new conversations with its Model field; on screen: {:?}", app.on_screen().await);
+        "AGENT-4: clicked the rail's Settings; expected Harnesses & models with its Model field; on screen: {:?}", app.on_screen().await);
     app.click("builtin").await;
-    check_list(&app, &listed, "Defaults for new conversations on builtin").await;
+    check_list(&app, &listed, "Harnesses & models on builtin").await;
+}
+
+/// MODEL-4, CHAT-11, CHAT-28, AGENT-5
+#[tokio::test]
+async fn hidden_models_remain_configurable_and_visible_when_current() {
+    let names = &installed()[..3];
+    let ollama = Model::start(Answer::Text(word())).await;
+    ollama.install(names);
+    let env = [("OLLAMA_URL", ollama.url.as_str()), ("BUILTIN_MODEL", names[0].as_str())];
+    let app = App::start("builtin", &env, &[]).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    let show = "Show in chat picker";
+    for name in &names[..2] {
+        app.click(name).await;
+        support::check_switch(&app, show, "on").await;
+        support::flip(&app, show, "off").await;
+    }
+    let app = app.restart(&env).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    check_list(&app, names, "Harnesses & models after hiding two").await;
+    app.click(&names[1]).await;
+    support::check_switch(&app, show, "off").await;
+    app.click("Conversations").await;
+    app.click("New conversation").await;
+    app.click(&format!("builtin · {} ▾", names[0])).await;
+    assert!(eventually(async || {
+        let screen = app.on_screen().await;
+        screen.contains(&names[0]) && !screen.contains(&names[1]) && screen.contains(&names[2])
+    }).await, "MODEL-4, CHAT-11: hid {:?}; expected only current {} and visible {} in picker, saw {:?}", &names[..2], names[0], names[2], app.on_screen().await);
 }

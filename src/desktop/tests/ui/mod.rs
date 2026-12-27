@@ -27,6 +27,8 @@ use axum::Json;
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use saambha::compose;
+use saambha::agent::harnesses::Role;
+use saambha::agent::preferences::Pair;
 use saambha::settings::Settings;
 use saambha::status::{Activity, Step, Watching, Work};
 use saambha::ui::panel::{Panel, ToastAction};
@@ -65,7 +67,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 47] = [
+    let checks: [(&str, Check); 48] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -113,6 +115,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("a_tick_stays_only_if_its_action_succeeds", a_tick_stays_only_if_its_action_succeeds),
         ("an_older_version_is_only_read_till_restored", an_older_version_is_only_read_till_restored),
         ("task_view_shows_linked_runs_and_opens_a_run_conversation", task_view_shows_linked_runs_and_opens_a_run_conversation),
+        ("a_missing_harness_links_to_its_settings", a_missing_harness_links_to_its_settings),
     ];
     let mut failed = 0;
     for (name, check) in checks {

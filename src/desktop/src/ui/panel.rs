@@ -280,11 +280,34 @@ impl Panel {
         });
     }
 
+    /// Opens the sidebar on [section].
+    fn open_section(self: &Rc<Self>, section: Section) {
+        self.state.section.set(section);
+        if section != Section::Artifacts {
+            self.close_artifact();
+            self.show(None);
+        }
+        self.set_listed(true);
+    }
+
+    /// Says [why] a harness couldn't run a command, with a link to where that's put right (SETUP-9).
+    fn show_unready(self: &Rc<Self>, why: &str) {
+        let panel = Rc::downgrade(self);
+        self.show_toast(why, Some(ToastAction {
+            label: "Settings → Harnesses & models".into(),
+            run: Box::new(move || if let Some(panel) = panel.upgrade() {
+                panel.state.settings_page.set(settings::HARNESSES);
+                panel.open_section(Section::Settings);
+            }),
+        }), None);
+    }
+
     /// Opens the sidebar ([listed]) on its section, or puts it away, and keeps that for next time.
     fn set_listed(self: &Rc<Self>, listed: bool) {
         let resized = self.sidebar.get_visible() != listed;
         if self.views.visible_child_name().as_deref() == Some("settings") && (!listed || self.state.section.get() != Section::Settings) {
             self.composer.refresh_choices();
+            self.show(None); // its model's threshold may have changed
         }
         self.sidebar.set_visible(listed);
         self.listing.save(&listed);

@@ -745,7 +745,7 @@ def main(pid, command, *args):
                 print("disabled")
             return 0
         return 1
-    if command == "shade":
+    if command in ("shade", "background", "mouseover"):
         gi.require_version("Gdk", "3.0")
         from gi.repository import Gdk
         found = {}
@@ -754,6 +754,16 @@ def main(pid, command, *args):
             for node in showing(window):
                 if node.get_name() in args:
                     found[node.get_name()] = (window, node.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
+        if command == "mouseover":
+            if args[0] not in found:
+                return 1
+            window, box = found[args[0]]
+            size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            at = x_window(pid, size.width, size.height)
+            if at is None:
+                return 1
+            Atspi.generate_mouse_event(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2, "abs")
+            time.sleep(0.35)
         screen = Gdk.get_default_root_window()
         shot = Gdk.pixbuf_get_from_window(screen, 0, 0, screen.get_width(), screen.get_height())
         data, stride, n = shot.get_pixels(), shot.get_rowstride(), shot.get_n_channels()
@@ -773,7 +783,7 @@ def main(pid, command, *args):
             bg = collections.Counter(pixels).most_common(1)[0][0]
             diffs = sorted((sum(abs(a - b) for a, b in zip(p, bg)) for p in pixels), reverse=True)
             top = diffs[:max(1, len(diffs) // 10)]
-            out[name] = sum(top) / len(top)
+            out[name] = sum(top) / len(top) if command == "shade" else bg
         print(json.dumps(out))
         return 0 if len(out) == len(set(args)) else 1
     if command == "away":

@@ -222,3 +222,39 @@ async fn task_view_links_each_run_and_clicking_one_opens_its_conversation() {
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&followup))).await,
         "TASK-3: follow-up reply did not appear in the run conversation; on screen: {:?}", app.on_screen().await);
 }
+
+/// TASK-2, MODEL-1, MODEL-2, AGENT-5
+#[tokio::test]
+async fn task_role_moves_between_pairs_and_clears_to_chat_default() {
+    let app = App::start("claude", &[], &[]).await;
+    let role = "Default for scheduled tasks";
+    let model = "gemini-4-hydrogen";
+    app.click_dot().await;
+    app.click("Settings").await;
+    support::flip(&app, role, "on").await;
+    app.click("agy").await;
+    app.click(model).await;
+    support::check_switch(&app, role, "off").await;
+    let slider = support::desktop(app.pid(), &["slider", "2"]).await;
+    assert_eq!(String::from_utf8_lossy(&slider.stdout).trim(), "0 2 2", "MODEL-2: setting high effort for {model}");
+    support::flip(&app, role, "on").await;
+    let app = app.restart(&[]).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    app.click("claude").await;
+    support::check_switch(&app, role, "off").await;
+    let task = word();
+    let before = active(&preferences(&app));
+    let sent = run_task(&app, &task, &word()).await;
+    let calls = runs(&app, "agy");
+    assert!(calls.len() == 1 && arg(&calls[0], "--model").as_deref() == Some(model)
+        && arg(&calls[0], "--effort").as_deref() == Some("high"),
+        "TASK-2: designated agy {model} high, restarted, sent {sent}; expected that run, got {calls:?}");
+    assert_eq!(before, active(&preferences(&app)), "TASK-2: {sent} must leave chat defaults unchanged");
+    app.click("agy").await;
+    app.click(model).await;
+    support::flip(&app, role, "off").await;
+    let sent = run_task(&app, &task, &word()).await;
+    let fallback = runs(&app, "claude");
+    assert_eq!(fallback.len(), 1, "TASK-2: cleared role and sent {sent}; expected Claude fallback; got {fallback:?}");
+}

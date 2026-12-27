@@ -2,7 +2,7 @@ use super::*;
 use super::contract::check_contract;
 
 /// CHAT-18, CHAT-29: with SAAMBHA_CODEX_BIN installed, codex is offered in the chat with the models
-/// Codex itself reports and its four efforts, and runs with the picks; and under Defaults for new conversations.
+/// Codex itself reports and its four efforts, and runs with the picks; and under Harnesses & models.
 #[tokio::test]
 async fn codex_is_offered_with_its_models_and_efforts_and_runs_with_the_picks() {
     let (first, second) = ("gpt-6.3-astra".to_string(), "gpt-5.6-luna".to_string());

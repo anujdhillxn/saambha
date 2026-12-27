@@ -103,6 +103,7 @@ impl Panel {
                 server: server.clone(), state: state.clone(),
                 sent: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.scroll_to_end(); })),
                 refresh: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.show(None); })),
+                unready: Box::new(glib::clone!(#[strong] panel, move |why| if let Some(panel) = panel.upgrade() { panel.show_unready(why); })),
             }),
             conversations: Mounted::new(|root| conversations.set_child(Some(root)), conversations::ConversationList {
                 server: server.clone(), pins: listing.sibling("pinned.json"),
@@ -131,14 +132,7 @@ impl Panel {
         });
         panel.show_sidebar();
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
-            button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
-                panel.state.section.set(section);
-                if section != Section::Artifacts {
-                    panel.close_artifact();
-                    panel.show(None);
-                }
-                panel.set_listed(true);
-            }));
+            button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.open_section(section)));
         }
         logs_button.connect_clicked(move |_| logs());
         new_button.connect_clicked(glib::clone!(#[weak] panel, move |_| {

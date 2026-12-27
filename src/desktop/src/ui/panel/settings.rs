@@ -11,6 +11,8 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::agent::harnesses::Role;
+use crate::agent::preferences::{AutoCompact, Pair};
 use crate::ui::component::{Component, Place, Scope, while_mapped};
 use crate::ui::column::Column;
 use crate::ui::panel::widgets::{clear, effort_slider, fitted, harness_segments, model_list};
@@ -20,12 +22,15 @@ use crate::ui::{setup, theme};
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Harnesses, Agents, Voice, Desktop, Advanced, About }
 
+/// *Harnesses & models*'s place in the list of pages.
+pub(super) const HARNESSES: i32 = 0;
+
 impl Page {
     const ALL: [Self; 6] = [Self::Harnesses, Self::Agents, Self::Voice, Self::Desktop, Self::Advanced, Self::About];
 
     fn name(self) -> &'static str {
         match self {
-            Self::Harnesses => "Harnesses",
+            Self::Harnesses => "Harnesses & models",
             Self::Agents => "Agents",
             Self::Voice => "Voice",
             Self::Desktop => "Desktop",
@@ -60,8 +65,8 @@ impl SettingsSection {
         let list = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&rows).build();
         let view = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).hexpand(true).vexpand(true)
             .css_classes(["settings-view"]).build();
-        rows.select_row(rows.row_at_index(state.settings_page.get()).as_ref());
-        let current = while_mapped(&view, glib::clone!(#[strong] state, move |view| {
+        let current = while_mapped(&view, glib::clone!(#[strong] state, #[weak] rows, #[upgrade_or_panic] move |view| {
+            rows.select_row(rows.row_at_index(state.settings_page.get()).as_ref());
             let section = Rc::new(Self { server: server.clone(), state: state.clone(), place: Place::new(view), view: view.clone() });
             section.show();
             section
@@ -118,18 +123,23 @@ impl Component for Harnesses {
             harness.append(&segments);
             let why = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_M).build();
             harness.append(&why);
-            let fields = group(body);
-            let defaults = Rc::new(Defaults {
-                server: server.clone(), scope: scope.clone(), segments, why, fields,
-                readiness: RefCell::default(), installers: RefCell::default(), loading: RefCell::default(),
+            let models = group(body);
+            let properties = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XL).build();
+            body.append(&properties);
+            let inspector = Rc::new(Inspector {
+                inspected: RefCell::new(server.services.harnesses.defaults().pair()),
+                server: server.clone(), scope: scope.clone(), segments, why, models, properties,
+                rows: RefCell::default(), threshold: RefCell::default(), readiness: RefCell::default(), installers: RefCell::default(), loading: RefCell::default(),
             });
-            defaults.model_and_effort();
-            for name in server.services.harnesses.all() { defaults.find_out(name); }
+            inspector.show_models();
+            inspector.show_properties();
+            scope.defer(glib::clone!(#[strong] inspector, move || inspector.save_threshold()));
+            for name in server.services.harnesses.all() { inspector.find_out(name); }
             // Installing or signing in happens in other windows: coming back finds out again.
-            scope.listen(&window, window.connect_is_active_notify(glib::clone!(#[strong] defaults, move |window| {
-                if window.is_active() { defaults.find_out_again(); }
+            scope.listen(&window, window.connect_is_active_notify(glib::clone!(#[strong] inspector, move |window| {
+                if window.is_active() { inspector.find_out_again(); }
             })));
-            defaults.show_segments();
+            inspector.show_segments();
         })
     }
 }
@@ -147,21 +157,27 @@ fn stale(readiness: &HashMap<&'static str, Readiness>) -> Vec<&'static str> {
     stale
 }
 
-/// The default picks, with each harness's readiness on its segment and, for the selected one, why it
-/// isn't ready. The window subscription owns this; buttons inside it borrow it weakly.
-struct Defaults {
+/// A model being looked at, with what's set for it; and each harness's readiness on its segment and, for
+/// the selected one, why it isn't ready. The window subscription owns this; buttons inside it borrow it weakly.
+struct Inspector {
+    inspected: RefCell<Pair>,
     server: Server,
     scope: Rc<Scope>,
     segments: gtk::Box,
     why: gtk::Box,
-    fields: gtk::Box,
+    models: gtk::Box,
+    properties: gtk::Box,
+    /// The models listed, each with its row and the badges of its roles in it.
+    rows: RefCell<Vec<(String, gtk::ToggleButton, gtk::Box)>>,
+    /// The threshold's field, whose text is saved before it goes.
+    threshold: RefCell<Option<gtk::Entry>>,
     loading: RefCell<Option<glib::Source>>,
     readiness: RefCell<HashMap<&'static str, Readiness>>,
     /// Each missing harness's *Install*, kept across redraws so a running or failed install stays shown.
     installers: RefCell<HashMap<&'static str, gtk::Box>>,
 }
 
-impl Defaults {
+impl Inspector {
     /// Finds out whether [name] is installed and signed in.
     fn find_out(self: &Rc<Self>, name: &'static str) {
         let readiness = if !setup::probe::installed(&self.server.settings, name) { Readiness::Missing }
@@ -179,10 +195,11 @@ impl Defaults {
     }
 
     fn show_segments(self: &Rc<Self>) {
-        let current = self.server.services.harnesses.defaults().harness;
+        let current = self.inspected.borrow().harness.clone();
         let picker = harness_segments(&self.server.services.harnesses.all(), &current, glib::clone!(#[weak(rename_to = this)] self, move |name| {
-            this.server.services.harnesses.set_default_harness(name);
-            this.model_and_effort();
+            this.inspected.replace(Pair { harness: name.into(), model: this.server.services.harnesses.default_model(name) });
+            this.show_models();
+            this.show_properties();
             this.show_why();
         }));
         picker.add_css_class("readiness");
@@ -207,7 +224,7 @@ impl Defaults {
         let why = &self.why;
         clear(why);
         why.set_visible(false);
-        let name = self.server.services.harnesses.defaults().harness;
+        let name = self.inspected.borrow().harness.clone();
         let Some(&readiness) = self.readiness.borrow().get(name.as_str()) else { return };
         let Some(name) = self.server.services.harnesses.all().into_iter().find(|n| *n == name) else { return };
         let note = match readiness {
@@ -272,24 +289,133 @@ impl Defaults {
         });
     }
 
-    fn model_and_effort(&self) {
+    fn show_models(self: &Rc<Self>) {
         if let Some(task) = self.loading.take() { task.destroy(); }
-        let fields = self.fields.clone();
-        clear(&fields);
-        fields.append(&label("Loading models…", "setting-note"));
+        clear(&self.models);
+        self.rows.take();
+        self.models.append(&label("Loading models…", "setting-note"));
+        let harness = self.inspected.borrow().harness.clone();
+        let Some(name) = self.server.services.harnesses.all().into_iter().find(|name| *name == harness) else { return };
+        let this = Rc::downgrade(self);
         let server = self.server.clone();
         self.loading.replace(Some(self.scope.spawn(async move {
-            let (current, models, efforts) = server.defaults().await;
-            clear(&fields);
-            fields.append(&label("Model", "setting-name"));
-            let list = model_list(models, &current.model, glib::clone!(#[strong] server, move |model| server.set_default_model(model)));
-            fields.append(&list);
-            fields.append(&label("Effort", "setting-name"));
-            let effort = effort_slider(efforts, &current.effort, move |value| server.services.harnesses.set_default_effort(value));
-            effort.update_property(&[gtk::accessible::Property::Label("Effort")]);
-            fields.append(&effort);
+            let models = server.all_models(name).await;
+            let Some(this) = this.upgrade() else { return };
+            clear(&this.models);
+            this.models.append(&label("Model", "setting-name"));
+            let current = this.inspected.borrow().model.clone();
+            let list = model_list(models, &current, glib::clone!(#[weak] this, move |model| {
+                this.inspected.borrow_mut().model = model.into();
+                this.show_properties();
+            }));
+            let mut next = list.first_child();
+            while let Some(row) = next.and_downcast::<gtk::ToggleButton>() {
+                let line = row.child().and_downcast::<gtk::Box>().expect("the row's line");
+                let name = line.first_child().and_downcast::<gtk::Label>().expect("the model's name").label().into();
+                let badges = gtk::Box::builder().spacing(theme::SPACE_XS).valign(gtk::Align::Center).build();
+                line.append(&badges);
+                next = row.next_sibling();
+                this.rows.borrow_mut().push((name, row, badges));
+            }
+            this.models.append(&list);
+            this.show_roles();
         })));
     }
+
+    /// Badges each model listed with the roles it has.
+    fn show_roles(&self) {
+        let harnesses = &self.server.services.harnesses;
+        let holders = Role::ALL.map(|role| (role, harnesses.holder(role)));
+        let harness = self.inspected.borrow().harness.clone();
+        for (model, row, badges) in self.rows.borrow().iter() {
+            clear(badges);
+            let pair = Pair { harness: harness.clone(), model: model.clone() };
+            let held: Vec<&str> = holders.iter().filter(|(_, holder)| holder.as_ref() == Some(&pair)).map(|(role, _)| badge(*role)).collect();
+            for role in &held {
+                badges.append(&gtk::Label::builder().label(*role).css_classes(["role"]).build());
+            }
+            row.update_property(&[gtk::accessible::Property::Description(&held.join(", "))]);
+        }
+    }
+
+    /// Shows what's set for the model inspected, each change saved as it's made.
+    fn show_properties(self: &Rc<Self>) {
+        self.save_threshold();
+        clear(&self.properties);
+        let pair = self.inspected.borrow().clone();
+        let services = &self.server.services;
+        let harnesses = &services.harnesses;
+        let set = harnesses.properties(&pair);
+        for role in Role::ALL {
+            let held = harnesses.holder(role).as_ref() == Some(&pair);
+            let toggle = self.toggle(title(role), held);
+            // One is always the default: turning another on moves it.
+            toggle.set_sensitive(role != Role::NewChats || !held);
+            toggle.connect_active_notify(glib::clone!(#[weak(rename_to = this)] self, #[strong] pair, move |toggle| {
+                let harnesses = &this.server.services.harnesses;
+                if toggle.is_active() { harnesses.assign(role, &pair) } else { harnesses.unassign(role) }
+                toggle.set_sensitive(role != Role::NewChats || !toggle.is_active());
+                this.show_roles();
+            }));
+        }
+        let effort = group(&self.properties);
+        effort.append(&label("Default effort", "setting-name"));
+        let efforts = harnesses.get(&pair.harness).expect("one of the harnesses").efforts;
+        let slider = effort_slider(efforts, &harnesses.starting(pair.clone()).effort, glib::clone!(#[strong] services, #[strong] pair, move |effort| {
+            services.harnesses.update_properties(&pair, |properties| properties.effort = Some(effort.into()));
+        }));
+        slider.update_property(&[gtk::accessible::Property::Label("Default effort")]);
+        effort.append(&slider);
+        let row = group(&self.properties);
+        let share = set.auto_compact.map(|share| format!("{:.0}", share * 100.)).unwrap_or_default();
+        let threshold = entry(&row, "Auto-compact threshold", &share, glib::clone!(#[strong] services, #[strong] pair, move |text| {
+            let share = threshold(text)?;
+            services.harnesses.update_properties(&pair, |properties| properties.auto_compact = share);
+            Ok("")
+        }));
+        threshold.set_placeholder_text(Some("Global default"));
+        row.insert_child_after(&label("In percent of the context, from 10 to 95.", "setting-note"), Some(&threshold));
+        self.threshold.replace(Some(threshold));
+        self.toggle("Show in chat picker", !set.hidden).connect_active_notify(glib::clone!(#[strong] services, move |toggle| {
+            services.harnesses.update_properties(&pair, |properties| properties.hidden = !toggle.is_active());
+        }));
+    }
+
+    fn toggle(&self, name: &str, active: bool) -> gtk::Switch {
+        let row = group(&self.properties);
+        row.append(&label(name, "setting-name"));
+        let toggle = switch(name, active);
+        row.append(&toggle);
+        toggle
+    }
+
+    fn save_threshold(&self) {
+        if let Some(entry) = self.threshold.take() { entry.emit_activate(); }
+    }
+}
+
+/// [role]'s switch.
+fn title(role: Role) -> &'static str {
+    match role {
+        Role::NewChats => "Default for new chats",
+        Role::Titles => "Writes chat titles",
+        Role::Tasks => "Default for scheduled tasks",
+    }
+}
+
+fn badge(role: Role) -> &'static str {
+    match role {
+        Role::NewChats => "Default",
+        Role::Titles => "Titles",
+        Role::Tasks => "Tasks",
+    }
+}
+
+/// The share typed, as a percentage: none for none.
+fn threshold(text: &str) -> Result<Option<f64>, String> {
+    if text.is_empty() { return Ok(None); }
+    text.parse::<u8>().ok().map(|percent| f64::from(percent) / 100.).filter(|share| AutoCompact::RANGE.contains(share)).map(Some)
+        .ok_or_else(|| "Enter a whole number from 10 to 95, or nothing for the global default.".into())
 }
 
 struct Desktop;
@@ -363,6 +489,38 @@ fn switch(name: &str, active: bool) -> gtk::Switch {
     switch
 }
 
+/// A field in [row] that has its text [save]d on Enter or as it's left, showing under it what [save] says of it,
+/// if anything.
+fn entry(row: &gtk::Box, title: &str, text: &str, save: impl Fn(&str) -> Result<&'static str, String> + 'static) -> gtk::Entry {
+    row.append(&label(title, "setting-name"));
+    let entry = gtk::Entry::builder().text(text).hexpand(true).build();
+    entry.update_property(&[gtk::accessible::Property::Label(title)]);
+    row.append(&entry);
+    let status = label("", "setting-note");
+    status.set_visible(false);
+    row.append(&status);
+    let last = RefCell::new(text.to_string());
+    entry.connect_activate(move |entry| {
+        let text = entry.text();
+        let text = text.trim();
+        let said = if text == *last.borrow() { String::new() } else {
+            match save(text) {
+                Ok(said) => {
+                    last.replace(text.into());
+                    said.into()
+                }
+                Err(why) => why,
+            }
+        };
+        status.set_text(&said);
+        status.set_visible(!said.is_empty());
+    });
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave(|focus| focus.widget().and_downcast::<gtk::Entry>().unwrap().emit_activate());
+    entry.add_controller(focus);
+    entry
+}
+
 fn picker(row: &gtk::Box, name: &str, mut options: Vec<String>, current: &str) -> gtk::DropDown {
     if !options.iter().any(|o| o == current) { options.insert(0, current.to_string()); }
     let picker = gtk::DropDown::from_strings(&options.iter().map(String::as_str).collect::<Vec<_>>());
@@ -406,5 +564,12 @@ mod tests {
             ("codex", Readiness::Unknown), ("other", Readiness::Checking), ("more", Readiness::SigningIn),
         ]);
         assert_eq!(stale(&readiness), ["agy", "claude", "codex"]);
+    }
+
+    // MODEL-3
+    #[test]
+    fn a_threshold_is_a_whole_number_in_range_or_unset() {
+        assert_eq!((threshold(""), threshold("10"), threshold("95")), (Ok(None), Ok(Some(0.10)), Ok(Some(0.95))));
+        for wrong in ["9", "96", "50%", "0.5", "300"] { assert!(threshold(wrong).is_err(), "{wrong}"); }
     }
 }
