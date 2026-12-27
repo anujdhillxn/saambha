@@ -53,7 +53,7 @@ const LINE: f64 = 2.0;
 pub fn new(strokes: Strokes) -> gtk::DrawingArea {
     let (left, width) = ink(strokes);
     let area = gtk::DrawingArea::builder().content_width((width * unit()).round() as i32).content_height(theme::ICON)
-        .halign(gtk::Align::Center).can_target(false).build();
+        .halign(gtk::Align::Center).valign(gtk::Align::Center).can_target(false).build();
     area.set_draw_func(move |area, cr, _, _| {
         cr.scale(unit(), unit());
         cr.translate(-left, 0.0);

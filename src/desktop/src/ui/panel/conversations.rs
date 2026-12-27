@@ -118,7 +118,6 @@ impl Conversations {
                         if *pinned {
                             let pin = icon::new(icon::PIN);
                             pin.add_css_class("pin-mark");
-                            pin.set_valign(gtk::Align::Center);
                             row.append(&pin);
                         }
                         if let Some(mark) = row_mark(&self.ui.server, *mark, vec![session.clone()]) {

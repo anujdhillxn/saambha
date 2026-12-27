@@ -68,8 +68,8 @@ pub(super) fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
     report(problems)
 }
 
-/// CHAT-6, CHAT-8, CHAT-9: no menu in the header; a row's menu sits right of its subtask toggle, as tall and
-/// on its centre line; the open conversation's row menu Pins, Unpins and
+/// CHAT-6, CHAT-8, CHAT-9, CHAT-19: no menu in the header; a row's menu sits right of its subtask toggle and as
+/// tall, its icon on the centre line of the toggle and the time; the open conversation's row menu Pins, Unpins and
 /// Deletes it, with Undo, and the delete is kept once Saambha exits with its toast still up.
 pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), String> {
     let mut problems = Vec::new();
@@ -95,12 +95,12 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
         if tips != expected {
             problems.push(format!("  row {} has menus with tooltips {tips:?}, not {expected:?}", row.index()));
         }
-        if let (Some(menu), Some(toggle)) = (menus.first(), find(row.upcast_ref(), "accordion-toggle")) {
-            let shown = (menu.is_visible(), toggle.is_visible());
+        if let Some(menu) = menus.first() {
+            let toggle = find(row.upcast_ref(), "accordion-toggle");
+            let controls: Vec<_> = toggle.iter().chain([menu]).map(|control| (control, control.is_visible())).collect();
             // Measured at the row's width rather than laid out again, so the card is laid out once.
             let height_with = |revealed: bool| {
-                menu.set_visible(revealed);
-                toggle.set_visible(revealed);
+                controls.iter().for_each(|(control, _)| control.set_visible(revealed));
                 row.measure(gtk::Orientation::Vertical, row.width()).1
             };
             let (hidden, revealed) = (height_with(false), height_with(true));
@@ -109,15 +109,28 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
             }
             let (width, height) = w.laid_out.get();
             w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
-            let (m, t) = (bounds(menu, &w.card), bounds(&toggle, &w.card));
-            if m.height() != t.height() || m.y() + m.height() / 2. != t.y() + t.height() / 2. {
-                problems.push(format!("  row {}'s menu {} isn't the height and centre line of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            let centre = |widget: &gtk::Widget| {
+                let bounds = bounds(widget, &w.card);
+                bounds.y() + bounds.height() / 2.0
+            };
+            let (time, glyph) = (find(row.upcast_ref(), "when").unwrap(), menu.first_child().unwrap());
+            let middle = centre(&time.parent().unwrap());
+            // An icon draws from the top of its box, so stretched it would be off centre with its box still on it.
+            if glyph.height() != theme::ICON {
+                problems.push(format!("  row {}'s menu icon is stretched to {}px, not {}", row.index(), glyph.height(), theme::ICON));
             }
-            if m.x() < t.x() + t.width() {
-                problems.push(format!("  row {}'s menu {} isn't right of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            for item in [&time, menu, &glyph].into_iter().chain(&toggle) {
+                if (centre(item) - middle).abs() > EPSILON {
+                    problems.push(format!("  row {}'s {} is centred at {}, its second line at {middle}", row.index(), name(item), centre(item)));
+                }
             }
-            menu.set_visible(shown.0);
-            toggle.set_visible(shown.1);
+            if let Some(toggle) = &toggle {
+                let (m, t) = (bounds(menu, &w.card), bounds(toggle, &w.card));
+                if m.height() != t.height() || centre(menu) != centre(toggle) || m.x() < t.x() + t.width() {
+                    problems.push(format!("  row {}'s menu {} isn't right of its subtask toggle {}, as tall and on its centre line", row.index(), show(&m), show(&t)));
+                }
+            }
+            controls.iter().for_each(|(control, shown)| control.set_visible(*shown));
         }
     }
     let click = |tooltip: &str| {
