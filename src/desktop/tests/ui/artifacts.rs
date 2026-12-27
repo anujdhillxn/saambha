@@ -24,8 +24,8 @@ fn told(w: &World) {
 }
 
 fn lay_out(w: &World) {
-    let (width, height) = w.laid_out.get();
-    w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
+    place(w);
+    allocate(w);
 }
 
 /// Opens the rail's section [name].
@@ -233,8 +233,9 @@ pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), S
 
     first_of::<gtk::CheckButton>(&find(&shown(&w).unwrap(), "ui-choices").unwrap()).unwrap().set_active(true);
     submit().emit_clicked();
-    let sent = || w.services.history.page("current", None, 1).entries.iter().any(|entry| entry.said == "Google");
-    wait_for(sent, "the answer in the open conversation");
+    let chat = w.services.artifact_conversation("a");
+    let sent = || w.services.history.page(&chat, None, 1).entries.iter().any(|entry| entry.said == "Google");
+    wait_for(sent, "the answer in the artifact's conversation");
     told(&w);
     assert!(title(&w).as_deref() == Some("Alpha") && !submit().get_visible(), "the answer took the artifact off");
     assert_eq!(ticked(), [true, false]);
@@ -248,6 +249,77 @@ pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), S
     open(&w, 0);
     assert_eq!(ticked(), [false, true], "it opened as it was used");
     Ok(())
+}
+
+/// ART-14, ART-15, CHAT-17
+pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(), String> {
+    let listed = find(&shared.card, "sidebar").unwrap().get_visible();
+    let w = artifacts_world();
+    let wide = json!({"type": "stack", "children": [{"type": "text", "text": "words ".repeat(200)}, {"type": "table", "columns": ["Role", "Where"], "rows": [["SWE", "Warsaw"]]}]});
+    save(&w, "a", "Alpha", "First", wide.clone());
+    save(&w, "a", "Alpha", "First, again", wide);
+    save(&w, "b", "Beta", "", json!({"type": "text", "text": "b"}));
+    let input = first_of::<gtk::TextView>(&main_widget(&w)).unwrap().buffer();
+    let typed = || input.text(&input.start_iter(), &input.end_iter(), false).to_string();
+    let said = || all(&w.card, "said").into_iter().filter(|said| shown_in(said, &w.card)).flat_map(|said| labels_in(&said)).collect::<Vec<_>>();
+    let header = || find(&find(&w.card, "header").unwrap(), "title").and_downcast::<gtk::Label>().unwrap().label();
+    let toggle = || button(&shown(&w).unwrap(), "Chat").and_downcast::<gtk::ToggleButton>().unwrap();
+    let footer = find(&w.card, "footer").unwrap();
+    let elsewhere = said();
+    assert!(!elsewhere.is_empty());
+    input.set_text("for the conversation");
+
+    open(&w, 0);
+    assert!(toggle().is_active() && shown_in(&footer, &w.card) && said().is_empty());
+    assert_eq!((typed().as_str(), header().as_str()), ("", "Alpha"));
+    show_listing(&w, listed);
+    let mut problems = Vec::new();
+    walk(&w.card, &w.card, &mut problems);
+    let (artifact, beside) = (bounds(&shown(&w).unwrap(), &w.card), bounds(&find(&w.card, "beside").unwrap(), &w.card));
+    // The card's border comes off the artifact's side, as it does off the conversation's alone.
+    for (what, side, width) in [("the artifact", artifact, theme::CONVERSATION_WIDTH - 2 * theme::HAIRLINE), ("its chat", beside, theme::CONVERSATION_WIDTH)] {
+        if (side.width() - width as f32).abs() > EPSILON {
+            problems.push(format!("{what} is {} wide, not {width}", side.width()));
+        }
+    }
+    if w.placed.get() != w.laid_out.get() {
+        problems.push(format!("placed as {:?}, but laid out {:?}", w.placed.get(), w.laid_out.get()));
+    }
+
+    input.set_text("add a row");
+    button(&w.card, "Send").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+    let chat = w.services.artifact_conversation("a");
+    wait_for(|| w.services.history.has(&chat), "the message in the artifact's conversation");
+    told(&w);
+    assert_eq!(said(), ["add a row"]);
+    assert_eq!(w.services.open.shown().as_deref(), Some("current"));
+    input.set_text("for a");
+    show_listing(&w, true);
+    open(&w, 1);
+    assert!(said().is_empty() && typed().is_empty(), "another's chat shows {:?}, and {:?} typed", said(), typed());
+
+    let width = w.placed.get().0;
+    toggle().emit_clicked();
+    settle(&w);
+    show_listing(&w, true);
+    assert!(!shown_in(&footer, &w.card) && w.placed.get().0 == width - theme::CONVERSATION_WIDTH);
+    walk(&w.card, &w.card, &mut problems);
+    open(&w, 0);
+    assert!(!shown_in(&footer, &w.card) && !toggle().is_active());
+    let kept = std::fs::read_dir(w._dir.path()).unwrap().flatten().find(|file| file.file_name() == "artifact_chat.json").expect("whether it's open is kept");
+    assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), "false");
+    section(&w, "Conversations");
+    assert!(shown_in(&footer, &w.card), "the conversation's gone with the artifact's");
+    assert_eq!((said(), typed().as_str()), (elsewhere, "for the conversation"));
+    assert!(find(&w.card, "beside").is_none());
+    assert_eq!(header(), "play some music");
+
+    section(&w, "Artifacts");
+    open(&w, 0);
+    toggle().emit_clicked();
+    assert!(shown_in(&footer, &w.card));
+    assert_eq!((said(), typed().as_str()), (vec!["add a row".to_string()], "for a"));
+    report(problems)
 }
 
 /// A skill whose "list" says what it's given in runs, then prints jobs.json, and whose "mark" copies next.json there;

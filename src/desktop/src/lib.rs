@@ -6,12 +6,14 @@
 
 pub mod agent;
 pub mod agents;
+pub mod artifact_chats;
 pub mod artifacts;
 pub mod compose;
 pub mod database;
 pub mod frontmatter;
 pub mod history;
 pub mod http;
+pub mod kept_map;
 pub mod listen;
 pub mod logs;
 pub mod open_conversation;

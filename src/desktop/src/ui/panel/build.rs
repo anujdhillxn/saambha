@@ -80,9 +80,14 @@ impl Panel {
         body.append(&rail_box);
         body.append(&sidebar);
         let views = gtk::Stack::builder().hexpand(true).vexpand(true).build();
-        let artifact_pane = gtk::Overlay::new();
-        views.add_named(&main, Some("chat"));
-        views.add_named(&artifact_pane, Some("artifact"));
+        let artifact_pane = gtk::Overlay::builder().hexpand(true).visible(false).build();
+        let side = gtk::Overlay::builder().hexpand(true).build();
+        side.add_overlay(&main);
+        side.set_measure_overlay(&main, true);
+        let split = gtk::Box::default();
+        split.append(&artifact_pane);
+        split.append(&side);
+        views.add_named(&split, Some("chat"));
         views.add_named(&settings, Some("settings"));
         body.append(&views);
         // The header spans the card, above the conversations as well as the conversation.
@@ -124,7 +129,7 @@ impl Panel {
                 open: Box::new(glib::clone!(#[strong] panel, move |slug| if let Some(panel) = panel.upgrade() { panel.open_artifact(slug, None); })),
                 delete: Box::new(glib::clone!(#[strong] panel, move |artifact| if let Some(panel) = panel.upgrade() { panel.delete_artifact(artifact); })),
             }),
-            artifact: RefCell::default(), artifact_pane, open: Rc::new(std::cell::Cell::new(true)), pane,
+            artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat: listing.sibling("artifact_chat.json"), open: Rc::new(std::cell::Cell::new(true)), pane,
             server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::new(HashSet::new()), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.show_sidebar();
@@ -133,6 +138,7 @@ impl Panel {
                 panel.state.section.set(section);
                 if !matches!(section, Section::Artifacts | Section::Agents) {
                     panel.close_artifact();
+                    panel.show(None);
                 }
                 panel.set_listed(true);
             }));

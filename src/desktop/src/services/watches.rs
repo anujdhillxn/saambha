@@ -93,7 +93,7 @@ mod tests {
         soon(|| !w.claude.asked.lock().unwrap().is_empty()).await;
 
         assert!(w.assistant.asked.lock().unwrap().is_empty());
-        assert_eq!(w.services.shown_picks(), picks("builtin", "gemma4:e4b", "off"));
+        assert_eq!(w.shown_picks(), picks("builtin", "gemma4:e4b", "off"));
         assert_eq!(w.services.harnesses.picks_for("c1"), picks("claude", "haiku", "low"));
     }
 
@@ -102,13 +102,13 @@ mod tests {
     async fn switching_the_shown_conversation_leaves_another_running_with_its_own_picks() {
         let w = world();
         w.services.resume("c2");
-        w.services.switch_harness("claude");
+        w.switch_harness("claude");
 
         w.services.watch("c1", "true", None).unwrap();
         soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
 
         assert!(w.claude.asked.lock().unwrap().is_empty());
-        assert_eq!(w.services.shown_picks(), picks("claude", "haiku", "low"));
+        assert_eq!(w.shown_picks(), picks("claude", "haiku", "low"));
         assert_eq!(w.services.harnesses.picks_for("c1"), picks("builtin", "gemma4:e4b", "off"));
     }
 

@@ -88,8 +88,7 @@ pub struct Panel {
     /// order; and the one shown, or last shown while the sidebar is put away.
     sections: gtk::Stack,
     rail: [gtk::Button; 5],
-    /// The conversation, the artifact open in its place, or the Settings page picked, while the sidebar's on
-    /// Settings.
+    /// The conversation, with the artifact open, or the Settings page picked, while the sidebar's on Settings.
     views: gtk::Stack,
     state: Rc<PanelState>,
     composer: Mounted<Rc<composer::Composer>>,
@@ -99,6 +98,11 @@ pub struct Panel {
     /// The artifact open, in its pane.
     artifact: RefCell<Option<Mounted<Rc<artifact_view::ArtifactView>>>>,
     artifact_pane: gtk::Overlay,
+    /// Beside it, or in its place while none is open, the conversation: holds [Self::main].
+    side: gtk::Overlay,
+    main: gtk::Box,
+    /// Whether the chat beside an artifact is open, kept for next time.
+    side_chat: Saved<bool>,
     /// Whether the chat is open, which an artifact's data comes only while it is.
     open: Rc<std::cell::Cell<bool>>,
     header: Mounted<header::Bar>,
@@ -202,7 +206,7 @@ impl Panel {
             return;
         }
         self.server.stop(Some(&session));
-        let was_open = self.composer.current().as_deref() == Some(session.as_str());
+        let was_open = self.server.services.open.shown().as_deref() == Some(session.as_str());
         if was_open {
             self.state.viewing.replace(None);
             self.server.services.new_conversation();
@@ -219,7 +223,7 @@ impl Panel {
                 label: "Undo".into(),
                 run: Box::new(move || {
                     undo_panel.conversations.restore(&undo_session);
-                    if was_open && undo_panel.composer.current().is_none() {
+                    if was_open && undo_panel.server.services.open.shown().is_none() {
                         undo_panel.server.resume(&undo_session);
                     }
                     undo_panel.show(None);
@@ -236,7 +240,8 @@ impl Panel {
     /// conversation's side takes what the sidebar leaves of it, so nothing inside makes it bigger.
     pub fn fit(&self, height: i32) -> (i32, i32) {
         let sidebar = if self.sidebar.get_visible() { theme::SIDEBAR_WIDTH } else { 0 };
-        let size = (theme::RAIL_WIDTH + sidebar + theme::CONVERSATION_WIDTH, theme::PANEL_TALLEST.min(height - 2 * theme::SPACE_M));
+        let artifact = if self.beside() { theme::CONVERSATION_WIDTH } else { 0 };
+        let size = (theme::RAIL_WIDTH + sidebar + artifact + theme::CONVERSATION_WIDTH, theme::PANEL_TALLEST.min(height - 2 * theme::SPACE_M));
         self.card.set_size_request(size.0, size.1);
         size
     }
@@ -338,7 +343,7 @@ impl Panel {
         if let Some(status) = status {
             self.apply_status(status);
         }
-        let current = self.server.services.open.shown();
+        let current = self.current();
         self.composer.shows(current.clone());
         // Only update live activity synchronously for the conversation already rendered in [chat];
         // when switching conversations, show_view swaps messages and activity together.
@@ -356,7 +361,7 @@ impl Panel {
         let prev = self.activity.borrow().clone();
         let prev_current = self.composer.current();
         self.apply_status(status);
-        let current = self.server.services.open.shown();
+        let current = self.current();
         self.composer.shows(current.clone());
         self.show_activity(current.as_deref(), false);
         if self.refreshes.get() == 0 || needs_view_refresh(&prev, status, prev_current.as_deref(), current.as_deref()) {
@@ -418,13 +423,17 @@ impl Panel {
     fn show_view(self: &Rc<Self>, view: View) {
         let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact } = view;
         self.composer.shows(current.clone());
-        if current.is_some() {
+        if current.is_some() && artifact.is_none() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
         }
         let viewing_task = self.state.viewing.borrow().clone();
-        *self.rendered.borrow_mut() = Some(current.clone());
+        let before = self.rendered.replace(Some(current.clone()));
+        if before.is_some_and(|before| before != current) {
+            self.composer.refresh_choices(); // this one can run in another harness
+        }
         self.conversations.update(&self.activity.borrow(), &listings, current.as_deref());
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
+        let open_artifact = artifact.as_ref().map(|page| page.title.clone());
         self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");
         let title = match (&task, &run_task) {
@@ -436,7 +445,7 @@ impl Panel {
             },
             (None, None) => conversation.as_ref().map(|c| c.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
         };
-        self.header.name(&title);
+        self.header.name(&open_artifact.unwrap_or(title));
         self.composer.update(task.is_none(), context, worker);
         if let Some(task) = task {
             self.show_task_view(task, task_runs);

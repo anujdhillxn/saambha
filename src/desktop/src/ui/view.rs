@@ -132,7 +132,7 @@ pub fn run_preview(reply: &str, details: &str) -> String {
 
 /// What the panel shows, at one moment.
 pub struct View {
-    /// The conversation open (None for New conversation or a task's view).
+    /// The conversation open, the artifact's if one is (None for New conversation or a task's view).
     pub current: Option<String>,
     pub listings: Vec<Listing>,
     pub tasks: Vec<TaskListing>,
@@ -160,6 +160,8 @@ pub struct View {
 pub struct Opening {
     pub slug: String,
     pub version: Option<i64>,
+    /// Its own, which the chat beside it shows.
+    pub conversation: String,
 }
 
 /// An artifact open in the main pane.
@@ -173,6 +175,7 @@ pub struct ArtifactPage {
     pub version: i64,
     /// Those kept, the newest first.
     pub versions: Vec<i64>,
+    pub conversation: String,
 }
 
 impl ArtifactPage {
@@ -186,7 +189,7 @@ impl ArtifactPage {
         };
         let body = json_blocks::Layout::new(json_blocks::saved::updated(body));
         let data = json_blocks::Definitions::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", opening.slug)).ok()?;
-        Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions })
+        Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions, conversation: opening.conversation.clone() })
     }
 
     pub fn latest(&self) -> bool {

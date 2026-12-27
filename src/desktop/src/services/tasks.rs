@@ -59,7 +59,7 @@ mod tests {
         let w = world_in(dir);
         w.services.harnesses.ran_with("chat", &picks("builtin", "gemma4:e4b", "off"));
         w.services.resume("chat"); // the chat shows a conversation that runs elsewhere
-        let chats = w.services.shown_picks();
+        let chats = w.shown_picks();
 
         w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
         w.services.run_task("job-search", "find more", Arc::default()).await.unwrap();
@@ -68,7 +68,7 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_ne!(runs[0], runs[1]);
         assert_eq!(w.claude.asked.lock().unwrap().len(), 2);
-        assert_eq!(w.services.shown_picks(), chats);
+        assert_eq!(w.shown_picks(), chats);
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
         for run in &runs {
             assert_eq!(kept.conversation(run), Some(picks("claude", "haiku", "low")));
@@ -81,13 +81,13 @@ mod tests {
     async fn switching_the_chats_harness_does_not_affect_scheduled_task_runs() {
         let w = world();
         w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
-        w.services.switch_harness("claude");
+        w.switch_harness("claude");
 
         w.services.run_task("job-search", "find more", Arc::default()).await.unwrap();
 
         assert_eq!(w.services.tasks.runs("job-search").len(), 2);
         assert_eq!(w.assistant.asked.lock().unwrap().len(), 2);
         assert!(w.claude.asked.lock().unwrap().is_empty());
-        assert_eq!(w.services.shown_picks().harness, "claude");
+        assert_eq!(w.shown_picks().harness, "claude");
     }
 }

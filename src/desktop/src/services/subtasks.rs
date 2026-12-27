@@ -70,9 +70,18 @@ impl Services {
         let Some(parent) = self.subtasks.parent(&conversation) else { return };
         log::info!("SUBTASK in {conversation} for {parent}: {text:?}");
         let reply = self.run_in(&conversation, &text, false, Source::Subtask, &How::desktop()).await;
+        if self.erased(&conversation).await {
+            return;
+        }
         let said = [reply.summary, json_blocks::saved::as_text(&reply.details)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         let message = format!("[The subtask replied in its conversation {conversation}]\n\n{said}");
         self.run_in(&parent, &message, false, Source::Saambha, &How::desktop()).await;
+    }
+
+    /// Whether the subtask in [conversation] was deleted as it ran: then its parent, deleted with it or before
+    /// it, is told nothing, which would start it again.
+    async fn erased(self: &Arc<Self>, conversation: &str) -> bool {
+        !self.started(conversation).await
     }
 
     /// Keeps [text], handed to the agent in its task's [conversation], in the history: its exchange.
@@ -114,6 +123,9 @@ impl Services {
         };
         drop(run);
         self.status.done(&conversation);
+        if self.erased(&conversation).await {
+            return;
+        }
         let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{said}\n\n{changes}", task.agent);
         self.run_in(&task.parent, &message, false, Source::Saambha, &How::desktop()).await;
     }
@@ -251,7 +263,7 @@ mod tests {
         let w = world();
         w.services.harnesses.ran_with("parent", &picks("builtin", "gemma4:e4b", "low"));
         w.services.resume("parent");
-        let chats = w.services.shown_picks();
+        let chats = w.shown_picks();
         *w.claude.reply.lock().unwrap() = Some(json!({"say": "Found it."}).to_string());
         let overrides = Overrides { harness: Some("claude".into()), ..Overrides::default() };
 
@@ -268,7 +280,7 @@ mod tests {
         let kept = Preferences::new(w.dir.path().join("preferences.json"));
         assert_eq!(kept.conversation(&subtask), Some(picks("claude", "haiku", "low")));
         assert_eq!(kept.conversation("parent"), Some(picks("builtin", "gemma4:e4b", "low")));
-        assert_eq!(w.services.shown_picks(), chats);
+        assert_eq!(w.shown_picks(), chats);
         assert_eq!(w.services.open.shown().as_deref(), Some("parent"));
     }
 
