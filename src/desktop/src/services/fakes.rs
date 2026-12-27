@@ -269,6 +269,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
         history: ChatHistory::new(db.clone(), clock.clone()),
         artifacts: crate::artifacts::Artifacts::new(db, 50, clock.clone()),
+        artifact_chats: crate::artifact_chats::ArtifactChats::new(dir.path().join("artifact_chats.json")),
         titler,
         log: LogFile::new(dir.path().join("saambha.log"), 1000),
         transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),
@@ -282,6 +283,18 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
     });
     World { services, assistant, claude, agent, speaker, transcript, uploads, now, ollama, restarts, titles, dir }
+}
+
+impl World {
+    /// What the open conversation runs with.
+    pub fn shown_picks(&self) -> crate::agent::preferences::Picks {
+        self.services.harnesses.picks(self.services.open.shown().as_deref())
+    }
+
+    /// Switches the open conversation's harness, as the chat does.
+    pub fn switch_harness(&self, name: &str) {
+        self.services.harnesses.switch_harness(name, self.services.open.shown().as_deref());
+    }
 }
 
 /// Waits for [done], a while.

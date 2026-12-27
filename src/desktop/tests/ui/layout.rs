@@ -144,13 +144,13 @@ pub(super) fn the_header_spans_the_card_above_the_sidebar_and_conversation(world
     if (toggle_gap - theme::RAIL_GAP as f32).abs() > EPSILON {
         problems.push(format!("gap from sidebar toggle to Conversations is {toggle_gap}, not {}", theme::RAIL_GAP));
     }
-    for (i, pair) in rail_buttons[..4].windows(2).enumerate() {
+    for (i, pair) in rail_buttons[..3].windows(2).enumerate() {
         let gap = pair[1].y() - (pair[0].y() + pair[0].height());
         if (gap - toggle_gap).abs() > EPSILON {
             problems.push(format!("gap between rail buttons {i} and {} is {gap}, not {toggle_gap}", i + 1));
         }
     }
-    let (logs, gear) = (rail_buttons[4], rail_buttons[5]);
+    let (logs, gear) = (rail_buttons[3], rail_buttons[4]);
     let gap = gear.y() - (logs.y() + logs.height());
     if (gap - toggle_gap).abs() > EPSILON {
         problems.push(format!("gap between Logs and Settings is {gap}, not {toggle_gap}"));

@@ -54,13 +54,12 @@ impl Services {
         Some(to)
     }
 
-    /// Compacts the conversation the chat shows, to free the model's context.
-    pub async fn compact(&self) -> Result<(), String> {
-        let conversation = self.open.shown().ok_or("there's no conversation to compact")?;
-        self.status.set_task(&conversation, "Compacting");
-        let (_, assistant) = self.harnesses.running(&conversation);
-        let compacted = assistant.compact(&conversation).await;
-        self.status.done(&conversation);
+    /// Compacts [conversation], to free the model's context.
+    pub async fn compact(&self, conversation: &str) -> Result<(), String> {
+        self.status.set_task(conversation, "Compacting");
+        let (_, assistant) = self.harnesses.running(conversation);
+        let compacted = assistant.compact(conversation).await;
+        self.status.done(conversation);
         match &compacted {
             Ok(()) => log::info!("Compacted the conversation"),
             Err(why) => log::warn!("Can't compact the conversation: {why}"),
@@ -89,7 +88,14 @@ impl Services {
         if runs.iter().any(|run| run == conversation) || crate::agents::team::started_from(&runs, &self.subtask_parents()).iter().any(|c| c == conversation) {
             return false;
         }
-        self.stop_in(conversation);
+        self.speaker.stop();
+        self.erase(conversation)
+    }
+
+    /// Erases [conversation], whatever it's of, stopping what runs in it and closing it if it's open: whether
+    /// it had anything in the history.
+    pub(super) fn erase(&self, conversation: &str) -> bool {
+        self.runs.stop_in(conversation);
         let removed = self.history.delete(conversation);
         if self.open.shown().as_deref() == Some(conversation) {
             self.new_conversation();
@@ -126,9 +132,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agent::preferences::Preferences;
     use crate::agent::reply;
     use crate::services::Source;
-    use crate::services::fakes::{self, soon, title_with, titles, world};
+    use crate::services::fakes::{self, picks, soon, title_with, titles, world};
 
     /// Keeps an exchange in [conversation]: [said] (by Saambha itself if [automatic]) and the reply [reply].
     fn exchange(w: &fakes::World, conversation: &str, said: &str, reply: &str, automatic: bool) {
@@ -260,5 +267,66 @@ mod tests {
 
         assert_eq!(titles(&w, 2).await, [("conv-1".to_string(), "Weighing options".to_string()), ("conv-2".to_string(), "Weighing options".to_string())]);
         assert_eq!(w.titles.asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_models_to_switch_to_are_those_made_for_saambha() {
+        assert_eq!(world().services.harnesses.models(None).await, ["gemma4:e4b", "gemma4:12b"]);
+    }
+
+    #[tokio::test]
+    async fn switching_the_model_unloads_the_old_one_and_saves_only_the_open_conversation() {
+        let w = world();
+        w.services.resume("conv-1");
+
+        w.services.harnesses.switch_model("gemma4:12b", Some("conv-1")).await;
+        w.services.harnesses.switch_model("gemma4:12b", Some("conv-1")).await;
+
+        assert_eq!(w.shown_picks().model, "gemma4:12b");
+        assert_eq!(*w.ollama.unloaded.lock().unwrap(), ["gemma4:e4b"]);
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.model("builtin"), None);
+        assert_eq!(kept.conversation("conv-1"), Some(picks("builtin", "gemma4:12b", "off")));
+    }
+
+    // CHAT-11
+    #[tokio::test]
+    async fn switching_harness_on_an_existing_conversation_runs_typed_messages_there_and_leaves_defaults_be() {
+        let w = world();
+        w.services.run_in_shown(None, "first", Source::Typed).await;
+        assert_eq!(w.assistant.asked.lock().unwrap().len(), 1);
+
+        w.switch_harness("claude");
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.harness(), None);
+        assert_eq!(kept.conversation("conv-1"), Some(picks("claude", "haiku", "low")));
+
+        w.services.run_in_shown(Some("conv-1"), "second", Source::Typed).await;
+        assert_eq!(w.claude.asked.lock().unwrap().len(), 1);
+        assert_eq!(w.assistant.asked.lock().unwrap().len(), 1);
+
+        w.services.new_conversation();
+        assert_eq!(w.shown_picks(), picks("builtin", "gemma4:e4b", "off"));
+        w.services.resume("conv-1");
+        assert_eq!(w.shown_picks(), picks("claude", "haiku", "low"));
+    }
+
+    // CHAT-11
+    #[tokio::test]
+    async fn switching_harness_on_new_conversation_applies_to_it_without_changing_defaults() {
+        let w = world();
+        w.services.new_conversation();
+        w.switch_harness("claude");
+
+        w.services.run_in_shown(None, "hello", Source::Typed).await;
+
+        assert_eq!(w.claude.asked.lock().unwrap().len(), 1);
+        assert!(w.assistant.asked.lock().unwrap().is_empty());
+        let kept = Preferences::new(w.dir.path().join("preferences.json"));
+        assert_eq!(kept.harness(), None);
+        assert_eq!(kept.conversation("conv-1"), Some(picks("claude", "haiku", "low")));
+
+        w.services.new_conversation();
+        assert_eq!(w.shown_picks(), picks("builtin", "gemma4:e4b", "off"));
     }
 }

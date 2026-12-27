@@ -135,11 +135,6 @@ macro_rules! numbers {
 }
 numbers!(u16, u64, f64);
 
-/// Where Saambha's database is unless given.
-pub fn default_database(home: &Path) -> PathBuf {
-    home.join(".local/share/saambha/saambha.sqlite3")
-}
-
 macro_rules! settings {
     ($($(#[doc = $doc:literal])* $name:ident: $kind:ty = $default:expr,)*) => {
         #[derive(Clone, Debug, PartialEq)]
@@ -230,7 +225,7 @@ settings! {
     conversation_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel, and the artifacts: Saambha's SQLite database.
     /// SAAMBHA_HISTORY_DATABASE gives it too, where SAAMBHA_DATABASE doesn't.
-    database: PathBuf = |_, home: &Path| default_database(home),
+    database: PathBuf = |_, home: &Path| home.join(".local/share/saambha/saambha.sqlite3"),
     /// The most recent revisions kept of each artifact, at least 1.
     artifact_max_versions: u64 = |_, _| 50,
     /// Of Saambha's database: how long a change waits for another, in milliseconds, and how
@@ -242,6 +237,8 @@ settings! {
     preferences_file: PathBuf = |_, home: &Path| preferences_path(home),
     /// Each plain subtask's conversation and the one that started it, told its replies.
     subtasks_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/subtasks.json"),
+    /// Each artifact's conversation, by its slug.
+    artifact_chats_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/artifact_chats.json"),
     /// The agent harness that runs commands until one is picked in the chat: "builtin" (Saambha's own, with a local model), "agy"
     /// (the Antigravity CLI), "claude" (Claude Code) or "codex" (the Codex CLI).
     harness: String = |_, _| "claude".to_string(),

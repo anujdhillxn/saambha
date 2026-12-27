@@ -20,7 +20,7 @@ one download to a typed reply without opening a terminal. Only one working AI co
   With a working local model already present, the user can complete text setup and chat offline.
   Bubblewrap is optional. Its absence never blocks setup or ordinary chat. Named agents default to
   sandboxed and cannot run without isolation unless the user explicitly disables it for that agent
-  in *Agents* (AGENT-11 through AGENT-14).
+  on *Settings*'s *Agents* page (AGENT-11 through AGENT-14).
 - **DIST-4** Reinstalling or upgrading preserves conversations, preferences, skills, sign-ins, voice
   assets, models and certificates. An interrupted upgrade leaves the previous app runnable.
   A working installation opens normally after an upgrade. If a source installation owns the launcher

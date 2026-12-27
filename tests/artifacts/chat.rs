@@ -1,0 +1,98 @@
+use super::*;
+
+async fn show(app:&App,d:&Value) {
+    act(app,&["pick",title(d)]).await;
+    screen(app,"ART-15: selected artifact",&[body(d),"Chat"],&[]).await;
+}
+
+pub(super) async fn send(app:&App,d:&Value)->String {
+    let message=word();
+    let component=word();
+    app.write("agent/claude_reply",&json!({"say":word(),"reply":{"type":"text","text":component}}).to_string());
+    act(app,&["send",&message]).await;
+    screen(app,&format!("ART-15: sent {message} beside {}",title(d)),&[body(d),&message,&component,"Send"],&["Stop"]).await;
+    message
+}
+
+/// ART-14, ART-15
+#[tokio::test]
+async fn separate_histories_drafts_and_shared_toggle() {
+    let app=open().await;
+    let (a,b)=(document(),document());
+    for d in [&a,&b] { put(&app,&word(),d,200).await; }
+    show(&app,&a).await;
+    let first=send(&app,&a).await;
+    let draft=word();
+    act(&app,&["type",&draft]).await;
+    show(&app,&b).await;
+    screen(&app,"ART-15: second artifact",&["Send"],&[&first]).await;
+    act(&app,&["field","",""]).await;
+    let second=send(&app,&b).await;
+    show(&app,&a).await;
+    act(&app,&["field","",&draft]).await;
+    screen(&app,"ART-14: back to first",&[&first],&[&second]).await;
+    act(&app,&["click","Chat"]).await;
+    show(&app,&b).await;
+    screen(&app,"ART-15: hid chat on first",&[body(&b)],&["Send",&second]).await;
+    act(&app,&["click","Conversations"]).await;
+    screen(&app,"ART-14: conversations list",&["New conversation"],&[&first,&second]).await;
+    let session=app.history()[0]["session"].as_str().unwrap().to_owned();
+    let app=app.restart(&[("OPEN_CONVERSATION",&session)]).await;
+    act(&app,&["click","Artifacts"]).await;
+    for (d,yes,no) in [(&b,&second,&first),(&a,&first,&second)] {
+        show(&app,d).await;
+        if d==&b {
+            screen(&app,"ART-15: restarted hidden",&[body(d)],&["Send",yes]).await;
+            act(&app,&["click","Chat"]).await;
+        }
+        screen(&app,"ART-14: reopened after restart",&[yes,"Send"],&[no]).await;
+    }
+}
+
+fn version_number(word:&str)->Option<u64> {
+    word.strip_prefix(['v','V']).unwrap_or(word).parse().ok()
+}
+
+pub(super) async fn check_context(app:&App,slug:&str,d:&Value,version:u64) {
+    let msg=send(app,d).await;
+    let calls=app.file("agent/claude_calls.jsonl");
+    let request=calls.lines().rev().filter_map(|line|serde_json::from_str::<Value>(line).ok())
+        .find(|call|call["input"].as_str().is_some_and(|s|s.contains(&msg))).unwrap_or_default();
+    let input=request["input"].as_str().unwrap_or_default();
+    // Ignore punctuation and layout. Prefer a labelled version over unrelated numbers;
+    // a bare number is unambiguous when it is the only one in this random-word prompt.
+    let words:Vec<_>=input.split(|c:char|!c.is_alphanumeric()).filter(|w|!w.is_empty()).collect();
+    let labelled=words.windows(2).find(|pair|pair[0].eq_ignore_ascii_case("version"))
+        .map(|pair|pair[1]);
+    let numbers:Vec<_>=words.iter().filter_map(|w|version_number(w)).collect();
+    let viewed=match labelled {
+        Some(value)=>version_number(value),
+        None=>match numbers.as_slice() { [only]=>Some(*only), _=>None },
+    };
+    assert!(words.contains(&slug) && words.contains(&title(d)) && viewed==Some(version),
+        "ART-16: sent {msg}; expected {slug} {} v{version} in agent request; got {request}",title(d));
+}
+
+/// ART-15, CHAT-3, CHAT-4
+#[tokio::test]
+async fn compact_beside_board() {
+    let app=App::start("agy",&[],&[]).await;
+    app.click_dot().await;
+    let d=document();
+    put(&app,&word(),&d,200).await;
+    act(&app,&["click","Artifacts"]).await;
+    show(&app,&d).await;
+    let message=word();
+    act(&app,&["send",&message]).await;
+    screen(&app,"ART-15: message completed",&[body(&d),&message,"Send"],&["Stop"]).await;
+    act(&app,&["click","Context"]).await;
+    assert!(eventually(async || {
+        let calls=app.file("agy/agy_calls.jsonl");
+        let mut requests=calls.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok());
+        let Some(turn)=requests.find(|r|r["input"].as_str().is_some_and(|s|s.contains(&message))) else {return false};
+        requests.any(|r|r["conversation"]==turn["conversation"] &&
+            serde_json::from_str::<Value>(r["input"].as_str().unwrap_or_default())
+                .is_ok_and(|input|input["message"]["content"]=="/compact"))
+    }).await,"ART-15 CHAT-3 CHAT-4: clicked context after {message}; expected /compact in that conversation, got {}",app.file("agy/agy_calls.jsonl"));
+    screen(&app,"ART-15: compacted beside board",&[body(&d),"Send"],&["Stop","Compacting"]).await;
+}

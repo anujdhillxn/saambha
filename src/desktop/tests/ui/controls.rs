@@ -85,7 +85,7 @@ pub(super) fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), S
     let rail = find(&world.card, "rail").unwrap();
     let buttons = shown_children(&rail);
     let names: Vec<String> = buttons.iter().filter_map(|b| b.tooltip_text()).map(|t| t.split(':').next().unwrap().to_string()).collect();
-    if names != ["Conversations", "Tasks", "Artifacts", "Agents", "Logs", "Settings"] {
+    if names != ["Conversations", "Tasks", "Artifacts", "Logs", "Settings"] {
         problems.push(format!("the rail has {names:?}"));
     }
     let tops: Vec<f32> = buttons.iter().map(|b| bounds(b, &world.card).y()).collect();
@@ -113,12 +113,11 @@ pub(super) fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), S
     for (what, clicked, expected) in [
         ("Tasks", &buttons[1], section(1, "Tasks")),
         ("Artifacts", &buttons[2], section(2, "Artifacts")),
-        ("Agents", &buttons[3], section(3, "Agents")),
-        ("Agents again", &buttons[3], section(3, "Agents")),
+        ("Artifacts again", &buttons[2], section(2, "Artifacts")),
         ("the header's toggle", &header_toggle, (false, None, vec![])),
-        ("the header's toggle again", &header_toggle, section(3, "Agents")),
-        ("Logs", &buttons[4], section(3, "Agents")),
-        ("Settings", &buttons[5], section(5, "Settings")),
+        ("the header's toggle again", &header_toggle, section(2, "Artifacts")),
+        ("Logs", &buttons[3], section(2, "Artifacts")),
+        ("Settings", &buttons[4], section(4, "Settings")),
         ("Conversations", &buttons[0], section(0, "Conversations")),
     ] {
         click(clicked);
@@ -130,7 +129,7 @@ pub(super) fn the_rail_picks_the_sidebars_section(world: &World) -> Result<(), S
     report(problems)
 }
 
-/// CHAT-21 through CHAT-23: the pages replace the conversation, with their controls on its left edge.
+/// CHAT-21 through CHAT-23, AGENT-6, AGENT-7: the pages replace the conversation, with their controls on its left edge.
 pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -> Result<(), String> {
     fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
         if let Some(label) = widget.downcast_ref::<gtk::Label>() && widget.get_visible() { found.push(label.label().to_string()); }
@@ -147,7 +146,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
     let listed = find(&world.card, "sidebar").unwrap().get_visible();
     let mut problems = Vec::new();
     let rail = shown_children(&find(&world.card, "rail").unwrap());
-    rail[5].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    rail[4].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
     show_listing(world, true);
     let sidebar = find(&world.card, "sidebar").unwrap();
     let list = find(&sidebar, "settings-list").unwrap();
@@ -158,7 +157,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         rows
     };
     let names: Vec<String> = rows.iter().map(|r| { let mut l = Vec::new(); labels(r.upcast_ref(), &mut l); l.join("") }).collect();
-    if names != ["Harnesses", "Voice", "Desktop", "Advanced", "About"] {
+    if names != ["Harnesses", "Agents", "Voice", "Desktop", "Advanced", "About"] {
         problems.push(format!("the Settings sidebar lists {names:?}"));
     }
     if buttons(&list) > 0 {
@@ -179,10 +178,11 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         let notify = glib::subclass::SignalId::lookup("notify", gtk::Window::static_type()).unwrap();
         assert!(!glib::signal::signal_has_handler_pending(&world._window, notify, Some(glib::Quark::from_str("is-active")), true));
         wait_for(|| root.upgrade().is_none() && widgets.iter().all(|w| w.upgrade().is_none()), "Settings component and groups freed");
-        if sidebar { show_listing(world, true); } else { rail[5].clone().downcast::<gtk::Button>().unwrap().emit_clicked(); }
+        if sidebar { show_listing(world, true); } else { rail[4].clone().downcast::<gtk::Button>().unwrap().emit_clicked(); }
     };
     for (row, expected) in rows.iter().zip([
         &["Harnesses", "Model", "Effort"][..],
+        &["Agents", "ui-agent", "Lays out panels", "Harness: claude", "Writes: src", "Memory: 2G"],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
         &["Skills directory", "Agent timeout (seconds)"],
@@ -206,7 +206,15 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         if all(&view, "settings-title").len() != 1 || shown().iter().filter(|s| *s == title).count() != 1 {
             problems.push(format!("{title} doesn't show its one title once: {:?}", shown()));
         }
-        if names[row.index() as usize] == "Advanced" {
+        if title == "Agents" {
+            let path = world._dir.path().join(AGENT_MD);
+            let given = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, given.replace("2G", "3G")).unwrap();
+            leave(false);
+            wait_for(|| shown().iter().any(|s| s == "Memory: 3G"), "AGENT.md read again as Agents opens again");
+            std::fs::write(&path, given).unwrap();
+        }
+        if title == "Advanced" {
             let entry = find(&view, "agent-timeout").unwrap().downcast::<gtk::Entry>().unwrap();
             let path = world._dir.path().join("preferences.json");
             let saved = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
@@ -265,20 +273,6 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
     rail[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
     if shown_in(&view, &world.card) {
         problems.push("going back to Conversations still shows the Settings page".to_string());
-    }
-    for loading in [true, false] {
-        rail[3].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
-        let page = find(&sidebar, "agents-section").unwrap();
-        if loading {
-            assert!(page.first_child().unwrap().next_sibling().is_none());
-        } else {
-            wait_for(|| shown_children(&page).len() > 1, "agents loaded");
-        }
-        let root = page.downgrade();
-        drop(page);
-        rail[0].downcast_ref::<gtk::Button>().unwrap().emit_clicked();
-        assert!(find(&sidebar, "agents-section").is_none());
-        wait_for(|| root.upgrade().is_none(), "Agents component freed");
     }
     show_listing(world, listed);
     world._window.set_visible(false);

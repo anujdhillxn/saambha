@@ -2,6 +2,7 @@ use super::widgets::{bar, icon_button};
 use super::*;
 use crate::status::State;
 use crate::ui::dot;
+use crate::ui::view::ArtifactPage;
 use gtk::pango;
 
 const POP_OUT: &str = "Pop out";
@@ -14,6 +15,11 @@ pub(super) struct Header {
     pub pop: Box<dyn Fn()>,
     pub sidebar: Box<dyn Fn()>,
     pub details: Box<dyn Fn()>,
+    /// None is the latest version, followed as it changes.
+    pub pick: Box<dyn Fn(Option<i64>)>,
+    pub restore: Box<dyn Fn()>,
+    pub chatting: bool,
+    pub chat: Box<dyn Fn(bool)>,
 }
 
 /// The panel’s handle for naming the current view and making its header the window’s title bar.
@@ -22,6 +28,12 @@ pub(super) struct Bar {
     /// Beside a task’s name, folds its details away without hiding its runs.
     toggle: gtk::Button,
     title: gtk::Label,
+    restore: gtk::Button,
+    versions: gtk::DropDown,
+    chat: gtk::ToggleButton,
+    listed: Rc<RefCell<Vec<i64>>>,
+    /// Blocked while the versions are listed, as GTK's selection changes then too.
+    picked: glib::SignalHandlerId,
     pop: gtk::Button,
     /// Dismisses the card on the stage; the window has its own close button.
     close: gtk::Button,
@@ -68,8 +80,15 @@ impl Component<Bar> for Header {
         let named = gtk::Box::builder().hexpand(true).build();
         named.append(&title);
         named.append(&toggle);
+        let restore = gtk::Button::builder().label("Restore").css_classes(["primary"]).tooltip_text("Save this version as the latest").visible(false).build();
+        let versions = gtk::DropDown::builder().tooltip_text("Version").visible(false).build();
+        versions.update_property(&[gtk::accessible::Property::Label("Version")]);
+        let chat = gtk::ToggleButton::builder().child(&icon::new(icon::CHATS)).css_classes(["icon"]).tooltip_text("Chat")
+            .active(self.chatting).visible(false).build();
+        chat.update_property(&[gtk::accessible::Property::Label("Chat")]);
         let controls = [icon_button(icon::MINIMIZE, "Minimize"), icon_button(icon::MAXIMIZE, "Maximize"), icon_button(icon::QUIT, "Close the window")];
-        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), doing.clone().upcast(), pop.clone().upcast(), close.clone().upcast()];
+        let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), restore.clone().upcast(), versions.clone().upcast(),
+            chat.clone().upcast(), doing.clone().upcast(), pop.clone().upcast(), close.clone().upcast()];
         parts.extend(controls.iter().map(|button| button.clone().upcast()));
         let header = bar(&parts);
         let [minimize, maximize, quit] = &controls;
@@ -88,8 +107,16 @@ impl Component<Bar> for Header {
         pop.connect_clicked(move |_| (self.pop)());
         list_button.connect_clicked(move |_| (self.sidebar)());
         toggle.connect_clicked(move |_| (self.details)());
+        restore.connect_clicked(move |_| (self.restore)());
+        chat.connect_toggled(move |chat| (self.chat)(chat.is_active()));
+        let listed = Rc::new(RefCell::new(Vec::new()));
+        let picked = versions.connect_selected_notify(glib::clone!(#[strong] listed, move |versions| {
+            let at = versions.selected() as usize;
+            let version = listed.borrow().get(at).copied();
+            if version.is_some() { (self.pick)(version.filter(|_| at > 0)); }
+        }));
         (header.clone().upcast(), Bar {
-            header, handle: gtk::WindowHandle::new(), list_button, title, toggle, pop, close, controls, doing, doing_state,
+            restore, versions, chat, listed, picked, header, handle: gtk::WindowHandle::new(), list_button, title, toggle, pop, close, controls, doing, doing_state,
         })
     }
 }
@@ -135,6 +162,21 @@ impl Bar {
     pub fn name(&self, title: &str) {
         self.title.set_label(title);
         self.title.set_tooltip_text(Some(title));
+    }
+
+    pub fn show_artifact(&self, page: Option<&ArtifactPage>) {
+        self.chat.set_visible(page.is_some());
+        self.restore.set_visible(page.is_some_and(|page| !page.latest()));
+        self.versions.set_visible(page.is_some_and(|page| page.versions.len() > 1));
+        let Some(page) = page else { return };
+        self.versions.block_signal(&self.picked);
+        if *self.listed.borrow() != page.versions {
+            self.listed.replace(page.versions.clone());
+            let names: Vec<String> = page.versions.iter().map(|version| format!("v{version}")).collect();
+            self.versions.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+        }
+        self.versions.set_selected(page.versions.iter().position(|version| *version == page.version).map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
+        self.versions.unblock_signal(&self.picked);
     }
 
     pub fn task_details(&self, collapsed: Option<bool>) {
