@@ -124,7 +124,9 @@ section (CHAT-10).
   the artifact (`PUT /artifacts/{slug}` or `saambha artifact set`) updates the artifact beside the chat in
   place (ART-5).
 - **ART-17** When at least one artifact exists, a top-level conversation's row menu in *Conversations*
-  (CHAT-8) offers *Open in artifact*, listing saved artifacts alphabetically by title. Picking an artifact
-  moves that conversation into that artifact's conversations (unpinning it if pinned, removing it from the
-  default *Conversations* list, and selecting it in that artifact's chat switcher) and opens that artifact
-  with the side chat visible on that conversation. The move persists across restarts.
+  (CHAT-8) offers *Open in artifact*, which opens a submenu beside the menu on hover (and on click or
+  keyboard activation) listing saved artifacts alphabetically by title; moving the pointer to another item
+  closes the submenu. Picking an artifact moves that conversation into that artifact's conversations
+  (unpinning it if pinned, removing it from the default *Conversations* list, and selecting it in that
+  artifact's chat switcher) and opens that artifact with the side chat visible on that conversation. The move
+  persists across restarts.
