@@ -49,24 +49,26 @@ impl Services {
                 return;
             }
         };
-        let tail = Arc::new(Mutex::new(OutputTail::default()));
-        let stdout = child.stdout.take().map(|r| tokio::spawn(drain_output(r, tail.clone())));
-        let stderr = child.stderr.take().map(|r| tokio::spawn(drain_output(r, tail.clone())));
+        let tail = Mutex::new(OutputTail::default());
+        let (stdout, stderr) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+        let finished = async {
+            tokio::join!(drain_output(stdout, &tail), drain_output(stderr, &tail));
+            // Reaped only once the output ends: until then the shell's PID, which is its group's ID,
+            // can't be reused, so Stop can still kill the children it left behind.
+            child.wait().await
+        };
         let status = tokio::select! {
-            status = child.wait() => status,
+            status = finished => status,
             () = watch.stop.notified() => {
                 log::info!("WATCH {} stopped by the user", watch.id);
                 if let Some(pid) = child.id() {
                     kill_group(pid);
                 }
                 let _ = child.wait().await;
-                drop(watch);
                 return;
             }
         };
-        if let Some(task) = stdout { let _ = task.await; }
-        if let Some(task) = stderr { let _ = task.await; }
-        let output = std::mem::take(&mut *tail.lock().unwrap()).finish();
+        let output = tail.into_inner().unwrap().finish();
         drop(watch);
         let ended = match status {
             Ok(s) => s.code().map(|c| format!("exited {c}")).unwrap_or_else(|| format!("ended ({s})")),
@@ -173,6 +175,29 @@ mod tests {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_ne!(unsafe { libc::kill(child_pid, 0) }, 0);
+        assert!(w.assistant.asked.lock().unwrap().is_empty());
+    }
+
+    // WATCH-4
+    #[tokio::test]
+    async fn stop_watch_kills_a_child_holding_the_output_after_the_shell_exited_without_waking() {
+        let w = world();
+        let pids_file = w.dir.path().join("pids");
+        let id = w.services.watch("c1", &format!("sleep 60 & echo $$ $! > {}", pids_file.display()), None).unwrap();
+        let pids = || std::fs::read_to_string(&pids_file).unwrap_or_default();
+        soon(|| pids().ends_with('\n')).await;
+        let pids: Vec<i32> = pids().split_whitespace().map(|pid| pid.parse().unwrap()).collect();
+        let running = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.rsplit(')').next().unwrap().starts_with(" Z"));
+        soon(|| !running(pids[0])).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(running(pids[1]));
+        assert_eq!(w.services.status.activity().watching.len(), 1);
+
+        w.services.stop_watch(id);
+        soon(|| w.services.status.activity().watching.is_empty()).await;
+        soon(|| !running(pids[1])).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(w.assistant.asked.lock().unwrap().is_empty());
     }
 }

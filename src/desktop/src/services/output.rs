@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 /// Most combined output kept from a watched command, trimmed to the tail.
 pub(super) const WATCH_OUTPUT_BYTES: usize = 16_384;
@@ -39,7 +39,7 @@ impl OutputTail {
     }
 }
 
-pub(super) async fn drain_output(mut reader: impl tokio::io::AsyncRead + Unpin, tail: Arc<Mutex<OutputTail>>) {
+pub(super) async fn drain_output(mut reader: impl tokio::io::AsyncRead + Unpin, tail: &Mutex<OutputTail>) {
     use tokio::io::AsyncReadExt;
     let mut buf = [0u8; 4096];
     while let Ok(n) = reader.read(&mut buf).await {

@@ -77,7 +77,7 @@ async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
         "DOT-1: expected dot back to Ready after watch finished, got {:?}", dot(&app).await);
 }
 
-/// WATCH-4, WATCH-5
+/// WATCH-2, WATCH-4, WATCH-5
 #[tokio::test]
 async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local_only() {
     let app = App::start("claude", &[], &[]).await;
@@ -101,30 +101,47 @@ async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local
         app.click_dot().await;
     }
 
-    let pid_file = app.work.path().join("watched-child.pid");
-    let cmd = format!("sleep 60 & echo $! > {}; wait", pid_file.display());
-    let started = app.cli(&["watch", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
-    assert!(started.status.success(), "saambha watch failed: {started:?}");
+    // With exit, sleep holds the output pipe open after the shell is gone.
+    for tail in ["wait", "exit 0"] {
+        let file = app.work.path().join(word());
+        let cmd = format!("sleep 60 & echo $$ $! > '{}'; {tail}", file.display());
+        let entries = history(&app).len();
+        let calls = app.agent_calls().len();
+        let started = app.cli(&["watch", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
+        assert!(started.status.success(), "WATCH-4: watch {cmd:?} failed: {started:?}");
+        let pids = || std::fs::read_to_string(&file).unwrap_or_default();
+        let pair = || {
+            let raw = pids();
+            let mut fields = raw.split_whitespace();
+            Some((fields.next()?.parse::<i32>().ok()?, fields.next()?.parse::<i32>().ok()?))
+        };
+        assert!(eventually(async || pair().is_some_and(|(shell, child)| {
+            support::running(shell) == (tail == "wait") && support::running(child)
+        })).await, "WATCH-4: expected {cmd:?} to leave child running and shell running only for wait; shell and child PIDs: {:?}", pids());
+        let (shell, child) = pair().unwrap();
+        assert_eq!(here.post("/stop", None).await.0, StatusCode::OK,
+            "WATCH-4: expected /stop to succeed while watching {cmd:?}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(support::running(child) && support::running(shell) == (tail == "wait"),
+            "WATCH-4: /stop interrupted {cmd:?}; shell {shell}, child {child}");
 
-    assert!(eventually(async || pid_file.exists() && !std::fs::read_to_string(&pid_file).unwrap_or_default().trim().is_empty()).await);
-    let child_pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let stop = format!("Stop watching {cmd}");
+        assert!(eventually(async || app.on_screen().await.contains(&stop)).await,
+            "WATCH-4: expected {stop:?} with child {child} holding output open, saw {:?}", app.on_screen().await);
+        app.click(&stop).await;
 
-    // WATCH-4: /stop leaves the watched command running.
-    let before_calls = app.agent_calls().len();
-    assert_eq!(here.post("/stop", None).await.0, StatusCode::OK);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(support::running(child_pid), "WATCH-4: /stop killed the watched command");
-
-    // WATCH-2 & WATCH-4: the chat shows the watch's Stop button; clicking it kills the child without waking Saambha.
-    let stop_label = format!("Stop watching {cmd}");
-    assert!(eventually(async || app.on_screen().await.iter().any(|s| s == &stop_label)).await,
-        "WATCH-2/WATCH-4: expected {stop_label:?} on screen, got {:?}", app.on_screen().await);
-    app.click(&stop_label).await;
-
-    assert!(eventually(async || !support::running(child_pid)).await,
-        "WATCH-4: clicking per-watch Stop didn't kill child process {child_pid}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(app.agent_calls().len(), before_calls, "WATCH-4: cancelled watch woke Saambha");
+        assert!(eventually(async || !support::running(child) && !support::running(shell)).await,
+            "WATCH-4: clicked {stop:?} but shell {shell} or child {child} is still running");
+        assert!(eventually(async || {
+            let screen = app.on_screen().await;
+            screen.iter().any(|s| s == "Close") && !screen.iter().any(|s| s.contains(&cmd))
+        }).await, "WATCH-4: clicked {stop:?}; expected watch gone from open chat, saw {:?}", app.on_screen().await);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(history(&app).len(), entries,
+            "WATCH-4: clicked {stop:?}; expected no completion in {conversation}, history: {:?}", history(&app));
+        assert_eq!(app.agent_calls().len(), calls,
+            "WATCH-4: clicked {stop:?}; expected no new agent call in {conversation}");
+    }
 }
 
 /// Every node shown inside a list item (the sidebar's entries), as "role\tname\tdescription\tactions".
