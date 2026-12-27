@@ -13,7 +13,7 @@ use support::{App, Node, desktop, fake, nodes, prepare_work};
 /// while it wasn't (CHAT-22: dimmed, then brightened).
 const BRIGHTER: f64 = 1.25;
 
-const PAGES: [&str; 5] = ["Harnesses", "Voice", "Desktop", "Advanced", "About"];
+const PAGES: [&str; 6] = ["Harnesses", "Agents", "Voice", "Desktop", "Advanced", "About"];
 const ROWS: [&str; 4] = ["Codex CLI", "Claude Code", "Antigravity CLI", "Local model (Ollama)"];
 const BUTTONS: [&str; 4] = ["button", "push button", "toggle button", "radio button"];
 const SWITCHES: [&str; 2] = ["switch", "check box"];
@@ -84,6 +84,9 @@ async fn harness_segments_show_readiness_with_install_or_sign_in_for_the_selecte
     let (app, did) = on_harnesses().await;
 
     let tree = nodes(&app).await;
+    let rows = PAGES.map(|page| tree.iter().position(|n| n.name == page && !BUTTONS.contains(&n.role.as_str())));
+    assert!(rows.windows(2).all(|pair| pair[0] < pair[1]),
+        "CHAT-21: {did}; expected Settings rows in order {PAGES:?}; positions {rows:?}; tree: {tree:?}");
     for page in PAGES {
         assert!(tree.iter().any(|n| n.name == page && !BUTTONS.contains(&n.role.as_str())),
             "CHAT-21: {did}; expected {page:?} listed as a row, not a button; tree: {tree:?}");

@@ -1,5 +1,8 @@
 use super::*;
 
+/// The definition of the agent of a repo named in agent_repos, in the world's folder.
+pub(super) const AGENT_MD: &str = "agent-repo/.saambha/agents/ui-agent/AGENT.md";
+
 /// The panel of a server with a local model (for the context count and model list), a history of two
 /// conversations, and a fake Ollama with two models made for Saambha.
 pub(super) fn world() -> World {
@@ -65,11 +68,13 @@ pub(super) fn world() -> World {
     std::fs::write(dir.path().join("agents/tasks.json"), json!({"agent-task": {"agent": "saambha-code", "parent": "current", "repo": "/repo",
         "rev": "abc", "workspace": {"dir": "/agents/saambha-code/tasks/agent-task", "base": "abc", "writes": [":(top)desktop"]}}}).to_string()).unwrap();
     std::fs::write(dir.path().join("subtasks.json"), json!({"plain-subtask": "current"}).to_string()).unwrap();
+    std::fs::create_dir_all(dir.path().join("agent-repo/.saambha/agents/ui-agent")).unwrap();
+    std::fs::write(dir.path().join(AGENT_MD), "---\nname: ui-agent\ndescription: Lays out panels\nharness: claude\nwrites: src\nmemory: 2G\n---\nYou lay out panels.\n").unwrap();
     let vars: HashMap<String, String> = [
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
         ("DATABASE", path("saambha.sqlite3")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")), ("SUBTASKS_FILE", path("subtasks.json")),
-        ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
+        ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("AGENT_REPOS", path("agent-repo")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();

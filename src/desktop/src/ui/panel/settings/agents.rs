@@ -1,54 +1,45 @@
-//! The sidebar's Agents section: the agents main Saambha can hand tasks to, with what their AGENT.md
-//! gives them, read afresh each time it opens.
+//! The agents main Saambha can hand tasks to, with what their AGENT.md gives them, read afresh each
+//! time the page opens.
 
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Component, Scope};
 use gtk::prelude::*;
 
+use super::{Component, Page, Scope, Server, group, label};
 use crate::agents::Agent;
-use crate::ui::panel::widgets::fitted;
-use crate::ui::server::Server;
-use crate::ui::theme;
 
-pub(super) struct Agents(pub Server);
+pub(super) struct Agents {
+    pub(super) server: Server,
+}
 
 impl Component for Agents {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, ()) {
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["agents-section"]).spacing(theme::SPACE_M).build();
-        content.append(&wrapped("Agents", "agents-heading"));
-        let entries = content.clone();
-        scope.spawn(async move {
-            match self.0.agents().await {
-                Ok(agents) if agents.is_empty() => entries.append(&gtk::Label::builder().label("No agents").css_classes(["empty"]).build()),
-                Ok(agents) => {
-                    for (agent, model) in &agents {
-                        entries.append(&entry(agent, model));
+        Page::Agents.build(|body| {
+            let body = body.clone();
+            scope.spawn(async move {
+                match self.server.agents().await {
+                    Ok(agents) if agents.is_empty() => group(&body).append(&label("No agents", "setting-note")),
+                    Ok(agents) => {
+                        for (agent, model) in &agents {
+                            entry(&group(&body), agent, model);
+                        }
                     }
+                    Err(why) => group(&body).append(&label(&why, "setting-note")),
                 }
-                Err(why) => entries.append(&wrapped(&why, "empty")),
-            }
-        });
-        (content.upcast(), ())
+            });
+        })
     }
 }
 
-fn wrapped(text: &str, class: &str) -> gtk::Label {
-    fitted(gtk::Label::builder().label(text).css_classes([class]).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build())
-}
-
-/// [agent]'s entry: its name, description and repo, then its settings.
-fn entry(agent: &Agent, model: &str) -> gtk::Box {
-    let entry = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["agent"]).spacing(theme::SPACE_XXS).build();
+fn entry(entry: &gtk::Box, agent: &Agent, model: &str) {
     entry.update_property(&[gtk::accessible::Property::Label(&agent.definition.name)]);
-    entry.append(&wrapped(&agent.definition.name, "agent-name"));
-    entry.append(&wrapped(&agent.definition.description, "agent-about"));
-    entry.append(&wrapped(&agent.repo.display().to_string(), "agent-repo"));
+    entry.append(&label(&agent.definition.name, "setting-name"));
+    entry.append(&label(&agent.definition.description, "setting-note"));
+    entry.append(&label(&agent.repo.display().to_string(), "setting-note"));
     for (key, value) in settings(agent, model) {
-        entry.append(&wrapped(&format!("{key}: {value}"), "agent-setting"));
+        entry.append(&label(&format!("{key}: {value}"), "setting-note"));
     }
-    entry
 }
 
 /// What [agent]'s AGENT.md gives it, by name, [model] being the one it runs.

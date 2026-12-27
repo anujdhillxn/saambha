@@ -1,6 +1,7 @@
 //! In-place preferences. Each field changes its own setting without replacing the open chat.
 
 mod advanced;
+mod agents;
 mod voice;
 
 use std::cell::RefCell;
@@ -17,14 +18,15 @@ use crate::ui::server::Server;
 use crate::ui::{setup, theme};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Harnesses, Voice, Desktop, Advanced, About }
+enum Page { Harnesses, Agents, Voice, Desktop, Advanced, About }
 
 impl Page {
-    const ALL: [Self; 5] = [Self::Harnesses, Self::Voice, Self::Desktop, Self::Advanced, Self::About];
+    const ALL: [Self; 6] = [Self::Harnesses, Self::Agents, Self::Voice, Self::Desktop, Self::Advanced, Self::About];
 
     fn name(self) -> &'static str {
         match self {
             Self::Harnesses => "Harnesses",
+            Self::Agents => "Agents",
             Self::Voice => "Voice",
             Self::Desktop => "Desktop",
             Self::Advanced => "Advanced",
@@ -79,6 +81,7 @@ impl SettingsSection {
                 server: self.server.clone(),
                 window: self.view.root().and_downcast::<gtk::Window>().unwrap(),
             }),
+            Page::Agents => self.place.show(agents::Agents { server: self.server.clone() }),
             Page::Voice => self.place.show(voice::Voice { server: self.server.clone(), section: Rc::downgrade(self) }),
             Page::Desktop => self.place.show(Desktop),
             Page::Advanced => self.place.show(advanced::Advanced { server: self.server.clone() }),
