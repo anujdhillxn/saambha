@@ -227,7 +227,7 @@ async fn closed_after_use_while_typing_run_continues() {
 
 async fn after_use(window: bool, working: bool) {
     let _alone = ONE_AT_A_TIME.lock().await;
-    let (app, sessions) = loaded_chat(5).await;
+    let (app, sessions) = loaded_chat(5, false).await;
     for (i, session) in sessions.iter().enumerate() {
         if i > 0 {
             app.click_dot().await;
@@ -306,10 +306,23 @@ async fn drag_dot_immediately_after_closing_card() {
 }
 
 
-async fn loaded_chat(count: usize) -> (App, Vec<String>) {
+async fn loaded_chat(count: usize, long_replies: bool) -> (App, Vec<String>) {
     let sessions: Vec<_> = (0..count).map(|_| format!("bench-{:x}", rand_word())).collect();
     let history: Vec<_> = sessions.iter().flat_map(|session| {
         let mut entries = conversation(session, EXCHANGES);
+        if long_replies {
+            for entry in entries.iter_mut().rev().take(4) {
+                let paragraph = |count: usize| (0..count).map(|_| format!(
+                    "Compare the **batch totals** in `report.csv` with the *previous* [report](https://example.com/{:x}) before publishing the results.",
+                    rand_word())).collect::<Vec<_>>().join(" ");
+                let details = json!({"type": "stack", "children": [
+                    json!({"type": "text", "text": paragraph(2)}),
+                    json!({"type": "list", "items": [paragraph(2), paragraph(3), paragraph(2), paragraph(3)]}),
+                    json!({"type": "text", "text": paragraph(6)}),
+                ]});
+                entry["details"] = json!(details.to_string());
+            }
+        }
         entries[0]["said"] = json!(format!("Command First {session}"));
         entries[0]["title"] = json!(session);
         entries[EXCHANGES - 1]["said"] = json!(format!("Command Last {session}"));
@@ -330,21 +343,43 @@ async fn scroll_through(app: &App, session: &str, spec: &str) {
         "{spec}: scrolled {session} to the top repeatedly, never saw {first} in the viewport: {scroll:?}");
 }
 
+fn interface_cpu(pid: u32) -> Duration {
+    let path = format!("/proc/{pid}/task/{pid}/schedstat");
+    let stat = fs::read_to_string(&path).unwrap_or_else(|e| panic!("COST-6: expected interface runtime in {path}: {e}"));
+    let ns = stat.split_whitespace().next().and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("COST-6: expected runtime in nanoseconds in {path}, got {stat:?}"));
+    Duration::from_nanos(ns)
+}
+
 /// COST-6
 #[tokio::test]
 #[ignore = "on-demand release build cost measurement"]
 async fn open_after_switching() {
     let _alone = ONE_AT_A_TIME.lock().await;
-    let (app, sessions) = loaded_chat(6).await;
+    let (app, sessions) = loaded_chat(6, true).await;
+    let mut times = Vec::new();
+    let mut switched = tokio::time::Instant::now();
     for pair in sessions.windows(2) {
         scroll_through(&app, &pair[0], "COST-6").await;
-        app.pick(&pair[1]).await;
+        let target = &pair[1];
+        let before = interface_cpu(app.pid());
+        app.pick(target).await;
+        switched = tokio::time::Instant::now();
+        // Reading the accessibility tree itself costs interface CPU.
+        sleep(Duration::from_secs(3)).await;
+        let cpu = interface_cpu(app.pid()) - before;
+        times.push(cpu);
+        eprintln!("COST-6: picked {target}; interface CPU over 3 s: {cpu:?}");
+        let last = format!("Command Last {target}");
+        let shown = app.on_screen().await;
+        assert!(shown.iter().any(|s| s.contains(&last)),
+            "COST-6: picked {target}; expected {last} after 3 s, saw {shown:?}");
     }
-    let switched = tokio::time::Instant::now();
-    let last = format!("Command Last {}", sessions.last().unwrap());
-    let case = format!("COST-6: switched after scrolling through five conversations; expected {last} (PSS + SwapPss)");
-    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&last))).await,
-        "{case}; saw {:?}", app.on_screen().await);
+    let case = "COST-6: switched after scrolling through five conversations (PSS + SwapPss)".to_string();
+    times.sort_unstable();
+    let median = times[times.len() / 2];
+    assert!(median < Duration::from_millis(650),
+        "{case}: expected median interface CPU under 0.65 s over 3 s after picking, got {median:?} across {times:?}");
     tokio::time::sleep_until(switched + Duration::from_secs(10)).await;
     let memory = memory_mb(app.pid(), true);
     assert!(memory > 0.0 && memory < 50.0, "{case}: expected under 50 MB after 10 s, got {memory:.2} MB");
@@ -377,7 +412,7 @@ async fn long_chat(app: &App, case: &str, used: u64) {
 async fn open_on_a_conversation_with_a_long_transcript() {
     use std::io::Write;
     let _alone = ONE_AT_A_TIME.lock().await;
-    let (app, sessions) = loaded_chat(1).await;
+    let (app, sessions) = loaded_chat(1, false).await;
     let message = format!("Work {:x}", rand_word());
     app.type_in_chat(&message).await;
     let case = format!("sent {message:?} on Claude, transcript of {TRANSCRIPT_MB} MB");

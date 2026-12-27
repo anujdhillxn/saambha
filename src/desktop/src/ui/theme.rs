@@ -169,6 +169,8 @@ pub const MODEL_NAME_CHARS: i32 = 12;
 pub const SEARCH_CHARS: i32 = 1;
 /// The conversation's side of the panel.
 pub const CONVERSATION_WIDTH: i32 = 400;
+/// The conversation's narrowest, in a window: what the card's hairlines leave it there.
+pub const CONVERSATION_NARROWEST: i32 = CONVERSATION_WIDTH - 2 * HAIRLINE;
 pub const PANEL_TALLEST: i32 = 740;
 /// Leave room for the harness and effort controls when the model list scrolls.
 pub const MODEL_LIST_HEIGHT: i32 = PANEL_TALLEST / 2;

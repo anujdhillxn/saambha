@@ -71,7 +71,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 49] = [
+    let checks: [(&str, Check); 50] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -82,6 +82,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("the_rail_picks_the_sidebars_section", the_rail_picks_the_sidebars_section),
         ("settings_lists_its_pages_and_shows_the_picked_one", settings_lists_its_pages_and_shows_the_picked_one),
         ("in_the_window_the_header_is_its_title_bar", in_the_window_the_header_is_its_title_bar),
+        ("the_smallest_window_keeps_the_conversations_width", the_smallest_window_keeps_the_conversations_width),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
         ("live_draft_stays_visible", live_draft_stays_visible),
@@ -136,7 +137,8 @@ pub(super) fn run() -> std::process::ExitCode {
             }
         }
     }
-    let alone: [(&str, LoneCheck); 7] = [
+    let alone: [(&str, LoneCheck); 8] = [
+        ("a_scrolled_column_measures_only_its_height_at_a_width", a_scrolled_column_measures_only_its_height_at_a_width),
         ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
         ("conversations_are_searched_and_shown_by_category", conversations_are_searched_and_shown_by_category),
         ("sidebar_lists_come_in_pages_that_fit", sidebar_lists_come_in_pages_that_fit),

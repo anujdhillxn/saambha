@@ -149,7 +149,7 @@ impl Component<Rc<ChatView>> for Chat {
         chat.add_weak_ref_notify_local(|| {
             glib::idle_add_local_once(|| unsafe { libc::malloc_trim(0); });
         });
-        let root = Column::new(&chat);
+        let root = Column::scrolled(&chat);
         let content = Rc::new(ChatView {
             server: self.server, state: self.state, chat, draft, showing: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
             scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), scope,

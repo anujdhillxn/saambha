@@ -44,7 +44,7 @@ impl Page {
             .css_classes(["settings-page"]).build();
         group(&body).append(&label(self.name(), "settings-title"));
         fill(&body);
-        (Column::new(&body).upcast(), ())
+        (Column::scrolled(&body).upcast(), ())
     }
 }
 

@@ -14,10 +14,14 @@ pub fn span(width: i32) -> (i32, i32) {
 }
 
 mod imp {
+    use std::cell::Cell;
+
     use super::*;
 
     #[derive(Default)]
-    pub struct Column;
+    pub struct Column {
+        pub scrolled: Cell<bool>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for Column {
@@ -41,8 +45,12 @@ mod imp {
 
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let Some(child) = self.obj().first_child() else { return (0, 0, -1, -1) };
-            let for_size = if orientation == gtk::Orientation::Vertical && for_size >= 0 { span(for_size).1 } else { for_size };
-            let (minimum, natural, _, _) = child.measure(orientation, for_size);
+            let (minimum, natural, _, _) = match orientation {
+                gtk::Orientation::Vertical if for_size >= 0 => child.measure(orientation, span(for_size).1),
+                gtk::Orientation::Vertical if self.scrolled.get() => (0, 0, -1, -1),
+                _ if self.scrolled.get() => (theme::CONVERSATION_NARROWEST, theme::CONVERSATION_NARROWEST, -1, -1),
+                _ => child.measure(orientation, for_size),
+            };
             (minimum, natural, -1, -1)
         }
 
@@ -64,6 +72,15 @@ impl Column {
         let column: Self = glib::Object::new();
         column.set_hexpand(true);
         child.set_parent(&column);
+        column
+    }
+
+    /// A column a scroller holds, which can be long. It measures its child only for its height at a width:
+    /// GTK also asks for sizes that are never shown, and each would lay out every message again. Its
+    /// narrowest is its width in the card, so there GTK measures it at that one width.
+    pub fn scrolled(child: &impl IsA<gtk::Widget>) -> Self {
+        let column = Self::new(child);
+        column.imp().scrolled.set(true);
         column
     }
 }

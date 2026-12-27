@@ -306,7 +306,7 @@ pub(super) fn an_artifact_has_its_own_chats_beside_it(shared: &World) -> Result<
     check_layout(&w, &mut problems);
     let (artifact, beside) = (bounds(&shown(&w).unwrap(), &w.card), bounds(&find(&w.card, "beside").unwrap(), &w.card));
     // The card's border comes off the artifact's side, as it does off the conversation's alone.
-    for (what, side, width) in [("the artifact", artifact, theme::CONVERSATION_WIDTH - 2 * theme::HAIRLINE), ("its chat", beside, theme::CONVERSATION_WIDTH)] {
+    for (what, side, width) in [("the artifact", artifact, theme::CONVERSATION_NARROWEST), ("its chat", beside, theme::CONVERSATION_WIDTH)] {
         if (side.width() - width as f32).abs() > EPSILON {
             problems.push(format!("{what} is {} wide, not {width}", side.width()));
         }
