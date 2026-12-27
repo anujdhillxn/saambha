@@ -55,8 +55,20 @@ fn shown(w: &World) -> Option<gtk::Widget> {
     find(&w.card, "artifact-view").filter(|view| shown_in(view, &w.card))
 }
 
+fn header(w: &World) -> gtk::Widget {
+    find(&w.card, "header").unwrap()
+}
+
 fn title(w: &World) -> Option<String> {
-    find(&shown(w)?, "artifact-title").and_downcast::<gtk::Label>().map(|title| title.label().into())
+    shown(w)?;
+    find(&header(w), "title").and_downcast::<gtk::Label>().map(|title| title.label().into())
+}
+
+fn check_layout(w: &World, problems: &mut Vec<String>) {
+    walk(&w.card, &w.card, problems);
+    for check in [each_headers_items_share_its_centre_line, each_headers_items_are_evenly_spaced, the_header_spans_the_card_above_the_sidebar_and_conversation] {
+        problems.extend(check(w).err());
+    }
 }
 
 fn delete(w: &World, at: i32) {
@@ -181,11 +193,14 @@ pub(super) fn an_open_artifact_changes_in_place(shared: &World) -> Result<(), St
 
     assert_eq!(title(&w).as_deref(), Some("Alpha 2"));
     let labels = labels_in(&view);
+    assert!(!labels.iter().any(|label| label == "Alpha 2"), "the pane repeats the title");
     assert!(["Hello Ada", "Newer", "two"].iter().all(|text| labels.iter().any(|label| label == text)) && !labels.iter().any(|label| label == "one"));
     assert!(tick.has_focus() && ticks()[20] == tick, "the box focused was drawn again");
     assert!(!tick.is_active(), "it was saved unticked");
     assert!((adjustment.value() - at).abs() < f64::from(EPSILON), "it scrolled from {at} to {}", adjustment.value());
 
+    section(&w, "Agents");
+    assert!(shown(&w).is_some(), "Agents closed it");
     for name in ["Conversations", "Tasks", "Settings"] {
         section(&w, name);
         assert!(shown(&w).is_none(), "{name} left it open");
@@ -260,19 +275,20 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     let input = first_of::<gtk::TextView>(&main_widget(&w)).unwrap().buffer();
     let typed = || input.text(&input.start_iter(), &input.end_iter(), false).to_string();
     let said = || all(&w.card, "said").into_iter().filter(|said| shown_in(said, &w.card)).flat_map(|said| labels_in(&said)).collect::<Vec<_>>();
-    let header = || find(&find(&w.card, "header").unwrap(), "title").and_downcast::<gtk::Label>().unwrap().label();
-    let toggle = || button(&shown(&w).unwrap(), "Chat").and_downcast::<gtk::ToggleButton>().unwrap();
+    let named = || find(&header(&w), "title").and_downcast::<gtk::Label>().unwrap().label();
+    let toggle = || button(&header(&w), "Chat").and_downcast::<gtk::ToggleButton>().unwrap();
     let footer = find(&w.card, "footer").unwrap();
     let elsewhere = said();
     assert!(!elsewhere.is_empty());
     input.set_text("for the conversation");
+    assert!(!toggle().get_visible(), "the chat's toggle shows with no artifact open");
 
     open(&w, 0);
-    assert!(toggle().is_active() && shown_in(&footer, &w.card) && said().is_empty());
-    assert_eq!((typed().as_str(), header().as_str()), ("", "Alpha"));
+    assert!(toggle().get_visible() && toggle().is_active() && shown_in(&footer, &w.card) && said().is_empty());
+    assert_eq!((typed().as_str(), named().as_str()), ("", "Alpha"));
     show_listing(&w, listed);
     let mut problems = Vec::new();
-    walk(&w.card, &w.card, &mut problems);
+    check_layout(&w, &mut problems);
     let (artifact, beside) = (bounds(&shown(&w).unwrap(), &w.card), bounds(&find(&w.card, "beside").unwrap(), &w.card));
     // The card's border comes off the artifact's side, as it does off the conversation's alone.
     for (what, side, width) in [("the artifact", artifact, theme::CONVERSATION_WIDTH - 2 * theme::HAIRLINE), ("its chat", beside, theme::CONVERSATION_WIDTH)] {
@@ -287,9 +303,9 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     input.set_text("add a row");
     button(&w.card, "Send").and_downcast::<gtk::Button>().unwrap().emit_clicked();
     let chat = w.services.artifact_conversation("a");
-    wait_for(|| w.services.history.has(&chat), "the message in the artifact's conversation");
-    told(&w);
-    assert_eq!(said(), ["add a row"]);
+    // It's kept before the status says its command runs, which is what has the panel read it.
+    wait_for(|| { told(&w); said() == ["add a row"] }, "the message in the artifact's chat");
+    assert!(w.services.history.has(&chat), "it's in another conversation");
     assert_eq!(w.services.open.shown().as_deref(), Some("current"));
     input.set_text("for a");
     show_listing(&w, true);
@@ -301,7 +317,7 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     settle(&w);
     show_listing(&w, true);
     assert!(!shown_in(&footer, &w.card) && w.placed.get().0 == width - theme::CONVERSATION_WIDTH);
-    walk(&w.card, &w.card, &mut problems);
+    check_layout(&w, &mut problems);
     open(&w, 0);
     assert!(!shown_in(&footer, &w.card) && !toggle().is_active());
     let kept = std::fs::read_dir(w._dir.path()).unwrap().flatten().find(|file| file.file_name() == "artifact_chat.json").expect("whether it's open is kept");
@@ -310,7 +326,8 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     assert!(shown_in(&footer, &w.card), "the conversation's gone with the artifact's");
     assert_eq!((said(), typed().as_str()), (elsewhere, "for the conversation"));
     assert!(find(&w.card, "beside").is_none());
-    assert_eq!(header(), "play some music");
+    assert_eq!(named(), "play some music");
+    assert!(!toggle().get_visible() && !first_of::<gtk::DropDown>(&header(&w)).unwrap().get_visible(), "the artifact's controls stay once it's closed");
 
     section(&w, "Artifacts");
     open(&w, 0);
@@ -664,8 +681,8 @@ pub(super) fn an_older_version_is_only_read_till_restored(_: &World) -> Result<(
     save(&w, "a", "First", "", json!({"type": "check", "text": "one", "done": false}));
     open(&w, 0);
     let view = shown(&w).unwrap();
-    let versions = first_of::<gtk::DropDown>(&view).unwrap();
-    let restore = find(&view, "primary").and_downcast::<gtk::Button>().unwrap();
+    let versions = first_of::<gtk::DropDown>(&header(&w)).unwrap();
+    let restore = find(&header(&w), "primary").and_downcast::<gtk::Button>().unwrap();
     let names = || {
         let model = versions.model().and_downcast::<gtk::StringList>().unwrap();
         (0..).map_while(|n| model.string(n)).map(String::from).collect::<Vec<_>>()
@@ -682,7 +699,7 @@ pub(super) fn an_older_version_is_only_read_till_restored(_: &World) -> Result<(
     assert!(restore.get_visible() && !tick().is_sensitive());
     lay_out(&w);
     let mut problems = Vec::new();
-    walk(&w.card, &w.card, &mut problems);
+    check_layout(&w, &mut problems);
 
     save(&w, "a", "Third", "", json!({"type": "check", "text": "three", "done": false}));
     assert_eq!(title(&w).as_deref(), Some("First"), "a save took it off the version picked");
