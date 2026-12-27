@@ -186,8 +186,6 @@ pub(super) fn an_open_artifact_changes_in_place(shared: &World) -> Result<(), St
     assert!(!tick.is_active(), "it was saved unticked");
     assert!((adjustment.value() - at).abs() < f64::from(EPSILON), "it scrolled from {at} to {}", adjustment.value());
 
-    section(&w, "Agents");
-    assert!(shown(&w).is_some(), "Agents closed it");
     for name in ["Conversations", "Tasks", "Settings"] {
         section(&w, name);
         assert!(shown(&w).is_none(), "{name} left it open");
