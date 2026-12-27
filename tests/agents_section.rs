@@ -1,4 +1,4 @@
-//! The sidebar's Settings and Agents sections (AGENT-4 to AGENT-7, opened from the rail, CHAT-10), from
+//! The Settings Harnesses and Agents pages (AGENT-4 to AGENT-7, opened from the rail, CHAT-10), from
 //! the desktop: its Defaults for new conversations pickers, read and clicked through the accessibility
 //! tree, checked against preferences.json, the chat's own pickers and a restart; and its agents, from
 //! AGENT.md files written to fresh repos (SAAMBHA_AGENT_REPOS) with random names and settings.
@@ -45,7 +45,31 @@ async fn agents(app: &App) -> String {
 }
 
 async fn open_agents(app: &App) {
-    app.click("Agents").await;
+    open_settings(app).await;
+    app.pick(AGENTS).await;
+    expect_agents_page(app).await;
+}
+
+/// CHAT-21, CHAT-23: the selected page takes the conversation's place.
+async fn expect_agents_page(app: &App) {
+    assert!(eventually(async || {
+        let item = desktop(app.pid(), &["item", AGENTS]).await;
+        let shown = app.on_screen().await;
+        String::from_utf8_lossy(&item.stdout).lines().any(|l| l == "state: selected")
+            && !shown.iter().any(|s| matches!(s.as_str(), "Send" | "Effort"))
+    }).await, "CHAT-21: opened Settings on Agents; expected Agents selected instead of Harnesses and no chat composer; saw {:?}", app.on_screen().await);
+    assert!(eventually(async || {
+        let tree = support::nodes(app).await;
+        let Some(edge) = tree.iter().filter(|n| n.name == HARNESSES).map(|n| n.right()).min() else { return false; };
+        let labels: Vec<_> = tree.iter().filter(|n| n.role == "label" && n.shown() && n.at[0] > edge).collect();
+        let Some(title) = labels.iter().find(|n| n.name == AGENTS) else { return false; };
+        let Some(first) = labels.iter().filter(|n| n.at[1] >= title.bottom()).min_by_key(|n| n.at[1]) else { return false; };
+        assert!(labels.iter().filter(|n| n.name == AGENTS).count() == 1,
+            "CHAT-23: picked Agents; expected a single page title; saw {labels:?}");
+        assert!((title.at[0] - first.at[0]).abs() <= 2 && title.at[3] > first.at[3],
+            "CHAT-23: picked Agents; expected title larger than and left aligned with first label; saw {title:?}, {first:?}");
+        true
+    }).await, "CHAT-21, CHAT-23: picked Agents; expected title and first content label below it to the right of Settings list; saw {:?}", support::nodes(app).await);
 }
 
 async fn open_settings(app: &App) {
@@ -353,7 +377,7 @@ async fn the_section_lists_every_agent_with_its_settings_as_they_are() {
 
     open_agents(&app).await;
     let all = [&a, &b, &c];
-    let when = format!("SAAMBHA_AGENT_REPOS={repos} (`saambha agents` lists: {listed:?}); opened the Agents section");
+    let when = format!("SAAMBHA_AGENT_REPOS={repos} (`saambha agents` lists: {listed:?}); opened the Agents page");
     assert!(eventually(async || { let s = agents(&app).await; all.iter().all(|x| entry(&s, x, &[]).is_some()) }).await,
         "AGENT-6: {when}; expected agents {:?}, {:?} and {:?} listed under {AGENTS:?}; it shows:\n{}", a.name, b.name, c.name, agents(&app).await);
     let shown = agents(&app).await;
@@ -369,7 +393,8 @@ async fn the_section_lists_every_agent_with_its_settings_as_they_are() {
     edited.name = a.name.clone();
     edited.write(one.path());
     app.click("Conversations").await;
-    open_agents(&app).await;
+    app.click("Settings").await;
+    expect_agents_page(&app).await;
     let when = format!("rewrote agent {:?}'s AGENT.md (network {}, {} CPUs, {} memory, {} time, credential {}) while the section was closed, then opened it again",
         a.name, if edited.network { "on" } else { "off" }, edited.cpus, edited.memory, edited.time, edited.credentials);
     assert!(eventually(async || agents(&app).await.contains(&edited.credentials)).await,
@@ -393,7 +418,7 @@ async fn an_agent_repo_with_none_adds_none_and_no_agents_shows_only_when_none_ar
     assert!(out.status.success(), "AGENT-6: ran `saambha agents` with SAAMBHA_AGENT_REPOS={}; it failed: {out:?}", empty.path().display());
     let listed = String::from_utf8_lossy(&out.stdout).into_owned();
     let names: Vec<&str> = listed.lines().filter_map(|l| l.split_once(':').map(|(n, _)| n.trim())).filter(|n| !n.is_empty()).collect();
-    let when = format!("SAAMBHA_AGENT_REPOS={} holds no agents (`saambha agents` lists {listed:?}); opened the Agents section", empty.path().display());
+    let when = format!("SAAMBHA_AGENT_REPOS={} holds no agents (`saambha agents` lists {listed:?}); opened the Agents page", empty.path().display());
     app.click_dot().await;
     open_agents(&app).await;
 
@@ -474,7 +499,7 @@ async fn leaving_settings_saves_advanced_field(app: &App) {
 
 /// CHAT-21: no waits for intermediate pages to load.
 async fn rapid_settings_switching_shows_only_last_page_once(app: &App) {
-    let pages = ["Voice", "Desktop", "Advanced", "About", "Harnesses"];
+    let pages = ["Agents", "Voice", "Desktop", "Advanced", "About", "Harnesses"];
     let mut picks = vec!["pick-many"];
     picks.extend(pages.repeat(3));
     picks.push("Desktop");

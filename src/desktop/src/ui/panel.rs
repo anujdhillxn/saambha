@@ -23,7 +23,6 @@ use listing::task_title;
 use sidebar::{Section, mark_on};
 pub use toast::{Toast, ToastAction};
 
-mod agents;
 mod artifact_list;
 mod artifact_view;
 mod artifacts;
@@ -87,7 +86,7 @@ pub struct Panel {
     /// The sidebar's sections, one shown at a time; the rail's buttons for them, in [Section::ALL]'s
     /// order; and the one shown, or last shown while the sidebar is put away.
     sections: gtk::Stack,
-    rail: [gtk::Button; 5],
+    rail: [gtk::Button; 4],
     /// The conversation, with the artifact open, or the Settings page picked, while the sidebar's on Settings.
     views: gtk::Stack,
     state: Rc<PanelState>,

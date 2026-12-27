@@ -1,4 +1,3 @@
-use crate::ui::component::while_mapped;
 use crate::ui::column::Column;
 use super::widgets::{bar, icon_button};
 use super::*;
@@ -13,12 +12,6 @@ impl Panel {
             .visible(listing.load().unwrap_or(true)).build();
         let new_button = icon_button(icon::NEW, "New conversation");
         let sections = gtk::Stack::builder().vexpand(true).build();
-        let agents = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vexpand(true).build();
-        while_mapped(&agents, glib::clone!(#[strong] server, move |view| {
-            let place = Place::new(view);
-            place.show(agents::Agents(server.clone()));
-            place
-        }));
         let (list, settings) = SettingsSection::widgets(server.clone(), state.clone());
         let scrolled = || gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
         let conversations = scrolled();
@@ -26,7 +19,6 @@ impl Panel {
         let artifacts = scrolled();
         for (section, content, extra) in [(Section::Conversations, conversations.clone(), Some(new_button.clone().upcast::<gtk::Widget>())),
                                           (Section::Tasks, tasks.clone(), None), (Section::Artifacts, artifacts.clone(), None),
-                                          (Section::Agents, agents, None),
                                           (Section::Settings, list, None)] {
             let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
             let title = gtk::Label::builder().label(section.name()).css_classes(["sidebar-title"]).xalign(0.0).hexpand(true).build();
@@ -43,7 +35,7 @@ impl Panel {
         });
         let tasks_mark = gtk::Box::builder().css_classes(["mark"]).width_request(theme::MARK).height_request(theme::MARK)
             .halign(gtk::Align::End).valign(gtk::Align::Start).can_target(false).visible(false).build();
-        let [_, tasks_button, _, _, settings_button] = &rail;
+        let [_, tasks_button, _, settings_button] = &rail;
         // Above Settings, at the rail's foot: it opens a window of its own rather than a section.
         let logs_button = icon_button(icon::LOGS, "Logs");
         logs_button.set_halign(gtk::Align::Center);
@@ -136,7 +128,7 @@ impl Panel {
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| {
                 panel.state.section.set(section);
-                if !matches!(section, Section::Artifacts | Section::Agents) {
+                if section != Section::Artifacts {
                     panel.close_artifact();
                     panel.show(None);
                 }
