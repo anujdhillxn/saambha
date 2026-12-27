@@ -135,6 +135,16 @@ pub trait Assistant: Send + Sync {
     }
     /// As ask, with [options] for this run only, which [check] has accepted.
     fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
+    /// The model [picks] names, asked [text] on its own: told only [prompt], with no tools, and nothing kept of
+    /// it. [id] names the run, as a conversation would.
+    fn ask_alone<'a>(&'a self, id: &'a str, prompt: &'a str, text: &'a str, picks: Picks) -> BoxFuture<'a, Answer> {
+        Box::pin(async move {
+            let options = Options {
+                picks: Some(picks), system_prompt: Some(prompt.into()), raw: true, ephemeral: true, tools: Some(Vec::new()), ..Options::default()
+            };
+            self.ask_with(id, text, &options, &|_| {}).await
+        })
+    }
     /// Whether it can run with [options]: if not, why, naming the option.
     fn check(&self, options: &Options) -> Result<(), String> {
         options.only(&[])

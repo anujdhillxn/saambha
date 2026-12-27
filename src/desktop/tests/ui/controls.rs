@@ -26,7 +26,7 @@ pub(super) fn dropdown_selection_is_gray() {
     window.close();
 }
 
-/// CHAT-11, AGENT-4: the same controls in the conversation menu and Settings → Harnesses.
+/// CHAT-11, AGENT-4: the same controls in the conversation menu and Settings → Harnesses & models.
 fn check_picks(root: &gtk::Widget) -> Result<(), String> {
     let segments = find(root, "harness-segments").ok_or("  missing harness segments")?;
     let segment = first_of::<gtk::ToggleButton>(&segments).ok_or("  missing harness toggle")?;
@@ -157,7 +157,7 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         rows
     };
     let names: Vec<String> = rows.iter().map(|r| { let mut l = Vec::new(); labels(r.upcast_ref(), &mut l); l.join("") }).collect();
-    if names != ["Harnesses", "Agents", "Voice", "Desktop", "Advanced", "About"] {
+    if names != ["Harnesses & models", "Agents", "Voice", "Desktop", "Advanced", "About"] {
         problems.push(format!("the Settings sidebar lists {names:?}"));
     }
     if buttons(&list) > 0 {
@@ -181,7 +181,8 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         if sidebar { show_listing(world, true); } else { rail[4].clone().downcast::<gtk::Button>().unwrap().emit_clicked(); }
     };
     for (row, expected) in rows.iter().zip([
-        &["Harnesses", "Model", "Effort"][..],
+        &["Harnesses & models", "Model", "Default for new chats", "Writes chat titles", "Default for scheduled tasks", "Default effort",
+          "Auto-compact threshold", "Show in chat picker"][..],
         &["Agents", "ui-agent", "Lays out panels", "Harness: claude", "Writes: src", "Memory: 2G"],
         &["Voice", "Microphone", "Speaker", "Speaking voice"],
         &["Start on login", "Voice shortcut"],
@@ -198,9 +199,10 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
         wait_for(|| expected.iter().all(|name| shown().iter().any(|s| s == name)), "settings fields");
         if row.index() == 0 {
             check_picks(&view)?;
-            if first_of::<gtk::Switch>(&view).is_some() || shown().iter().any(|s| matches!(s.as_str(), "Harness" | "Codex CLI" | "Claude Code" | "Antigravity CLI" | "Local model (Ollama)")) {
-                problems.push(format!("Harnesses has a Harness label, per-harness rows or switches: {:?}", shown()));
+            if shown().iter().any(|s| matches!(s.as_str(), "Harness" | "Codex CLI" | "Claude Code" | "Antigravity CLI" | "Local model (Ollama)")) {
+                problems.push(format!("Harnesses has a Harness label, per-harness rows: {:?}", shown()));
             }
+            if let Err(why) = a_models_properties_are_saved_as_theyre_changed(world, &view) { problems.push(why); }
         }
         let title = names[row.index() as usize].as_str();
         if all(&view, "settings-title").len() != 1 || shown().iter().filter(|s| *s == title).count() != 1 {
@@ -276,6 +278,95 @@ pub(super) fn settings_lists_its_pages_and_shows_the_picked_one(world: &World) -
     }
     show_listing(world, listed);
     world._window.set_visible(false);
+    report(problems)
+}
+
+/// SETUP-9: a command its harness isn't there to run links to *Harnesses & models*, whichever page was shown last.
+pub(super) fn a_missing_harness_links_to_its_settings(world: &World) -> Result<(), String> {
+    world._window.present();
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    let shown = || { world.panel.show(None); wait_for(|| world.panel.settled(), "the panel to show"); };
+    let open = world.services.open.shown().unwrap();
+    world.services.new_conversation();
+    world.services.harnesses.switch_harness("claude", None); // not installed here
+    shown();
+    first_of::<gtk::TextView>(&main_widget(world)).unwrap().buffer().set_text("hello");
+    button(&world.card, "Send").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+    wait_for(|| world.panel.toast_visible(), "the link to Settings");
+    let link = find(&world.card, "toast-action").unwrap().downcast::<gtk::Button>().unwrap();
+    let mut problems = Vec::new();
+    if link.label().as_deref() != Some("Settings → Harnesses & models") { problems.push(format!("the link says {:?}", link.label())); }
+    link.emit_clicked();
+    let title = || find(&find(&world.card, "settings-view").unwrap(), "settings-title").and_downcast::<gtk::Label>().map(|t| t.label().to_string());
+    let row = first_of::<gtk::ListBoxRow>(&find(&world.card, "settings-list").unwrap()).unwrap();
+    if title().as_deref() != Some("Harnesses & models") || !row.is_selected() {
+        problems.push(format!("the link opens {:?}, its row selected: {}", title(), row.is_selected()));
+    }
+    let started = world.services.open.shown().unwrap();
+    shown_children(&find(&world.card, "rail").unwrap())[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
+    world.services.delete_conversation(&started);
+    world.services.resume(&open);
+    shown();
+    show_listing(world, listed);
+    world._window.set_visible(false);
+    report(problems)
+}
+
+/// AGENT-4, AGENT-5, MODEL-1 to MODEL-4: on *Harnesses & models*, looking at a model changes nothing, and
+/// what's changed is saved for it alone.
+fn a_models_properties_are_saved_as_theyre_changed(world: &World, view: &gtk::Widget) -> Result<(), String> {
+    fn every<W: IsA<gtk::Widget>>(widget: &gtk::Widget, found: &mut Vec<W>) {
+        if let Ok(item) = widget.clone().downcast::<W>() { found.push(item); }
+        let mut child = widget.first_child();
+        while let Some(c) = child { every(&c, found); child = c.next_sibling(); }
+    }
+    let switches = || { let mut found: Vec<gtk::Switch> = Vec::new(); every(view, &mut found); found };
+    let entry = || first_of::<gtk::Entry>(view).unwrap();
+    let notes = || all(view, "setting-note").into_iter().filter(|n| n.get_visible()).filter_map(|n| n.downcast::<gtk::Label>().ok()).map(|n| n.label().to_string()).collect::<Vec<_>>();
+    let badges = |row: usize| all(&all(view, "choice")[row], "role").into_iter().map(|b| b.downcast::<gtk::Label>().unwrap().label().to_string()).collect::<Vec<_>>();
+    let look_at = |row: usize| all(view, "choice")[row].clone().downcast::<gtk::ToggleButton>().unwrap().set_active(true);
+    let path = world._dir.path().join("preferences.json");
+    let saved = || std::fs::read_to_string(&path).ok();
+    let harnesses = &world.services.harnesses;
+    let pair = |model: &str| Pair { harness: "builtin".into(), model: model.into() };
+    let (first, second) = (pair("gemma4:e4b"), pair("gemma4:12b-it-qat"));
+    let mut problems = Vec::new();
+    let mut check = |what: &str, right: bool| if !right { problems.push(format!("{what}: badges {:?} and {:?}, notes {:?}, saved {:?}", badges(0), badges(1), notes(), saved())) };
+
+    let before = saved();
+    check("the default is badged, its switch on and fixed", badges(0) == ["Default"] && switches()[0].is_active() && !switches()[0].is_sensitive());
+    look_at(1);
+    check("looking at a model changes nothing", saved() == before && badges(0) == ["Default"] && !switches()[0].is_active() && switches()[0].is_sensitive());
+
+    for switch in &switches()[..3] { switch.set_active(true); }
+    check("the roles move", badges(0).is_empty() && badges(1) == ["Default", "Titles", "Tasks"] && !switches()[0].is_sensitive());
+    check("the roles are held", Role::ALL.iter().all(|role| harnesses.holder(*role).as_ref() == Some(&second)));
+    for switch in &switches()[1..3] { switch.set_active(false); }
+    check("the roles are given up", badges(1) == ["Default"] && harnesses.title_writer() == second && harnesses.holder(Role::Titles).is_none());
+
+    first_of::<gtk::Scale>(view).unwrap().set_value(2.0);
+    entry().set_text("40"); // saved as another model is looked at
+    switches()[3].set_active(false);
+    look_at(0);
+    let set = harnesses.properties(&second);
+    check("what's set is the model's", (set.effort.as_deref(), set.auto_compact, set.hidden) == (Some("medium"), Some(0.4), true));
+    check("and no other's", harnesses.properties(&first) == Default::default() && entry().text().is_empty());
+
+    look_at(1);
+    check("it shows what's set", entry().text() == "40" && !switches()[3].is_active());
+    for wrong in ["lots", "5"] {
+        entry().set_text(wrong);
+        entry().emit_activate();
+        check("a wrong value is explained and not saved", harnesses.properties(&second) == set && notes().iter().any(|n| n.starts_with("Enter a whole number")));
+    }
+    entry().set_text("");
+    entry().emit_activate();
+    check("clearing the field unsets it", harnesses.properties(&second).auto_compact.is_none() && !notes().iter().any(|n| n.starts_with("Enter")));
+
+    harnesses.update_properties(&second, |properties| *properties = Default::default());
+    look_at(0);
+    switches()[0].set_active(true);
+    check("the default moves back", badges(0) == ["Default"] && badges(1).is_empty());
     report(problems)
 }
 

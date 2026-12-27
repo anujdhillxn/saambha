@@ -355,3 +355,47 @@ async fn a_plain_subtasks_conversation_is_titled_from_its_task() {
         "CHAT-12, SUBTASK-5: ran {ran}; expected the subtask's conversation to ask the builtin model {name} for a title from its task; the requests were {:?}",
         model.requests().iter().map(|(_, r)| r.clone()).collect::<Vec<_>>());
 }
+
+/// MODEL-1, CHAT-12, CHAT-13
+#[tokio::test]
+async fn titles_use_designated_model_then_builtin_default_when_cleared() {
+    let server = Model::start(Answer::Text(word())).await;
+    let names = words(2);
+    server.install(&names);
+    let app = App::start("claude", &[("OLLAMA_URL", &server.url), ("BUILTIN_MODEL", &names[0])], &[]).await;
+    app.click_dot().await;
+    app.click("Settings").await;
+    let role = "Writes chat titles";
+    support::flip(&app, role, "on").await;
+    app.click("builtin").await;
+    app.click(&names[1]).await;
+    assert!(eventually(async || {
+        let states = desktop(app.pid(), &["states", &names[1]]).await;
+        String::from_utf8_lossy(&states.stdout).lines().any(|s| matches!(s, "pressed" | "checked" | "selected"))
+    }).await, "AGENT-4: expected {} selected; got {:?}", names[1], app.on_screen().await);
+    support::flip(&app, role, "on").await;
+    app.click("claude").await;
+    support::check_switch(&app, role, "off").await;
+    for (clear, expected) in [(false, &names[1]), (true, &names[0])] {
+        if clear {
+            app.click("Settings").await;
+            app.click("builtin").await;
+            app.click(&names[1]).await;
+            support::check_switch(&app, role, "on").await;
+            support::flip(&app, role, "off").await;
+        }
+        app.click("Conversations").await;
+        app.click("New conversation").await;
+        assert!(eventually(async || app.on_screen().await.iter().filter(|s| *s == "New conversation").count() >= 2).await,
+            "CHAT-12: expected a fresh conversation before asking {expected} for a title; {}", screen(&app).await);
+        let text = word();
+        let title = word();
+        server.answer(Answer::Text(title.clone()));
+        app.type_in_chat(&text).await;
+        assert!(eventually(async || server.requests().iter().any(|(path, body)|
+            path == "POST /v1/chat/completions" && body["model"] == expected.as_str() && asked(body).contains(&text))).await,
+            "CHAT-12, CHAT-13: sent {text} to Claude; expected title from builtin {expected} (default {}, designated {}), got {:?}", names[0], names[1], server.requests());
+        assert!(titled(&app, &title).await && eventually(async || app.on_screen().await.iter().any(|s| s.starts_with("You said: ") && s.contains(&text))).await,
+            "CHAT-12: sent {text}; expected title {title} and Claude reply before leaving the conversation; {}", screen(&app).await);
+    }
+}

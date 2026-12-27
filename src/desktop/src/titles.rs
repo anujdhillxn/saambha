@@ -1,32 +1,38 @@
-//! Conversations' titles: the builtin harness's model, asked apart from any conversation, sums up the
-//! command one starts with.
+//! Conversations' titles: a model, asked apart from any conversation, sums up the command one starts with.
 
 use std::sync::Arc;
 
 use serde_json::json;
 
 use crate::agent::builtin::chat::Chat;
-use crate::agent::model::Choice;
+use crate::agent::preferences::{Pair, Picks};
+use crate::agent::{Answer, Assistant};
 
 const MAX_WORDS: usize = 6;
 
 pub struct Titler {
+    /// The builtin harness's models.
     pub chat: Arc<dyn Chat>,
-    /// The builtin harness's model, as it's switched.
-    pub model: Arc<Choice>,
 }
 
 impl Titler {
-    /// A title for a conversation that starts with [command]: the model's answer, trimmed.
-    pub async fn title(&self, command: &str) -> Result<String, String> {
-        let messages = [
-            json!({"role": "system", "content": format!(
-                "Give a title of at most {MAX_WORDS} words summing up the user's request. Answer with the title alone: \
-                 no quotes, no full stop, nothing else.")}),
-            json!({"role": "user", "content": command}),
-        ];
-        let message = self.chat.complete(&self.model.get(), "off", &messages, &[], &|_| {}).await.map_err(|e| e.message)?.message;
-        let title = message["content"].as_str().unwrap_or_default().trim();
+    /// A title for [conversation], which starts with [command]: the answer of [writer], which [harness] runs,
+    /// trimmed.
+    pub async fn title(&self, writer: Pair, harness: &dyn Assistant, conversation: &str, command: &str) -> Result<String, String> {
+        let prompt = format!("Give a title of at most {MAX_WORDS} words summing up the user's request. Answer with the title alone: \
+                              no quotes, no full stop, nothing else.");
+        let answer = if writer.harness == "builtin" {
+            let messages = [json!({"role": "system", "content": prompt}), json!({"role": "user", "content": command})];
+            let message = self.chat.complete(&writer.model, "off", &messages, &[], &|_| {}).await.map_err(|e| e.message)?.message;
+            message["content"].as_str().unwrap_or_default().to_string()
+        } else {
+            let picks = Picks { harness: writer.harness, model: writer.model, effort: "off".into() };
+            match harness.ask_alone(&format!("{conversation}-title"), &prompt, command, picks).await {
+                Answer::Agent(text) => text,
+                Answer::Saambha(why) | Answer::Error(why) => return Err(why),
+            }
+        };
+        let title = answer.trim();
         if title.is_empty() { Err("the model gave no title".into()) } else { Ok(title.into()) }
     }
 }
@@ -40,6 +46,7 @@ pub mod tests {
     use super::*;
     use crate::BoxFuture;
     use crate::agent::builtin::chat::{ChatError, Completion};
+    use crate::services::fakes::{FakeAssistant, picks};
 
     /// Answers each request with [answer], keeping the model and messages it was asked with.
     #[derive(Default)]
@@ -61,8 +68,8 @@ pub mod tests {
 
     async fn title(answer: Result<&str, &str>) -> (Result<String, String>, Vec<(String, Vec<Value>)>) {
         let chat = Arc::new(FakeChat { answer: Mutex::new(Some(answer.map(String::from).map_err(String::from))), ..FakeChat::default() });
-        let titler = Titler { chat: chat.clone(), model: Arc::new(Choice::new("gemma4:e4b")) };
-        let title = titler.title("play\n some music please").await;
+        let writer = Pair { harness: "builtin".into(), model: "gemma4:e4b".into() };
+        let title = Titler { chat: chat.clone() }.title(writer, &FakeAssistant::default(), "c1", "play\n some music please").await;
         (title, chat.asked.lock().unwrap().clone())
     }
 
@@ -86,5 +93,25 @@ pub mod tests {
     async fn no_title_if_the_model_fails_or_gives_none() {
         assert!(title(Err("down")).await.0.is_err());
         assert!(title(Ok(" \n ")).await.0.is_err());
+    }
+
+    // CHAT-13
+    #[tokio::test]
+    async fn another_harness_is_asked_on_its_own_with_no_tools_or_history() {
+        let (chat, claude) = (Arc::new(FakeChat::default()), FakeAssistant::default());
+        *claude.reply.lock().unwrap() = Some("  Playing music\n".into());
+        let title = async || {
+            let writer = Pair { harness: "claude".into(), model: "haiku".into() };
+            Titler { chat: chat.clone() }.title(writer, &claude, "c1", "play music").await
+        };
+
+        assert_eq!(title().await.as_deref(), Ok("Playing music"));
+        assert_eq!(*claude.asked.lock().unwrap(), ["play music"]);
+        let options = claude.options.lock().unwrap()[0].clone();
+        assert!(options.raw && options.ephemeral && options.tools == Some(Vec::new()));
+        assert_eq!(options.picks, Some(picks("claude", "haiku", "off")));
+        assert!(chat.asked.lock().unwrap().is_empty());
+        *claude.error.lock().unwrap() = Some("rate limited".into());
+        assert_eq!(title().await, Err("rate limited".into()));
     }
 }

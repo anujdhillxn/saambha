@@ -13,6 +13,8 @@ pub(super) struct Footer {
     pub state: Rc<PanelState>,
     pub sent: Box<dyn Fn()>,
     pub refresh: Box<dyn Fn()>,
+    /// Told what a harness that couldn't run a command lacks.
+    pub unready: Box<dyn Fn(&str)>,
 }
 
 /// The panel’s handle for focusing the input and updating it as the conversation changes.
@@ -21,6 +23,7 @@ pub(super) struct Composer {
     state: Rc<PanelState>,
     sent: Box<dyn Fn()>,
     refresh: Box<dyn Fn()>,
+    unready: Box<dyn Fn(&str)>,
     stop: gtk::Button,
     /// Pauses the reply being spoken, and carries it on.
     pause: gtk::ToggleButton,
@@ -40,6 +43,8 @@ pub(super) struct Composer {
     fill: Rc<std::cell::Cell<(f64, theme::Rgba)>>,
     /// Where on the bar its mark is: the share of the context past which conversations are compacted.
     mark: Rc<std::cell::Cell<f64>>,
+    /// Whether the mark is being dragged, so it stays where it's dragged to.
+    dragged: Rc<std::cell::Cell<bool>>,
     /// The context the bar shows, if any.
     shown_context: std::cell::Cell<Option<crate::agent::Context>>,
     model: gtk::Button,
@@ -57,7 +62,7 @@ pub(super) struct Composer {
 
 impl Component<Rc<Composer>> for Footer {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<Composer>) {
-        let Self { server, state, sent, refresh } = self;
+        let Self { server, state, sent, refresh, unready } = self;
         let text = gtk::TextView::builder().buffer(&state.buffer).wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).hexpand(true).build();
         // As wide as the field, whatever it says (an offered command can be long): cut short past that.
         let placeholder = gtk::Label::builder().label(PLACEHOLDER).css_classes(["placeholder"]).xalign(0.0)
@@ -93,7 +98,7 @@ impl Component<Rc<Composer>> for Footer {
         });
         let models = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         let fill: Rc<std::cell::Cell<(f64, theme::Rgba)>> = Rc::new(std::cell::Cell::new((0.0, theme::READY)));
-        let mark = Rc::new(std::cell::Cell::new(server.services.auto_compact.get()));
+        let mark: Rc<std::cell::Cell<f64>> = Rc::default();
         let context = gtk::Button::builder().child(&context_bar(fill.clone(), mark.clone())).css_classes(["context"])
             .valign(gtk::Align::Center).visible(false).build();
         context.update_property(&[gtk::accessible::Property::Label("Context")]);
@@ -126,17 +131,17 @@ impl Component<Rc<Composer>> for Footer {
 
         scope.defer(glib::clone!(#[strong] models_popup, move || models_popup.unparent()));
         let composer = Rc::new(Composer {
-            server, state, sent, refresh, footer, stop, pause, text, placeholder, next: RefCell::default(), attachments,
-            context, fill, mark, shown_context: Default::default(), model, model_name, model_arrow,
+            server, state, sent, refresh, unready, footer, stop, pause, text, placeholder, next: RefCell::default(), attachments,
+            context, fill, mark, dragged: Rc::default(), shown_context: Default::default(), model, model_name, model_arrow,
             models, models_popup, switchable: Default::default(), worker: RefCell::default(), current: RefCell::default(),
         });
         composer.show_pictures();
         let bar = composer.context.child().and_downcast::<gtk::DrawingArea>().expect("the context bar");
-        let dragged = drag_mark(&bar, composer.mark.clone(), glib::clone!(#[weak] composer, move |to| {
+        drag_mark(&bar, composer.mark.clone(), composer.dragged.clone(), glib::clone!(#[weak] composer, move |to| {
             composer.mark.set(to);
             composer.show_context();
-        }), glib::clone!(#[weak] composer, move |to| composer.server.services.auto_compact.set(to)));
-        composer.context.connect_clicked(glib::clone!(#[weak] composer, move |_| if !dragged.get() && let Some(conversation) = composer.current() {
+        }), glib::clone!(#[weak] composer, move |to| composer.server.services.auto_compact.set(&composer.picks().pair(), to)));
+        composer.context.connect_clicked(glib::clone!(#[weak] composer, move |_| if !composer.dragged.get() && let Some(conversation) = composer.current() {
             composer.server.compact(conversation);
         }));
         composer.stop.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.server.stop(composer.current().as_deref())));
@@ -217,8 +222,11 @@ impl Composer {
         self.show_running();
     }
 
-    /// How full the shown context is, against the mark.
+    /// How full the shown context is, against the mark, which is where the shown conversation's model has it.
     fn show_context(&self) {
+        if !self.dragged.get() {
+            self.mark.set(self.server.services.auto_compact.get(&self.picks().pair()));
+        }
         let context = self.shown_context.get();
         if let Some(context) = context {
             let fill = chat::fill(context, self.mark.get());
@@ -311,10 +319,15 @@ impl Composer {
         let conversation = self.current();
         let beside = self.state.beside(conversation.as_deref());
         let (composer, server) = (Rc::downgrade(self), self.server.clone());
+        // An agent's harness is its AGENT.md's, not one picked here.
+        let harness = self.worker.borrow().is_none().then(|| self.picks().harness);
         (self.sent)();
         glib::spawn_future_local(async move {
-            server.send_command(beside, conversation.as_deref(), &text, crate::services::Source::Typed).await;
+            let ran = server.send_command(beside, conversation.as_deref(), &text, crate::services::Source::Typed).await;
             if let Some(composer) = composer.upgrade() { (composer.refresh)(); }
+            if !ran && let Some(harness) = harness && let Some(why) = server.unready(&harness).await && let Some(composer) = composer.upgrade() {
+                (composer.unready)(&why);
+            }
         });
     }
 
@@ -360,20 +373,24 @@ impl Composer {
         let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
             composer.server.services.harnesses.switch_harness(name, composer.current().as_deref());
             composer.refresh_choices();
+            (composer.refresh)(); // the context is the new model's
         }));
         self.models.append(&segments);
         self.models.append(&heading("Model"));
         let list = model_list(models, &model, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
             let model = name.to_string();
+            let (before, hidden) = (composer.picks(), composer.server.services.harnesses.properties(&composer.picks().pair()).hidden);
             let (composer, server, conversation) = (Rc::downgrade(&composer), composer.server.clone(), composer.current());
             glib::spawn_future_local(async move {
                 server.switch_model(&model, conversation).await;
                 let Some(composer) = composer.upgrade() else { return };
-                if composer.picks().model == model {
+                // The one switched from may be hidden from the list, and the new one start at another effort.
+                if !hidden && composer.picks() == (Picks { model, ..before }) {
                     composer.show_running();
                 } else {
                     composer.refresh_choices();
                 }
+                (composer.refresh)();
             });
         }));
         let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never)

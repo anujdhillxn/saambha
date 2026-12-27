@@ -14,7 +14,9 @@ impl Services {
     pub(super) fn title(self: &Arc<Self>, conversation: &str, request: &str) {
         let (me, conversation, request) = (self.clone(), conversation.to_string(), request.to_string());
         tokio::spawn(async move {
-            match me.titler.title(&request).await {
+            let writer = me.harnesses.title_writer();
+            let harness = me.harnesses.get(&writer.harness).expect("the writer's harness is one of them").assistant.clone();
+            match me.titler.title(writer, &*harness, &conversation, &request).await {
                 Ok(title) => {
                     let titled = conversation.clone();
                     me.in_history(move |history| history.titled(&titled, &title)).await;
@@ -133,6 +135,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agent::harnesses::Role;
     use crate::agent::preferences::Preferences;
     use crate::agent::reply;
     use crate::services::Source;
@@ -244,6 +247,20 @@ mod tests {
         assert_eq!(asked[0].1[1]["content"], "play  some music");
         assert!(status.has_changed().unwrap());
         assert!(w.claude.asked.lock().unwrap().iter().all(|asked| !asked.contains("title")));
+    }
+
+    // CHAT-12, CHAT-13
+    #[tokio::test]
+    async fn the_model_picked_to_write_titles_is_asked_on_its_own() {
+        let w = world();
+        *w.claude.reply.lock().unwrap() = Some("Music playback".into());
+        w.services.harnesses.assign(Role::Titles, &picks("claude", "haiku", "").pair());
+
+        w.services.run_command("play music", false, Source::Typed).await;
+
+        assert_eq!(titles(&w, 1).await, [("conv-1".to_string(), "Music playback".to_string())]);
+        assert_eq!(*w.claude.asked.lock().unwrap(), ["play music"]);
+        assert!(w.titles.asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

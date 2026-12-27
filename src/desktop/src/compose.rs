@@ -52,7 +52,6 @@ fn picks(settings: &Settings, name: &str) -> Picks {
     Picks { harness: name.into(), model: model.clone(), effort: settings.effort.clone() }
 }
 
-/// The agent harness [name], each conversation running with what [picks] gives it, compacting conversations past [auto_compact].
 /// The built-in skills, written out for the harnesses to read, then the user's.
 fn skills_dirs(settings: &Settings) -> SkillsDirs {
     if let Err(e) = crate::agent::write_builtin_skills(&settings.builtin_skills_dir) {
@@ -61,7 +60,8 @@ fn skills_dirs(settings: &Settings) -> SkillsDirs {
     SkillsDirs::new(settings.builtin_skills_dir.clone(), settings.skills_dir.clone())
 }
 
-/// Its skills in [skills_dir].
+/// The agent harness [name], each conversation running with what [picks] gives it, compacting conversations past
+/// [auto_compact], its skills in [skills_dir].
 pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Arc<AutoCompact>, skills_dir: &SkillsDirs) -> Result<Arc<dyn Assistant>, String> {
     let base = |name| Harness {
         name,
@@ -101,6 +101,7 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
         "codex" => Ok(Arc::new(Codex {
             base: base("codex"),
             structured_reply: true,
+            tools: true,
             binary: settings.codex_bin.clone(),
             home: settings.codex_home.clone(),
             user_home: user_codex(),
@@ -160,7 +161,7 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
     if harness == "codex" {
         // Codex finds its login in its home: the user's own, shared, when it's given.
         let auth = definition.credentials.iter().any(|login| login == "codex").then(|| credentials("codex", &home)).transpose()?;
-        return Ok(Arc::new(Codex { base, structured_reply: false, binary: settings.codex_bin.clone(), home: codex_home(state), user_home: user_codex(), auth }));
+        return Ok(Arc::new(Codex { base, structured_reply: false, tools: true, binary: settings.codex_bin.clone(), home: codex_home(state), user_home: user_codex(), auth }));
     }
     let config = claude_config(state);
     std::fs::create_dir_all(&config).map_err(|e| format!("can't set {} up in {}: {e}", definition.name, state.display()))?;
@@ -236,7 +237,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let skills_dir = skills_dirs(settings);
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact, &skills_dir)?;
     let database = Arc::new(Database::open(&settings.database, &settings.database_tuning())?);
-    let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)), model: harnesses.local_model() });
+    let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)) });
     Ok(Arc::new(Services {
         team: team(settings),
         subtasks: crate::subtasks::Subtasks::new(settings.subtasks_file.clone()),

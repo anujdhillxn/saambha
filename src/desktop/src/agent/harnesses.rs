@@ -3,13 +3,12 @@
 //! shown conversation (saved immediately when one is open; kept for the one the next message starts
 //! when *New conversation* is shown), leaving the default picks for new conversations untouched.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::agent::Assistant;
 use crate::agent::model::Choice;
-use crate::agent::preferences::{Picks, Preferences};
+use crate::agent::preferences::{Pair, Picks, Preferences, Properties};
 
 mod discovery;
 pub use discovery::Models;
@@ -49,18 +48,21 @@ impl Overrides {
     }
 }
 
-/// The default picks for new conversations: from preferences.json when set, else from settings.
-struct Defaults {
-    harness: String,
-    effort: String,
-    models: HashMap<&'static str, String>,
+/// What a harness's model can be picked for, each held by one model at most.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role { NewChats, Titles, Tasks }
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::NewChats, Role::Titles, Role::Tasks];
 }
 
 pub struct Harnesses {
     agents: Vec<Agent>,
-    /// The harness settings name, offered in the chat even while it isn't installed.
+    /// The harness settings name: new conversations' unless preferences pick another, and offered in the
+    /// chat even while it isn't installed.
     configured: String,
-    defaults: Mutex<Defaults>,
+    /// The effort settings name, for a model that has none of its own.
+    effort: String,
     preferences: Arc<Preferences>,
     /// What the conversation the next message starts runs with, while *New conversation* is shown.
     new: Mutex<Picks>,
@@ -79,35 +81,84 @@ impl Harnesses {
         if !names.contains(&harness) {
             return Err(format!("The {harness:?} harness isn't there: use {}", names.join(", ")));
         }
-        let models = agents.iter().map(|agent| (agent.name, preferences.model(agent.name).unwrap_or_else(|| agent.model.clone()))).collect();
-        let defaults = Defaults {
-            harness: preferences.harness().filter(|picked| names.contains(&picked.as_str())).unwrap_or(harness.into()),
-            effort: preferences.effort().unwrap_or(effort.into()),
-            models,
-        };
         let mut harnesses = Harnesses {
-            agents, configured: harness.into(), defaults: Mutex::new(defaults), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), discovery: discovery::Discovery::default(),
+            agents, configured: harness.into(), effort: effort.into(), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), discovery: discovery::Discovery::default(),
         };
         harnesses.local = Arc::new(Choice::new(&harnesses.default_model("builtin")));
-        harnesses.new = Mutex::new(harnesses.default_picks());
+        harnesses.new = Mutex::new(harnesses.defaults());
         Ok(harnesses)
     }
 
-    fn default_model(&self, harness: &str) -> String {
-        self.defaults.lock().unwrap().models.get(harness).cloned().unwrap_or_default()
+    /// The model [harness] runs unless told another.
+    pub fn default_model(&self, harness: &str) -> String {
+        self.preferences.model(harness).or_else(|| self.get(harness).map(|agent| agent.model.clone())).unwrap_or_default()
     }
 
-    fn default_picks(&self) -> Picks {
-        let (harness, effort) = {
-            let defaults = self.defaults.lock().unwrap();
-            (defaults.harness.clone(), defaults.effort.clone())
-        };
-        self.fit(Picks { harness, model: String::new(), effort })
+    /// The effort set for [pair], if its harness can run at it.
+    fn own_effort(&self, pair: &Pair) -> Option<String> {
+        self.preferences.properties(pair).effort.filter(|effort| self.agent(&pair.harness).efforts.contains(&effort.as_str()))
     }
 
-    /// What new conversations start with, the effort one the harness can run at.
+    /// [pair] at the effort it starts at: its own, else its harness's default.
+    pub fn starting(&self, pair: Pair) -> Picks {
+        let effort = self.own_effort(&pair).or_else(|| self.preferences.effort()).unwrap_or_else(|| self.effort.clone());
+        self.fit(Picks { harness: pair.harness, model: pair.model, effort })
+    }
+
+    fn default_harness(&self) -> String {
+        self.preferences.harness().filter(|picked| self.get(picked).is_some()).unwrap_or_else(|| self.configured.clone())
+    }
+
+    /// What new conversations start with.
     pub fn defaults(&self) -> Picks {
-        self.default_picks()
+        let harness = self.default_harness();
+        self.starting(Pair { model: self.default_model(&harness), harness })
+    }
+
+    /// What scheduled tasks run with: the model picked for them, else what new conversations do.
+    pub fn task_picks(&self) -> Picks {
+        self.holder(Role::Tasks).map_or_else(|| self.defaults(), |pair| self.starting(pair))
+    }
+
+    /// What writes titles: the model picked for them, else the builtin harness's default.
+    pub fn title_writer(&self) -> Pair {
+        self.holder(Role::Titles).unwrap_or_else(|| Pair { harness: "builtin".into(), model: self.default_model("builtin") })
+    }
+
+    /// The model that has [role], if one does.
+    pub fn holder(&self, role: Role) -> Option<Pair> {
+        match role {
+            Role::NewChats => Some(self.defaults().pair()),
+            Role::Titles => self.preferences.titles(),
+            Role::Tasks => self.preferences.tasks(),
+        }.filter(|pair| self.get(&pair.harness).is_some())
+    }
+
+    /// Gives [pair] the role [role], taking it from the one that has it; kept across restarts.
+    pub fn assign(&self, role: Role, pair: &Pair) {
+        match role {
+            Role::NewChats => self.preferences.set_default(pair),
+            Role::Titles => self.preferences.set_titles(Some(pair.clone())),
+            Role::Tasks => self.preferences.set_tasks(Some(pair.clone())),
+        }
+    }
+
+    /// Leaves [role] to its fallback. New conversations always have a default, till another is assigned.
+    pub fn unassign(&self, role: Role) {
+        match role {
+            Role::NewChats => {}
+            Role::Titles => self.preferences.set_titles(None),
+            Role::Tasks => self.preferences.set_tasks(None),
+        }
+    }
+
+    pub fn properties(&self, pair: &Pair) -> Properties {
+        self.preferences.properties(pair)
+    }
+
+    /// Changes what's set for [pair]; kept across restarts.
+    pub fn update_properties(&self, pair: &Pair, update: impl FnOnce(&mut Properties)) {
+        self.preferences.update_properties(pair, update);
     }
 
     pub fn setup(&self) -> Vec<Picks> {
@@ -123,43 +174,7 @@ impl Harnesses {
         if !ready.contains(picks) || ready.iter().any(|p| !selected.contains(p) || self.get(&p.harness).is_none()) {
             return Err("Choose a tested default first.".into());
         }
-        let mut defaults = self.defaults.lock().unwrap();
-        self.preferences.finish_setup(picks, selected, ready, skills_dir).map_err(|e| format!("Could not save preferences: {e}"))?;
-        defaults.harness.clone_from(&picks.harness);
-        defaults.effort.clone_from(&picks.effort);
-        for p in ready {
-            defaults.models.insert(self.agent(&p.harness).name, p.model.clone());
-        }
-        Ok(())
-    }
-
-    /// New conversations start in [name], with the model kept for it; kept across restarts.
-    pub fn set_default_harness(&self, name: &str) {
-        let Some(agent) = self.get(name) else { return };
-        let model = self.default_model(agent.name);
-        self.defaults.lock().unwrap().harness = agent.name.into();
-        self.preferences.set_harness(agent.name, &model);
-    }
-
-    /// New conversations in the default harness start with [model], one of its models; kept across restarts.
-    pub async fn set_default_model(&self, model: &str) {
-        let harness = self.defaults.lock().unwrap().harness.clone();
-        let Some(agent) = self.get(&harness) else { return };
-        if !self.models_of(agent).await.iter().any(|m| m == model) {
-            return;
-        }
-        self.defaults.lock().unwrap().models.insert(agent.name, model.into());
-        self.preferences.set_model(agent.name, model);
-    }
-
-    /// New conversations start at [effort], one the default harness runs at; kept across restarts.
-    pub fn set_default_effort(&self, effort: &str) {
-        let harness = self.defaults.lock().unwrap().harness.clone();
-        if !self.get(&harness).is_some_and(|agent| agent.efforts.contains(&effort)) {
-            return;
-        }
-        self.defaults.lock().unwrap().effort = effort.into();
-        self.preferences.set_effort(effort);
+        self.preferences.finish_setup(picks, selected, ready, skills_dir).map_err(|e| format!("Could not save preferences: {e}"))
     }
 
     /// [picks], with the harness's default model for none, and its least effort for one it can't run at.
@@ -177,14 +192,14 @@ impl Harnesses {
     /// What [conversation] runs with: what it saved in preferences, or the default picks.
     pub fn picks_for(&self, conversation: &str) -> Picks {
         self.preferences.conversation(conversation).filter(|picks| self.get(&picks.harness).is_some())
-            .map_or_else(|| self.default_picks(), |picks| self.fit(picks))
+            .map_or_else(|| self.defaults(), |picks| self.fit(picks))
     }
 
     /// What a run in [conversation] (or, for none, one with the default picks) runs with: its picks as
     /// [overrides] changes them, a harness given without a model running its default model. An error
     /// names an override it can't run.
     pub async fn overridden(&self, conversation: Option<&str>, overrides: &Overrides) -> Result<Picks, String> {
-        let mut picks = conversation.map_or_else(|| self.default_picks(), |conversation| self.picks_for(conversation));
+        let mut picks = conversation.map_or_else(|| self.defaults(), |conversation| self.picks_for(conversation));
         if let Some(harness) = &overrides.harness {
             let agent = self.get(harness).ok_or_else(|| format!("there's no harness {harness:?}: there are {}", self.names().join(", ")))?;
             picks.harness = agent.name.into();
@@ -224,7 +239,7 @@ impl Harnesses {
     /// The chat shows [conversation], or *New conversation* ([None]), which starts from the default picks.
     pub fn open(&self, conversation: Option<&str>) {
         if conversation.is_none() {
-            *self.new.lock().unwrap() = self.default_picks();
+            *self.new.lock().unwrap() = self.defaults();
         }
         self.shows(&self.picks(conversation));
     }
@@ -265,7 +280,7 @@ impl Harnesses {
             .map(|agent| agent.name).collect()
     }
 
-    /// Every harness, as *Defaults for new conversations* offers them, ready or not.
+    /// Every harness, as *Harnesses & models* offers them, ready or not.
     pub fn all(&self) -> Vec<&'static str> {
         self.agents.iter().map(|agent| agent.name).collect()
     }
@@ -276,10 +291,7 @@ impl Harnesses {
 
     /// One of them, by the [name] picks were fitted with.
     fn agent(&self, name: &str) -> &Agent {
-        self.get(name).or_else(|| {
-            let default = self.defaults.lock().unwrap().harness.clone();
-            self.get(&default)
-        }).expect("the default harness is one of them")
+        self.get(name).or_else(|| self.get(&self.default_harness())).expect("the default harness is one of them")
     }
 
     /// The harness that runs with [picks].
@@ -306,19 +318,29 @@ impl Harnesses {
         }
     }
 
+    /// Switches the [shown] conversation to [pair], at the effort set for it, else the one it runs at where
+    /// it can.
+    fn switch(&self, shown: Option<&str>, pair: Pair) {
+        let effort = self.own_effort(&pair).unwrap_or_else(|| self.picks(shown).effort);
+        self.pick(shown, self.fit(Picks { harness: pair.harness, model: pair.model, effort }));
+    }
+
     pub fn switch_harness(&self, name: &str, shown: Option<&str>) {
         let picks = self.picks(shown);
         if self.get(name).is_none() || name == picks.harness {
             return;
         }
         log::info!("Switched the harness from {} to {name}", picks.harness);
-        // keeping the effort where it can, at the new harness's default model
-        self.pick(shown, self.fit(Picks { harness: name.into(), model: String::new(), effort: picks.effort }));
+        self.switch(shown, Pair { harness: name.into(), model: self.default_model(name) });
     }
 
-    /// The models the [shown] conversation's harness can be switched to.
+    /// The models the chat offers for the [shown] conversation's harness: all but those hidden from it, the
+    /// one it runs aside.
     pub async fn models(&self, shown: Option<&str>) -> Vec<String> {
-        self.models_of(self.agent(&self.picks(shown).harness)).await
+        let picks = self.picks(shown);
+        let mut models = self.models_of(self.agent(&picks.harness)).await;
+        models.retain(|model| *model == picks.model || !self.properties(&Pair { harness: picks.harness.clone(), model: model.clone() }).hidden);
+        models
     }
 
     /// The models [agent] can be switched to.
@@ -333,7 +355,7 @@ impl Harnesses {
             return;
         }
         log::info!("Switched {}'s model from {} to {model}", picks.harness, picks.model);
-        self.pick(shown, Picks { model: model.into(), ..picks });
+        self.switch(shown, Pair { harness: picks.harness, model: model.into() });
         self.unload_stale(model).await;
     }
 
@@ -544,34 +566,81 @@ mod tests {
         assert_eq!(*h.stale.lock().unwrap(), ["gemma4:e4b", "gemma4:12b"]);
     }
 
-    // AGENT-4, AGENT-5
+    fn pair(harness: &str, model: &str) -> Pair {
+        Pair { harness: harness.into(), model: model.into() }
+    }
+
+    // AGENT-5, MODEL-1, MODEL-2
     #[tokio::test]
-    async fn default_picks_are_saved_at_once_and_only_new_conversations_take_them() {
+    async fn the_default_and_its_effort_are_saved_at_once_and_only_new_conversations_take_them() {
         let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
         let h = harnesses(&fakes, dir.path());
         h.switch_harness("claude", Some("s1"));
-        h.switch_model("opus", None).await;
-        h.open(None);
-        assert_eq!(h.defaults(), picks("builtin", "gemma4:e4b", "off"));
 
-        h.set_default_harness("claude");
-        assert_eq!(h.defaults(), picks("claude", "haiku", "low")); // its kept model; it can't run "off"
-        assert_eq!(h.models_of(h.get("claude").unwrap()).await, ["haiku", "opus"]);
-        h.set_default_model("opus").await;
-        h.set_default_model("gpt").await; // not one of claude's
-        h.set_default_effort("high");
-        h.set_default_effort("off"); // not one of claude's
-        h.set_default_harness("codex"); // not one of them
+        h.assign(Role::NewChats, &pair("claude", "opus"));
+        assert_eq!(h.defaults(), picks("claude", "opus", "low")); // it can't run "off"
+        h.update_properties(&pair("claude", "opus"), |properties| properties.effort = Some("high".into()));
+        h.unassign(Role::NewChats); // one always is
 
         assert_eq!(h.defaults(), picks("claude", "opus", "high"));
         assert_eq!(h.picks(None), picks("builtin", "gemma4:e4b", "off")); // the conversation shown keeps its own
         assert_eq!(h.picks_for("s1"), picks("claude", "haiku", "low"));
         let restarted = harnesses(&fakes, dir.path());
-        assert_eq!(restarted.defaults(), picks("claude", "opus", "high"));
         restarted.open(None);
         assert_eq!(restarted.picks(None), picks("claude", "opus", "high"));
-        h.set_default_harness("builtin");
-        assert_eq!(harnesses(&fakes, dir.path()).defaults(), picks("builtin", "gemma4:e4b", "high"));
+        assert_eq!(restarted.title_writer(), pair("builtin", "gemma4:e4b")); // each harness keeps its own model
+    }
+
+    // MODEL-1, TASK-2
+    #[test]
+    fn titles_and_tasks_fall_back_until_a_model_is_picked_for_them() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.assign(Role::NewChats, &pair("claude", "opus"));
+        assert_eq!((h.title_writer(), h.task_picks()), (pair("builtin", "gemma4:e4b"), h.defaults()));
+
+        h.update_properties(&pair("agy", "gemini"), |properties| properties.effort = Some("medium".into()));
+        for role in [Role::Titles, Role::Tasks] {
+            h.assign(role, &pair("claude", "haiku"));
+            h.assign(role, &pair("agy", "gemini"));
+        }
+        let restarted = harnesses(&fakes, dir.path());
+        assert_eq!((restarted.title_writer(), restarted.task_picks()), (pair("agy", "gemini"), picks("agy", "gemini", "medium")));
+
+        h.unassign(Role::Titles);
+        h.unassign(Role::Tasks);
+        assert_eq!((h.title_writer(), h.task_picks()), (pair("builtin", "gemma4:e4b"), h.defaults()));
+    }
+
+    // CHAT-11, MODEL-2
+    #[tokio::test]
+    async fn switching_to_a_model_in_the_chat_takes_its_own_effort_if_it_has_one() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.update_properties(&pair("claude", "haiku"), |properties| properties.effort = Some("medium".into()));
+        h.switch_harness("claude", Some("s1"));
+        assert_eq!(h.picks_for("s1"), picks("claude", "haiku", "medium"));
+
+        h.switch_effort("high", Some("s1"));
+        h.switch_model("opus", Some("s1")).await;
+        assert_eq!(h.picks_for("s1"), picks("claude", "opus", "high"));
+        h.switch_model("haiku", Some("s1")).await;
+        assert_eq!(h.picks_for("s1"), picks("claude", "haiku", "medium"));
+    }
+
+    // CHAT-11, MODEL-4
+    #[tokio::test]
+    async fn a_hidden_model_is_offered_only_to_the_conversation_running_it() {
+        let (fakes, dir) = (Fakes::default(), tempfile::tempdir().unwrap());
+        let h = harnesses(&fakes, dir.path());
+        h.ran_with("s1", &picks("claude", "opus", "low"));
+        h.ran_with("s2", &picks("claude", "haiku", "low"));
+
+        h.update_properties(&pair("claude", "opus"), |properties| properties.hidden = true);
+
+        assert_eq!(h.models(Some("s1")).await, ["haiku", "opus"]);
+        assert_eq!(h.models(Some("s2")).await, ["haiku"]);
+        assert_eq!(h.models_of(h.get("claude").unwrap()).await, ["haiku", "opus"]);
     }
 
     #[tokio::test]

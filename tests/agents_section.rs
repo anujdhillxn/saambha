@@ -1,5 +1,5 @@
 //! The Settings Harnesses and Agents pages (AGENT-4 to AGENT-7, opened from the rail, CHAT-10), from
-//! the desktop: its Defaults for new conversations pickers, read and clicked through the accessibility
+//! the desktop: its Harnesses & models pickers, read and clicked through the accessibility
 //! tree, checked against preferences.json, the chat's own pickers and a restart; and its agents, from
 //! AGENT.md files written to fresh repos (SAAMBHA_AGENT_REPOS) with random names and settings.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus.
@@ -12,12 +12,14 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 
 use serde_json::Value;
-use support::{App, desktop, eventually};
+use support::{App, desktop, eventually, check_switch, flip};
+
+const NEW: &str = "Default for new chats";
 
 const PREFERENCES: &str = ".local/share/saambha/preferences.json";
-const DEFAULTS: &str = "Defaults for new conversations";
+const DEFAULTS: &str = "Harnesses & models";
 /// The Harnesses page's title; its harness segments sit directly under it, unlabelled (CHAT-23).
-const HARNESSES: &str = "Harnesses";
+const HARNESSES: &str = "Harnesses & models";
 /// The Harnesses page's first field label (CHAT-23): the page is the defaults (CHAT-21).
 const MODEL: &str = "Model";
 const AGENTS: &str = "Agents";
@@ -56,7 +58,7 @@ async fn expect_agents_page(app: &App) {
         let item = desktop(app.pid(), &["item", AGENTS]).await;
         let shown = app.on_screen().await;
         String::from_utf8_lossy(&item.stdout).lines().any(|l| l == "state: selected")
-            && !shown.iter().any(|s| matches!(s.as_str(), "Send" | "Effort"))
+            && !shown.iter().any(|s| matches!(s.as_str(), "Send" | "Default effort"))
     }).await, "CHAT-21: opened Settings on Agents; expected Agents selected instead of Harnesses and no chat composer; saw {:?}", app.on_screen().await);
     assert!(eventually(async || {
         let tree = support::nodes(app).await;
@@ -128,7 +130,7 @@ async fn settings_keep_the_selected_page_and_the_chat_draft() {
     assert!(eventually(async || desktop(app.pid(), &["type", &draft]).await.status.success()).await,
         "CHAT-21: expected to enter draft {draft:?} before opening Settings; saw {:?}", app.on_screen().await);
     open_settings(&app).await;
-    for (page, field) in [("Harnesses", "Effort"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("Advanced", "Skills directory"), ("About", "Copy version")] {
+    for (page, field) in [(HARNESSES, "Default effort"), ("Voice", "Microphone"), ("Desktop", "Voice shortcut"), ("Advanced", "Skills directory"), ("About", "Copy version")] {
         app.pick(page).await;
         assert!(eventually(async || app.on_screen().await.iter().any(|s| s == field)).await,
             "CHAT-21: expected {field} on {page}, saw {:?}", app.on_screen().await);
@@ -149,7 +151,7 @@ async fn settings_keep_the_selected_page_and_the_chat_draft() {
     leaving_settings_saves_advanced_field(&app).await;
 }
 
-/// AGENT-4, AGENT-5, CHAT-10
+/// AGENT-4, AGENT-5, CHAT-10, CHAT-11, MODEL-1, MODEL-2, SETUP-9
 #[tokio::test]
 async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
     let app = App::start("claude", &[], &[]).await;
@@ -173,12 +175,10 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
     open_settings(&app).await;
     assert!(eventually(async || selected(&app, "claude").await && selected(&app, &claude_model).await).await,
         "AGENT-4: expected the Claude segment selected and {claude_model} selected in the list");
+    let initial = preferences(&app);
     app.click("agy").await;
     assert!(eventually(async || selected(&app, "agy").await && !selected(&app, "claude").await).await,
         "AGENT-4: only the agy segment should be selected");
-    let saved = async || preferences(&app)["harness"] == "agy";
-    assert!(eventually(saved).await,
-        "AGENT-5: picked harness agy under {DEFAULTS:?}; expected preferences.json's default harness agy at once; it's {}", preferences(&app));
     assert!(eventually(async || {
         let shown = app.on_screen().await;
         agy_models.iter().all(|m| shown.contains(m))
@@ -193,23 +193,19 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
     assert!(!others.is_empty(), "test setup: expected at least two agy models");
     let model = others[random(1) as usize % others.len()].as_str();
     app.click(model).await;
-    assert!(eventually(async || selected(&app, model).await && preferences(&app)["models"]["agy"] == model).await,
-        "AGENT-5: picked model {model} for harness agy under {DEFAULTS:?}; expected preferences.json to keep it as agy's model at once; it's {}", preferences(&app));
+    assert!(eventually(async || selected(&app, model).await).await,
+        "AGENT-4: inspected agy {model}; expected selection, saw {:?}", app.on_screen().await);
+    check_switch(&app, NEW, "off").await;
+    assert_eq!(preferences(&app), initial, "AGENT-4: inspecting agy {model} must not edit preferences");
 
     let step = 1 + random(2) as usize % 2;
     let effort = ["low", "medium", "high"][step];
     let slider = desktop(app.pid(), &["slider", &step.to_string()]).await;
     assert_eq!(String::from_utf8_lossy(&slider.stdout).trim(), format!("0 2 {step}"), "AGENT-4: agy effort slider");
-    assert!(eventually(async || preferences(&app)["effort"] == effort).await,
-        "AGENT-5: picked effort {effort} under {DEFAULTS:?}; expected preferences.json's default effort {effort} at once; it's {}", preferences(&app));
-
-    // Back to claude shows claude's kept model, and agy again shows the one picked for it.
+    flip(&app, NEW, "on\ndisabled").await;
     app.click("claude").await;
-    assert!(eventually(async || selected(&app, &claude_model).await).await,
-        "AGENT-5: picked agy with model {model}, then claude again under {DEFAULTS:?}; expected claude's kept model {claude_model:?} shown; it shows:\n{}", defaults(&app).await);
-    app.click("agy").await;
-    assert!(eventually(async || selected(&app, model).await).await,
-        "AGENT-5: picked model {model} for agy, switched to claude and back to agy under {DEFAULTS:?}; expected agy's kept model {model:?} shown; it shows:\n{}", defaults(&app).await);
+    app.click(&claude_model).await;
+    check_switch(&app, NEW, "off").await;
 
     // The conversation the chat shows keeps what it runs with; the next New conversation starts from the defaults.
     app.click("Conversations").await;
@@ -223,16 +219,21 @@ async fn the_defaults_pickers_save_the_defaults_for_new_conversations_only() {
     // A pick in the chat leaves the defaults as they are (CHAT-11).
     let before = preferences(&app);
     app.click(&format!("{wanted} ▾")).await;
+    assert!(eventually(async || desktop(app.pid(), &["slider"]).await.status.success()).await, "MODEL-2: opened picker on {wanted}; expected slider, got {:?}", app.on_screen().await);
+    let value = desktop(app.pid(), &["slider"]).await;
+    assert_eq!(String::from_utf8_lossy(&value.stdout).trim(), format!("0 2 {step}"), "MODEL-2: new chat on {wanted} should use {effort}");
     app.click("claude").await;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     let after = preferences(&app);
-    assert!(after["harness"] == "agy" && after["models"]["agy"] == model && after["effort"] == effort,
-        "AGENT-5, CHAT-11: with defaults agy · {model} ({effort}), picked claude in the chat's own picker; expected the defaults left as they were ({before}); preferences.json is {after}");
+    assert_eq!(before, after, "AGENT-5, CHAT-11: picking claude in a draft must leave agy {model} defaults and properties unchanged");
 
-    // They hold across restarts.
+    // They hold across restarts, regardless of which pair opens for inspection.
     let app = app.restart(&[]).await;
     app.click_dot().await;
     open_settings(&app).await;
+    app.click("agy").await;
+    app.click(model).await;
+    check_switch(&app, NEW, "on\ndisabled").await;
     assert!(eventually(async || {
         let slider = desktop(app.pid(), &["slider"]).await;
         selected(&app, "agy").await && selected(&app, model).await
@@ -472,8 +473,9 @@ async fn leaving_settings_saves_model() {
             "AGENT-4: expected agy model selected from {models:?}; saw {:?}", app.on_screen().await);
         let model = models[usize::from(selected(&app, models[0]).await)];
         app.click(model).await;
+        flip(&app, NEW, "on\ndisabled").await;
         leave_and_return(&app, exit, model).await;
-        assert!(eventually(async || selected(&app, model).await && preferences(&app)["models"]["agy"] == model).await,
+        assert!(eventually(async || selected(&app, model).await).await,
             "CHAT-21, CHAT-22, AGENT-5: picked agy model {model}, immediately clicked {exit}, returned to Settings; expected it selected and saved; preferences {}, saw {:?}", preferences(&app), app.on_screen().await);
     }
 }
@@ -499,7 +501,7 @@ async fn leaving_settings_saves_advanced_field(app: &App) {
 
 /// CHAT-21: no waits for intermediate pages to load.
 async fn rapid_settings_switching_shows_only_last_page_once(app: &App) {
-    let pages = ["Agents", "Voice", "Desktop", "Advanced", "About", "Harnesses"];
+    let pages = ["Agents", "Voice", "Desktop", "Advanced", "About", "Harnesses & models"];
     let mut picks = vec!["pick-many"];
     picks.extend(pages.repeat(3));
     picks.push("Desktop");
@@ -510,6 +512,6 @@ async fn rapid_settings_switching_shows_only_last_page_once(app: &App) {
         let shown = app.on_screen().await;
         String::from_utf8_lossy(&item.stdout).lines().any(|l| l == "state: selected")
             && shown.iter().filter(|s| *s == "Voice shortcut").count() == 1
-            && !shown.iter().any(|s| matches!(s.as_str(), "Microphone" | "Skills directory" | "Copy version" | "Effort"))
+            && !shown.iter().any(|s| matches!(s.as_str(), "Microphone" | "Skills directory" | "Copy version" | "Default effort"))
     }).await, "CHAT-21: picked {pages:?} three times then Desktop; expected Desktop highlighted, Voice shortcut once and no other page contents; saw {:?}", app.on_screen().await);
 }

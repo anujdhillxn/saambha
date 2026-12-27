@@ -251,7 +251,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
             Agent { name: "claude", assistant: claude.clone(), model: "haiku".into(),
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"], binary: None },
         ], "builtin", "off", preferences.clone()).unwrap();
-    let titler = Arc::new(crate::titles::Titler { chat: titles.clone(), model: harnesses.local_model() });
+    let titler = Arc::new(crate::titles::Titler { chat: titles.clone() });
     let db = crate::database::tests::database(dir.path());
     let services = Arc::new(Services {
         team,

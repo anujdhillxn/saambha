@@ -257,6 +257,14 @@ popover.models > contents, popover.menu > contents {
 .card .model-list button.choice:hover, .card .menu button.item:hover { background: @control; }
 .card .menu button.item.danger { color: @stop; }
 .card .menu button.item.danger:hover { background: alpha(@stop, 0.15); }
+.card .model-list .role {
+  padding: 0 var(--space-xs);
+  border: var(--hairline) solid @border;
+  border-radius: var(--radius-control);
+  color: @text_muted;
+  font-size: var(--text-tiny);
+  font-weight: normal;
+}
 dropdown popover listview, dropdown popover listview > row { background: @surface_deep; color: @text; }
 dropdown popover listview > row:hover { background: @control; }
 dropdown popover listview > row:selected, .card .model-list button.choice:checked, .card .menu button.item:checked {

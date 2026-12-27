@@ -1,6 +1,7 @@
-//! The harness, model and effort kept across restarts: the default picks for new conversations, and
-//! what each conversation runs with (which it goes back to when opened); and the share of the context
-//! past which conversations are compacted. Advanced overrides share the same file.
+//! The harness, model and effort kept across restarts: the default picks for new conversations, what
+//! each conversation runs with (which it goes back to when opened), and what's set for each harness's
+//! models; and the share of the context past which conversations are compacted. Advanced overrides
+//! share the same file.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,34 @@ pub struct Picks {
     pub effort: String,
 }
 
+/// A harness and one of its models.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pair {
+    pub harness: String,
+    pub model: String,
+}
+
+impl Picks {
+    pub fn pair(&self) -> Pair {
+        Pair { harness: self.harness.clone(), model: self.model.clone() }
+    }
+}
+
+/// What's set for a harness's model on *Harnesses & models*.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Properties {
+    /// The effort it starts at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The share of its context past which its conversations are compacted, in place of the global one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_compact: Option<f64>,
+    /// Whether the chat leaves it out of the models to pick.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
 /// Desktop audio overrides. Empty names follow the system devices and the configured Piper voice.
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Voice {
@@ -28,11 +57,19 @@ pub struct Voice {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Kept {
     harness: Option<String>,
+    /// The effort of any model without one of its own.
     effort: Option<String>,
     auto_compact: Option<f64>,
     /// Each harness's model.
     #[serde(default)]
     models: BTreeMap<String, String>,
+    /// By harness, then model.
+    #[serde(default)]
+    properties: BTreeMap<String, BTreeMap<String, Properties>>,
+    /// What writes the conversations' titles.
+    titles: Option<Pair>,
+    /// What scheduled tasks run with.
+    tasks: Option<Pair>,
     #[serde(default)]
     setup: Vec<Picks>,
     #[serde(default)]
@@ -42,6 +79,12 @@ struct Kept {
     conversations: BTreeMap<String, Picks>,
     #[serde(default)]
     advanced: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Kept {
+    fn properties_mut(&mut self, pair: &Pair) -> &mut Properties {
+        self.properties.entry(pair.harness.clone()).or_default().entry(pair.model.clone()).or_default()
+    }
 }
 
 pub struct Preferences {
@@ -95,10 +138,10 @@ impl Preferences {
         let mut kept = self.kept.lock().unwrap();
         let mut next = kept.clone();
         next.harness = Some(picks.harness.clone());
-        next.effort = Some(picks.effort.clone());
         next.setup = selected.to_vec();
         for pick in ready {
             next.models.insert(pick.harness.clone(), pick.model.clone());
+            next.properties_mut(&pick.pair()).effort = Some(pick.effort.clone());
         }
         self.save_with(&mut next, |advanced| {
             advanced.insert("skills_dir".into(), skills_dir.display().to_string().into());
@@ -133,24 +176,38 @@ impl Preferences {
             .unwrap_or_else(|| fallback.clone()))
     }
 
-    /// New conversations start in [harness], with [model] (kept as its model).
-    pub fn set_harness(&self, harness: &str, model: &str) {
+    /// New conversations start with [pair], its model kept as its harness's.
+    pub fn set_default(&self, pair: &Pair) {
         self.change(|kept| {
-            kept.harness = Some(harness.into());
-            kept.models.insert(harness.into(), model.into());
+            kept.harness = Some(pair.harness.clone());
+            kept.models.insert(pair.harness.clone(), pair.model.clone());
         });
     }
 
-    /// New conversations in [harness] start with [model].
-    pub fn set_model(&self, harness: &str, model: &str) {
-        self.change(|kept| {
-            kept.models.insert(harness.into(), model.into());
-        });
+    pub fn properties(&self, pair: &Pair) -> Properties {
+        self.kept.lock().unwrap().properties.get(&pair.harness).and_then(|models| models.get(&pair.model)).cloned().unwrap_or_default()
     }
 
-    /// New conversations start at [effort].
-    pub fn set_effort(&self, effort: &str) {
-        self.change(|kept| kept.effort = Some(effort.into()));
+    pub fn update_properties(&self, pair: &Pair, update: impl FnOnce(&mut Properties)) {
+        self.change(|kept| update(kept.properties_mut(pair)));
+    }
+
+    /// What writes the conversations' titles, if picked.
+    pub fn titles(&self) -> Option<Pair> {
+        self.kept.lock().unwrap().titles.clone()
+    }
+
+    pub fn set_titles(&self, pair: Option<Pair>) {
+        self.change(|kept| kept.titles = pair);
+    }
+
+    /// What scheduled tasks run with, if picked.
+    pub fn tasks(&self) -> Option<Pair> {
+        self.kept.lock().unwrap().tasks.clone()
+    }
+
+    pub fn set_tasks(&self, pair: Option<Pair>) {
+        self.change(|kept| kept.tasks = pair);
     }
 
     /// [conversation] ran with [picks].
@@ -203,8 +260,8 @@ impl Preferences {
     }
 }
 
-/// The share of the model's context a conversation may fill before it's compacted, the same for every
-/// conversation and harness: the one picked last, else the default.
+/// The share of its model's context a conversation may fill before it's compacted: the one set for the model
+/// it runs, else the one picked for all.
 pub struct AutoCompact {
     preferences: Arc<Preferences>,
     default: f64,
@@ -218,13 +275,20 @@ impl AutoCompact {
         AutoCompact { preferences, default }
     }
 
-    pub fn get(&self) -> f64 {
-        Self::clamp(self.preferences.auto_compact().unwrap_or(self.default))
+    /// The share for conversations running [pair].
+    pub fn get(&self, pair: &Pair) -> f64 {
+        Self::clamp(self.preferences.properties(pair).auto_compact.or(self.preferences.auto_compact()).unwrap_or(self.default))
     }
 
-    /// Picks [share], brought into [RANGE], and keeps it.
-    pub fn set(&self, share: f64) {
-        self.preferences.change(|kept| kept.auto_compact = Some(Self::clamp(share)));
+    /// Keeps [share], brought into [RANGE], picked in a conversation running [pair]: for that model if it has a
+    /// share of its own, else for all without one.
+    pub fn set(&self, pair: &Pair, share: f64) {
+        let share = Some(Self::clamp(share));
+        if self.preferences.properties(pair).auto_compact.is_some() {
+            self.preferences.update_properties(pair, |properties| properties.auto_compact = share);
+        } else {
+            self.preferences.change(|kept| kept.auto_compact = share);
+        }
     }
 
     pub fn clamp(share: f64) -> f64 {
@@ -283,19 +347,42 @@ mod tests {
         assert_eq!(preferences.conversation("s2"), None);
     }
 
+    fn pair(harness: &str, model: &str) -> Pair {
+        picks(harness, model, "").pair()
+    }
+
     #[test]
     fn default_picks_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.json");
         let preferences = Preferences::new(path.clone());
 
-        preferences.set_harness("agy", "gemini");
-        preferences.set_model("claude", "opus");
-        preferences.set_effort("high");
+        preferences.set_default(&pair("claude", "opus"));
+        preferences.set_default(&pair("agy", "gemini"));
 
         let again = Preferences::new(path);
-        assert_eq!((again.harness(), again.effort()), (Some("agy".into()), Some("high".into())));
+        assert_eq!(again.harness(), Some("agy".into()));
         assert_eq!((again.model("agy"), again.model("claude")), (Some("gemini".into()), Some("opus".into())));
+    }
+
+    // MODEL-1 to MODEL-4
+    #[test]
+    fn each_models_properties_and_the_roles_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let preferences = Preferences::new(path.clone());
+        let set = Properties { effort: Some("high".into()), auto_compact: Some(0.5), hidden: true };
+
+        preferences.update_properties(&pair("claude", "opus"), |properties| *properties = set.clone());
+        preferences.set_titles(Some(pair("claude", "haiku")));
+        preferences.set_tasks(Some(pair("agy", "gemini")));
+
+        let again = Preferences::new(path);
+        assert_eq!(again.properties(&pair("claude", "opus")), set);
+        assert_eq!(again.properties(&pair("agy", "opus")), Properties::default());
+        assert_eq!((again.titles(), again.tasks()), (Some(pair("claude", "haiku")), Some(pair("agy", "gemini"))));
+        again.set_titles(None);
+        assert_eq!(again.titles(), None);
     }
 
     #[test]
@@ -312,19 +399,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("preferences.json");
         let auto_compact = AutoCompact::new(Arc::new(Preferences::new(path.clone())), 0.75);
-        assert_eq!(auto_compact.get(), 0.75);
+        assert_eq!(auto_compact.get(&pair("agy", "gemini")), 0.75);
 
-        auto_compact.set(0.4);
-        assert_eq!(auto_compact.get(), 0.4);
+        auto_compact.set(&pair("agy", "gemini"), 0.4);
+        assert_eq!(auto_compact.get(&pair("agy", "gemini")), 0.4);
         let again = AutoCompact::new(Arc::new(Preferences::new(path.clone())), 0.75);
-        assert_eq!(again.get(), 0.4);
+        assert_eq!(again.get(&pair("agy", "gemini")), 0.4);
         let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(file["auto_compact"], 0.4);
 
-        again.set(0.01);
-        assert_eq!(again.get(), 0.10);
-        again.set(2.0);
-        assert_eq!(again.get(), 0.95);
+        again.set(&pair("agy", "gemini"), 0.01);
+        assert_eq!(again.get(&pair("agy", "gemini")), 0.10);
+        again.set(&pair("agy", "gemini"), 2.0);
+        assert_eq!(again.get(&pair("agy", "gemini")), 0.95);
     }
 
     #[test]
@@ -333,6 +420,24 @@ mod tests {
         let path = dir.path().join("preferences.json");
         std::fs::write(&path, r#"{"auto_compact":0.02}"#).unwrap();
 
-        assert_eq!(AutoCompact::new(Arc::new(Preferences::new(path)), 0.75).get(), 0.10);
+        assert_eq!(AutoCompact::new(Arc::new(Preferences::new(path)), 0.75).get(&pair("agy", "gemini")), 0.10);
+    }
+
+    // CHAT-15, MODEL-3
+    #[test]
+    fn a_models_own_auto_compact_governs_it_and_takes_what_is_picked_in_its_conversations() {
+        let dir = tempfile::tempdir().unwrap();
+        let preferences = Arc::new(Preferences::new(dir.path().join("preferences.json")));
+        let auto_compact = AutoCompact::new(preferences.clone(), 0.75);
+        let (own, other) = (pair("claude", "opus"), pair("claude", "haiku"));
+        preferences.update_properties(&own, |properties| properties.auto_compact = Some(0.5));
+        assert_eq!((auto_compact.get(&own), auto_compact.get(&other)), (0.5, 0.75));
+
+        auto_compact.set(&own, 0.6);
+        auto_compact.set(&other, 0.3);
+        assert_eq!((auto_compact.get(&own), auto_compact.get(&other)), (0.6, 0.3));
+
+        preferences.update_properties(&own, |properties| properties.auto_compact = None);
+        assert_eq!(auto_compact.get(&own), 0.3);
     }
 }

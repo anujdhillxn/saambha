@@ -467,10 +467,10 @@ mod tests {
         assert_eq!(settings.agent_timeout, 900);
         assert_eq!(settings.skills_dir, [dir.path().join("skills")]);
         let prefs = crate::agent::preferences::Preferences::new(path.clone());
-        prefs.set_effort("low");
+        prefs.update_voice(|voice| voice.speaker = "one".into());
         assert_eq!(load(), settings);
         std::fs::write(&path, r#"{"advanced":{"agent_timeout":600}}"#).unwrap();
-        prefs.set_effort("high");
+        prefs.update_voice(|voice| voice.speaker = "two".into());
         assert_eq!(load().agent_timeout, 600);
     }
 

@@ -8,13 +8,13 @@ use json_blocks::{Local, Providing, Slot, saved};
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
-use crate::agent::preferences::Picks;
 use crate::agents::Agent;
 use crate::artifact_chats::Viewed;
 use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
 use crate::refs::Reply;
 use crate::services::Services;
+use crate::ui::setup::probe;
 use crate::ui::view::{ArtifactPage, First, Kind, Opening, SideChat, Span, Subtasks, View, gather};
 
 #[derive(Clone)]
@@ -169,20 +169,13 @@ impl Server {
         let _ = self.runtime.spawn(async move { services.harnesses.switch_model(&model, conversation.as_deref()).await }).await;
     }
 
-    /// What new conversations start with, the models of its harness (none if it has no list) and its efforts.
-    pub async fn defaults(&self) -> (Picks, Vec<String>, &'static [&'static str]) {
+    /// Every model the harness [name] reports (none if it can't list them).
+    pub async fn all_models(&self, name: &'static str) -> Vec<String> {
         let services = self.services.clone();
         self.runtime.spawn(async move {
             let harnesses = &services.harnesses;
-            let defaults = harnesses.defaults();
-            let agent = harnesses.get(&defaults.harness).expect("the default harness is one of them");
-            (defaults, harnesses.models_of(agent).await, agent.efforts)
-        }).await.expect("listing the defaults doesn't panic")
-    }
-
-    pub fn set_default_model(&self, model: &str) {
-        let (services, model) = (self.services.clone(), model.to_string());
-        self.runtime.spawn(async move { services.harnesses.set_default_model(&model).await });
+            harnesses.models_of(harnesses.get(name).expect("one of the harnesses")).await
+        }).await.unwrap_or_default()
     }
 
     /// The agents tasks can be handed to, each with the model it runs, as their AGENT.md files say now.
@@ -207,10 +200,20 @@ impl Server {
 
     /// Runs [text], from [source] (typed or Saambha's own), as a command in [conversation], the one the
     /// chat shows (None: a new one), [beside] the artifact open, if one is; the reply shows in the history (it
-    /// isn't spoken).
-    pub async fn send_command(&self, beside: Option<Viewed>, conversation: Option<&str>, text: &str, source: crate::services::Source) {
+    /// isn't spoken). Whether its harness ran it.
+    pub async fn send_command(&self, beside: Option<Viewed>, conversation: Option<&str>, text: &str, source: crate::services::Source) -> bool {
         let (services, conversation, text) = (self.services.clone(), conversation.map(str::to_string), text.to_string());
-        let _ = self.runtime.spawn(async move { services.run_beside(beside, conversation.as_deref(), &text, source).await }).await;
+        self.runtime.spawn(async move { services.run_beside(beside, conversation.as_deref(), &text, source).await.error.is_none() }).await.unwrap_or(false)
+    }
+
+    /// What [harness] lacks to run a command, if it isn't installed or signed in.
+    pub async fn unready(&self, harness: &str) -> Option<String> {
+        if !probe::installed(&self.settings, harness) {
+            return Some(format!("{harness} isn’t installed."));
+        }
+        let (settings, name) = (self.settings.clone(), harness.to_string());
+        let signed_in = self.runtime.spawn(async move { probe::signed_in(&settings, &name).await }).await.ok()?;
+        (signed_in == Some(false)).then(|| format!("{harness} isn’t signed in."))
     }
 
     pub fn resume(&self, conversation: &str) {
@@ -249,6 +252,31 @@ mod tests {
     use crate::agent::harnesses::Overrides;
     use crate::services::Source;
     use crate::services::fakes::{soon, world};
+
+    // SETUP-9
+    #[tokio::test]
+    async fn a_harness_missing_or_signed_out_is_told_apart_from_one_ready() {
+        let w = world();
+        let agy = crate::agent::tests::fake("agy");
+        let settings = crate::settings::Settings::new(w.dir.path(), w.dir.path(), |key| match key {
+            "SAAMBHA_CLAUDE_BIN" => Some("/no/such/claude".into()),
+            "SAAMBHA_CODEX_BIN" => Some(crate::agent::tests::fake("setup-cli")),
+            "SAAMBHA_AGY_BIN" => Some(agy.clone()),
+            _ => None,
+        }).unwrap();
+        std::fs::create_dir_all(&settings.agy_workspace).unwrap();
+        std::fs::write(settings.agy_workspace.join("agy_mode"), "no-auth").unwrap();
+        let server = Server::new(w.services.clone(), Handle::current(), &settings);
+
+        assert_eq!(server.unready("claude").await.as_deref(), Some("claude isn’t installed."));
+        assert_eq!(server.unready("agy").await.as_deref(), Some("agy isn’t signed in."));
+        assert_eq!(server.unready("codex").await, None);
+        assert_eq!(server.unready("builtin").await, None);
+
+        assert!(server.send_command(None, None, "hi", Source::Typed).await);
+        *w.assistant.error.lock().unwrap() = Some("Not logged in".into());
+        assert!(!server.send_command(None, Some("conv-1"), "hi", Source::Typed).await);
+    }
 
     // ART-14, ART-15
     #[tokio::test]

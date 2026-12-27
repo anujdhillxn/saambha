@@ -4,10 +4,11 @@ How scheduled tasks (`saambha task <name> ...`) run and appear in the chat.
 
 - **TASK-1** Every run of a scheduled task starts a new conversation with its own fresh session ID. Two runs
   of the same task never share a conversation.
-- **TASK-2** A scheduled task run picks its harness, model, and effort from the currently selected harness,
-  that harness's model, and the current effort (falling back to settings when unset). The model always
-  belongs to the chosen harness. Running a task records the run conversation's picks in `preferences.json`
-  and does not change the chat's active harness, model, or effort.
+- **TASK-2** A scheduled task run picks its harness, model, and effort from the `(harness, model)` pair
+  marked *Default for scheduled tasks* (MODEL-1) and its *Default effort* (MODEL-2), falling back to the
+  *Default for new chats* pair and its effort (or settings when unset). The model always belongs to the
+  chosen harness. Running a task records the run conversation's picks in `preferences.json` and does not
+  change the chat's active harness, model, or effort.
 - **TASK-3** Opening a task from the sidebar's **Tasks** section shows the task's details card (description,
   schedule, command, and a *Run now* button) followed by the task's runs newest first, paginated so each
   page holds as many runs as fit in the visible view height (at least 1). When there is more than one page,

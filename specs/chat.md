@@ -80,27 +80,33 @@
   opens the sidebar on its section, and clicking the active one leaves it open; only the header's
   sidebar toggle closes it, and opens it again on the section last shown. The *Tasks* button carries a dot while a
   task has something unread. The chat opens on *Conversations*.
-- **CHAT-11** The chat offers the same harness segments, model list and effort slider as Defaults (AGENT-4),
+- **CHAT-11** The chat offers the same harness segments, model list and effort slider as *Harnesses & models* (AGENT-4),
   showing every installed or configured harness regardless of which harnesses were selected during setup.
-  Switching the harness, model, or effort in the chat applies only to the shown conversation and
-  does not change the default picks for new conversations. When an existing conversation is shown, the switch
-  is saved to that conversation's entry in `preferences.json` immediately, so sending a message, switching to
-  another conversation and back, or restarting keeps the new pick. When *New conversation* is shown, the
-  switch applies to the conversation started by the next message; clicking *New conversation* starts from the
-  default picks (from `preferences.json`, falling back to settings).
-- **CHAT-12** When the first message of a conversation is sent, Saambha asks the `builtin` harness's current
-  model, alongside the reply and whichever harness gives it, for a title of at most six words summing up the
-  request. The reply never waits on it, and the request for it is not part of the conversation or its
-  context. Until the title comes, or if the model fails, the conversation is titled with its first message
-  (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is kept across
-  restarts. A subtask conversation (started by `saambha subtask`, plain or agent) is titled the same way from
-  the task it is given. A branched conversation keeps the title of the conversation it is branched from, and
-  asks for none of its own. A task's conversation is titled with the task's name as words: its dashes as
-  spaces, its first letter capitalised (`job-search` is *Job search*).
+  Models whose *Show in chat picker* switch is off (MODEL-4) are omitted from the chat's model list unless
+  the model is the shown conversation's current model. Switching the harness, model, or effort in the chat
+  applies only to the shown conversation and does not change any default or model property. Switching to a
+  model in the chat applies that `(harness, model)` pair's saved *Default effort* (MODEL-2) when set. When
+  an existing conversation is shown, the switch is saved to that conversation's entry in `preferences.json`
+  immediately, so sending a message, switching to another conversation and back, or restarting keeps the new
+  pick. When *New conversation* is shown, the switch applies to the conversation started by the next message;
+  clicking *New conversation* starts from the `(harness, model)` pair marked *Default for new chats* (MODEL-1)
+  and its *Default effort* (MODEL-2), falling back to settings when unset.
+- **CHAT-12** When the first message of a conversation is sent, Saambha asks the `(harness, model)` pair
+  marked *Writes chat titles* (MODEL-1)—or the `builtin` harness's default model when none is marked—alongside
+  the reply and whichever harness gives it, for a title of at most six words summing up the request. The
+  reply never waits on it, and the request for it is a standalone no-history request that is not part of the
+  conversation or its context. Until the title comes, or if the model fails, the conversation is titled with
+  its first message (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is
+  kept across restarts. A subtask conversation (started by `saambha subtask`, plain or agent) is titled the
+  same way from the task it is given. A branched conversation keeps the title of the conversation it is
+  branched from, and asks for none of its own. A task's conversation is titled with the task's name as words:
+  its dashes as spaces, its first letter capitalised (`job-search` is *Job search*).
 - **CHAT-13** The `builtin` harness's model is the OpenAI-compatible chat completions API at
-  `SAAMBHA_OLLAMA_URL` (`POST /v1/chat/completions`), asked for the model `SAAMBHA_BUILTIN_MODEL`. A title
-  (CHAT-12) is asked for there in a request of its own, whichever harness answers the conversation; the title
-  is the text of the answer's first choice, trimmed.
+  `SAAMBHA_OLLAMA_URL` (`POST /v1/chat/completions`), asked for the model `SAAMBHA_BUILTIN_MODEL`. When
+  `builtin` writes titles (CHAT-12), it is asked there in a request of its own, whichever harness answers the
+  conversation; the title is the text of the answer's first choice, trimmed. When another harness (`claude`,
+  `agy`, or `codex`) writes titles, Saambha invokes that harness and model with a standalone raw no-history
+  request with desktop tools disabled, and uses the trimmed response text as the title.
 - **CHAT-14** A reply with a non-empty `branch` opens a copy of its conversation with its history and
   title, and sends `branch` there as the user's message. The original conversation stays intact. Where
   a Claude session or Codex thread exists, the copy continues an independent fork including everything
@@ -108,10 +114,12 @@
 - **CHAT-15** The context bar's auto-compact mark can be dragged horizontally along the bar to set the
   auto-compact threshold between 10% and 95% (clamped to that range). Dragging moves the mark and updates the
   bar's colour and tooltip live, without triggering compaction on release; a click without dragging compacts
-  the conversation immediately (CHAT-4). The threshold applies globally across all conversations (for `agy`, `codex`,
-  and `builtin`), takes effect before the next command, and is saved in `preferences.json` (`auto_compact`, as
-  a fraction from 0.10 to 0.95) so it persists across restarts, overriding the default (`SAAMBHA_AUTO_COMPACT`,
-  0.75).
+  the conversation immediately (CHAT-4). When the shown conversation's `(harness, model)` pair has a per-model
+  *Auto-compact threshold* override (MODEL-3), that override governs the mark and auto-compaction for that
+  pair, and dragging the mark updates that pair's override. Otherwise, the global threshold applies across
+  conversations (for `agy`, `codex`, and `builtin`), takes effect before the next command, and is saved in
+  `preferences.json` (`auto_compact`, as a fraction from 0.10 to 0.95) so it persists across restarts,
+  overriding the default (`SAAMBHA_AUTO_COMPACT`, 0.75).
 - **CHAT-16** Every message that runs in a conversation runs with that conversation's own harness, model
   and effort (its entry in `preferences.json`, or the default picks if it has none), whichever conversation
   the chat shows: typed and spoken commands, a subtask's reply coming back to the conversation that started
@@ -122,7 +130,7 @@
   pictures (none if it has none), and switching back shows the first one's again, for as long as Saambha
   runs. *New conversation* has its own. Sending clears only the shown conversation's.
 - **CHAT-18** `codex` is a harness alongside `builtin`, `agy`, and `claude`, always offered under
-  *Defaults for new conversations* (dimmed while not ready, CHAT-22), and offered in the chat whenever
+  *Harnesses & models* (dimmed while not ready, CHAT-22), and offered in the chat whenever
   `SAAMBHA_CODEX_BIN` (`codex`) is installed or configured as `SAAMBHA_HARNESS`, with models from Codex itself (CHAT-29), default
   model `SAAMBHA_CODEX_MODEL` (default `gpt-6-luna`), and efforts `low`, `medium`, `high`, and `xhigh`.
   Running a message in `codex` invokes `SAAMBHA_CODEX_BIN` with the conversation's picked model and effort
@@ -157,28 +165,55 @@
 ## Settings
 
 - **CHAT-21** The *Settings* sidebar lists its pages as rows, like conversations, never as buttons:
-  *Harnesses*, *Agents*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place of the
-  conversation, highlighted in the list; Settings opens on the page last picked, *Harnesses* at first, and
-  leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
-  *Harnesses* is *Defaults for new conversations* (AGENT-4) and the harnesses' readiness (CHAT-22).
+  *Harnesses & models*, *Agents*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place
+  of the conversation, highlighted in the list; Settings opens on the page last picked, *Harnesses & models*
+  at first, and leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
+  *Harnesses & models* shows harness readiness (CHAT-22) and per-`(harness, model)` properties (AGENT-4,
+  AGENT-5, MODEL-1 to MODEL-4).
   *Agents* lists named agents and their settings (AGENT-6, AGENT-7, AGENT-11).
   *About* shows the running Saambha version
   with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
   compact card.
-- **AGENT-4** *Defaults for new conversations* shows the harness, model and effort that
-  *New conversation* starts from (CHAT-11). Both here and in the chat, the harness is a segmented
-  control with one active segment. All models for the selected harness appear in a vertical list,
-  each directly selectable, with the current model highlighted. Effort uses a labelled slider with
-  one stop per supported effort. Changing the harness updates the list and the effort stops.
-- **AGENT-5** Picking a harness, model or effort under *Defaults for new conversations* saves it to the
-  defaults in `preferences.json` at once, so it holds across restarts. Picking a harness shows the default
-  model kept for that harness, and saves that harness's model under it. Conversations already started keep
-  what they run with, and so does the conversation shown in the chat; the next *New conversation* starts
-  from the new defaults. A pick made in the chat (CHAT-11) leaves these defaults as they are.
-- **CHAT-22** Settings pages show what is set now and change it in place, each change saved as it's
+- **AGENT-4** *Harnesses & models* shows a segmented harness control (with one active segment), a vertical
+  list of all models reported by the selected harness (CHAT-29), and a properties panel below the list for
+  the selected `(harness, model)` pair. Selecting a harness segment or model inspects that pair and displays
+  its properties without changing any default or saved preference. Models that hold a role (MODEL-1) show
+  role badges in the list (such as *Default*, *Titles*, or *Tasks*). Effort uses a labelled slider with one
+  stop per supported effort. Changing the inspected harness updates the model list and the effort stops.
+- **AGENT-5** Changing any property of the inspected `(harness, model)` pair on *Harnesses & models* saves
+  it to `preferences.json` at once so it holds across restarts. Conversations already started keep what they
+  run with, and so does the conversation shown in the chat; the next *New conversation* starts from the
+  `(harness, model)` pair marked *Default for new chats* (MODEL-1) and its *Default effort* (MODEL-2). A pick
+  made in the chat (CHAT-11) leaves all defaults and model properties intact.
+- **MODEL-1** Each `(harness, model)` pair on *Harnesses & models* has three role switches:
+  - *Default for new chats*: mutually exclusive across all `(harness, model)` pairs. Turning it on sets this
+    pair as the default harness and model for new conversations and clears the previous default. While a pair
+    is the active default, its switch is insensitive (one pair is always the default; turning the switch on
+    for another pair moves it).
+  - *Writes chat titles*: mutually exclusive across all `(harness, model)` pairs. Turning it on designates
+    this pair to generate conversation titles (CHAT-12, CHAT-13) and clears any previous pair. Turning it off
+    clears the designation so title generation falls back to `builtin`'s default model.
+  - *Default for scheduled tasks*: mutually exclusive across all `(harness, model)` pairs. Turning it on
+    designates this pair (with its *Default effort*, MODEL-2) to run scheduled tasks (TASK-2) and clears any
+    previous pair. Turning it off clears the designation so scheduled tasks fall back to the default for new
+    chats.
+- **MODEL-2** Each `(harness, model)` pair on *Harnesses & models* has a *Default effort* slider with one
+  stop per effort supported by its harness. Changing it saves that pair's default effort in
+  `preferences.json`. New conversations, scheduled tasks using that pair, and switching to that model in the
+  chat (CHAT-11) use that pair's saved default effort, falling back to the harness's default effort when unset.
+- **MODEL-3** Each `(harness, model)` pair on *Harnesses & models* has an *Auto-compact threshold* numeric
+  field (percentage from 10 to 95, optional; empty represents *Global default*). Pressing Enter or leaving
+  the field with an integer from 10 to 95 saves it (as a fraction 0.10 to 0.95) for that pair; clearing the
+  field removes the override so the global threshold applies (CHAT-15). Invalid input (non-numeric or outside
+  10–95) shows an inline explanation and leaves the saved value intact. When set, conversations using that
+  `(harness, model)` pair use this threshold for the context bar mark and auto-compaction.
+- **MODEL-4** Each `(harness, model)` pair on *Harnesses & models* has a *Show in chat picker* switch, on
+  by default. When off, that model is hidden from the chat's model list unless it is the shown conversation's
+  current model (CHAT-11), while remaining listed and configurable on *Harnesses & models*.
+- **CHAT-22** Settings pages show what is set and change it in place, each change saved as it's
   made: no steps, *Continue*, *Skip*, *Save* or tests, and nothing from setup (SETUP-1 to SETUP-8, SETUP-12)
-  repeated. On *Harnesses*, the harness segments show which harnesses are ready (installed and signed
-  in): ready ones in normal text, the others dimmed, all still selectable. *Harnesses* has no per-harness
+  repeated. On *Harnesses & models*, the harness segments show which harnesses are ready (installed and signed
+  in): ready ones in normal text, the others dimmed, all selectable. *Harnesses & models* has no per-harness
   rows, switches or other enabled indicators. When the selected harness isn't ready, a line under the
   segments says why (not installed, or not signed in) with *Install* or *Sign in*; when it becomes ready,
   its segment brightens and the line goes, without leaving the page (HARN-1).
@@ -203,9 +238,9 @@
   the sidebar or the card's edge. Text comes in three sizes only: the page's one title, a field label
   per control (*Model*, *Effort*, a switch's name) smaller than the title, and secondary
   text (notes, statuses, slider marks) smaller and dimmer still. A page never shows its title twice or
-  stacks two headings. On *Harnesses* the harness segments sit directly under the title. The Settings list's rows are inset and spaced like the conversation
+  stacks two headings. On *Harnesses & models* the harness segments sit directly under the title. The Settings list's rows are inset and spaced like the conversation
   list's.
-- **CHAT-24** Dropdown lists, harness segments and model lists in the chat and Defaults highlight the
+- **CHAT-24** Dropdown lists, harness segments and model lists in the chat and *Harnesses & models* highlight the
   selection in gray. Other options use the darker menu background, with a lighter shade on hover.
 - **CHAT-25** If the agent's reply still fails validation after the allowed retries, Saambha shows a
   short error in chat. Only the error reaches history, speech and the command response. No part of
@@ -221,7 +256,7 @@
   harness. This includes cost, time, turns, input, output, cache reads and cache writes. For running
   totals (Claude session cost and Codex thread tokens), each reply accounts for the increase during
   that message. Codex cached input counts only as cache reads.
-- **CHAT-28** The `builtin` harness's model list (in the chat and under Defaults) holds every model Ollama
+- **CHAT-28** The `builtin` harness's model list (in the chat, subject to MODEL-4, and under *Harnesses & models*) holds every model Ollama
   reports as installed (`GET /api/tags` at `SAAMBHA_OLLAMA_URL`), each by its name as Ollama reports it.
 - **CHAT-29** Every harness lists the models that harness itself reports, with no static list,
   fallback list, or extra filtering in Saambha: `builtin` from Ollama (`GET /api/tags`, CHAT-28),

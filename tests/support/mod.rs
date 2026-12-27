@@ -725,3 +725,15 @@ pub fn word() -> String {
     let mut n = RandomState::new().hash_one(0u8);
     (0..7).map(|_| { let c = (b'a' + (n % 26) as u8) as char; n /= 26; c }).collect()
 }
+
+pub async fn check_switch(app: &App, name: &str, expected: &str) {
+    let state = async || String::from_utf8_lossy(&desktop(app.pid(), &["switch", name]).await.stdout).trim().to_owned();
+    assert!(eventually(async || state().await == expected).await,
+        "MODEL-1, MODEL-4: expected {name:?} {expected:?}, got {:?}; screen {:?}", state().await, app.on_screen().await);
+}
+
+pub async fn flip(app: &App, name: &str, expected: &str) {
+    assert!(eventually(async || desktop(app.pid(), &["switch", name, "click"]).await.status.success()).await,
+        "MODEL-1, MODEL-4: expected to toggle {name:?}; screen {:?}", app.on_screen().await);
+    check_switch(app, name, expected).await;
+}

@@ -8,13 +8,13 @@ use super::steps::StepTracker;
 use super::Services;
 
 impl Services {
-    /// Runs [text] as the task [name], in a new conversation of its own, with the default picks,
-    /// leaving the chat's active picks be: the reply, kept in the history.
+    /// Runs [text] as the task [name], in a new conversation of its own, with the picks for
+    /// tasks, leaving the chat's active picks be: the reply, kept in the history.
     /// [stop] stops it.
     pub async fn run_task(self: &Arc<Self>, name: &str, text: &str, stop: Arc<tokio::sync::Notify>) -> Result<Reply, String> {
         crate::tasks::Tasks::check(name)?;
         let conversation = (self.new_conversation_id)();
-        let picks = self.harnesses.picks_for(&conversation);
+        let picks = self.harnesses.task_picks();
         let agent = self.tasks.agent(name, &picks)?;
         log::info!("TASK {name} in {conversation} with {picks:?}: {text:?}");
         let steps = StepTracker::new(self.status.clone(), &conversation);
@@ -38,6 +38,7 @@ impl Services {
 mod tests {
     use std::sync::Arc;
 
+    use crate::agent::harnesses::Role;
     use crate::agent::preferences::Preferences;
     use crate::services::fakes::{picks, world, world_in};
 
@@ -74,6 +75,20 @@ mod tests {
             assert_eq!(kept.conversation(run), Some(picks("claude", "haiku", "low")));
         }
         assert!(!w.services.delete_conversation(&runs[0]));
+    }
+
+    // TASK-2
+    #[tokio::test]
+    async fn a_task_runs_with_the_model_picked_for_tasks_at_its_own_effort() {
+        let w = world();
+        let own = picks("claude", "haiku", "low");
+        w.services.harnesses.assign(Role::Tasks, &own.pair());
+
+        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+
+        assert_eq!(w.claude.asked.lock().unwrap().len(), 1);
+        assert_eq!(w.services.harnesses.picks_for(&w.services.tasks.runs("job-search")[0]), own);
+        assert_eq!(w.shown_picks().harness, "builtin");
     }
 
     // TASK-1, TASK-2
