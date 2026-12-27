@@ -1,4 +1,4 @@
-//! The artifact open in the main pane, with its conversation in the chat beside it, and what's done about
+//! The artifact open in the main pane, with one of its conversations in the chat beside it, and what's done about
 //! artifacts there.
 
 use crate::artifacts::Listed;
@@ -10,21 +10,57 @@ use super::*;
 impl Panel {
     /// Opens the artifact [slug] at [version] (None: its latest) in place of the conversation.
     pub(super) fn open_artifact(self: &Rc<Self>, slug: &str, version: Option<i64>) {
-        let conversation = self.server.services.artifact_conversation(slug);
-        self.set_opening(Some(Opening { slug: slug.into(), version, conversation }));
+        let chats = self.server.services.chats_of_artifact(slug);
+        // One deleted that can still be undone shows nowhere.
+        let conversation = if self.conversations.hidden(&chats.selected) { chats.latest_owned().into() } else { chats.selected };
+        self.state.artifact.replace(Some(Opening { slug: slug.into(), version, conversation }));
         self.show(None);
     }
 
+    fn show_beside(self: &Rc<Self>, conversation: String) {
+        if let Some(open) = self.state.artifact.borrow_mut().as_mut() { open.conversation = conversation; }
+        self.show(None);
+    }
+
+    fn opened(&self) -> Option<(String, String)> {
+        self.state.artifact.borrow().as_ref().map(|open| (open.slug.clone(), open.conversation.clone()))
+    }
+
+    pub(super) fn pick_chat(self: &Rc<Self>, session: &str) {
+        let Some((slug, _)) = self.opened() else { return };
+        self.server.services.artifact_chats.select(&slug, session);
+        self.show_beside(session.into());
+    }
+
+    pub(super) fn new_chat(self: &Rc<Self>) {
+        let Some((slug, shown)) = self.opened() else { return };
+        self.show_beside(self.server.services.new_artifact_conversation(&slug, &shown));
+        self.focus();
+    }
+
+    pub(super) fn link_chat(self: &Rc<Self>, session: &str) {
+        let Some((slug, _)) = self.opened() else { return };
+        self.server.services.artifact_chats.link(&slug, session);
+        self.show_beside(session.into());
+        self.focus();
+    }
+
+    pub(super) fn unlink_chat(self: &Rc<Self>, session: &str) {
+        let Some((slug, _)) = self.opened() else { return };
+        self.server.services.artifact_chats.unlink(&slug, session);
+        self.show_beside(self.server.services.chats_of_artifact(&slug).selected);
+    }
+
     pub(super) fn pick_version(self: &Rc<Self>, version: Option<i64>) {
-        let open = self.state.artifact.borrow().clone();
-        if let Some(open) = open { self.open_artifact(&open.slug, version); }
+        if let Some(open) = self.state.artifact.borrow_mut().as_mut() { open.version = version; }
+        self.show(None);
     }
 
     pub(super) fn restore_version(self: &Rc<Self>) {
         let open = self.state.artifact.borrow().clone();
         let Some((slug, version)) = open.and_then(|open| Some((open.slug, open.version?))) else { return };
         self.server.services.restore_artifact(&slug, version);
-        self.open_artifact(&slug, None);
+        self.pick_version(None);
     }
 
     pub(super) fn set_side_chat(self: &Rc<Self>, open: bool) {
@@ -32,14 +68,7 @@ impl Panel {
         self.show_sidebar();
     }
 
-    /// [opening] is the artifact open from now on, or none is: messages in its conversation are about it.
-    fn set_opening(&self, opening: Option<Opening>) {
-        let older = opening.as_ref().and_then(|open| Some((open.slug.clone(), open.version?)));
-        self.server.services.artifact_chats.view(older);
-        self.state.artifact.replace(opening);
-    }
-
-    /// The conversation the chat shows: the open artifact's, else the one open.
+    /// The conversation the chat shows: the one beside the artifact open, else the one open.
     pub(super) fn current(&self) -> Option<String> {
         let beside = self.state.artifact.borrow().as_ref().map(|open| open.conversation.clone());
         beside.or_else(|| self.server.services.open.shown())
@@ -47,7 +76,7 @@ impl Panel {
 
     /// Goes back to the conversation from the artifact open, if there's one, once the panel is shown again.
     pub(super) fn close_artifact(self: &Rc<Self>) {
-        self.set_opening(None);
+        self.state.artifact.replace(None);
         if self.artifact.take().is_some() {
             self.artifact_pane.set_child(gtk::Widget::NONE);
             self.header.show_artifact(None);
@@ -74,7 +103,7 @@ impl Panel {
                     undo.artifacts.restore(&artifact);
                     // Open again, unless something else has been since.
                     if undo.state.section.get() == Section::Artifacts && undo.state.artifact.borrow().is_none() {
-                        undo.set_opening(opened);
+                        undo.state.artifact.replace(opened);
                     }
                     undo.show(None);
                 }),
@@ -106,6 +135,7 @@ impl Panel {
     fn mount_artifact(self: &Rc<Self>) -> Mounted<Rc<ArtifactView>> {
         Mounted::new(|root| self.artifact_pane.set_child(Some(root)), ArtifactPane {
             server: self.server.clone(),
+            state: self.state.clone(),
             open: self.open.clone(),
         })
     }

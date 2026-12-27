@@ -142,7 +142,7 @@ async fn screen(app:&App, did:&str, yes:&[&str], no:&[&str]) {
 
 async fn act(app:&App,args:&[&str]) {
     assert!(eventually(async || desktop(app.pid(),args).await.status.success()).await,
-        "ART-3 ART-4 ART-5: expected {args:?} available; saw {:?}",app.on_screen().await);
+        "ART-3 ART-4 ART-5 ART-6 ART-14–17: expected {args:?} available; saw {:?}",app.on_screen().await);
 }
 
 async fn open() -> App {

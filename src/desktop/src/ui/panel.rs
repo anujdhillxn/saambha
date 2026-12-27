@@ -14,7 +14,8 @@ use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
-use crate::ui::view::{Opening, TaskRun, View};
+use crate::ui::view::{NEW_CONVERSATION, Opening, TaskRun, View};
+use crate::artifact_chats::Viewed;
 use crate::ui::theme;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
@@ -37,6 +38,7 @@ mod listing;
 mod live;
 mod reveal;
 mod settings;
+mod side_chat;
 mod sidebar;
 mod task_list;
 mod tasks;
@@ -79,6 +81,14 @@ pub struct PanelState {
     buffer: gtk::TextBuffer,
 }
 
+impl PanelState {
+    /// The artifact open, if [conversation] is the one shown beside it: what's sent there is about it.
+    fn beside(&self, conversation: Option<&str>) -> Option<Viewed> {
+        self.artifact.borrow().as_ref().filter(|open| Some(open.conversation.as_str()) == conversation)
+            .map(|open| Viewed { slug: open.slug.clone(), version: open.version })
+    }
+}
+
 pub struct Panel {
     server: Server,
     card: gtk::Box,
@@ -100,6 +110,8 @@ pub struct Panel {
     /// Beside it, or in its place while none is open, the conversation: holds [Self::main].
     side: gtk::Overlay,
     main: gtk::Box,
+    /// Above the conversation beside an artifact, to switch to another of its conversations.
+    switcher: Mounted<Rc<side_chat::Switcher>>,
     /// Whether the chat beside an artifact is open, kept for next time.
     side_chat: Saved<bool>,
     /// Whether the chat is open, which an artifact's data comes only while it is.
@@ -420,7 +432,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact } = view;
+        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact, chats } = view;
         self.composer.shows(current.clone());
         if current.is_some() && artifact.is_none() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
@@ -432,6 +444,7 @@ impl Panel {
         }
         self.conversations.update(&self.activity.borrow(), &listings, current.as_deref());
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
+        self.switcher.update(current.as_deref(), chats, &listings, |session| self.conversations.hidden(session));
         let open_artifact = artifact.as_ref().map(|page| page.title.clone());
         self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");
@@ -442,7 +455,7 @@ impl Panel {
                 Some(time) => format!("{} · {}", task_title(name), chat::when(time, &now)),
                 None => task_title(name),
             },
-            (None, None) => conversation.as_ref().map(|c| c.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
+            (None, None) => conversation.as_ref().map(|c| c.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| NEW_CONVERSATION.into()),
         };
         self.header.name(&open_artifact.unwrap_or(title));
         self.composer.update(task.is_none(), context, worker);

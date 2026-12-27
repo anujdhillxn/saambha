@@ -4,9 +4,12 @@ use std::collections::HashMap;
 
 use crate::agent::Context;
 use crate::agents::team::Worker;
+use crate::artifact_chats::Chats;
 use crate::artifacts::{Artifacts, Listed};
 use crate::history::{Page, Summary};
 use crate::tasks::Task;
+
+pub(super) const NEW_CONVERSATION: &str = "New conversation";
 
 /// A conversation as the sidebar lists it.
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +135,7 @@ pub fn run_preview(reply: &str, details: &str) -> String {
 
 /// What the panel shows, at one moment.
 pub struct View {
-    /// The conversation open, the artifact's if one is (None for New conversation or a task's view).
+    /// The conversation open, the one beside the artifact if one is (None for New conversation or a task's view).
     pub current: Option<String>,
     pub listings: Vec<Listing>,
     pub tasks: Vec<TaskListing>,
@@ -153,6 +156,7 @@ pub struct View {
     /// The artifacts saved, in order, and the one open.
     pub artifacts: Vec<Listed>,
     pub artifact: Option<ArtifactPage>,
+    pub chats: Vec<SideChat>,
 }
 
 /// An artifact to open, at [version] (None: its latest, whichever that comes to be).
@@ -160,8 +164,25 @@ pub struct View {
 pub struct Opening {
     pub slug: String,
     pub version: Option<i64>,
-    /// Its own, which the chat beside it shows.
     pub conversation: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideChat {
+    pub session: String,
+    pub title: String,
+    pub linked: bool,
+}
+
+impl SideChat {
+    /// Those of [chats], its own then those linked, the newest first, titled as [listings] has them.
+    pub(super) fn list(chats: &Chats, listings: &[Listing]) -> Vec<SideChat> {
+        let own = chats.owned.iter().rev().map(|session| (session, false));
+        own.chain(chats.linked.iter().rev().map(|session| (session, true))).map(|(session, linked)| {
+            let title = listings.iter().find(|listing| listing.session == *session).map(|listing| listing.title.clone());
+            SideChat { session: session.clone(), title: title.filter(|title| !title.is_empty()).unwrap_or_else(|| NEW_CONVERSATION.into()), linked }
+        }).collect()
+    }
 }
 
 /// An artifact open in the main pane.
@@ -175,7 +196,6 @@ pub struct ArtifactPage {
     pub version: i64,
     /// Those kept, the newest first.
     pub versions: Vec<i64>,
-    pub conversation: String,
 }
 
 impl ArtifactPage {
@@ -189,7 +209,7 @@ impl ArtifactPage {
         };
         let body = json_blocks::Layout::new(json_blocks::saved::updated(body));
         let data = json_blocks::Definitions::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", opening.slug)).ok()?;
-        Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions, conversation: opening.conversation.clone() })
+        Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions })
     }
 
     pub fn latest(&self) -> bool {
@@ -278,7 +298,7 @@ pub(super) fn gather(conversations: &[Summary], first: &First, page: Option<Page
         let now = gtk::glib::DateTime::now_local().expect("the time now");
         crate::ui::chat::tagged(&c.page.entries, c.page.earlier, &now)
     }).unwrap_or_default();
-    View { current, listings: nest(&own, subtasks, &name), tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts: Vec::new(), artifact: None }
+    View { current, listings: nest(&own, subtasks, &name), tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts: Vec::new(), artifact: None, chats: Vec::new() }
 }
 
 #[cfg(test)]
