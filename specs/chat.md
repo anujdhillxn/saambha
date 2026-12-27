@@ -56,7 +56,8 @@
   whether or not its menu button and subtask toggle show. The button has a
   tooltip and accessible name (*Conversation menu*) and supports keyboard activation. Clicking it opens a
   menu offering *Pin* (or *Unpin* when pinned), *Branch* (which opens a copy of that conversation, with its
-  history, title and picks, and shows it, sending nothing) and *Delete*; picking one acts on that row's conversation
+  history, title and picks, and shows it, sending nothing), *Open in artifact* (when at least one artifact
+  exists, ART-17), and *Delete*; picking *Pin*, *Branch*, or *Delete* acts on that row's conversation
   without opening it. Right-clicking a row opens no menu. Pinned
   conversations sit at the top of the *Conversations* list under a *Pinned* heading, newest first, with a
   pin icon; when any conversation is pinned, unpinned conversations follow under *Recent*. Pins persist
@@ -295,13 +296,12 @@
     filters the shown conversations live by title (case-insensitive substring match; a parent matches if its
     title or any of its nested subtasks' titles matches). Pressing Escape in the search input or clicking
     *Search* again clears the query and hides the input.
-  - Clicking *Show* opens a menu with four checkboxes: *Conversations* (checked by default: regular
-    conversations, including those linked to an artifact), *Tasks* (scheduled task run conversations, TASK-4),
-    *Artifacts* (artifact-owned conversations, ART-14), and *Linked* (conversations linked to at least one
-    artifact, ART-17). The list shows every conversation matching any checked category (combining with the
-    search query when non-empty), keeping *Pinned* and *Recent* headings when pinned conversations are shown
-    (CHAT-8). While the checked set differs from the default (only *Conversations* checked), the *Show* button
-    is highlighted. Clicking any listed conversation opens it in the chat view; task run and artifact-owned
+  - Clicking *Show* opens a menu with three checkboxes: *Conversations* (checked by default: regular
+    conversations), *Tasks* (scheduled task run conversations, TASK-4), and *Artifacts* (artifact
+    conversations, ART-14). The list shows every conversation matching any checked category (combining with
+    the search query when non-empty), keeping *Pinned* and *Recent* headings when pinned conversations are
+    shown (CHAT-8). While the checked set differs from the default (only *Conversations* checked), the *Show*
+    button is highlighted. Clicking any listed conversation opens it in the chat view; task run and artifact
     rows have no row menu (CHAT-8). When a search or the checked categories leave no conversations to show,
     the list reads *No matching conversations*.
 - **CHAT-36** The sidebar's *Conversations* list paginates top-level conversations so each page holds as
