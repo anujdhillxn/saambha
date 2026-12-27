@@ -165,13 +165,25 @@ async fn move_pinned_conversation_to_artifact() {
     act(&app,&["click","New conversation"]).await;
     app.row_menu(name,"0","Pin").await.unwrap_or_else(|why|panic!("CHAT-8: pin {name}: {why}"));
     screen(&app,"CHAT-8: pinned source",&["Pinned",name],&[]).await;
-    app.row_menu(name,"0","Open in artifact").await.unwrap_or_else(|why|panic!("ART-17 CHAT-8: move {name}: {why}"));
+    let open="Open in artifact";
     let titles=docs.each_ref().map(title);
-    screen(&app,"ART-17: artifact picker",&titles,&[]).await;
-    let shown=app.on_screen().await;
-    let order=titles.map(|t|shown.iter().position(|s|s==t));
-    assert!(order[0].is_some() && order[0]<order[1] && order[1]<order[2],
-        "ART-17: Open in artifact on {name}; expected {titles:?} alphabetically, saw {shown:?}");
+    act(&app,&["rowclick",name,"0"]).await;
+    act(&app,&["menu-hover",open]).await;
+    screen(&app,"ART-17: hovered Open in artifact",&titles,&[]).await;
+    let boxes=std::cell::RefCell::new(Vec::new());
+    assert!(eventually(async || {
+        let out=desktop(app.pid(),&["screen-boxes",open,title(a),title(b),title(c)]).await;
+        let rects=serde_json::from_slice::<Vec<[i32;4]>>(&out.stdout).unwrap_or_default();
+        *boxes.borrow_mut()=rects;
+        let rects=boxes.borrow();
+        let [[x,_,w,_],items @ ..]=rects.as_slice() else {return false};
+        items.len()==3 && (items.iter().all(|r|r[0]>=x+w) || items.iter().all(|r|r[0]+r[2]<=*x))
+            && items.windows(2).all(|pair|pair[0][1]<pair[1][1])
+    }).await,"ART-17: hovered {open} on {name}; expected {titles:?} top to bottom beside it; trigger and title boxes (x,y,width,height): {:?}",boxes.borrow());
+    act(&app,&["menu-hover","Unpin"]).await;
+    screen(&app,"ART-17: hovering Unpin closes only the flyout",&[open,"Unpin"],&titles).await;
+    act(&app,&["menu-hover",open]).await;
+    screen(&app,"ART-17: hovered Open in artifact again",&titles,&[]).await;
     assert!(eventually(async || desktop(app.pid(),&["press",title(b)]).await.status.success()
         || desktop(app.pid(),&["clicknode",title(b)]).await.status.success()).await,
         "ART-17: moving {name}; expected selectable {}, saw {:?}",title(b),app.on_screen().await);
