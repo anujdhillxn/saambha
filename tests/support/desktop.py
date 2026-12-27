@@ -787,7 +787,7 @@ def main(pid, command, *args):
                 print("disabled")
             return 0
         return 1
-    if command in ("shade", "background", "mouseover"):
+    if command in ("shade", "background", "mouseover", "screen-boxes", "menu-hover"):
         gi.require_version("Gdk", "3.0")
         from gi.repository import Gdk
         found = {}
@@ -795,7 +795,33 @@ def main(pid, command, *args):
             window = root.get_child_at_index(i)
             for node in showing(window):
                 if node.get_name() in args:
-                    found[node.get_name()] = (window, node.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
+                    found[node.get_name()] = (window, node)
+        if command in ("screen-boxes", "menu-hover"):
+            boxes = []
+            for name in args:
+                if name not in found:
+                    return 1
+                window, node = found[name]
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                # GTK positions a popover relative to its opener in AT-SPI, but
+                # places it in a separate X window that may be shifted to fit.
+                panel = node.get_parent()
+                while panel and panel != window:
+                    area = panel.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                    at = x_window(pid, area.width, area.height)
+                    if at:
+                        boxes.append([at[0]+box.x-area.x, at[1]+box.y-area.y, box.width, box.height])
+                        break
+                    panel = panel.get_parent()
+                else:
+                    return 1
+            if command == "menu-hover":
+                x, y, w, h = boxes[0]
+                Atspi.generate_mouse_event(x+w//2, y+h//2, "abs")
+            print(json.dumps(boxes))
+            return 0
+        found = {name: (window, node.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
+                 for name, (window, node) in found.items()}
         if command == "mouseover":
             if args[0] not in found:
                 return 1

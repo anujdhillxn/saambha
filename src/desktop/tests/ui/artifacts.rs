@@ -407,13 +407,21 @@ pub(super) fn a_conversation_is_opened_in_an_artifact_from_its_rows_menu(_: &Wor
     wait_for(|| w._window.is_mapped() && row.width() > 0, "the window");
     let menu = open_menu(&row);
     assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Delete"], "the same row's menu, once some are saved");
+    let submenu_of = |menu: &gtk::Popover| {
+        let trigger = all(menu.upcast_ref(), "item").into_iter().find(|item| labels_in(item)[0] == "Open in artifact").unwrap();
+        first_of::<gtk::Popover>(&trigger).unwrap()
+    };
+    let submenu = submenu_of(&menu);
+    assert!(!submenu.is_visible());
     click(&menu, "Open in artifact");
-    assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Alpha", "beta", long, "Delete"]);
-    wait_for(|| menu.is_mapped() && all(menu.upcast_ref(), "item").iter().all(|item| item.width() > 0), "the artifacts in the menu");
+    assert!(submenu.is_visible());
+    assert_eq!(items(&submenu), ["Alpha", "beta", long]);
+    wait_for(|| submenu.is_mapped() && all(submenu.upcast_ref(), "item").iter().all(|item| item.width() > 0), "the artifacts in the submenu");
     let mut problems = Vec::new();
-    walk(menu.upcast_ref(), menu.upcast_ref(), &mut problems);
+    walk(submenu.upcast_ref(), submenu.upcast_ref(), &mut problems);
     click(&menu, "Open in artifact");
-    assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Delete"]);
+    assert!(!submenu.is_visible());
+    walk(menu.upcast_ref(), menu.upcast_ref(), &mut problems);
     menu.popdown();
     w._window.set_visible(false);
 
@@ -425,14 +433,16 @@ pub(super) fn a_conversation_is_opened_in_an_artifact_from_its_rows_menu(_: &Wor
     section(&w, "Conversations");
     let before = rows().len();
     let menu = open_menu(&rows()[0]);
+    let submenu = submenu_of(&menu);
     click(&menu, "Open in artifact");
-    assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Alpha", "beta", "Delete"]);
+    assert_eq!(items(&submenu), ["Alpha", "beta"]);
     w.services.delete_artifact("a", None).unwrap();
-    click(&menu, "Alpha");
+    click(&submenu, "Alpha");
     assert!(shown(&w).is_none() && rows().len() == before && pinned().contains("earlier"));
 
     let menu = open_menu(&rows()[0]);
-    click(&menu, "beta");
+    let submenu = submenu_of(&menu);
+    click(&submenu, "beta");
     assert_eq!((title(&w), said()), (Some(title_of("b")), vec!["what's the difference between git merge and git rebase".to_string()]));
     assert!(chat_toggle().is_active() && find(&w.card, "beside").is_some(), "its chat is hidden");
     assert_eq!(list(&w).selected_row(), list(&w).row_at_index(0), "the artifact isn't selected in Artifacts");
@@ -449,7 +459,8 @@ pub(super) fn a_conversation_is_opened_in_an_artifact_from_its_rows_menu(_: &Wor
 
     // The one open leaves New conversation open in its place.
     let menu = open_menu(&list(&w).selected_row().unwrap());
-    click(&menu, "beta");
+    let submenu = submenu_of(&menu);
+    click(&submenu, "beta");
     assert_eq!(w.services.chats_of_artifact("b").selected, "current");
     section(&w, "Conversations");
     assert!(said().is_empty() && w.services.open.shown().is_none());

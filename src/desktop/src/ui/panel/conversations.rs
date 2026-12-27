@@ -267,41 +267,79 @@ impl Conversations {
                 });
             }));
             rows.on_pick(&delete, menu, glib::clone!(#[strong] session, #[strong] title, move |rows| (rows.ui.delete)(session.clone(), title.clone())));
-            let mut items: Vec<gtk::Widget> = vec![pin.upcast(), branch.upcast()];
-            items.extend(rows.open_in_artifact(menu, &session));
+            let mut items: Vec<gtk::Widget> = vec![pin.clone().upcast(), branch.clone().upcast()];
+            if let Some((trigger, submenu)) = rows.open_in_artifact(menu, &session) {
+                for sibling in [&pin, &branch, &delete] {
+                    let motion = gtk::EventControllerMotion::new();
+                    motion.connect_enter(glib::clone!(#[weak] submenu, move |_, _, _| submenu.popdown()));
+                    sibling.add_controller(motion);
+                }
+                items.push(trigger);
+            }
             items.push(delete.upcast());
             items
         })
     }
 
-    /// The item of [menu] that shows and hides the artifacts to open [session] in under it, if there are any.
-    fn open_in_artifact(self: &Rc<Self>, menu: &gtk::Popover, session: &str) -> Option<gtk::Widget> {
+    fn open_in_artifact(self: &Rc<Self>, menu: &gtk::Popover, session: &str) -> Option<(gtk::Widget, gtk::Popover)> {
         let given = self.given.borrow();
         if given.artifacts.is_empty() { return None }
-        let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(theme::NEST).build();
+        let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let toggle = menu_item(icon::ARTIFACTS, "Open in artifact", "Move this conversation to an artifact, and open it there");
+        toggle.update_property(&[gtk::accessible::Property::Label("Open in artifact")]);
+        let chevron = gtk::Label::builder().label("›").hexpand(true).halign(gtk::Align::End).build();
+        toggle.child().and_downcast::<gtk::Box>().expect("its icon and name").append(&chevron);
+
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true)
+            .width_request(theme::SIDEBAR_WIDTH).max_content_height(theme::MODEL_LIST_HEIGHT).child(&listed).build();
+        // autohide=false keeps pointer motion reaching sibling items in the parent menu so hovering them closes the submenu.
+        let submenu = gtk::Popover::builder().child(&scroll).css_classes(["menu"]).position(gtk::PositionType::Right)
+            .autohide(false).has_arrow(false).build();
+        submenu.set_parent(&toggle);
+        toggle.connect_destroy(glib::clone!(#[weak] submenu, move |_| submenu.unparent()));
+        toggle.connect_unmap(glib::clone!(#[weak] submenu, move |_| submenu.popdown()));
+
+        let mut first = None;
         for Listed { slug, title, .. } in &given.artifacts {
             let label = fitted(gtk::Label::builder().label(title).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
             let item = gtk::Button::builder().child(&label).css_classes(["item"]).tooltip_text(title).build();
             item.update_property(&[gtk::accessible::Property::Label(title)]);
-            self.on_pick(&item, menu, glib::clone!(#[to_owned] session, #[strong] slug, move |rows| (rows.ui.open_in_artifact)(session.clone(), slug.clone())));
+            self.on_pick(&item, menu, glib::clone!(#[to_owned] session, #[strong] slug, #[weak] submenu, move |rows| {
+                submenu.popdown();
+                (rows.ui.open_in_artifact)(session.clone(), slug.clone());
+            }));
+            if first.is_none() { first = Some(item.clone()); }
             listed.append(&item);
         }
-        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true)
-            .width_request(theme::SIDEBAR_WIDTH).max_content_height(theme::MODEL_LIST_HEIGHT).child(&listed).visible(false).build();
 
-        let toggle = menu_item(icon::ARTIFACTS, "Open in artifact", "Move this conversation to an artifact, and open it there");
-        toggle.update_property(&[gtk::accessible::Property::Label("Open in artifact")]);
-        let chevron = gtk::Label::builder().hexpand(true).halign(gtk::Align::End).build();
-        toggle.child().and_downcast::<gtk::Box>().expect("its icon and name").append(&chevron);
-        set_expanded(&toggle, &chevron, false);
-        toggle.connect_clicked(glib::clone!(#[weak] scroll, move |toggle| {
-            scroll.set_visible(!scroll.get_visible());
-            set_expanded(toggle, &chevron, scroll.get_visible());
+        let hover = gtk::EventControllerMotion::new();
+        hover.connect_enter(glib::clone!(#[weak] submenu, move |_, _, _| submenu.popup()));
+        toggle.add_controller(hover);
+        toggle.connect_clicked(glib::clone!(#[weak] submenu, move |_| {
+            if submenu.is_visible() { submenu.popdown(); } else { submenu.popup(); }
         }));
-        let both = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-        both.append(&toggle);
-        both.append(&scroll);
-        Some(both.upcast())
+        let first = first.expect("at least one artifact");
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(glib::clone!(#[weak] submenu, #[weak] first, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
+            if key == gtk::gdk::Key::Right {
+                submenu.popup();
+                first.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }));
+        toggle.add_controller(keys);
+        let sub_keys = gtk::EventControllerKey::new();
+        sub_keys.connect_key_pressed(glib::clone!(#[weak] submenu, #[weak] toggle, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, _| {
+            if matches!(key, gtk::gdk::Key::Left | gtk::gdk::Key::Escape) {
+                submenu.popdown();
+                toggle.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }));
+        submenu.add_controller(sub_keys);
+        Some((toggle.upcast(), submenu))
     }
 
     /// Does [act] when [item] is picked from [menu], closing it first.
