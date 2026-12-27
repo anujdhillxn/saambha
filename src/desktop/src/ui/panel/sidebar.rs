@@ -49,7 +49,8 @@ pub(super) fn list(empty: &str) -> gtk::ListBox {
 }
 
 pub(super) fn say_empty(list: &gtk::ListBox, empty: &str) {
-    list.set_placeholder(Some(&gtk::Label::builder().label(empty).css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
+    list.set_placeholder(Some(&fitted(gtk::Label::builder().label(empty).css_classes(["empty"]).margin_top(theme::SPACE_L)
+        .wrap(true).justify(gtk::Justification::Center).build())));
 }
 
 /// Takes the rows out of [list], leaving what it says when empty, which remove_all takes out too.
