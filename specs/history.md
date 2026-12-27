@@ -2,9 +2,7 @@
 
 - **HIST-1** Saambha's database is an SQLite database (3.37 or later, `PRAGMA user_version = 3`,
   `foreign_keys = ON`) at `SAAMBHA_DATABASE` (falling back to `SAAMBHA_HISTORY_DATABASE` when unset,
-  default `~/.local/share/saambha/saambha.sqlite3`), in the schema `specs/saambha.sql` gives. When the
-  default path is used, `saambha.sqlite3` does not exist, and a legacy `history.sqlite3` exists in the same
-  folder, Saambha moves `history.sqlite3` (and any `-wal`/`-shm` sidecars) to `saambha.sqlite3` on startup.
+  default `~/.local/share/saambha/saambha.sqlite3`), in the schema `specs/saambha.sql` gives.
   A fresh profile starts with an empty database and creates it. Saambha shows whatever history a database
   in that schema holds, however it was written, and keeps every change across restarts.
   An exchange whose `steps_json` or `usage_json` Saambha can't read shows without its steps or usage;
