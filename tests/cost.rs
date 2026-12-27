@@ -309,9 +309,9 @@ async fn drag_dot_immediately_after_closing_card() {
 async fn loaded_chat(count: usize, long_replies: bool) -> (App, Vec<String>) {
     let sessions: Vec<_> = (0..count).map(|_| format!("bench-{:x}", rand_word())).collect();
     let history: Vec<_> = sessions.iter().flat_map(|session| {
-        let mut entries = conversation(session, EXCHANGES);
+        let mut entries = conversation(session, EXCHANGES + if long_replies { 4 } else { 0 });
         if long_replies {
-            for entry in entries.iter_mut().rev().take(4) {
+            for entry in &mut entries[EXCHANGES..] {
                 let paragraph = |count: usize| (0..count).map(|_| format!(
                     "Compare the **batch totals** in `report.csv` with the *previous* [report](https://example.com/{:x}) before publishing the results.",
                     rand_word())).collect::<Vec<_>>().join(" ");
@@ -325,7 +325,7 @@ async fn loaded_chat(count: usize, long_replies: bool) -> (App, Vec<String>) {
         }
         entries[0]["said"] = json!(format!("Command First {session}"));
         entries[0]["title"] = json!(session);
-        entries[EXCHANGES - 1]["said"] = json!(format!("Command Last {session}"));
+        entries.last_mut().unwrap()["said"] = json!(format!("Command Last {session}"));
         entries
     }).collect();
     // Keep mouse clicks off the user's desktop.
@@ -368,7 +368,7 @@ async fn open_after_switching() {
         // Reading the accessibility tree itself costs interface CPU.
         sleep(Duration::from_secs(3)).await;
         let cpu = interface_cpu(app.pid()) - before;
-        times.push(cpu);
+        times.push((target, cpu));
         eprintln!("COST-6: picked {target}; interface CPU over 3 s: {cpu:?}");
         let last = format!("Command Last {target}");
         let shown = app.on_screen().await;
@@ -376,10 +376,8 @@ async fn open_after_switching() {
             "COST-6: picked {target}; expected {last} after 3 s, saw {shown:?}");
     }
     let case = "COST-6: switched after scrolling through five conversations (PSS + SwapPss)".to_string();
-    times.sort_unstable();
-    let median = times[times.len() / 2];
-    assert!(median < Duration::from_millis(650),
-        "{case}: expected median interface CPU under 0.65 s over 3 s after picking, got {median:?} across {times:?}");
+    assert!(times.iter().all(|(_, cpu)| *cpu < Duration::from_millis(650)),
+        "{case}: expected interface CPU under 0.65 s over 3 s after each pick, got {times:?}");
     tokio::time::sleep_until(switched + Duration::from_secs(10)).await;
     let memory = memory_mb(app.pid(), true);
     assert!(memory > 0.0 && memory < 50.0, "{case}: expected under 50 MB after 10 s, got {memory:.2} MB");
