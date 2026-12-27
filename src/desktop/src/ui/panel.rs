@@ -3,7 +3,7 @@
 //! it fills and the harness and model under it, and what else can be done about it.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -14,13 +14,13 @@ use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
-use crate::ui::view::{Opening, TaskRun, View};
+use crate::ui::view::{NEW_CONVERSATION, Opening, TaskRun, View, task_title};
+use crate::artifact_chats::Viewed;
 use crate::ui::theme;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
 use super::component::{Component, Mounted, Place, Scope};
-use listing::task_title;
-use sidebar::{Section, mark_on};
+use sidebar::{Section, mark_on, mark_pressed};
 pub use toast::{Toast, ToastAction};
 
 mod artifact_list;
@@ -32,11 +32,14 @@ mod composer;
 mod conversations;
 mod drafts;
 mod faded;
+mod finder;
 mod header;
 mod listing;
 mod live;
+mod paginator;
 mod reveal;
 mod settings;
+mod side_chat;
 mod sidebar;
 mod task_list;
 mod tasks;
@@ -79,6 +82,14 @@ pub struct PanelState {
     buffer: gtk::TextBuffer,
 }
 
+impl PanelState {
+    /// The artifact open, if [conversation] is the one shown beside it: what's sent there is about it.
+    fn beside(&self, conversation: Option<&str>) -> Option<Viewed> {
+        self.artifact.borrow().as_ref().filter(|open| Some(open.conversation.as_str()) == conversation)
+            .map(|open| Viewed { slug: open.slug.clone(), version: open.version })
+    }
+}
+
 pub struct Panel {
     server: Server,
     card: gtk::Box,
@@ -100,6 +111,8 @@ pub struct Panel {
     /// Beside it, or in its place while none is open, the conversation: holds [Self::main].
     side: gtk::Overlay,
     main: gtk::Box,
+    /// Above the conversation beside an artifact, to switch to another of its conversations.
+    switcher: Mounted<Rc<side_chat::Switcher>>,
     /// Whether the chat beside an artifact is open, kept for next time.
     side_chat: Saved<bool>,
     /// Whether the chat is open, which an artifact's data comes only while it is.
@@ -118,6 +131,10 @@ pub struct Panel {
     toast: Rc<Toast>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
+    /// The page of its runs the task view is on.
+    runs_page: std::cell::Cell<usize>,
+    /// The page of its subtasks each task run is on, the first if it's not here.
+    run_subtask_pages: RefCell<HashMap<String, usize>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
     /// The tasks whose card is folded away, kept across restarts.
@@ -324,9 +341,7 @@ impl Panel {
         self.show_main(listed && shown == Section::Settings);
         self.header.sidebar_open(listed);
         for (button, section) in self.rail.iter().zip(Section::ALL) {
-            let active = listed && section == shown;
-            mark_on(button, active);
-            button.update_state(&[gtk::accessible::State::Pressed(if active { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
+            mark_pressed(button, listed && section == shown);
         }
     }
 
@@ -443,7 +458,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact } = view;
+        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact, chats, mut artifact_chats } = view;
         self.composer.shows(current.clone());
         if current.is_some() && artifact.is_none() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
@@ -453,8 +468,12 @@ impl Panel {
         if before.is_some_and(|before| before != current) {
             self.composer.refresh_choices(); // this one can run in another harness
         }
-        self.conversations.update(&self.activity.borrow(), &listings, current.as_deref());
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
+        self.switcher.update(current.as_deref(), chats, &listings, |session| self.conversations.hidden(session));
+        for slug in self.artifacts.hidden(&artifacts) {
+            artifact_chats.remove(slug);
+        }
+        self.conversations.update(&self.activity.borrow(), listings, artifact_chats, current.as_deref());
         let open_artifact = artifact.as_ref().map(|page| page.title.clone());
         self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");
@@ -465,7 +484,7 @@ impl Panel {
                 Some(time) => format!("{} · {}", task_title(name), chat::when(time, &now)),
                 None => task_title(name),
             },
-            (None, None) => conversation.as_ref().map(|c| c.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| "New conversation".into()),
+            (None, None) => conversation.as_ref().map(|c| c.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| NEW_CONVERSATION.into()),
         };
         self.header.name(&open_artifact.unwrap_or(title));
         self.composer.update(task.is_none(), context, worker);

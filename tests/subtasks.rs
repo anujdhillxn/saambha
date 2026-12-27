@@ -545,9 +545,9 @@ async fn row(app: &App, text: &str) -> Option<Node> {
         .cloned()
 }
 
-/// CHAT-8, CHAT-19
+/// CHAT-8, CHAT-19, CHAT-35
 #[tokio::test]
-async fn a_rows_height_stays_the_same_when_hovered_with_and_without_subtasks() {
+async fn row_height_and_search_with_and_without_subtasks() {
     let _turn = ONE_AT_A_TIME.lock().await;
     let app = App::start("claude", &[("CONVERSATION_TTL", "0")], &[]).await;
     // Each command a conversation of its own (CHAT-1: a spoken command starts one once the last has gone
@@ -583,5 +583,61 @@ async fn a_rows_height_stays_the_same_when_hovered_with_and_without_subtasks() {
         assert_eq!(hovered.at[3], away.at[3],
             "CHAT-8: {did}; expected the row's height exactly the same with the pointer away (row at {:?}) and hovered, showing its menu button{} (row at {:?}) (x, y, width, height)",
             away.at, if kind.starts_with("with ") { " and subtask toggle" } else { "" }, hovered.at);
+    }
+    search_titles_including_collapsed_children(&app, &with_text, &plain_text, &task).await;
+}
+
+#[path="support/search.rs"]
+mod search;
+
+/// CHAT-35
+async fn search_titles_including_collapsed_children(app: &App, parent: &str, plain: &str, child: &str) {
+    use search::{action, rows};
+    rows(app,"before search",&[parent,plain],&[]).await;
+    let fields=async ||nodes(app).await.iter().filter(|n|matches!(n.role.as_str(),"text"|"entry")).count();
+    let baseline=fields().await;
+    for close in [["key","Escape"],["click","Search"]] {
+        action(app,&["click","Search"]).await;
+        assert!(eventually(async ||fields().await>baseline).await,
+            "CHAT-35: Search expected additional text field; saw {:?}",nodes(app).await);
+        rows(app,"opened blank search",&[parent,plain],&[]).await;
+        for (query,yes,no) in [
+            (plain[8..13].to_uppercase(),vec![plain],vec![parent]),
+            (child[8..13].to_uppercase(),vec![parent],vec![plain]),
+            (format!("{}{}",word(),word()),vec![],vec![parent,plain]),
+        ] {
+            action(app,&["search-text",&query]).await;
+            rows(app,&format!("focused search {query}, child {child} of {parent}"),&yes,&no).await;
+        }
+        action(app,&close).await;
+        rows(app,&format!("after {close:?}"),&[parent,plain],&[]).await;
+        assert!(eventually(async ||fields().await==baseline).await,
+            "CHAT-35: {close:?} expected search hidden; saw {:?}",nodes(app).await);
+    }
+}
+
+/// CHAT-19
+#[tokio::test]
+async fn conversation_subtask_pages() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    for count in [10, 11] {
+        let app = App::start("claude", &[], &[]).await;
+        let (parent, title) = parent(&app).await;
+        let mut names = vec![];
+        for _ in 0..count {
+            let text = format!("plain {}", word());
+            let (_, ran) = plain_subtask(&app, &parent, &[], &text, "claude").await;
+            assert!(eventually(async || woken(&app, "claude", &parent, &text, 0)).await,
+                "CHAT-19: {ran}; expected wakeup; calls: {:?}", runs(&app, "claude"));
+            names.push(text);
+        }
+        show_chat(&app).await;
+        if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
+        let hovered = async || { app.hover(&title, "0").await; entry(&app, &[&title], Some(count)).await.is_some() };
+        assert!(eventually(hovered).await, "CHAT-19: started {names:?} under {title}, hovered; expected toggle counting {count}, got {:?}", app.on_screen().await);
+        let toggle = entry(&app, &[&title], Some(count)).await.unwrap();
+        let _ = desktop(app.pid(), &["press", &toggle]).await;
+        names.reverse();
+        support::pages::check(&app, "CHAT-19", &names).await;
     }
 }

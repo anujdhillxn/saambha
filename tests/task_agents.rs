@@ -195,9 +195,9 @@ async fn agents_started_by_task_runs_nest_under_their_run_and_open_as_part_of_th
     let r2 = entry(&app, &["Finished", &run2_prompt]).await.unwrap();
     let mut a = vec![];
     for t in &texts { a.push(entry(&app, &[&name, t, "Finished"]).await.unwrap()); }
-    let order = [("first run", &r1), ("its first agent", &a[0]), ("its second agent", &a[1]), ("second run", &r2), ("its agent", &a[2])];
+    let order = [("second run", &r2), ("its agent", &a[2]), ("first run", &r1), ("its second agent", &a[1]), ("its first agent", &a[0])];
     assert!(order.windows(2).all(|w| w[0].1.0 < w[1].1.0),
-        "TASK-5: {did}, then opened the task and expanded both runs; expected, top to bottom: first run, its agents in the order they started, second run, its agent; found {:?}",
+        "TASK-5: {did}, then opened the task and expanded both runs; expected, top to bottom: second run, its agent, first run, its agents newest first; found {:?}",
         order.iter().map(|(what, (i, _, n))| format!("{what} at {i}: {n:?}")).collect::<Vec<_>>());
     for (agent, run) in [(&a[0], &r1), (&a[1], &r1), (&a[2], &r2)] {
         assert!(agent.1 > run.1, "TASK-5: {did}, then opened the task; expected agent entry {:?} indented under its run {:?}; it starts at x {}, the run at x {}", agent.2, run.2, agent.1, run.1);
@@ -304,7 +304,7 @@ async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
     assert!(items(&app, &t1).await.is_empty() && items(&app, &t2).await.is_empty(),
         "CHAT-19: expected nested agents collapsed by default; t1={:?}, t2={:?}", items(&app, &t1).await, items(&app, &t2).await);
 
-    // Clicking the toggle expands both nested agents in chronological order.
+    // Clicking the toggle expands both nested agents newest first.
     let _ = desktop(app.pid(), &["press", &toggle.2]).await;
     assert!(eventually(async || !items(&app, &t1).await.is_empty() && !items(&app, &t2).await.is_empty()).await,
         "CHAT-19: expanded accordion {:?}; expected both nested agents shown; on screen: {:?}", toggle.2, app.on_screen().await);
@@ -399,4 +399,64 @@ async fn a_task_is_running_while_a_plain_subtask_its_run_started_is_running() {
     app.pick(&task).await;
     assert!(eventually(async || entry(&app, &["#1", "Running", &prompt]).await.is_some()).await,
         "TASK-5: {did}, then opened the task; expected the run's toggle counting 1 nested subtask, with Running; on screen: {:?}", app.on_screen().await);
+}
+
+/// TASK-3, TASK-4
+#[tokio::test]
+async fn runs_page_newest_first() {
+    let app = App::start("claude", &[], &[]).await;
+    let task = format!("task-{}", word());
+    let mut prompts = vec![];
+    for _ in 0..28 {
+        let text = format!("check {}", word());
+        run_task(&app, &task, &text).await;
+        prompts.push(text);
+    }
+    show_chat(&app).await;
+    support::pages::pop_out(&app, "TASK-3").await;
+    open_task(&app, &task).await;
+    prompts.reverse();
+    support::pages::check(&app, "TASK-3", &prompts).await;
+}
+
+/// TASK-4
+#[tokio::test]
+async fn tasks_page_without_skips() {
+    let app = App::start("claude", &[], &[]).await;
+    let mut tasks = vec![];
+    for _ in 0..32 {
+        let task = format!("task-{}", word());
+        run_task(&app, &task, &word()).await;
+        tasks.push(task);
+    }
+    show_chat(&app).await;
+    support::pages::pop_out(&app, "TASK-4").await;
+    app.click("Tasks").await;
+    support::pages::check(&app, "TASK-4", &tasks).await;
+}
+
+/// TASK-5
+#[tokio::test]
+async fn task_subtask_pages() {
+    for count in [10, 11] {
+        let app = App::start("claude", &[], &[]).await;
+        let task = format!("task-{}", word());
+        let prompt = format!("check {}", word());
+        let (run, sent) = run_task(&app, &task, &prompt).await;
+        let mut names = vec![];
+        for _ in 0..count {
+            let text = format!("plain {}", word());
+            let ran = plain_subtask(&app, &text, &run);
+            assert!(eventually(async || woken(&app, &run, &text)).await,
+                "TASK-5: {sent}, {ran}; expected wakeup; calls: {}", app.file("agent/claude_calls.jsonl"));
+            names.push(text);
+        }
+        show_chat(&app).await;
+        open_task(&app, &task).await;
+        let toggle = entry(&app, &[&format!("#{count}"), &prompt]).await;
+        assert!(toggle.is_some(), "TASK-5: {sent}, started {names:?}; expected toggle counting {count}, got {:?}", app.on_screen().await);
+        let _ = desktop(app.pid(), &["press", &toggle.unwrap().2]).await;
+        names.reverse();
+        support::pages::check(&app, "TASK-5", &names).await;
+    }
 }

@@ -237,7 +237,7 @@ settings! {
     preferences_file: PathBuf = |_, home: &Path| preferences_path(home),
     /// Each plain subtask's conversation and the one that started it, told its replies.
     subtasks_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/subtasks.json"),
-    /// Each artifact's conversation, by its slug.
+    /// Each artifact's conversations, by its slug.
     artifact_chats_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/artifact_chats.json"),
     /// The agent harness that runs commands until one is picked in the chat: "builtin" (Saambha's own, with a local model), "agy"
     /// (the Antigravity CLI), "claude" (Claude Code) or "codex" (the Codex CLI).

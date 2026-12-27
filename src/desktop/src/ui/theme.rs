@@ -164,6 +164,9 @@ pub const DOT_WORKING_APART: f64 = 0.4;
 /// The most characters of the harness and model shown, past which it's cut short: so the footer's row fits
 /// beside Send, Stop and Pause whatever the font.
 pub const MODEL_NAME_CHARS: i32 = 12;
+/// The width the sidebar's search input asks for, in characters: less than the sidebar's whatever the font, as it
+/// fills that anyway.
+pub const SEARCH_CHARS: i32 = 1;
 /// The conversation's side of the panel.
 pub const CONVERSATION_WIDTH: i32 = 400;
 pub const PANEL_TALLEST: i32 = 740;

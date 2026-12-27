@@ -11,6 +11,7 @@ pub mod git;
 pub mod display;
 pub mod mcp;
 pub mod model;
+pub mod pages;
 
 use std::net::{IpAddr, TcpListener};
 use std::path::{Path, PathBuf};

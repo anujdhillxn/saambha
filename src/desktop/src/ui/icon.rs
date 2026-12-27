@@ -19,6 +19,11 @@ pub const MENU: Strokes = &[
 pub const LOGS: Strokes = &[&[(4.0, 6.0), (20.0, 6.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 18.0), (14.0, 18.0)]];
 pub const BRANCH: Strokes = &[&[(7.0, 4.0), (7.0, 20.0)], &[(7.0, 15.0), (17.0, 10.0), (17.0, 4.0)]];
 pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 12.0)]];
+pub const SEARCH: Strokes = &[&[(17.0, 10.5), (15.1, 15.1), (10.5, 17.0), (5.9, 15.1), (4.0, 10.5), (5.9, 5.9), (10.5, 4.0), (15.1, 5.9), (17.0, 10.5)],
+    &[(15.1, 15.1), (20.0, 20.0)]];
+pub const FILTER: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (14.0, 12.5), (14.0, 19.5), (10.0, 17.0), (10.0, 12.5), (4.0, 5.0)]];
+pub const LINK: Strokes = &[&[(10.0, 7.0), (6.5, 7.0), (4.0, 9.5), (4.0, 14.5), (6.5, 17.0), (10.0, 17.0)],
+    &[(14.0, 7.0), (17.5, 7.0), (20.0, 9.5), (20.0, 14.5), (17.5, 17.0), (14.0, 17.0)], &[(8.5, 12.0), (15.5, 12.0)]];
 pub const CLOSE: Strokes = &[&[(5.5, 12.0), (18.5, 12.0)]];
 pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
 pub const SETTINGS: Strokes = &[
@@ -33,6 +38,8 @@ pub const ARTIFACTS: Strokes = &[&[(4.0, 4.0), (20.0, 4.0), (20.0, 20.0), (4.0, 
 pub const DONE: Strokes = &[&[(4.0, 12.0), (9.5, 17.5), (20.0, 7.0)]];
 pub const EXPAND: Strokes = &[&[(5.5, 9.0), (12.0, 15.5), (18.5, 9.0)]];
 pub const COLLAPSE: Strokes = &[&[(5.5, 15.0), (12.0, 8.5), (18.5, 15.0)]];
+pub const PREVIOUS: Strokes = &[&[(15.5, 5.5), (8.5, 12.0), (15.5, 18.5)]];
+pub const NEXT: Strokes = &[&[(8.5, 5.5), (15.5, 12.0), (8.5, 18.5)]];
 pub const SEND: Strokes = &[&[(12.0, 19.0), (12.0, 5.0)], &[(5.5, 11.5), (12.0, 5.0), (18.5, 11.5)]];
 pub const STOP: Strokes = &[&[(7.0, 7.0), (17.0, 7.0), (17.0, 17.0), (7.0, 17.0), (7.0, 7.0)]];
 pub const PAUSE: Strokes = &[&[(8.5, 6.0), (8.5, 18.0)], &[(15.5, 6.0), (15.5, 18.0)]];
@@ -53,7 +60,7 @@ const LINE: f64 = 2.0;
 pub fn new(strokes: Strokes) -> gtk::DrawingArea {
     let (left, width) = ink(strokes);
     let area = gtk::DrawingArea::builder().content_width((width * unit()).round() as i32).content_height(theme::ICON)
-        .halign(gtk::Align::Center).can_target(false).build();
+        .halign(gtk::Align::Center).valign(gtk::Align::Center).can_target(false).build();
     area.set_draw_func(move |area, cr, _, _| {
         cr.scale(unit(), unit());
         cr.translate(-left, 0.0);
@@ -90,7 +97,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, CHATS, TASKS, ARTIFACTS, SETTINGS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE] {
+        for strokes in [MENU, LOGS, BRANCH, NEW, SEARCH, FILTER, LINK, CLOSE, CONVERSATIONS, CHATS, TASKS, ARTIFACTS, SETTINGS, DONE, EXPAND, COLLAPSE, PREVIOUS, NEXT, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }

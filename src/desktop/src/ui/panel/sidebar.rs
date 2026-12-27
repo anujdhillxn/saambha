@@ -44,8 +44,13 @@ impl Section {
 
 pub(super) fn list(empty: &str) -> gtk::ListBox {
     let list = gtk::ListBox::builder().css_classes(["conversations"]).build();
-    list.set_placeholder(Some(&gtk::Label::builder().label(empty).css_classes(["empty"]).margin_top(theme::SPACE_L).build()));
+    say_empty(&list, empty);
     list
+}
+
+pub(super) fn say_empty(list: &gtk::ListBox, empty: &str) {
+    list.set_placeholder(Some(&fitted(gtk::Label::builder().label(empty).css_classes(["empty"]).margin_top(theme::SPACE_L)
+        .wrap(true).justify(gtk::Justification::Center).build())));
 }
 
 /// Takes the rows out of [list], leaving what it says when empty, which remove_all takes out too.
@@ -53,6 +58,14 @@ pub(super) fn remove_rows(list: &gtk::ListBox) {
     while let Some(row) = list.row_at_index(0) {
         list.remove(&row);
     }
+}
+
+/// How tall [row] is in [list].
+pub(super) fn row_height(list: &gtk::ListBox, row: &gtk::ListBoxRow) -> i32 {
+    list.append(row); // styled only in it
+    let height = row.measure(gtk::Orientation::Vertical, -1).1;
+    list.remove(row);
+    height
 }
 
 pub(super) fn on_activate<T: 'static>(scope: &Scope, list: &gtk::ListBox, handle: &Rc<T>, open: impl Fn(&T, usize) + 'static) {
@@ -149,9 +162,15 @@ fn accordion_accessible_label(count: usize, running: bool) -> String {
     if running { format!("{count} {noun} · Running") } else { format!("{count} {noun}") }
 }
 
+/// Says whether what [toggle], with [chevron], folds away is shown.
+pub(super) fn set_expanded(toggle: &gtk::Button, chevron: &gtk::Label, expanded: bool) {
+    chevron.set_label(if expanded { "▾" } else { "▸" });
+    toggle.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+}
+
 /// A compact disclosure toggle button for nested subtask conversations, returning the button and its chevron label.
 pub(super) fn accordion_toggle(count: usize, running: bool, expanded: bool, compact: bool, parent_label: &str) -> (gtk::Button, gtk::Label) {
-    let chevron = gtk::Label::new(Some(if expanded { "▾" } else { "▸" }));
+    let chevron = gtk::Label::default();
     let text = if compact {
         count.to_string()
     } else {
@@ -169,11 +188,16 @@ pub(super) fn accordion_toggle(count: usize, running: bool, expanded: bool, comp
         gtk::accessible::Property::Label(&label),
         gtk::accessible::Property::Description(parent_label),
     ]);
-    button.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+    set_expanded(&button, &chevron, expanded);
     (button, chevron)
 }
 
 /// Marks [button] as on, or not.
 pub(super) fn mark_on(button: &gtk::Button, on: bool) {
     if on { button.add_css_class("on") } else { button.remove_css_class("on") }
+}
+
+pub(super) fn mark_pressed(button: &gtk::Button, on: bool) {
+    mark_on(button, on);
+    button.update_state(&[gtk::accessible::State::Pressed(if on { gtk::AccessibleTristate::True } else { gtk::AccessibleTristate::False })]);
 }

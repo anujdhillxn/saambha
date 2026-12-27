@@ -73,6 +73,7 @@ fn check_layout(w: &World, problems: &mut Vec<String>) {
 
 fn delete(w: &World, at: i32) {
     let row = list(w).row_at_index(at).unwrap();
+    find(row.upcast_ref(), "row-menu").and_downcast::<gtk::Button>().unwrap().emit_clicked();
     find(row.upcast_ref(), "danger").and_downcast::<gtk::Button>().unwrap().emit_clicked();
     settle(w);
 }
@@ -244,7 +245,7 @@ pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), S
 
     first_of::<gtk::CheckButton>(&find(&shown(&w).unwrap(), "ui-choices").unwrap()).unwrap().set_active(true);
     submit().emit_clicked();
-    let chat = w.services.artifact_conversation("a");
+    let chat = w.services.chats_of_artifact("a").selected;
     let sent = || w.services.history.page(&chat, None, 1).entries.iter().any(|entry| entry.said == "Google");
     wait_for(sent, "the answer in the artifact's conversation");
     told(&w);
@@ -262,11 +263,12 @@ pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), S
     Ok(())
 }
 
-/// ART-14, ART-15, CHAT-17
-pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(), String> {
+/// ART-14, ART-15, ART-16, ART-17, CHAT-9, CHAT-17
+pub(super) fn an_artifact_has_its_own_chats_and_linked_ones_beside_it(shared: &World) -> Result<(), String> {
     let listed = find(&shared.card, "sidebar").unwrap().get_visible();
     let w = artifacts_world();
-    let wide = json!({"type": "stack", "children": [{"type": "text", "text": "words ".repeat(200)}, {"type": "table", "columns": ["Role", "Where"], "rows": [["SWE", "Warsaw"]]}]});
+    let wide = json!({"type": "stack", "children": [{"type": "text", "text": "words ".repeat(200)}, {"type": "table", "columns": ["Role", "Where"], "rows": [["SWE", "Warsaw"]]},
+        {"type": "check", "text": "Tick", "done": false}]});
     save(&w, "a", "Alpha", "First", wide.clone());
     save(&w, "a", "Alpha", "First, again", wide);
     save(&w, "b", "Beta", "", json!({"type": "text", "text": "b"}));
@@ -275,15 +277,42 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     let said = || all(&w.card, "said").into_iter().filter(|said| shown_in(said, &w.card)).flat_map(|said| labels_in(&said)).collect::<Vec<_>>();
     let named = || find(&header(&w), "title").and_downcast::<gtk::Label>().unwrap().label();
     let toggle = || button(&header(&w), "Chat").and_downcast::<gtk::ToggleButton>().unwrap();
+    let switcher = || all(&w.card, "bar").into_iter().filter(|bar| shown_in(bar, &w.card))
+        .find(|bar| button(bar, "New chat").is_some()).map(|bar| first_of::<gtk::DropDown>(&bar).unwrap());
+    let chats = || {
+        let listed = switcher().unwrap().model().unwrap();
+        (0..listed.n_items()).map(|at| listed.item(at).and_downcast::<gtk::StringObject>().unwrap().string().to_string()).collect::<Vec<_>>()
+    };
+    let click = |tooltip: &str| {
+        button(&w.card, tooltip).and_downcast::<gtk::Button>().unwrap().emit_clicked();
+        settle(&w);
+    };
+    let link = || button(&w.card, "Link").and_downcast::<gtk::Button>().unwrap();
+    let offered = || {
+        link().emit_clicked();
+        all(link().upcast_ref(), "item").iter().map(|item| labels_in(item).join("")).collect::<Vec<_>>()
+    };
+    let pick = |label: &str| {
+        link().emit_clicked();
+        let item = all(link().upcast_ref(), "item").into_iter().find(|item| labels_in(item).join("") == label).unwrap_or_else(|| panic!("{label} isn't offered"));
+        item.downcast::<gtk::Button>().unwrap().emit_clicked();
+        settle(&w);
+    };
+    let selected = |slug: &str| w.services.chats_of_artifact(slug).selected;
+    let (long, music) = ("what's the difference between git merge and git rebase", "play some music");
     let footer = find(&w.card, "footer").unwrap();
     let elsewhere = said();
     assert!(!elsewhere.is_empty());
     input.set_text("for the conversation");
-    assert!(!toggle().get_visible(), "the chat's toggle shows with no artifact open");
+    assert!(!toggle().get_visible() && switcher().is_none(), "the chat's controls show with no artifact open");
 
     open(&w, 0);
     assert!(toggle().get_visible() && toggle().is_active() && shown_in(&footer, &w.card) && said().is_empty());
     assert_eq!((typed().as_str(), named().as_str()), ("", "Alpha"));
+    let chat = selected("a");
+    assert_eq!(chats(), ["New conversation"]);
+    click("New chat");
+    assert_eq!((chats(), selected("a")), (vec!["New conversation".to_string()], chat.clone()), "an empty one was left for another");
     show_listing(&w, listed);
     let mut problems = Vec::new();
     check_layout(&w, &mut problems);
@@ -299,10 +328,9 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     }
 
     input.set_text("add a row");
-    button(&w.card, "Send").and_downcast::<gtk::Button>().unwrap().emit_clicked();
-    let chat = w.services.artifact_conversation("a");
+    click("Send");
     // It's kept before the status says its command runs, which is what has the panel read it.
-    wait_for(|| { told(&w); said() == ["add a row"] }, "the message in the artifact's chat");
+    wait_for(|| { told(&w); said() == ["add a row"] && chats() == ["add a row"] }, "the message in the artifact's chat, titled with it");
     assert!(w.services.history.has(&chat), "it's in another conversation");
     assert_eq!(w.services.open.shown().as_deref(), Some("current"));
     input.set_text("for a");
@@ -332,6 +360,63 @@ pub(super) fn an_artifact_has_its_own_chat_beside_it(shared: &World) -> Result<(
     toggle().emit_clicked();
     assert!(shown_in(&footer, &w.card));
     assert_eq!((said(), typed().as_str()), (vec!["add a row".to_string()], "for a"));
+
+    let tick = find(&shown(&w).unwrap(), "ui-done").and_downcast::<gtk::CheckButton>().unwrap();
+    tick.set_active(true);
+    click("New chat");
+    let second = selected("a");
+    assert!(second != chat && said().is_empty() && typed().is_empty());
+    assert_eq!((chats(), switcher().unwrap().selected()), (vec!["New conversation".to_string(), "add a row".into()], 0));
+
+    let offers = offered();
+    assert!(offers.iter().any(|title| title == long) && !offers.iter().any(|title| title == "add a row" || title == "Unlink"), "{offers:?}");
+    pick(long);
+    assert_eq!((selected("a").as_str(), said()), ("earlier", vec![long.to_string()]));
+    lay_out(&w);
+    check_layout(&w, &mut problems);
+    assert!(!offered().contains(&long.to_string()), "it can be linked twice");
+    switcher().unwrap().set_selected(1);
+    settle(&w);
+    assert_eq!((selected("a"), typed().as_str(), said()), (chat, "for a", vec!["add a row".to_string()]));
+    assert!(tick.is_active() && tick.is_ancestor(&w.card), "switching chats drew the artifact again");
+    switcher().unwrap().set_selected(2);
+    settle(&w);
+
+    open(&w, 1);
+    assert_eq!(chats(), ["New conversation"]);
+    pick(long);
+    open(&w, 0);
+    assert_eq!((selected("a").as_str(), said()), ("earlier", vec![long.to_string()]));
+
+    pick("Unlink");
+    assert_eq!((selected("a"), chats().len()), (second, 2));
+    assert!(w.services.history.has("earlier") && w.services.artifact_chats.has("b", "earlier"));
+
+    let undo = || find(&w.card, "toast-action").and_downcast::<gtk::Button>().unwrap().emit_clicked();
+    for undone in [true, false] {
+        section(&w, "Conversations");
+        w.panel.delete_conversation("earlier".into(), long.into());
+        section(&w, "Artifacts");
+        open(&w, 1);
+        assert_eq!(chats(), ["New conversation"]);
+        assert!(said().is_empty() && !offered().contains(&long.to_string()));
+        if undone { undo() } else { w.panel.dismiss_toast() }
+        settle(&w);
+        assert_eq!(chats().len(), if undone { 2 } else { 1 });
+        open(&w, 1);
+        assert_eq!(said().is_empty(), !undone, "it isn't back as it was");
+    }
+    assert!(!w.services.artifact_chats.has("b", "earlier"));
+
+    pick(music);
+    delete(&w, 1);
+    undo();
+    settle(&w);
+    assert_eq!((chats().len(), selected("b").as_str()), (2, "current"));
+    delete(&w, 1);
+    w.panel.quitting();
+    settle(&w);
+    assert!(w.services.history.has("current") && w.services.artifacts.get("b").is_none());
     report(problems)
 }
 

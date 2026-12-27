@@ -16,6 +16,8 @@ mod widgets;
 use widgets::*;
 mod conversations;
 use conversations::*;
+mod paging;
+use paging::*;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -55,6 +57,8 @@ struct World {
 }
 
 type Check = fn(&World) -> Result<(), String>;
+/// A check that makes a world of its own.
+type LoneCheck = fn() -> Result<(), String>;
 
 /// The exchanges in the long conversation.
 const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
@@ -107,7 +111,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("artifacts_are_listed_and_deleted_with_undo", artifacts_are_listed_and_deleted_with_undo),
         ("an_open_artifact_changes_in_place", an_open_artifact_changes_in_place),
         ("using_an_artifact_leaves_it_as_its_kept", using_an_artifact_leaves_it_as_its_kept),
-        ("an_artifact_has_its_own_chat_beside_it", an_artifact_has_its_own_chat_beside_it),
+        ("an_artifact_has_its_own_chats_and_linked_ones_beside_it", an_artifact_has_its_own_chats_and_linked_ones_beside_it),
         ("an_artifact_shows_its_data_as_it_comes", an_artifact_shows_its_data_as_it_comes),
         ("a_stream_runs_while_its_artifact_shows", a_stream_runs_while_its_artifact_shows),
         ("a_table_and_a_chart_change_in_place", a_table_and_a_chart_change_in_place),
@@ -131,11 +135,22 @@ pub(super) fn run() -> std::process::ExitCode {
             }
         }
     }
-    match a_rows_menu_pins_and_deletes_its_conversation() {
-        Ok(()) => println!("ok     a_rows_menu_pins_and_deletes_its_conversation"),
-        Err(why) => {
-            failed += 1;
-            println!("FAILED a_rows_menu_pins_and_deletes_its_conversation:\n{why}");
+    let alone: [(&str, LoneCheck); 7] = [
+        ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
+        ("conversations_are_searched_and_filtered", conversations_are_searched_and_filtered),
+        ("sidebar_lists_come_in_pages_that_fit", sidebar_lists_come_in_pages_that_fit),
+        ("pinned_conversations_lead_the_first_page", pinned_conversations_lead_the_first_page),
+        ("a_conversations_subtasks_unfold_in_place", a_conversations_subtasks_unfold_in_place),
+        ("a_tasks_runs_come_in_pages", a_tasks_runs_come_in_pages),
+        ("a_rows_menu_is_built_when_opened", a_rows_menu_is_built_when_opened),
+    ];
+    for (name, check) in alone {
+        match check() {
+            Ok(()) => println!("ok     {name}"),
+            Err(why) => {
+                failed += 1;
+                println!("FAILED {name}:\n{why}");
+            }
         }
     }
     // COST-5: close before the queued command even starts, so it cannot have finished.

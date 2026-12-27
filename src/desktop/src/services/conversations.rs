@@ -94,10 +94,11 @@ impl Services {
         self.erase(conversation)
     }
 
-    /// Erases [conversation], whatever it's of, stopping what runs in it and closing it if it's open: whether
-    /// it had anything in the history.
+    /// Erases [conversation], whatever it's of, stopping what runs in it, closing it if it's open and unlinking it
+    /// from artifacts: whether it had anything in the history.
     pub(super) fn erase(&self, conversation: &str) -> bool {
         self.runs.stop_in(conversation);
+        self.artifact_chats.unlink_all(conversation);
         let removed = self.history.delete(conversation);
         if self.open.shown().as_deref() == Some(conversation) {
             self.new_conversation();

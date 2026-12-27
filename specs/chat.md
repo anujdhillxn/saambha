@@ -150,9 +150,13 @@
   top-level items). A parent conversation with subtasks has a toggle button with the number of nested
   subtasks (and a running indicator while any nested subtask is running), shown while the row is hovered,
   while it is expanded, or while any nested subtask is running, and hidden otherwise. Clicking the conversation opens the
-  parent; clicking the toggle expands or collapses its nested subtask conversations (indented, in
-  chronological order, each showing its title, its state, and—for an agent subtask—the agent's name). Clicking
-  a nested subtask opens it. Nested subtask rows have no menu (CHAT-8). A subtask conversation whose parent is not listed stands on its own.
+  parent; clicking the toggle expands or collapses its nested subtask conversations (indented, newest
+  first, at most 10 per page, each showing its title, its state, and—for an agent subtask—the agent's
+  name). When a parent has more than 10 subtasks, a compact paginator below them (Previous button,
+  page indicator `<page> / <total>`, Next button; each button with a tooltip, accessible name, and
+  keyboard activation) steps between pages; it is hidden when 10 or fewer subtasks belong to the parent.
+  Clicking a nested subtask opens it. Nested subtask rows have no menu (CHAT-8). A subtask conversation
+  whose parent is not listed stands on its own.
 - **CHAT-20** In the sidebar's *Conversations*, *Tasks*, and *Artifacts* lists, conversation titles, nested subtask titles,
   task titles, and artifact titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
   row width, its right edge clips and fades smoothly into the row's background (matching its normal, hovered,
@@ -285,3 +289,26 @@
   reply or markdown fence. JSON reply documents and fenced JSON blocks do not appear as intermediate notes
   (CHAT-33 handles live reply drafts). Intermediate notes clear when the reply arrives or the run stops,
   and are neither spoken nor saved as chat messages.
+- **CHAT-35** The sidebar's *Conversations* header has *Search* and *Filter* icon buttons beside *New
+  conversation* (each with a tooltip and accessible name, supporting keyboard activation):
+  - Clicking *Search* toggles a search input directly below the *Conversations* header and focuses it. Typing
+    filters the shown conversations live by title (case-insensitive substring match; a parent matches if its
+    title or any of its nested subtasks' titles matches). Pressing Escape in the search input or clicking
+    *Search* again clears the query and hides the input.
+  - Clicking *Filter* opens a menu with three toggles: *Tasks* (scheduled task run conversations, TASK-4),
+    *Artifacts* (artifact-owned conversations, ART-14), and *Linked* (conversations linked to at least one
+    artifact, ART-17). While no filter is active, the list shows regular conversations (with *Pinned* and
+    *Recent* headings, CHAT-8). While one or more filters are active, the *Filter* button is highlighted and
+    the list shows only conversations matching any active filter (combining with the search query when
+    non-empty). Clicking any listed conversation opens it in the chat view; task run and artifact-owned rows
+    have no row menu (CHAT-8). When a search or filter leaves no conversations to show, the list reads *No
+    matching conversations*.
+- **CHAT-36** The sidebar's *Conversations* list paginates top-level conversations so each page holds as
+  many top-level rows as fit in the visible list height (at least 1). Top-level conversations are ordered
+  newest first, with pinned conversations first under *Pinned* and unpinned conversations following under
+  *Recent* (CHAT-8), sliced across pages in that order. When there is more than one page, a compact
+  paginator sits at the bottom of the list with Previous and Next buttons (each with a tooltip, accessible
+  name, and keyboard activation, disabled at the first and last page respectively) and a page indicator
+  (`<page> / <total>`); when all conversations fit on one page, the paginator is hidden. Resizing the
+  window or changing the number of conversations recalculates the page size and clamps the current page
+  into range.

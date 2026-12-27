@@ -59,7 +59,7 @@ section (CHAT-10).
   API or CLI, the main pane returns to the conversation view cleanly.
 - **ART-6** Using an artifact never changes what is stored: only a `PUT` (or `saambha artifact set`) and
   *Restore* write to it. Ticking or unticking a check, or a card's, shows at once and runs its action, if it
-  has one; submitting `choices` sends the answer to that artifact's conversation (ART-14), with the artifact left on screen.
+  has one; submitting `choices` sends the answer to that artifact's selected conversation (ART-14), with the artifact left on screen.
   Neither changes the artifact's `body`, `version`, or `updated_at`, and reopening the artifact shows its
   stored `body`. A `PUT` to the open artifact shows each check as the new `body`'s `done` says.
 - **ART-7** An artifact's `data` maps names to what its `body` can show (COMP-10). Each name, matching
@@ -100,21 +100,36 @@ section (CHAT-10).
   last line of its stderr as an error beside what uses it, and is started again after 1 second, then after
   twice as long each time it fails without giving data, up to 30 seconds. A line that isn't JSON shows an error
   the same way, and the stream runs on. An error goes when the stream next gives data.
-- **ART-14** Each artifact has its own persistent conversation, kept across restarts and excluded from the
-  sidebar's *Conversations* list (along with any subtasks started from it). Permanently deleting an artifact
+- **ART-14** Each artifact has its own persistent conversations, kept across restarts and excluded from
+  the default *Conversations* list (along with any subtasks started from them). An artifact starts with one
+  conversation, can create additional conversations from its side chat (ART-15), and remembers which
+  conversation was last selected across artifact switches and restarts. Permanently deleting an artifact
   (via `DELETE /artifacts/{slug}`, `saambha artifact delete`, or when the *Delete* toast dismisses or Saambha
-  exits, ART-3) removes its conversation too; clicking *Undo* before dismissal restores both the artifact and
-  its conversation.
+  exits, ART-3) removes its owned conversations too; clicking *Undo* before dismissal restores both the
+  artifact and its conversations.
 - **ART-15** While an artifact is open, the chat's top header bar (CHAT-6) has a *Chat* toggle button
   (with tooltip and accessible name) that shows or hides a side chat pane beside the artifact, separated by
-  a vertical hairline border. Whether
-  the side chat pane is open is remembered across artifacts and restarts, starting open by default. The side
-  chat pane shows that artifact's conversation with its message history, live activity (CHAT-5), streaming
-  and component replies, per-artifact unsent drafts and attachments (CHAT-17), context bar and compaction
-  (CHAT-3, CHAT-4), and harness, model, and effort pickers (CHAT-11, CHAT-16). Switching to another artifact
-  switches the side chat to that artifact's conversation; leaving the artifact view keeps any running command
-  in the artifact's conversation running in the background.
-- **ART-16** Every message sent in an artifact's conversation passes the open artifact's context (`slug`,
-  `title`, and viewed `version`) to the agent so requests target that artifact without naming it. Updating
-  the artifact (`PUT /artifacts/{slug}` or `saambha artifact set`) updates the artifact beside the chat in
-  place (ART-5).
+  a vertical hairline border. Whether the side chat pane is open is remembered across artifacts and
+  restarts, starting open by default. At the top of the side chat pane sits a compact header bar with a
+  chat switcher listing the artifact's conversations (owned and linked, each by title), a *New chat* button
+  that starts a fresh owned conversation for that artifact and selects it (staying on the current
+  conversation if it is already an empty owned conversation), and a *Link* menu (ART-17). Below that bar,
+  the side chat pane shows the selected conversation with its message history, live activity (CHAT-5),
+  streaming and component replies, per-conversation unsent drafts and attachments (CHAT-17), context bar
+  and compaction (CHAT-3, CHAT-4), and harness, model, and effort pickers (CHAT-11, CHAT-16). Switching to
+  another artifact switches the side chat to that artifact's last selected conversation; leaving the
+  artifact view keeps any running command in the artifact's conversations running in the background.
+- **ART-16** Every message sent from an artifact's side chat (whether in an owned or linked conversation)
+  passes the open artifact's context (`slug`, `title`, and viewed `version`) to the agent so requests
+  target that artifact without naming it. Messages sent in a linked conversation from *Conversations*
+  (outside the artifact view) do not include artifact context. Updating the artifact (`PUT /artifacts/{slug}`
+  or `saambha artifact set`) updates the artifact beside the chat in place (ART-5).
+- **ART-17** The side chat header's *Link* menu lets the user link any existing top-level conversation
+  from *Conversations* (not already linked to that artifact) to the artifact, immediately selecting it in
+  the side chat, and offers *Unlink* when the selected conversation is a linked one. Unlinking detaches the
+  conversation from the artifact (switching the side chat to another conversation for that artifact, or a
+  fresh owned one if none remain) without deleting the conversation. Linked conversations remain in
+  *Conversations*, may be linked to multiple artifacts, and persist across restarts; deleting an artifact
+  only unlinks its linked conversations (never deleting them, and *Undo* restores the links), and
+  permanently deleting a linked conversation from *Conversations* (CHAT-9) removes its links to artifacts
+  (*Undo* restores them).

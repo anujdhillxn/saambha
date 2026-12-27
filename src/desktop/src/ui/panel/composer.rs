@@ -317,12 +317,13 @@ impl Composer {
         self.attachments.set_visible(false);
         let text = with_pictures(&typed, &pictures);
         let conversation = self.current();
+        let beside = self.state.beside(conversation.as_deref());
         let (composer, server) = (Rc::downgrade(self), self.server.clone());
         // An agent's harness is its AGENT.md's, not one picked here.
         let harness = self.worker.borrow().is_none().then(|| self.picks().harness);
         (self.sent)();
         glib::spawn_future_local(async move {
-            let ran = server.send_command(conversation.as_deref(), &text, crate::services::Source::Typed).await;
+            let ran = server.send_command(beside, conversation.as_deref(), &text, crate::services::Source::Typed).await;
             if let Some(composer) = composer.upgrade() { (composer.refresh)(); }
             if !ran && let Some(harness) = harness && let Some(why) = server.unready(&harness).await && let Some(composer) = composer.upgrade() {
                 (composer.unready)(&why);

@@ -1,26 +1,46 @@
+use std::cell::OnceCell;
+use std::collections::HashMap;
+
+use crate::artifact_chats::Chats;
 use crate::ui::view::Listing;
 
 use super::*;
 use super::faded::Faded;
-use super::listing::{ListedConversation, ListedSubtask, SidebarRow, order_conversations};
+use super::finder::Finder;
+use super::listing::{ListedConversation, ListedSubtask, Mark, SidebarRow, heading, order_conversations, page_rows, sought};
+use super::paginator::{Paged, Paginator, subtask_page};
 use super::reveal::{Reveal, row_menu, toggle_shown};
-use super::sidebar::{accordion_toggle, list, on_activate, remove_rows, row_mark, select};
+use super::sidebar::{accordion_toggle, list, on_activate, row_height, row_mark, say_empty, select, set_expanded};
 use super::widgets::menu_item;
 
 /// Inputs and panel callbacks for mounting the Conversations list.
 pub(super) struct ConversationList {
     pub server: Server,
+    pub finder: Finder,
     pub pins: Saved<HashSet<String>>,
     pub opened: Box<dyn Fn()>,
-    pub refresh: Box<dyn Fn()>,
     pub delete: Box<dyn Fn(String, String)>,
+}
+
+/// What the list is drawn from, kept to draw it again as it's searched and filtered.
+#[derive(Default)]
+struct Given {
+    activity: Activity,
+    conversations: Vec<Listing>,
+    /// Each artifact's conversations, by its slug.
+    chats: HashMap<String, Chats>,
+    current: Option<String>,
 }
 
 /// The panel's handle for updating Conversations and resolving pending deletions.
 pub(super) struct Conversations {
     ui: ConversationList,
     list: gtk::ListBox,
-    /// Headings, conversations and expanded subtasks in display order.
+    paged: Paged,
+    given: RefCell<Given>,
+    /// How tall a conversation's row and a heading are, once measured.
+    heights: OnceCell<(i32, i32)>,
+    /// The rows of the page shown, in display order.
     listed: RefCell<Vec<SidebarRow>>,
     /// Sessions pinned across restarts, saved in [ConversationList::pins].
     pinned: RefCell<HashSet<String>>,
@@ -28,14 +48,22 @@ pub(super) struct Conversations {
     pending: RefCell<HashSet<String>>,
     /// Parents whose subtask rows are shown.
     expanded: RefCell<HashSet<String>>,
+    /// The page of its subtasks each parent is on, the first if it's not here.
+    subtask_pages: RefCell<HashMap<String, usize>>,
+    /// The paginators listed, by their parents.
+    subtask_pagers: RefCell<HashMap<String, Paginator>>,
     /// All subtask sessions, even under collapsed parents; neither pinnable nor deletable.
     nested: RefCell<HashSet<String>>,
 }
 
+const NONE_YET: &str = "No conversations yet";
+
 impl Component<Rc<Conversations>> for ConversationList {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<Conversations>) {
-        let list = list("No conversations yet");
-        let rows = Rc::new(Conversations {
+        let list = list(NONE_YET);
+        let rows = Rc::new_cyclic(|rows: &std::rc::Weak<Conversations>| Conversations {
+            paged: Paged::new(&scope, "Conversations", &list, glib::clone!(#[strong] rows, move || if let Some(rows) = rows.upgrade() { rows.draw(); })),
+            given: RefCell::default(), heights: OnceCell::new(), subtask_pages: RefCell::default(), subtask_pagers: RefCell::default(),
             pinned: RefCell::new(self.pins.load().unwrap_or_default()), ui: self, list: list.clone(),
             listed: RefCell::default(), pending: RefCell::default(), expanded: RefCell::default(), nested: RefCell::default(),
         });
@@ -46,7 +74,8 @@ impl Component<Rc<Conversations>> for ConversationList {
                 (rows.ui.opened)();
             }
         });
-        (list.upcast(), rows)
+        rows.ui.finder.on_change(glib::clone!(#[weak] rows, move || rows.draw()));
+        (rows.paged.root.clone().upcast(), rows)
     }
 }
 
@@ -54,6 +83,7 @@ impl Conversations {
     pub(super) fn nested(&self, session: &str) -> bool { self.nested.borrow().contains(session) }
 
     pub(super) fn hide(&self, session: &str) { self.pending.borrow_mut().insert(session.into()); }
+    pub(super) fn hidden(&self, session: &str) -> bool { self.pending.borrow().contains(session) }
     pub(super) fn restore(&self, session: &str) { self.pending.borrow_mut().remove(session); }
 
     pub(super) fn commit(&self, session: &str) {
@@ -64,7 +94,7 @@ impl Conversations {
         self.ui.server.services.delete_conversation(session);
     }
 
-    pub(super) fn toggle_pin(&self, session: &str) {
+    pub(super) fn toggle_pin(self: &Rc<Self>, session: &str) {
         {
             let mut pinned = self.pinned.borrow_mut();
             if !pinned.remove(session) {
@@ -72,105 +102,164 @@ impl Conversations {
             }
             self.ui.pins.save(&pinned);
         }
-        (self.ui.refresh)();
+        self.draw();
     }
 
-    /// Lists [conversations], [current] (a session) selected.
-    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: &[Listing], current: Option<&str>) {
+    /// Lists those of [conversations] searched and filtered for, [chats] being each artifact's by its slug,
+    /// [current] (a session) selected.
+    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, chats: HashMap<String, Chats>, current: Option<&str>) {
         *self.nested.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
-        let rows = order_conversations(conversations, &self.pinned.borrow(), &self.pending.borrow(), &self.expanded.borrow(), activity);
-        if *self.listed.borrow() != rows {
-            remove_rows(&self.list);
-            let now = glib::DateTime::now_local().expect("the time now");
-            for item in &rows {
-                match item {
-                    SidebarRow::Heading(label) => {
-                        let heading = gtk::Label::builder().label(*label).css_classes(["section-label"]).xalign(0.0).build();
-                        let row = gtk::ListBoxRow::builder().child(&heading).selectable(false).activatable(false).css_classes(["section-heading"]).build();
-                        self.list.append(&row);
-                    }
-                    SidebarRow::Conversation(ListedConversation { session, title, agent, time, mark, pinned, subtask_count, subtasks_running, expanded }) => {
-                        let row = gtk::Box::builder().spacing(theme::GAP).build();
-                        let listed = gtk::ListBoxRow::builder().child(&row).build();
-                        let reveal = Reveal::on(&listed);
-                        let text = named(title, agent.as_deref());
-                        let meta = gtk::Box::builder().spacing(theme::SPACE_XS).height_request(theme::ROW_CONTROL).build();
-                        meta.append(&gtk::Label::builder().label(chat::when(*time, &now)).css_classes(["when"]).xalign(0.0).hexpand(true).valign(gtk::Align::Center).build());
-                        if *subtask_count > 0 {
-                            let (toggle, _) = accordion_toggle(*subtask_count, *subtasks_running, *expanded, true, title);
-                            let parent_session = session.clone();
-                            toggle.connect_clicked(glib::clone!(#[weak(rename_to = rows)] self, move |_| {
-                                {
-                                    let mut expanded = rows.expanded.borrow_mut();
-                                    if !expanded.remove(&parent_session) {
-                                        expanded.insert(parent_session.clone());
-                                    }
-                                }
-                                (rows.ui.refresh)();
-                            }));
-                            let (expanded, running) = (*expanded, *subtasks_running);
-                            reveal.then(glib::clone!(#[weak] toggle, move |row| toggle.set_visible(toggle_shown(row, expanded, running))));
-                            meta.append(&toggle);
-                        }
-                        meta.append(&self.row_menu(&reveal, session, title, *pinned));
-                        text.append(&meta);
-                        row.append(&text);
-                        if *pinned {
-                            let pin = icon::new(icon::PIN);
-                            pin.add_css_class("pin-mark");
-                            pin.set_valign(gtk::Align::Center);
-                            row.append(&pin);
-                        }
-                        if let Some(mark) = row_mark(&self.ui.server, *mark, vec![session.clone()]) {
-                            row.append(&mark);
-                        }
-                        self.list.append(&listed);
-                    }
-                    SidebarRow::Subtask(ListedSubtask { session, agent, title, running, mark }) => {
-                        let row = gtk::Box::builder().spacing(theme::GAP).margin_start(theme::NEST).css_classes(["nested"]).build();
-                        let text = named(title, agent.as_deref());
-                        let state = if *running { "Running" } else { "Finished" };
-                        text.append(&gtk::Label::builder()
-                            .label(state)
-                            .css_classes(["task-run-state", if *running { "running" } else { "finished" }])
-                            .xalign(0.0)
-                            .build());
-                        row.append(&text);
-                        if let Some(mark) = row_mark(&self.ui.server, *mark, vec![session.clone()]) {
-                            row.append(&mark);
-                        }
-                        self.list.append(&row);
-                    }
-                }
-            }
-            *self.listed.borrow_mut() = rows;
+        self.given.replace(Given { activity: activity.clone(), conversations, chats, current: current.map(String::from) });
+        self.draw();
+    }
+
+    /// Lists the page shown of what was last given, changing only the rows that differ.
+    fn draw(self: &Rc<Self>) {
+        let given = self.given.borrow();
+        let (filters, query) = (self.ui.finder.filters(), self.ui.finder.query());
+        let top = order_conversations(sought(&given.conversations, &given.chats, &filters, &query), &self.pinned.borrow(), &self.pending.borrow());
+        if top.is_empty() {
+            say_empty(&self.list, if filters.is_empty() && query.is_empty() { NONE_YET } else { "No matching conversations" });
         }
-        let at = current.and_then(|id| self.listed.borrow().iter().position(|row| session(row) == Some(id)));
+        let shown = self.paged.fit(top.len(), |at, first| {
+            let (conversation, heading_height) = self.heights();
+            conversation + if heading(&top, at, first).is_some() { heading_height } else { 0 }
+        });
+        let now = glib::DateTime::now_local().expect("the time now");
+        let rows = page_rows(&top, shown, &self.expanded.borrow(), &self.subtask_pages.borrow(), &given.activity, |time| chat::when(time, &now));
+        let before = self.listed.take();
+        let kept = before.iter().zip(&rows).take_while(|(a, b)| a == b).count();
+        let kept_after = before[kept..].iter().rev().zip(rows[kept..].iter().rev()).take_while(|(a, b)| a == b).count();
+        for _ in kept..before.len() - kept_after {
+            self.list.remove(&self.list.row_at_index(kept as i32).expect("a row listed"));
+        }
+        for (at, row) in rows.iter().enumerate().take(rows.len() - kept_after).skip(kept) {
+            self.list.insert(&self.row(row), at as i32);
+        }
+        self.subtask_pagers.borrow_mut().retain(|parent, pager| {
+            let listed = rows.iter().any(|row| matches!(row, SidebarRow::SubtaskPages(listed) if listed == parent));
+            if listed && let Some((parent, _)) = top.iter().find(|(l, _)| l.session == *parent) {
+                let (_, page, pages) = subtask_page(parent.subtasks.len(), self.subtask_pages.borrow().get(&parent.session).copied().unwrap_or(0));
+                pager.show(page, pages);
+            }
+            listed
+        });
+        let at = given.current.as_deref().and_then(|id| rows.iter().position(|row| session(row) == Some(id)));
+        *self.listed.borrow_mut() = rows;
         select(&self.list, at);
+    }
+
+    /// How tall a conversation's row and a heading are, whatever they say.
+    fn heights(self: &Rc<Self>) -> (i32, i32) {
+        *self.heights.get_or_init(|| {
+            let conversation = ListedConversation { session: String::new(), title: "Title".into(), agent: None, when: "00:00".into(), mark: Mark::Idle,
+                                                    pinned: false, menu: true, subtask_count: 0, subtasks_running: false };
+            let height = |row| row_height(&self.list, &self.row(&row));
+            (height(SidebarRow::Conversation(conversation)), height(SidebarRow::Heading("Recent")))
+        })
+    }
+
+    fn row(self: &Rc<Self>, row: &SidebarRow) -> gtk::ListBoxRow {
+        match row {
+            SidebarRow::Heading(label) => {
+                let heading = gtk::Label::builder().label(*label).css_classes(["section-label"]).xalign(0.0).build();
+                gtk::ListBoxRow::builder().child(&heading).selectable(false).activatable(false).css_classes(["section-heading"]).build()
+            }
+            SidebarRow::Conversation(conversation) => self.conversation(conversation),
+            SidebarRow::Subtask(ListedSubtask { session, agent, title, running, mark }) => {
+                let row = gtk::Box::builder().spacing(theme::GAP).margin_start(theme::NEST).css_classes(["nested"]).build();
+                let text = named(title, agent.as_deref());
+                let state = if *running { "Running" } else { "Finished" };
+                text.append(&gtk::Label::builder()
+                    .label(state)
+                    .css_classes(["task-run-state", if *running { "running" } else { "finished" }])
+                    .xalign(0.0)
+                    .build());
+                row.append(&text);
+                if let Some(mark) = row_mark(&self.ui.server, *mark, vec![session.clone()]) {
+                    row.append(&mark);
+                }
+                gtk::ListBoxRow::builder().child(&row).build()
+            }
+            SidebarRow::SubtaskPages(parent) => {
+                let pager = Paginator::new("Subtasks", glib::clone!(#[weak(rename_to = rows)] self, #[strong] parent, move |page| {
+                    rows.subtask_pages.borrow_mut().insert(parent.clone(), page);
+                    rows.draw();
+                }));
+                let row = gtk::ListBoxRow::builder().child(&pager.root).selectable(false).activatable(false).focusable(false).css_classes(["pages"]).build();
+                self.subtask_pagers.borrow_mut().insert(parent.clone(), pager);
+                row
+            }
+        }
+    }
+
+    fn conversation(self: &Rc<Self>, listed: &ListedConversation) -> gtk::ListBoxRow {
+        let ListedConversation { session, title, agent, when, mark, pinned, menu, subtask_count, subtasks_running } = listed;
+        let row = gtk::Box::builder().spacing(theme::GAP).build();
+        let listed = gtk::ListBoxRow::builder().child(&row).build();
+        let reveal = Reveal::on(&listed);
+        let text = named(title, agent.as_deref());
+        let meta = gtk::Box::builder().spacing(theme::SPACE_XS).height_request(theme::ROW_CONTROL).build();
+        meta.append(&gtk::Label::builder().label(when).css_classes(["when"]).xalign(0.0).hexpand(true).valign(gtk::Align::Center).build());
+        if *subtask_count > 0 {
+            meta.append(&self.toggle(&reveal, session, title, *subtask_count, *subtasks_running));
+        }
+        if *menu {
+            meta.append(&self.row_menu(&reveal, session, title, *pinned));
+        }
+        text.append(&meta);
+        row.append(&text);
+        if *pinned {
+            let pin = icon::new(icon::PIN);
+            pin.add_css_class("pin-mark");
+            row.append(&pin);
+        }
+        if let Some(mark) = row_mark(&self.ui.server, *mark, vec![session.clone()]) {
+            row.append(&mark);
+        }
+        listed
+    }
+
+    /// The toggle, shown by [reveal], of the [count] subtasks of [session], any of them [running] or not.
+    fn toggle(self: &Rc<Self>, reveal: &Rc<Reveal>, session: &str, title: &str, count: usize, running: bool) -> gtk::Button {
+        let (toggle, chevron) = accordion_toggle(count, running, self.expanded.borrow().contains(session), true, title);
+        let session = session.to_string();
+        reveal.then(glib::clone!(#[weak] toggle, #[weak(rename_to = rows)] self, #[strong] session, move |row| {
+            toggle.set_visible(toggle_shown(row, rows.expanded.borrow().contains(&session), running));
+        }));
+        toggle.connect_clicked(glib::clone!(#[weak(rename_to = rows)] self, #[weak] reveal, move |toggle| {
+            let expanded = !rows.expanded.borrow_mut().remove(&session);
+            if expanded { rows.expanded.borrow_mut().insert(session.clone()); }
+            set_expanded(toggle, &chevron, expanded);
+            reveal.changed();
+            rows.draw();
+        }));
+        toggle
     }
 
     /// The menu button at the end of the time line of the row for [session], shown by [reveal], offering to pin or unpin
     /// it, branch it or delete it, without opening it.
     fn row_menu(self: &Rc<Self>, reveal: &Rc<Reveal>, session: &str, title: &str, pinned: bool) -> gtk::Button {
-        let pin = menu_item(icon::PIN, if pinned { "Unpin" } else { "Pin" },
-                            if pinned { "Unpin this conversation" } else { "Pin this conversation to the top" });
-        let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
-        let delete = menu_item(icon::DELETE, "Delete", "Delete this conversation");
-        delete.add_css_class("danger");
-        let (button, menu) = row_menu(reveal, "Conversation menu", &[&pin, &branch, &delete]);
-        let session = session.to_string();
-        self.on_pick(&pin, &menu, glib::clone!(#[strong] session, move |rows| rows.toggle_pin(&session)));
-        self.on_pick(&branch, &menu, glib::clone!(#[strong] session, move |rows| {
-            let (rows, server, session) = (Rc::downgrade(rows), rows.ui.server.clone(), session.clone());
-            glib::spawn_future_local(async move {
-                if server.branch(&session).await && let Some(rows) = rows.upgrade() {
-                    (rows.ui.opened)();
-                }
-            });
-        }));
-        let title = title.to_string();
-        self.on_pick(&delete, &menu, move |rows| (rows.ui.delete)(session.clone(), title.clone()));
-        button
+        let (rows, session, title) = (Rc::downgrade(self), session.to_string(), title.to_string());
+        row_menu(reveal, "Conversation menu", move |menu| {
+            let Some(rows) = rows.upgrade() else { return Vec::new() };
+            let pin = menu_item(icon::PIN, if pinned { "Unpin" } else { "Pin" },
+                                if pinned { "Unpin this conversation" } else { "Pin this conversation to the top" });
+            let branch = menu_item(icon::BRANCH, "Branch", "Carry on in a copy of this conversation");
+            let delete = menu_item(icon::DELETE, "Delete", "Delete this conversation");
+            delete.add_css_class("danger");
+            rows.on_pick(&pin, menu, glib::clone!(#[strong] session, move |rows| rows.toggle_pin(&session)));
+            rows.on_pick(&branch, menu, glib::clone!(#[strong] session, move |rows| {
+                let (rows, server, session) = (Rc::downgrade(rows), rows.ui.server.clone(), session.clone());
+                glib::spawn_future_local(async move {
+                    if server.branch(&session).await && let Some(rows) = rows.upgrade() {
+                        (rows.ui.opened)();
+                    }
+                });
+            }));
+            rows.on_pick(&delete, menu, glib::clone!(#[strong] session, #[strong] title, move |rows| (rows.ui.delete)(session.clone(), title.clone())));
+            vec![pin, branch, delete]
+        })
     }
 
     /// Does [act] when [item] is picked from [menu], closing it first.
@@ -186,7 +275,7 @@ fn session(row: &SidebarRow) -> Option<&str> {
     match row {
         SidebarRow::Conversation(c) => Some(&c.session),
         SidebarRow::Subtask(a) => Some(&a.session),
-        SidebarRow::Heading(_) => None,
+        SidebarRow::Heading(_) | SidebarRow::SubtaskPages(_) => None,
     }
 }
 

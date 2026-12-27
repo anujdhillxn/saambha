@@ -68,12 +68,13 @@ pub(super) fn pin_and_unpin_conversations(w: &World) -> Result<(), String> {
     report(problems)
 }
 
-/// CHAT-6, CHAT-8, CHAT-9: no menu in the header; a row's menu sits right of its subtask toggle, as tall and
-/// on its centre line; the open conversation's row menu Pins, Unpins and
+/// CHAT-6, CHAT-8, CHAT-9, CHAT-19: no menu in the header; a row's menu sits right of its subtask toggle and as
+/// tall, its icon on the centre line of the toggle and the time; the open conversation's row menu Pins, Unpins and
 /// Deletes it, with Undo, and the delete is kept once Saambha exits with its toast still up.
 pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), String> {
     let mut problems = Vec::new();
     let w = world(); // its own, as it deletes the conversation open
+    show_listing(&w, true);
     settle(&w);
     if button(&find(&w.card, "header").unwrap(), "Menu").is_some() {
         problems.push("  the header has a menu".into());
@@ -95,12 +96,12 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
         if tips != expected {
             problems.push(format!("  row {} has menus with tooltips {tips:?}, not {expected:?}", row.index()));
         }
-        if let (Some(menu), Some(toggle)) = (menus.first(), find(row.upcast_ref(), "accordion-toggle")) {
-            let shown = (menu.is_visible(), toggle.is_visible());
+        if let Some(menu) = menus.first() {
+            let toggle = find(row.upcast_ref(), "accordion-toggle");
+            let controls: Vec<_> = toggle.iter().chain([menu]).map(|control| (control, control.is_visible())).collect();
             // Measured at the row's width rather than laid out again, so the card is laid out once.
             let height_with = |revealed: bool| {
-                menu.set_visible(revealed);
-                toggle.set_visible(revealed);
+                controls.iter().for_each(|(control, _)| control.set_visible(revealed));
                 row.measure(gtk::Orientation::Vertical, row.width()).1
             };
             let (hidden, revealed) = (height_with(false), height_with(true));
@@ -109,19 +110,33 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
             }
             let (width, height) = w.laid_out.get();
             w.card.size_allocate(&gtk::Allocation::new(0, 0, width, height), -1);
-            let (m, t) = (bounds(menu, &w.card), bounds(&toggle, &w.card));
-            if m.height() != t.height() || m.y() + m.height() / 2. != t.y() + t.height() / 2. {
-                problems.push(format!("  row {}'s menu {} isn't the height and centre line of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            let centre = |widget: &gtk::Widget| {
+                let bounds = bounds(widget, &w.card);
+                bounds.y() + bounds.height() / 2.0
+            };
+            let (time, glyph) = (find(row.upcast_ref(), "when").unwrap(), menu.first_child().unwrap());
+            let middle = centre(&time.parent().unwrap());
+            // An icon draws from the top of its box, so stretched it would be off centre with its box still on it.
+            if glyph.height() != theme::ICON {
+                problems.push(format!("  row {}'s menu icon is stretched to {}px, not {}", row.index(), glyph.height(), theme::ICON));
             }
-            if m.x() < t.x() + t.width() {
-                problems.push(format!("  row {}'s menu {} isn't right of its subtask toggle {}", row.index(), show(&m), show(&t)));
+            for item in [&time, menu, &glyph].into_iter().chain(&toggle) {
+                if (centre(item) - middle).abs() > EPSILON {
+                    problems.push(format!("  row {}'s {} is centred at {}, its second line at {middle}", row.index(), name(item), centre(item)));
+                }
             }
-            menu.set_visible(shown.0);
-            toggle.set_visible(shown.1);
+            if let Some(toggle) = &toggle {
+                let (m, t) = (bounds(menu, &w.card), bounds(toggle, &w.card));
+                if m.height() != t.height() || centre(menu) != centre(toggle) || m.x() < t.x() + t.width() {
+                    problems.push(format!("  row {}'s menu {} isn't right of its subtask toggle {}, as tall and on its centre line", row.index(), show(&m), show(&t)));
+                }
+            }
+            controls.iter().for_each(|(control, shown)| control.set_visible(*shown));
         }
     }
     let click = |tooltip: &str| {
         let Some(row) = list().selected_row() else { return false };
+        find(row.upcast_ref(), "row-menu").and_downcast::<gtk::Button>().unwrap().emit_clicked();
         let Some(item) = all(row.upcast_ref(), "item").into_iter().find(|b| b.tooltip_text().as_deref() == Some(tooltip)) else { return false };
         item.downcast::<gtk::Button>().unwrap().emit_clicked();
         settle(&w);
@@ -169,6 +184,126 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
     if kept != 0 {
         problems.push("  exiting with the toast up didn't erase the conversation".into());
     }
+    report(problems)
+}
+
+/// CHAT-35: Search and Filter sit in the Conversations header; the input opens under it, on the rows' sides, and
+/// what's listed follows it and the menu's toggles, laid out as cleanly as the whole list.
+pub(super) fn conversations_are_searched_and_filtered() -> Result<(), String> {
+    let mut problems = Vec::new();
+    let w = world(); // its own, as it gives an artifact conversations
+    let artifact = w.services.draft_artifact("a", "Alpha", "", json!({"type": "text", "text": "a"}), json!({})).unwrap();
+    w.services.save_artifact(&artifact).unwrap();
+    let owned = w.services.chats_of_artifact("a").selected;
+    w.services.history.asked("chart the budget", false, &owned);
+    w.services.artifact_chats.link("a", "earlier");
+    w.panel.show(None);
+    settle(&w);
+    show_listing(&w, true);
+
+    let sidebar = find(&w.card, "sidebar").unwrap();
+    let bar = all(&sidebar, "bar").into_iter().find(|bar| shown_in(bar, &w.card)).unwrap();
+    let list = all(&sidebar, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
+    let entry = first_of::<gtk::SearchEntry>(&sidebar).unwrap();
+    let named = |name: &str| button(&bar, name).unwrap_or_else(|| panic!("no {name} in the header")).downcast::<gtk::Button>().unwrap();
+    let (search, filter) = (named("Search"), named("Filter"));
+    let menu = first_of::<gtk::Popover>(filter.upcast_ref()).unwrap();
+    let toggles: Vec<gtk::ToggleButton> = all(menu.upcast_ref(), "item").into_iter().map(|item| item.downcast().unwrap()).collect();
+    let rows = || (0..).map_while(|at| list.row_at_index(at)).collect::<Vec<_>>();
+    // Drawn titles aren't labels to read, so each row is told by the conversation it opens.
+    let sessions = || rows().iter().map(|row| {
+        row.emit_activate();
+        settle(&w);
+        w.services.open.shown().unwrap()
+    }).collect::<Vec<_>>();
+    let says_none = || all(list.upcast_ref(), "empty").iter().any(|label| shown_in(label, &w.card) && labels_in(label) == ["No matching conversations"]);
+    let check = |what: &str, problems: &mut Vec<String>| {
+        show_listing(&w, true);
+        walk(&w.card, &w.card, problems);
+        for check in [the_panel_is_the_size_its_placement_assumes, the_conversation_keeps_its_width, each_headers_items_share_its_centre_line,
+                      each_headers_items_are_evenly_spaced] {
+            problems.extend(check(&w).err().map(|why| format!("{what}: {why}")));
+        }
+    };
+    let mut expect = |what: &str, found: Vec<String>, expected: &[&str]| {
+        if found != expected { problems.push(format!("{what}: lists {found:?}, not {expected:?}")); }
+        check(what, &mut problems);
+    };
+
+    let everything = ["current", "earlier", "long"];
+    let buttons: Vec<String> = shown_children(&bar).iter().filter_map(|item| item.tooltip_text()).map(Into::into).collect();
+    assert_eq!(buttons, ["Search", "Filter", "New conversation"]);
+    assert!(!entry.get_visible());
+    expect("unfiltered", sessions(), &everything);
+
+    search.emit_clicked();
+    let focus = gtk::prelude::RootExt::focus(&w._window).expect("something has the focus");
+    assert!(entry.get_visible() && focus.is_ancestor(&entry), "the input doesn't take the focus");
+    expect("searching for nothing yet", sessions(), &everything);
+    let (header, input, first) = (bounds(&bar, &w.card), bounds(&entry, &w.card), bounds(&rows()[0], &w.card));
+    let under = |above: &graphene::Rect, below: &graphene::Rect| above.y() + above.height() <= below.y() + EPSILON;
+    assert!(under(&header, &input) && under(&input, &first), "header {}, input {}, first row {}", show(&header), show(&input), show(&first));
+    assert!((input.x() - first.x()).abs() <= EPSILON && (input.width() - first.width()).abs() <= EPSILON,
+            "the input {} isn't on the sides of the rows {}", show(&input), show(&first));
+
+    entry.set_text("GIT merge");
+    expect("by title", sessions(), &["earlier"]);
+    entry.set_text("opening HOURS");
+    expect("by a subtask's title", sessions(), &["current"]);
+    entry.set_text("nowhere");
+    expect("by what's in none", sessions(), &[]);
+    assert!(says_none());
+    entry.emit_by_name::<()>("stop-search", &[]); // as Escape does
+    assert!(!entry.get_visible() && entry.text().is_empty());
+    expect("after Escape", sessions(), &everything);
+    search.emit_clicked();
+    entry.set_text("nowhere");
+    search.emit_clicked();
+    assert!(!entry.get_visible() && entry.text().is_empty());
+    expect("after Search again", sessions(), &everything);
+
+    assert_eq!(toggles.iter().map(|toggle| labels_in(toggle.upcast_ref()).join("")).collect::<Vec<_>>(), ["Tasks", "Artifacts", "Linked"]);
+    let [tasks, artifacts, linked] = &toggles[..] else { unreachable!() };
+    let menus = || all(list.upcast_ref(), "row-menu").len();
+    tasks.set_active(true);
+    assert!(filter.has_css_class("on"));
+    expect("Tasks", sessions(), &["task-run-2", "task-run-1"]);
+    assert_eq!(menus(), 0);
+    artifacts.set_active(true);
+    tasks.set_active(false);
+    expect("Artifacts", sessions(), &[&owned]);
+    assert_eq!(menus(), 0);
+    linked.set_active(true);
+    expect("Artifacts and Linked", sessions().into_iter().filter(|session| *session != owned).collect(), &["earlier"]);
+    assert_eq!((rows().len(), menus()), (2, 1));
+    search.emit_clicked();
+    entry.set_text("budget");
+    expect("Artifacts and Linked, searched", sessions(), &[&owned]);
+    entry.set_text("");
+    artifacts.set_active(false);
+    expect("Linked", sessions(), &["earlier"]);
+    w.services.artifact_chats.unlink("a", "earlier");
+    w.panel.show(None);
+    settle(&w);
+    expect("Linked, with none", sessions(), &[]);
+    assert!(says_none());
+
+    w._window.present();
+    wait_for(|| filter.is_mapped() && filter.width() > 0, "the window");
+    filter.emit_clicked();
+    wait_for(|| menu.is_mapped() && toggles.iter().all(|toggle| toggle.width() > 0), "the filter menu");
+    walk(menu.upcast_ref(), menu.upcast_ref(), &mut problems);
+    let places: Vec<graphene::Rect> = toggles.iter().map(|toggle| bounds(toggle, menu.upcast_ref())).collect();
+    if places.windows(2).any(|pair| !under(&pair[0], &pair[1]) || pair[0].x() != pair[1].x() || pair[0].width() != pair[1].width()) {
+        problems.push(format!("the menu's toggles aren't in one column: {}", places.iter().map(show).collect::<Vec<_>>().join("; ")));
+    }
+    if tasks.color() != linked.color() {
+        problems.push("a toggle that's off is coloured by the highlighted Filter button".into());
+    }
+    menu.popdown();
+
+    linked.set_active(false);
+    assert!(!filter.has_css_class("on"));
     report(problems)
 }
 
@@ -220,7 +355,7 @@ pub(super) fn delete_conversation_with_undo_and_commit(w: &World) -> Result<(), 
     report(problems)
 }
 
-/// TASK-3, TASK-4: Opening a task shows its details card and chronological run links with clean
+/// TASK-3, TASK-4: Opening a task shows its details card and run links, the newest first, with clean
 /// geometry and hidden composer; clicking a run opens its full conversation with a back link.
 pub(super) fn task_view_shows_linked_runs_and_opens_a_run_conversation(shared: &World) -> Result<(), String> {
     let mut problems = Vec::new();
@@ -261,20 +396,20 @@ pub(super) fn task_view_shows_linked_runs_and_opens_a_run_conversation(shared: &
     if runs.len() != 2 {
         problems.push(format!("expected 2 run links, got {}", runs.len()));
     } else {
-        let first = labels_in(&runs[0]);
-        let second = labels_in(&runs[1]);
-        if !first.iter().any(|l| l == "Finished") || !first.iter().any(|l| l.contains("Two new roles")) {
-            problems.push(format!("first run link missing Finished/preview: {first:?}"));
+        let newest = labels_in(&runs[0]);
+        let oldest = labels_in(&runs[1]);
+        if !newest.iter().any(|l| l == "Running") {
+            problems.push(format!("the newest run's link, first, is missing Running state: {newest:?}"));
         }
-        if !second.iter().any(|l| l == "Running") {
-            problems.push(format!("second run link missing Running state: {second:?}"));
+        if !oldest.iter().any(|l| l == "Finished") || !oldest.iter().any(|l| l.contains("Two new roles")) {
+            problems.push(format!("the oldest run's link, last, is missing Finished/preview: {oldest:?}"));
         }
     }
     walk(&w.card, &w.card, &mut problems);
 
-    // Clicking the first run opens its conversation with reply, back button, and composer.
-    if let Some(first_run) = runs.into_iter().next().and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
-        first_run.emit_clicked();
+    // Clicking the oldest run opens its conversation with reply, back button, and composer.
+    if let Some(oldest_run) = runs.into_iter().next_back().and_then(|widget| widget.downcast::<gtk::Button>().ok()) {
+        oldest_run.emit_clicked();
         settle(&w);
         show_listing(&w, listed);
         if find(&w.card, "task-back").is_none() {

@@ -191,13 +191,14 @@ async fn task_view_links_each_run_and_clicking_one_opens_its_conversation() {
         "TASK-4: expected task {task} with unread dot in Tasks list; on screen: {:?}", app.on_screen().await);
     app.pick(&task).await;
 
-    // TASK-3: task view shows Run now button and both runs in chronological order with Finished state and previews.
+    // TASK-3: task view shows Run now button and both runs newest first with Finished state and previews.
     assert!(eventually(async || {
         let screen = app.on_screen().await;
         screen.iter().any(|s| s == "Run now")
             && screen.iter().any(|s| s.contains("Finished") && s.contains(&first_prompt))
             && screen.iter().any(|s| s.contains("Finished") && s.contains(&second_prompt))
     }).await, "TASK-3: expected task view with Run now and both linked runs; on screen: {:?}", app.on_screen().await);
+    support::pages::hidden(&app, "TASK-3, TASK-4: one task with two runs").await;
 
     // Clicking the first run opens its full conversation (and not the second run).
     let first_button = app.on_screen().await.into_iter()

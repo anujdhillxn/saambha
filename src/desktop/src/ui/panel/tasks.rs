@@ -1,6 +1,9 @@
 //! A task's view in the chat pane: its details card and its runs, each with the subtasks it started.
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use gtk::{glib, pango};
@@ -10,14 +13,39 @@ use crate::ui::chat;
 use crate::ui::view::{SubtaskRun, TaskRun};
 use crate::ui::theme;
 
-use super::sidebar::accordion_toggle;
-use super::widgets::fitted;
+use super::paginator::{Paginator, on_resize, subtask_page};
+use super::sidebar::{accordion_toggle, set_expanded};
+use super::widgets::{clear, fitted};
 use super::{Panel, Shown, window};
+
+/// A task's runs, the newest first, a page at a time.
+struct Runs {
+    list: gtk::Box,
+    pager: Paginator,
+    runs: Vec<TaskRun>,
+    /// Those of them and their subtasks running now.
+    running: Vec<String>,
+    /// How tall a run is once measured, by whether it's without a preview and without subtasks.
+    heights: RefCell<HashMap<(bool, bool), i32>>,
+    /// Those of [Self::runs] listed.
+    drawn: RefCell<Option<Range<usize>>>,
+}
+
+/// The subtasks [run] started, listed under it.
+struct Nested {
+    root: gtk::Box,
+    list: gtk::Box,
+    pager: Paginator,
+    run: TaskRun,
+    /// The conversations running now.
+    running: Vec<String>,
+}
 
 impl Panel {
     pub(super) fn open_task(self: &Rc<Self>, name: &str) {
         self.tasks.mark_seen(name);
         self.state.viewing.replace(Some(name.to_string()));
+        self.runs_page.set(0);
         self.close_artifact();
         self.server.services.new_conversation();
         self.show(None);
@@ -31,8 +59,7 @@ impl Panel {
         self.focus();
     }
 
-    /// Shows [task]'s details card and its [runs] in chronological order as clickable links, each with
-    /// the agents' tasks it started nested under it.
+    /// Shows [task]'s details card and its [runs], the newest first, a page at a time.
     pub(super) fn show_task_view(self: &Rc<Self>, task: crate::tasks::Task, runs: Vec<TaskRun>) {
         let running_now: Vec<String> = {
             let activity = self.activity.borrow();
@@ -40,11 +67,14 @@ impl Panel {
                 .filter(|session| activity.running.contains(*session)).cloned().collect()
         };
         let shown = Shown::Task { name: task.name.clone(), about: task.about.clone(), runs: runs.clone(), running: running_now.clone() };
-        if self.shown.borrow().as_ref() == Some(&shown) {
-            return;
-        }
+        let scrolled = match &*self.shown.borrow() {
+            Some(before) if *before == shown => return,
+            Some(Shown::Task { name, .. }) if *name == task.name => self.scroller.vadjustment().value(),
+            _ => 0.0,
+        };
         *self.shown.borrow_mut() = Some(shown);
         let view = self.mount(window::Window::default());
+        view.fix();
         self.fold(&task.name);
 
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).css_classes(["task-about"]).build();
@@ -73,78 +103,142 @@ impl Panel {
                 .vexpand(true)
                 .build();
             view.chat.append(&empty);
-        } else {
-            let now = glib::DateTime::now_local().expect("the time now");
-            for run in runs {
-                let running = running_now.contains(&run.session);
-                let when = if run.time > 0.0 { chat::when(run.time, &now) } else { String::new() };
-                let state = if running { "Running" } else { "Finished" };
-                let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).hexpand(true).build();
-                let header = gtk::Box::builder().spacing(theme::GAP).hexpand(true).build();
-                if !when.is_empty() {
-                    header.append(&gtk::Label::builder().label(&when).css_classes(["when"]).xalign(0.0).build());
-                }
-                header.append(&gtk::Label::builder()
-                    .label(state)
-                    .css_classes(["task-run-state", if running { "running" } else { "finished" }])
-                    .hexpand(true)
-                    .xalign(1.0)
-                    .build());
-                content.append(&header);
-                if !run.preview.is_empty() {
-                    content.append(&fitted(gtk::Label::builder()
-                        .label(&run.preview)
-                        .css_classes(["task-run-preview"])
-                        .xalign(0.0)
-                        .ellipsize(pango::EllipsizeMode::End)
-                        .build()));
-                }
-                let button = gtk::Button::builder().child(&content).css_classes(["task-run"]).hexpand(true).build();
-                let accessible = match (when.is_empty(), run.preview.is_empty()) {
-                    (false, false) => format!("{when} · {state} · {}", run.preview),
-                    (false, true) => format!("{when} · {state}"),
-                    (true, false) => format!("{state} · {}", run.preview),
-                    (true, true) => state.to_string(),
-                };
-                button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
-                let session = run.session.clone();
-                button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
-                view.chat.append(&button);
-                if !run.subtasks.is_empty() {
-                    let expanded = self.expanded_task_runs.borrow().contains(&run.session);
-                    let any_running = run.subtasks.iter().any(|a| running_now.contains(&a.session));
-                    let (toggle, chevron) = accordion_toggle(run.subtasks.len(), any_running, expanded, false, &accessible);
-                    toggle.set_margin_start(theme::NEST);
-                    toggle.set_halign(gtk::Align::Start);
-                    let subtasks_box = gtk::Box::builder()
-                        .orientation(gtk::Orientation::Vertical)
-                        .spacing(theme::SPACE_XS)
-                        .visible(expanded)
-                        .build();
-                    for started in &run.subtasks {
-                        subtasks_box.append(&self.subtask_run(started, running_now.contains(&started.session)));
-                    }
-                    let run_session = run.session.clone();
-                    toggle.connect_clicked(glib::clone!(
-                        #[weak(rename_to = panel)] self,
-                        #[weak] subtasks_box,
-                        #[weak] chevron,
-                        move |button| {
-                            let now_expanded = {
-                                let mut expanded = panel.expanded_task_runs.borrow_mut();
-                                if expanded.remove(&run_session) { false } else { expanded.insert(run_session.clone()); true }
-                            };
-                            subtasks_box.set_visible(now_expanded);
-                            chevron.set_label(if now_expanded { "▾" } else { "▸" });
-                            button.update_state(&[gtk::accessible::State::Expanded(Some(now_expanded))]);
-                        }
-                    ));
-                    view.chat.append(&toggle);
-                    view.chat.append(&subtasks_box);
-                }
-            }
+            return;
         }
-        self.scroll_to_end();
+        let runs = Rc::new_cyclic(|this: &Weak<Runs>| Runs {
+            list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).build(),
+            pager: Paginator::new("Runs", glib::clone!(#[weak(rename_to = panel)] self, #[strong] this, move |page| {
+                let Some(runs) = this.upgrade() else { return };
+                panel.runs_page.set(page);
+                panel.scroller.vadjustment().set_value(0.0);
+                panel.draw_runs(&runs);
+            })),
+            runs, running: running_now, heights: RefCell::default(), drawn: RefCell::default(),
+        });
+        // One child of the chat, so its spacing stays out of the paginator's height.
+        let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        listed.append(&runs.list);
+        listed.append(&runs.pager.root);
+        view.chat.append(&listed);
+        self.draw_runs(&runs);
+        self.scroller.vadjustment().set_value(scrolled);
+        on_resize(&view.scope, &self.scroller, glib::clone!(#[weak(rename_to = panel)] self, move || panel.draw_runs(&runs)));
+    }
+
+    /// Lists the page shown of [runs], as many as fit in the view with their subtasks folded away.
+    fn draw_runs(self: &Rc<Self>, runs: &Runs) {
+        let height = |at: usize, first: bool| {
+            let run = &runs.runs[at];
+            let kind = (run.preview.is_empty(), run.subtasks.is_empty());
+            let height = *runs.heights.borrow_mut().entry(kind).or_insert_with(|| {
+                let row = self.run(run, &runs.running, false);
+                runs.list.append(&row); // styled only in it
+                let height = row.measure(gtk::Orientation::Vertical, -1).1;
+                runs.list.remove(&row);
+                height
+            });
+            height + if first { 0 } else { theme::SPACE_S }
+        };
+        let view = match self.scroller.height() {
+            0 => theme::PANEL_TALLEST, // not laid out yet
+            height => height,
+        };
+        let shown = runs.pager.fit(&self.runs_page, runs.runs.len(), view - theme::SPACE_XS - theme::SPACE_M, height);
+        if runs.drawn.borrow().as_ref() == Some(&shown) {
+            return;
+        }
+        clear(&runs.list);
+        for run in &runs.runs[shown.clone()] {
+            runs.list.append(&self.run(run, &runs.running, self.expanded_task_runs.borrow().contains(&run.session)));
+        }
+        runs.drawn.replace(Some(shown));
+    }
+
+    /// The link to [run], and under it the toggle of the subtasks it started, shown if it's [expanded].
+    fn run(self: &Rc<Self>, run: &TaskRun, running_now: &[String], expanded: bool) -> gtk::Box {
+        let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).build();
+        let when = if run.time > 0.0 { chat::when(run.time, &glib::DateTime::now_local().expect("the time now")) } else { String::new() };
+        let running = running_now.contains(&run.session);
+        let state = if running { "Running" } else { "Finished" };
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).hexpand(true).build();
+        let header = gtk::Box::builder().spacing(theme::GAP).hexpand(true).build();
+        if !when.is_empty() {
+            header.append(&gtk::Label::builder().label(&when).css_classes(["when"]).xalign(0.0).build());
+        }
+        header.append(&gtk::Label::builder()
+            .label(state)
+            .css_classes(["task-run-state", if running { "running" } else { "finished" }])
+            .hexpand(true)
+            .xalign(1.0)
+            .build());
+        content.append(&header);
+        if !run.preview.is_empty() {
+            content.append(&fitted(gtk::Label::builder()
+                .label(&run.preview)
+                .css_classes(["task-run-preview"])
+                .xalign(0.0)
+                .ellipsize(pango::EllipsizeMode::End)
+                .build()));
+        }
+        let button = gtk::Button::builder().child(&content).css_classes(["task-run"]).hexpand(true).build();
+        let accessible = match (when.is_empty(), run.preview.is_empty()) {
+            (false, false) => format!("{when} · {state} · {}", run.preview),
+            (false, true) => format!("{when} · {state}"),
+            (true, false) => format!("{state} · {}", run.preview),
+            (true, true) => state.to_string(),
+        };
+        button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+        let session = run.session.clone();
+        button.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |_| panel.open_run(&session)));
+        row.append(&button);
+        if run.subtasks.is_empty() {
+            return row;
+        }
+        let any_running = run.subtasks.iter().any(|a| running_now.contains(&a.session));
+        let (toggle, chevron) = accordion_toggle(run.subtasks.len(), any_running, expanded, false, &accessible);
+        toggle.set_margin_start(theme::NEST);
+        toggle.set_halign(gtk::Align::Start);
+        row.append(&toggle);
+        let nested = Rc::new_cyclic(|this: &Weak<Nested>| {
+            let session = run.session.clone();
+            Nested {
+                root: gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(expanded).build(),
+                list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).build(),
+                pager: Paginator::new("Subtasks", glib::clone!(#[weak(rename_to = panel)] self, #[strong] this, move |page| {
+                    let Some(nested) = this.upgrade() else { return };
+                    panel.run_subtask_pages.borrow_mut().insert(session.clone(), page);
+                    panel.draw_subtasks(&nested);
+                })),
+                run: run.clone(),
+                running: running_now.to_vec(),
+            }
+        });
+        nested.root.append(&nested.list);
+        nested.root.append(&nested.pager.root);
+        row.append(&nested.root);
+        if expanded { self.draw_subtasks(&nested); }
+        toggle.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |toggle| {
+            let session = &nested.run.session;
+            let expanded = !panel.expanded_task_runs.borrow_mut().remove(session);
+            if expanded {
+                panel.expanded_task_runs.borrow_mut().insert(session.clone());
+                panel.draw_subtasks(&nested);
+            }
+            nested.root.set_visible(expanded);
+            set_expanded(toggle, &chevron, expanded);
+        }));
+        row
+    }
+
+    /// Lists the page shown of the subtasks a run started.
+    fn draw_subtasks(self: &Rc<Self>, nested: &Nested) {
+        let page = self.run_subtask_pages.borrow().get(&nested.run.session).copied().unwrap_or(0);
+        let (shown, page, pages) = subtask_page(nested.run.subtasks.len(), page);
+        clear(&nested.list);
+        for started in &nested.run.subtasks[shown] {
+            nested.list.append(&self.subtask_run(started, nested.running.contains(&started.session)));
+        }
+        nested.pager.show(page, pages);
     }
 
     /// The link, nested under its run, to the subtask [started], [running] or finished.

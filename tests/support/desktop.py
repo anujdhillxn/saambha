@@ -639,6 +639,30 @@ def main(pid, command, *args):
         item.clear_cache()
         print_item(item)
         return 0
+    if command == "filter-option":
+        # Tasks and Artifacts also name sidebar sections. Start at Linked
+        # and find the smallest container holding all three options.
+        for node in everything(root):
+            if node.get_name() != "Linked":
+                continue
+            group = node.get_parent()
+            while group and group != root:
+                children = list(showing(group))
+                if {"Tasks", "Artifacts", "Linked"} <= {n.get_name() for n in children}:
+                    for option in children:
+                        if option.get_name() == args[0] and option.get_role_name() != "label":
+                            action = option.get_action_iface()
+                            if action and action.get_n_actions():
+                                return 0 if action.do_action(0) else 1
+                group = group.get_parent()
+        return 1
+    if command == "search-text":
+        activate(pid, root)
+        for node in everything(root):
+            field = node.get_editable_text_iface()
+            if field and node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                return 0 if field.set_text_contents(args[0]) else 1
+        return 1
     if command == "focused-value":
         activate(pid, root)
         for node in everything(root):
