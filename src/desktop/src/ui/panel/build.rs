@@ -24,7 +24,7 @@ impl Panel {
         found.append(&finder.entry);
         found.append(&conversations);
         for (section, content, buttons) in [
-            (Section::Conversations, found.upcast::<gtk::Widget>(), vec![finder.search.clone(), finder.filter.clone(), new_button.clone()]),
+            (Section::Conversations, found.upcast::<gtk::Widget>(), vec![finder.search.clone(), finder.show.clone(), new_button.clone()]),
             (Section::Tasks, tasks.clone().upcast(), vec![]), (Section::Artifacts, artifacts.clone().upcast(), vec![]),
             (Section::Settings, list.upcast(), vec![]),
         ] {

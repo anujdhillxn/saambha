@@ -641,19 +641,36 @@ def main(pid, command, *args):
         return 0
     if command == "filter-option":
         # Tasks and Artifacts also name sidebar sections. Start at Linked
-        # and find the smallest container holding all three options.
+        # and find the smallest container holding all four options.
         for node in everything(root):
             if node.get_name() != "Linked":
                 continue
             group = node.get_parent()
             while group and group != root:
                 children = list(showing(group))
-                if {"Tasks", "Artifacts", "Linked"} <= {n.get_name() for n in children}:
-                    for option in children:
-                        if option.get_name() == args[0] and option.get_role_name() != "label":
+                checks = [n for n in children if n.get_role_name() in ("check box", "check menu item")]
+                if sorted(n.get_name() for n in checks) == ["Artifacts", "Conversations", "Linked", "Tasks"]:
+                    if args[0] == "checked":
+                        checked = sorted(n.get_name() for n in checks
+                                         if n.get_state_set().contains(Atspi.StateType.CHECKED))
+                        print(checked)
+                        return 0 if checked == sorted(args[1:]) else 1
+                    for option in checks:
+                        if option.get_name() == args[0]:
                             action = option.get_action_iface()
                             if action and action.get_n_actions():
                                 return 0 if action.do_action(0) else 1
+                            # GTK reports offsets from the Show button, but the popover has its own X window.
+                            box = option.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                            panel = group
+                            while panel and panel != root and panel.get_role_name() == "panel":
+                                area = panel.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                                at = x_window(pid, area.width, area.height)
+                                if at:
+                                    return 0 if click_at(at[0] + box.x - area.x + box.width // 2,
+                                                         at[1] + box.y - area.y + box.height // 2) else 1
+                                panel = panel.get_parent()
+                            return 1
                 group = group.get_parent()
         return 1
     if command == "search-text":

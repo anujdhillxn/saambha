@@ -7,7 +7,7 @@ use crate::ui::view::Listing;
 use super::*;
 use super::faded::Faded;
 use super::finder::Finder;
-use super::listing::{ListedConversation, ListedSubtask, Mark, SidebarRow, heading, order_conversations, page_rows, sought};
+use super::listing::{Category, ListedConversation, ListedSubtask, Mark, SidebarRow, heading, order_conversations, page_rows, sought};
 use super::paginator::{Paged, Paginator, subtask_page};
 use super::reveal::{Reveal, row_menu, toggle_shown};
 use super::sidebar::{accordion_toggle, list, on_activate, row_height, row_mark, say_empty, select, set_expanded};
@@ -22,7 +22,7 @@ pub(super) struct ConversationList {
     pub delete: Box<dyn Fn(String, String)>,
 }
 
-/// What the list is drawn from, kept to draw it again as it's searched and filtered.
+/// What the list is drawn from, kept to draw it again as it's searched and its categories are checked.
 #[derive(Default)]
 struct Given {
     activity: Activity,
@@ -105,7 +105,7 @@ impl Conversations {
         self.draw();
     }
 
-    /// Lists those of [conversations] searched and filtered for, [chats] being each artifact's by its slug,
+    /// Lists those of [conversations] searched for in the checked categories, [chats] being each artifact's by its slug,
     /// [current] (a session) selected.
     pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, chats: HashMap<String, Chats>, current: Option<&str>) {
         *self.nested.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
@@ -116,10 +116,10 @@ impl Conversations {
     /// Lists the page shown of what was last given, changing only the rows that differ.
     fn draw(self: &Rc<Self>) {
         let given = self.given.borrow();
-        let (filters, query) = (self.ui.finder.filters(), self.ui.finder.query());
-        let top = order_conversations(sought(&given.conversations, &given.chats, &filters, &query), &self.pinned.borrow(), &self.pending.borrow());
+        let (categories, query) = (self.ui.finder.categories(), self.ui.finder.query());
+        let top = order_conversations(sought(&given.conversations, &given.chats, &categories, &query), &self.pinned.borrow(), &self.pending.borrow());
         if top.is_empty() {
-            say_empty(&self.list, if filters.is_empty() && query.is_empty() { NONE_YET } else { "No matching conversations" });
+            say_empty(&self.list, if categories == Category::DEFAULT && query.is_empty() { NONE_YET } else { "No matching conversations" });
         }
         let shown = self.paged.fit(top.len(), |at, first| {
             let (conversation, heading_height) = self.heights();

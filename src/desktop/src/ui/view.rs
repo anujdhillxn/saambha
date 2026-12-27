@@ -11,7 +11,7 @@ use crate::tasks::Task;
 
 pub(super) const NEW_CONVERSATION: &str = "New conversation";
 
-/// What a conversation is of: only the user's own are in the sidebar's Conversations unfiltered.
+/// What a conversation is of: only the user's own are in the sidebar's Conversations by default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Own,

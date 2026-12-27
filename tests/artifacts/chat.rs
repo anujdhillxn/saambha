@@ -217,7 +217,7 @@ async fn shared_link_context_unlink_and_deletion() {
 async fn toggle_filter(app:&App,name:&str) {
     use search::action;
     if !app.on_screen().await.iter().any(|s|s=="Linked"){
-        action(app,&["click","Filter"]).await;
+        action(app,&["click","Show"]).await;
     }
     action(app,&["filter-option",name]).await;
     if app.on_screen().await.iter().any(|s|s=="Linked"){
@@ -264,10 +264,21 @@ async fn conversation_filter_union_search_and_open() {
     let result=app.device(HERE).post("/command",Some(request.clone())).await;
     assert_eq!(result.0,200,"CHAT-35: POST /command {request} expected task run; got {result:?}");
     let app=app.restart(&[("OPEN_CONVERSATION",&session)]).await;
-    let all=[linked,&owned,&task];
+    let all=[linked,&owned,&task,&regular];
     rows(&app,"default",&[linked,&regular],&[&owned,&task]).await;
+    action(&app,&["click","Show"]).await;
+    let defaults=["filter-option","checked","Conversations"];
+    assert!(eventually(async ||desktop(app.pid(),&defaults).await.status.success()).await,
+        "CHAT-35: opened Show; expected Conversations checked and Tasks, Artifacts, Linked unchecked; got {:?}",
+        desktop(app.pid(),&defaults).await);
     toggle_filter(&app,"Tasks").await;
-    rows(&app,"Tasks",&[&task],&[linked,&owned]).await;
+    rows(&app,"Conversations + Tasks",&[linked,&regular,&task],&[&owned]).await;
+    toggle_filter(&app,"Artifacts").await;
+    rows(&app,"Conversations + Tasks + Artifacts",&all,&[]).await;
+    toggle_filter(&app,"Conversations").await;
+    rows(&app,"Tasks + Artifacts only",&[&task,&owned],&[linked,&regular]).await;
+    toggle_filter(&app,"Artifacts").await;
+    rows(&app,"Tasks",&[&task],&[linked,&owned,&regular]).await;
     toggle_filter(&app,"Artifacts").await;
     rows(&app,"Tasks + Artifacts",&[&task,&owned],&[linked]).await;
     action(&app,&["click","Search"]).await;
@@ -286,6 +297,7 @@ async fn conversation_filter_union_search_and_open() {
     rows(&app,"Linked",&[linked],&[&owned,&task,&regular]).await;
     open_filtered(&app,linked,reply,false).await;
     toggle_filter(&app,"Linked").await;
+    rows(&app,"nothing checked",&[],&all).await;
     toggle_filter(&app,"Tasks").await;
     rows(&app,"Tasks again",&[&task],&[&owned,linked]).await;
     open_filtered(&app,&task,&task_reply,true).await;

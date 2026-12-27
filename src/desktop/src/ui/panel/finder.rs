@@ -1,21 +1,21 @@
 use super::*;
-use super::listing::Filter;
-use super::widgets::{icon_button, menu_label};
+use super::listing::Category;
+use super::widgets::icon_button;
 
 pub(super) struct Finder {
     pub search: gtk::Button,
-    pub filter: gtk::Button,
+    pub show: gtk::Button,
     /// Empty while it's hidden.
     pub entry: gtk::SearchEntry,
-    /// The menu's, in [Filter::ALL]'s order.
-    toggles: [gtk::ToggleButton; 3],
+    /// The menu's, in [Category::ALL]'s order.
+    checks: [gtk::CheckButton; 4],
 }
 
 impl Finder {
     pub(super) fn new() -> Finder {
         let search = icon_button(icon::SEARCH, "Search");
-        let filter = icon_button(icon::FILTER, "Filter");
-        for (button, name) in [(&search, "Search"), (&filter, "Filter")] {
+        let show = icon_button(icon::FILTER, "Show");
+        for (button, name) in [(&search, "Search"), (&show, "Show")] {
             button.update_property(&[gtk::accessible::Property::Label(name)]);
         }
         let entry = gtk::SearchEntry::builder().placeholder_text("Search conversations").max_width_chars(theme::SEARCH_CHARS).visible(false).build();
@@ -33,46 +33,52 @@ impl Finder {
             put_away(entry);
         }));
 
-        let toggles = Filter::ALL.map(|filter| {
-            let (strokes, name, tooltip) = match filter {
-                Filter::Tasks => (icon::TASKS, "Tasks", "Scheduled tasks' runs"),
-                Filter::Artifacts => (icon::ARTIFACTS, "Artifacts", "Artifacts' own conversations"),
-                Filter::Linked => (icon::LINK, "Linked", "Conversations linked to an artifact"),
+        let checks = Category::ALL.map(|category| {
+            let (name, tooltip) = match category {
+                Category::Conversations => ("Conversations", "Your own conversations"),
+                Category::Tasks => ("Tasks", "Scheduled tasks' runs"),
+                Category::Artifacts => ("Artifacts", "Artifacts' own conversations"),
+                Category::Linked => ("Linked", "Conversations linked to an artifact"),
             };
-            let toggle = gtk::ToggleButton::builder().child(&menu_label(strokes, name)).css_classes(["item"]).tooltip_text(tooltip).build();
-            toggle.update_property(&[gtk::accessible::Property::Label(name)]);
-            toggle
+            gtk::CheckButton::builder().label(name).active(Category::DEFAULT.contains(&category)).css_classes(["item"]).tooltip_text(tooltip).build()
         });
         let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).build();
-        for toggle in &toggles {
-            listed.append(toggle);
+        for check in &checks {
+            listed.append(check);
         }
         let menu = gtk::Popover::builder().child(&listed).css_classes(["menu"]).position(gtk::PositionType::Bottom)
             .halign(gtk::Align::End).has_arrow(false).build();
-        menu.set_parent(&filter);
-        filter.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
-        filter.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
-        Finder { search, filter, entry, toggles }
+        menu.set_parent(&show);
+        show.connect_destroy(glib::clone!(#[weak] menu, move |_| menu.unparent()));
+        show.connect_clicked(glib::clone!(#[weak] menu, move |_| menu.popup()));
+        Finder { search, show, entry, checks }
     }
 
     pub(super) fn query(&self) -> String {
         self.entry.text().into()
     }
 
-    pub(super) fn filters(&self) -> Vec<Filter> {
-        Filter::ALL.into_iter().zip(&self.toggles).filter(|(_, toggle)| toggle.is_active()).map(|(filter, _)| filter).collect()
+    /// The checked ones, in [Category::ALL]'s order.
+    pub(super) fn categories(&self) -> Vec<Category> {
+        checked(self.checks.iter().map(|check| check.is_active()))
     }
 
     pub(super) fn on_change(&self, changed: impl Fn() + Clone + 'static) {
         self.entry.connect_changed(glib::clone!(#[strong] changed, move |_| changed()));
-        for toggle in &self.toggles {
-            let toggles = self.toggles.each_ref().map(|toggle| toggle.downgrade());
-            toggle.connect_toggled(glib::clone!(#[weak(rename_to = filter)] self.filter, #[strong] changed, move |_| {
-                mark_pressed(&filter, toggles.iter().filter_map(|toggle| toggle.upgrade()).any(|toggle| toggle.is_active()));
+        for check in &self.checks {
+            let checks = self.checks.each_ref().map(|check| check.downgrade());
+            check.connect_toggled(glib::clone!(#[weak(rename_to = show)] self.show, #[strong] changed, move |_| {
+                let categories = checked(checks.iter().map(|check| check.upgrade().is_some_and(|check| check.is_active())));
+                mark_pressed(&show, categories != Category::DEFAULT);
                 changed();
             }));
         }
     }
+}
+
+/// The categories whose checks, in [Category::ALL]'s order, are [active].
+fn checked(active: impl Iterator<Item = bool>) -> Vec<Category> {
+    Category::ALL.into_iter().zip(active).filter(|(_, active)| *active).map(|(category, _)| category).collect()
 }
 
 fn put_away(entry: &gtk::SearchEntry) {
