@@ -187,9 +187,9 @@ pub(super) fn a_rows_menu_pins_and_deletes_its_conversation() -> Result<(), Stri
     report(problems)
 }
 
-/// CHAT-35: Search and Filter sit in the Conversations header; the input opens under it, on the rows' sides, and
-/// what's listed follows it and the menu's toggles, laid out as cleanly as the whole list.
-pub(super) fn conversations_are_searched_and_filtered() -> Result<(), String> {
+/// CHAT-35: Search and Show sit in the Conversations header; the input opens under it, on the rows' sides, and
+/// what's listed follows it and the menu's checkboxes, laid out as cleanly as the whole list.
+pub(super) fn conversations_are_searched_and_shown_by_category() -> Result<(), String> {
     let mut problems = Vec::new();
     let w = world(); // its own, as it gives an artifact conversations
     let artifact = w.services.draft_artifact("a", "Alpha", "", json!({"type": "text", "text": "a"}), json!({})).unwrap();
@@ -206,9 +206,9 @@ pub(super) fn conversations_are_searched_and_filtered() -> Result<(), String> {
     let list = all(&sidebar, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
     let entry = first_of::<gtk::SearchEntry>(&sidebar).unwrap();
     let named = |name: &str| button(&bar, name).unwrap_or_else(|| panic!("no {name} in the header")).downcast::<gtk::Button>().unwrap();
-    let (search, filter) = (named("Search"), named("Filter"));
-    let menu = first_of::<gtk::Popover>(filter.upcast_ref()).unwrap();
-    let toggles: Vec<gtk::ToggleButton> = all(menu.upcast_ref(), "item").into_iter().map(|item| item.downcast().unwrap()).collect();
+    let (search, show_button) = (named("Search"), named("Show"));
+    let menu = first_of::<gtk::Popover>(show_button.upcast_ref()).unwrap();
+    let checks: Vec<gtk::CheckButton> = all(menu.upcast_ref(), "item").into_iter().map(|item| item.downcast().unwrap()).collect();
     let rows = || (0..).map_while(|at| list.row_at_index(at)).collect::<Vec<_>>();
     // Drawn titles aren't labels to read, so each row is told by the conversation it opens.
     let sessions = || rows().iter().map(|row| {
@@ -232,9 +232,9 @@ pub(super) fn conversations_are_searched_and_filtered() -> Result<(), String> {
 
     let everything = ["current", "earlier", "long"];
     let buttons: Vec<String> = shown_children(&bar).iter().filter_map(|item| item.tooltip_text()).map(Into::into).collect();
-    assert_eq!(buttons, ["Search", "Filter", "New conversation"]);
+    assert_eq!(buttons, ["Search", "Show", "New conversation"]);
     assert!(!entry.get_visible());
-    expect("unfiltered", sessions(), &everything);
+    expect("by default", sessions(), &everything);
 
     search.emit_clicked();
     let focus = gtk::prelude::RootExt::focus(&w._window).expect("something has the focus");
@@ -262,11 +262,23 @@ pub(super) fn conversations_are_searched_and_filtered() -> Result<(), String> {
     assert!(!entry.get_visible() && entry.text().is_empty());
     expect("after Search again", sessions(), &everything);
 
-    assert_eq!(toggles.iter().map(|toggle| labels_in(toggle.upcast_ref()).join("")).collect::<Vec<_>>(), ["Tasks", "Artifacts", "Linked"]);
-    let [tasks, artifacts, linked] = &toggles[..] else { unreachable!() };
+    let named_and_checked: Vec<_> = checks.iter().map(|check| (check.label().unwrap(), check.is_active())).collect();
+    assert_eq!(named_and_checked.iter().map(|(name, on)| (name.as_str(), *on)).collect::<Vec<_>>(),
+               [("Conversations", true), ("Tasks", false), ("Artifacts", false), ("Linked", false)]);
+    assert!(!show_button.has_css_class("on"));
+    let [conversations, tasks, artifacts, linked] = &checks[..] else { unreachable!() };
     let menus = || all(list.upcast_ref(), "row-menu").len();
+    linked.set_active(true);
+    assert!(show_button.has_css_class("on"), "not highlighted with a category added");
+    expect("Conversations and Linked", sessions(), &everything);
+    linked.set_active(false);
+    assert!(!show_button.has_css_class("on"), "highlighted at the default");
+    conversations.set_active(false);
+    assert!(show_button.has_css_class("on"), "not highlighted with nothing checked");
+    expect("nothing checked", sessions(), &[]);
+    assert!(says_none());
     tasks.set_active(true);
-    assert!(filter.has_css_class("on"));
+    assert!(show_button.has_css_class("on"));
     expect("Tasks", sessions(), &["task-run-2", "task-run-1"]);
     assert_eq!(menus(), 0);
     artifacts.set_active(true);
@@ -289,21 +301,26 @@ pub(super) fn conversations_are_searched_and_filtered() -> Result<(), String> {
     assert!(says_none());
 
     w._window.present();
-    wait_for(|| filter.is_mapped() && filter.width() > 0, "the window");
-    filter.emit_clicked();
-    wait_for(|| menu.is_mapped() && toggles.iter().all(|toggle| toggle.width() > 0), "the filter menu");
+    wait_for(|| show_button.is_mapped() && show_button.width() > 0, "the window");
+    show_button.emit_clicked();
+    wait_for(|| menu.is_mapped() && checks.iter().all(|check| check.width() > 0), "the Show menu");
     walk(menu.upcast_ref(), menu.upcast_ref(), &mut problems);
-    let places: Vec<graphene::Rect> = toggles.iter().map(|toggle| bounds(toggle, menu.upcast_ref())).collect();
+    let places: Vec<graphene::Rect> = checks.iter().map(|check| bounds(check, menu.upcast_ref())).collect();
     if places.windows(2).any(|pair| !under(&pair[0], &pair[1]) || pair[0].x() != pair[1].x() || pair[0].width() != pair[1].width()) {
-        problems.push(format!("the menu's toggles aren't in one column: {}", places.iter().map(show).collect::<Vec<_>>().join("; ")));
+        problems.push(format!("the menu's checkboxes aren't in one column: {}", places.iter().map(show).collect::<Vec<_>>().join("; ")));
     }
-    if tasks.color() != linked.color() {
-        problems.push("a toggle that's off is coloured by the highlighted Filter button".into());
+    let colours: Vec<gdk::RGBA> = checks.iter().map(|check| check.color()).collect(); // Linked's is checked, the rest aren't
+    if colours.iter().any(|colour| *colour != colours[0]) {
+        problems.push(format!("the menu's checkboxes aren't all one colour: {colours:?}"));
+    }
+    if colours.contains(&show_button.color()) {
+        problems.push("a checkbox is coloured by the highlighted Show button".into());
     }
     menu.popdown();
 
     linked.set_active(false);
-    assert!(!filter.has_css_class("on"));
+    conversations.set_active(true);
+    assert!(!show_button.has_css_class("on"));
     report(problems)
 }
 
