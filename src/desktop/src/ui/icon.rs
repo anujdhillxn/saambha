@@ -19,6 +19,8 @@ pub const MENU: Strokes = &[
 pub const LOGS: Strokes = &[&[(4.0, 6.0), (20.0, 6.0)], &[(4.0, 12.0), (20.0, 12.0)], &[(4.0, 18.0), (14.0, 18.0)]];
 pub const BRANCH: Strokes = &[&[(7.0, 4.0), (7.0, 20.0)], &[(7.0, 15.0), (17.0, 10.0), (17.0, 4.0)]];
 pub const NEW: Strokes = &[&[(12.0, 4.0), (12.0, 20.0)], &[(4.0, 12.0), (20.0, 12.0)]];
+pub const LINK: Strokes = &[&[(10.0, 7.0), (6.5, 7.0), (4.0, 9.5), (4.0, 14.5), (6.5, 17.0), (10.0, 17.0)],
+    &[(14.0, 7.0), (17.5, 7.0), (20.0, 9.5), (20.0, 14.5), (17.5, 17.0), (14.0, 17.0)], &[(8.5, 12.0), (15.5, 12.0)]];
 pub const CLOSE: Strokes = &[&[(5.5, 12.0), (18.5, 12.0)]];
 pub const CONVERSATIONS: Strokes = &[&[(4.0, 5.0), (20.0, 5.0), (20.0, 19.0), (4.0, 19.0), (4.0, 5.0)], &[(9.0, 5.0), (9.0, 19.0)]];
 pub const SETTINGS: Strokes = &[
@@ -90,7 +92,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [MENU, LOGS, BRANCH, NEW, CLOSE, CONVERSATIONS, CHATS, TASKS, ARTIFACTS, SETTINGS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE] {
+        for strokes in [MENU, LOGS, BRANCH, NEW, LINK, CLOSE, CONVERSATIONS, CHATS, TASKS, ARTIFACTS, SETTINGS, DONE, EXPAND, COLLAPSE, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }

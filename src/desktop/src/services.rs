@@ -11,6 +11,7 @@ use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::harnesses::{Harnesses, Overrides};
 use crate::agent::reply::{self, Reply};
+use crate::artifact_chats::Viewed;
 use crate::refs;
 use crate::runs::{Run, Runs};
 use crate::skill_scripts;
@@ -109,12 +110,14 @@ struct How {
     options: Options,
     /// Stops it, besides stopping it in [Runs].
     stop: Arc<tokio::sync::Notify>,
+    /// The artifact it's sent beside, if it is.
+    beside: Option<Viewed>,
 }
 
 impl How {
     /// A command on the desktop, shown and kept, with its conversation's picks.
     fn desktop() -> How {
-        How { ui: true, options: Options::default(), stop: Arc::default() }
+        How { ui: true, options: Options::default(), stop: Arc::default(), beside: None }
     }
 }
 
@@ -160,13 +163,19 @@ impl Services {
             }
             false => (self.new_conversation_id)(),
         };
-        let how = How { ui: command.ui, options: command.options, stop };
+        let how = How { ui: command.ui, options: command.options, stop, beside: None };
         self.run_in(&conversation, &command.text, command.speak, command.source, &how).await
     }
 
     /// Runs [text], from [source], as a command in [conversation], the one the chat shows (a new one if
     /// it shows none), however long it has gone unused: it's opened, so its reply shows there.
     pub async fn run_in_shown(self: &Arc<Self>, conversation: Option<&str>, text: &str, source: Source) -> Reply {
+        self.run_beside(None, conversation, text, source).await
+    }
+
+    /// Runs [text] as run_in_shown does, sent beside the artifact [beside], if one is open, which the agent is
+    /// told of.
+    pub async fn run_beside(self: &Arc<Self>, beside: Option<Viewed>, conversation: Option<&str>, text: &str, source: Source) -> Reply {
         let conversation = match conversation {
             Some(id) => {
                 // Kept open a while longer, unless the chat moved on since it was sent.
@@ -181,7 +190,7 @@ impl Services {
                 id
             }
         };
-        self.run_in(&conversation, text, false, source, &How::desktop()).await
+        self.run_in(&conversation, text, false, source, &How { beside, ..How::desktop() }).await
     }
 
     /// A new conversation, running with what *New conversation* picked.
@@ -207,7 +216,7 @@ impl Services {
             }
             None => self.harnesses.running(&conversation),
         };
-        let about = if options.raw { String::new() } else { self.about_artifact(&conversation) };
+        let about = if options.raw { String::new() } else { self.about_artifact(&conversation, how.beside.as_ref()) };
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = match source {
             _ if options.raw => text.to_string(),

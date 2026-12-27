@@ -309,10 +309,11 @@ impl Composer {
         self.attachments.set_visible(false);
         let text = with_pictures(&typed, &pictures);
         let conversation = self.current();
+        let beside = self.state.beside(conversation.as_deref());
         let (composer, server) = (Rc::downgrade(self), self.server.clone());
         (self.sent)();
         glib::spawn_future_local(async move {
-            server.send_command(conversation.as_deref(), &text, crate::services::Source::Typed).await;
+            server.send_command(beside, conversation.as_deref(), &text, crate::services::Source::Typed).await;
             if let Some(composer) = composer.upgrade() { (composer.refresh)(); }
         });
     }

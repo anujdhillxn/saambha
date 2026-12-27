@@ -16,11 +16,13 @@ use crate::ui::server::Server;
 use crate::ui::theme;
 use crate::ui::view::ArtifactPage;
 
+use super::PanelState;
 use super::widgets::fitted;
 
 /// Inputs and panel callbacks for mounting the artifact view.
 pub(super) struct ArtifactPane {
     pub server: Server,
+    pub state: Rc<PanelState>,
     /// Whether the chat is open.
     pub open: Rc<Cell<bool>>,
 }
@@ -111,16 +113,18 @@ impl ArtifactView {
     }
 
     /// What using the artifact does, which leaves it as it's kept: submitting choices sends the answer as the
-    /// user's command in its conversation, and an action runs, then the sources again if it succeeds.
+    /// user's command in the conversation beside it, and an action runs, then the sources again if it succeeds.
     fn host(self: &Rc<Self>) -> Rc<Host> {
         let server = self.ui.server.clone();
         Rc::new(Host {
             theme: theme::blocks(),
             done: Box::new(|_, _| {}),
             choose: Box::new(glib::clone!(#[strong] server, #[weak(rename_to = view)] self, move |_, _, answer| {
-                let conversation = view.shown.borrow().as_ref().map(|page| page.conversation.clone());
+                let state = &view.ui.state;
+                let conversation = state.artifact.borrow().as_ref().map(|open| open.conversation.clone());
+                let beside = state.beside(conversation.as_deref());
                 let (server, answer) = (server.clone(), answer.to_string());
-                glib::spawn_future_local(async move { server.send_command(conversation.as_deref(), &answer, crate::services::Source::Typed).await });
+                glib::spawn_future_local(async move { server.send_command(beside, conversation.as_deref(), &answer, crate::services::Source::Typed).await });
             })),
             act: Box::new(glib::clone!(#[weak(rename_to = view)] self, move |action, given, outcome| {
                 let ran = server.act(action, given);

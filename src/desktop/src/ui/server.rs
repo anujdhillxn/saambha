@@ -10,11 +10,12 @@ use tokio::task::JoinSet;
 
 use crate::agent::preferences::Picks;
 use crate::agents::Agent;
+use crate::artifact_chats::Viewed;
 use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
 use crate::refs::Reply;
 use crate::services::Services;
-use crate::ui::view::{ArtifactPage, First, Opening, Span, Subtasks, View, gather};
+use crate::ui::view::{ArtifactPage, First, Opening, SideChat, Span, Subtasks, View, gather};
 
 #[derive(Clone)]
 pub struct Server {
@@ -33,15 +34,16 @@ impl Server {
     /// What the panel shows, gathered on the server's runtime so the main loop goes on drawing: the
     /// conversations' summaries, and only the open one's [read] span, if it's the one read, else its
     /// latest page. [viewing] is a task opened before it has a conversation, and
-    /// [artifact] the artifact open, whose conversation is then the open one.
+    /// [artifact] the artifact open, the conversation beside which is then the open one.
     pub async fn view(&self, viewing: Option<String>, read: Option<Span>, artifact: Option<Opening>) -> View {
         let (services, size, kept) = (self.services.clone(), HISTORY_PAGE, HISTORY_KEPT_PAGES);
         self.runtime.spawn_blocking(move || {
             let chats = &services.artifact_chats;
             // Deleted and saved again since, it's another.
-            let artifact = artifact.filter(|artifact| chats.is_of(&artifact.conversation, &artifact.slug))
-                .and_then(|artifact| ArtifactPage::of(&services.artifacts, &artifact));
-            let current = artifact.as_ref().map(|page| page.conversation.clone()).or_else(|| services.open.shown());
+            let artifact = artifact.filter(|artifact| chats.has(&artifact.slug, &artifact.conversation))
+                .and_then(|artifact| Some((ArtifactPage::of(&services.artifacts, &artifact)?, artifact.conversation)));
+            let (artifact, beside) = artifact.unzip();
+            let current = beside.or_else(|| services.open.shown());
             let context = current.as_deref().and_then(|current| services.harnesses.assistant(&services.harnesses.picks_for(current)).context(current));
             let agents = services.team.tasks().into_iter().map(|(conversation, task)| (conversation, task.agent)).collect();
             let subtasks = Subtasks { parents: services.subtask_parents(), agents };
@@ -54,9 +56,11 @@ impl Server {
             }).filter(|page| !page.entries.is_empty());
             let first = First { said: &|session| history.first_said(session), reply: &|session| history.first_reply(session) };
             let mut view = gather(&history.summaries(), &first, page, services.tasks.list(), &subtasks, current, viewing.as_deref(), context, worker);
+            let beside = artifact.as_ref().map(|page| SideChat::list(&services.chats_of_artifact(&page.slug), &view.listings)).unwrap_or_default();
+            let owned = chats.owned();
             // With the subtasks nested under them.
-            view.listings.retain(|listing| chats.slug(&listing.session).is_none());
-            View { artifacts: services.artifacts.list(), artifact, ..view }
+            view.listings.retain(|listing| !owned.contains(&listing.session));
+            View { artifacts: services.artifacts.list(), artifact, chats: beside, ..view }
         }).await.expect("gathering what the panel shows")
     }
 
@@ -201,10 +205,11 @@ impl Server {
     }
 
     /// Runs [text], from [source] (typed or Saambha's own), as a command in [conversation], the one the
-    /// chat shows (None: a new one); the reply shows in the history (it isn't spoken).
-    pub async fn send_command(&self, conversation: Option<&str>, text: &str, source: crate::services::Source) {
+    /// chat shows (None: a new one), [beside] the artifact open, if one is; the reply shows in the history (it
+    /// isn't spoken).
+    pub async fn send_command(&self, beside: Option<Viewed>, conversation: Option<&str>, text: &str, source: crate::services::Source) {
         let (services, conversation, text) = (self.services.clone(), conversation.map(str::to_string), text.to_string());
-        let _ = self.runtime.spawn(async move { services.run_in_shown(conversation.as_deref(), &text, source).await }).await;
+        let _ = self.runtime.spawn(async move { services.run_beside(beside, conversation.as_deref(), &text, source).await }).await;
     }
 
     pub fn resume(&self, conversation: &str) {
@@ -251,7 +256,7 @@ mod tests {
         let services = &w.services;
         let save = || services.save_artifact(&services.draft_artifact("a", "A", "", json!({"type": "text", "text": "x"}), json!({})).unwrap()).unwrap();
         save();
-        let chat = services.artifact_conversation("a");
+        let chat = services.chats_of_artifact("a").selected;
         services.run_in_shown(None, "mine", Source::Typed).await;
         services.run_in_shown(Some(&chat), "about it", Source::Typed).await;
         let subtask = services.subtask(&chat, "Look it up", None, &Overrides::default()).await.unwrap();
@@ -267,9 +272,19 @@ mod tests {
         assert_eq!(beside.listings.iter().map(|l| Some(&l.session)).collect::<Vec<_>>(), [mine.as_ref()]);
         assert_eq!(server.view(None, None, None).await.current, mine);
 
+        // ART-17: linked, it shows with the artifact as well as where it was.
+        let mine_id = mine.clone().unwrap();
+        services.artifact_chats.link("a", &mine_id);
+        let empty = services.new_artifact_conversation("a", &chat);
+        let linked = server.view(None, None, Some(Opening { conversation: mine_id.clone(), ..opening.clone() })).await;
+        assert_eq!(linked.current, mine);
+        assert_eq!(linked.listings.iter().map(|l| &l.session).collect::<Vec<_>>(), [&mine_id]);
+        assert_eq!(linked.chats.iter().map(|c| (c.session.as_str(), c.title.as_str(), c.linked)).collect::<Vec<_>>(),
+                   [(empty.as_str(), "New conversation", false), (chat.as_str(), "about it", false), (mine_id.as_str(), "mine", true)]);
+
         services.delete_artifact("a", None).unwrap();
         save();
-        services.artifact_conversation("a");
+        services.chats_of_artifact("a");
         let gone = server.view(None, None, Some(opening)).await;
         assert!(gone.artifact.is_none() && gone.current == mine, "another by its slug took its place");
     }

@@ -105,7 +105,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("artifacts_are_listed_and_deleted_with_undo", artifacts_are_listed_and_deleted_with_undo),
         ("an_open_artifact_changes_in_place", an_open_artifact_changes_in_place),
         ("using_an_artifact_leaves_it_as_its_kept", using_an_artifact_leaves_it_as_its_kept),
-        ("an_artifact_has_its_own_chat_beside_it", an_artifact_has_its_own_chat_beside_it),
+        ("an_artifact_has_its_own_chats_and_linked_ones_beside_it", an_artifact_has_its_own_chats_and_linked_ones_beside_it),
         ("an_artifact_shows_its_data_as_it_comes", an_artifact_shows_its_data_as_it_comes),
         ("a_stream_runs_while_its_artifact_shows", a_stream_runs_while_its_artifact_shows),
         ("a_table_and_a_chart_change_in_place", a_table_and_a_chart_change_in_place),

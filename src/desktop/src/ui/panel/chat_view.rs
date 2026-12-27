@@ -15,13 +15,14 @@ use super::listing::task_title;
 use super::live::{self, Keeper};
 use super::widgets::{bubble, clear, taken};
 use super::window::{Edge, Window};
-use super::{CHAT_BATCH, Component, Panel, Scope, Server, Shown, Step, Watching};
+use super::{CHAT_BATCH, Component, Panel, PanelState, Scope, Server, Shown, Step, Watching};
 
 /// The most exchanges the chat holds at a time.
 const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTORY_PAGE;
 
 pub(super) struct ChatView {
     pub server: Server,
+    state: Rc<PanelState>,
     pub chat: gtk::Box,
     pub draft: gtk::Box,
     showing: RefCell<Option<crate::status::Draft>>,
@@ -127,6 +128,7 @@ impl Drop for ChatView {
 
 struct Chat {
     server: Server,
+    state: Rc<PanelState>,
     scroller: gtk::ScrolledWindow,
     window: Window,
 }
@@ -147,7 +149,7 @@ impl Component<Rc<ChatView>> for Chat {
         });
         let root = Column::new(&chat);
         let content = Rc::new(ChatView {
-            server: self.server, chat, draft, showing: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
+            server: self.server, state: self.state, chat, draft, showing: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
             scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), scope,
         });
         ChatView::connect(&content);
@@ -157,7 +159,7 @@ impl Component<Rc<ChatView>> for Chat {
 
 impl Panel {
     pub(super) fn mount(&self, window: Window) -> Rc<ChatView> {
-        let chat = self.content.show(Chat { server: self.server.clone(), scroller: self.scroller.clone(), window });
+        let chat = self.content.show(Chat { server: self.server.clone(), state: self.state.clone(), scroller: self.scroller.clone(), window });
         clear(&self.pinned);
         chat
     }
@@ -468,11 +470,11 @@ impl ChatView {
         Rc::new(Host {
             theme: theme::blocks(),
             done: Box::new(glib::clone!(#[strong] keeper, move |path, ticked| keeper.set_done(path, ticked))),
-            choose: Box::new(glib::clone!(#[strong] keeper, #[strong] server, move |path, chosen, _| {
+            choose: Box::new(glib::clone!(#[strong] keeper, #[strong] server, #[strong(rename_to = state)] self.state, move |path, chosen, _| {
                 let Some(answer) = keeper.choose(path, chosen) else { return };
                 paging.borrow_mut().position = Position::End;
-                let (server, session) = (server.clone(), session.clone());
-                glib::spawn_future_local(async move { server.send_command(Some(&session), &answer, crate::services::Source::Typed).await });
+                let (server, session, beside) = (server.clone(), session.clone(), state.beside(Some(&session)));
+                glib::spawn_future_local(async move { server.send_command(beside, Some(&session), &answer, crate::services::Source::Typed).await });
             })),
             act: Box::new(move |action, given, _| drop(server.act(action, given))),
             changed: Box::new(|_, _| {}),

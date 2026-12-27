@@ -215,7 +215,7 @@ fn main() -> glib::ExitCode {
         let started = Desktop::start(app, server.clone(), dot, conversations, window, open || first_run, dot_frame);
         if !prompt.is_empty() {
             let (server, prompt, conversation) = (server.clone(), prompt.clone(), open.then(|| open_conversation.clone()));
-            glib::spawn_future_local(async move { server.send_command(conversation.as_deref(), &prompt, Source::Saambha).await });
+            glib::spawn_future_local(async move { server.send_command(None, conversation.as_deref(), &prompt, Source::Saambha).await });
         }
         desktop.replace(Some(started.clone()));
         // The end of a session sends SIGTERM: what's kept for next time is kept first.

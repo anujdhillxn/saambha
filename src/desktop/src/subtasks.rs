@@ -20,7 +20,7 @@ impl Subtasks {
 
     /// [conversation] is a subtask of [parent].
     pub fn start(&self, conversation: &str, parent: &str) {
-        self.parents.insert(conversation, parent);
+        self.parents.insert(conversation, parent.into());
     }
 
     /// The parent of [conversation], if it's a plain subtask.

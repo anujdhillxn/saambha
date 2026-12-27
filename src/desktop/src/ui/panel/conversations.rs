@@ -54,6 +54,7 @@ impl Conversations {
     pub(super) fn nested(&self, session: &str) -> bool { self.nested.borrow().contains(session) }
 
     pub(super) fn hide(&self, session: &str) { self.pending.borrow_mut().insert(session.into()); }
+    pub(super) fn hidden(&self, session: &str) -> bool { self.pending.borrow().contains(session) }
     pub(super) fn restore(&self, session: &str) { self.pending.borrow_mut().remove(session); }
 
     pub(super) fn commit(&self, session: &str) {
