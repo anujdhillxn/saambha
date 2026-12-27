@@ -202,6 +202,26 @@ async fn live_sidebar_delete_and_undo() {
         "ART-14: DELETE {slug} should remove {fresh}; got {result:?}, history {:?}",app.history());
 }
 
+// The header sits above the rail. Sidebar rows can repeat both title and subtitle.
+async fn artifact_header(app:&App,doc:&Value,controls:&[&str]) {
+    let subtitle = doc["subtitle"].as_str().unwrap();
+    assert!(eventually(async || {
+        let tree = support::nodes(app).await;
+        let Some(rail) = support::named(&tree,"Conversations",&[]) else {return false};
+        let Some(label) = support::named(&tree,body(doc),&[]) else {return false};
+        let Some(pane) = tree.iter().filter(|n|n.role=="scroll pane" && n.holds(label))
+            .min_by_key(|n|n.at[2]) else {return false};
+        let in_header = |name:&str| tree.iter().any(|n|n.shown() && n.name==name
+            && n.bottom()<=rail.at[1].min(pane.at[1]) && (name!="Chat" || n.role.contains("button")));
+        // Only the body must scroll. Include the fixed area above it in the artifact column.
+        let in_column = |n:&support::Node| n.shown() && n.at[1]>=rail.at[1] && n.at[0]+n.at[2]/2>=pane.at[0]
+            && n.at[0]+n.at[2]/2<pane.right() && n.at[1]<pane.bottom();
+        in_header(title(doc)) && in_header("Chat") && controls.iter().all(|name|in_header(name))
+            && tree.iter().any(|n|n.name==subtitle && in_column(n))
+            && !tree.iter().any(|n|n.name==title(doc) && in_column(n))
+    }).await,"ART-4 ART-5 ART-15: viewing {doc}; expected title, Chat button and {controls:?} above rail and artifact pane, subtitle and body but no repeated title in pane; got {:?}",support::nodes(app).await);
+}
+
 /// ART-4, ART-5, ART-15, ART-16
 #[tokio::test]
 async fn older_revision_stays_put_and_restores_as_new() {
@@ -212,18 +232,23 @@ async fn older_revision_stays_put_and_restores_as_new() {
     put(&app,&slug,&a,200).await;
     act(&app,&["pick",title(&a)]).await;
     screen(&app,"ART-16: opened v1",&[body(&a),"Send"],&[]).await;
+    artifact_header(&app,&a,&[]).await;
     chat::check_context(&app,&slug,&a,1).await;
     put(&app,&slug,&b,200).await;
     screen(&app,"opened latest",&[body(&b),"v2"],&["Restore"]).await;
+    artifact_header(&app,&b,&["v2"]).await;
     chat::check_context(&app,&slug,&b,2).await;
     act(&app,&["clicknode","v2"]).await;
     act(&app,&["clicknode","v1"]).await;
     screen(&app,"selected v1",&[title(&a),body(&a),"Restore"],&[body(&b)]).await;
+    artifact_header(&app,&a,&["v1","Restore"]).await;
     chat::check_context(&app,&slug,&a,1).await;
     put(&app,&slug,&c,200).await;
     screen(&app,"PUT v3 while reading v1",&[title(&c),body(&a),"Restore"],&[body(&c)]).await;
+    artifact_header(&app,&a,&["v1","Restore"]).await;
     act(&app,&["click","Restore"]).await;
     screen(&app,"restored v1",&["v4",title(&a),body(&a)],&["Restore"]).await;
+    artifact_header(&app,&a,&["v4"]).await;
     let got = get(&app,&format!("/{slug}"),200).await;
     assert!(got["versions"]==json!([4,3,2,1]) && ["title","subtitle","body","data"].iter().all(|k|got[k]==a[k]),
         "ART-4: restored v1 {a} over v3; expected copy as v4, got {got}");

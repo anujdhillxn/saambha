@@ -1,4 +1,4 @@
-//! An artifact in the main pane, in place of the conversation: its title, subtitle and versions over its
+//! An artifact in the main pane, in place of the conversation: its subtitle, if it has one, over its
 //! body, which is changed in place as the artifact is saved again and its data comes (see json_blocks::Sources).
 
 use std::cell::{Cell, RefCell};
@@ -12,7 +12,6 @@ use json_blocks_gtk::{Drawn, Host};
 
 use crate::ui::column::Column;
 use crate::ui::component::{Component, Scope};
-use crate::ui::icon;
 use crate::ui::server::Server;
 use crate::ui::theme;
 use crate::ui::view::ArtifactPage;
@@ -24,72 +23,32 @@ pub(super) struct ArtifactPane {
     pub server: Server,
     /// Whether the chat is open.
     pub open: Rc<Cell<bool>>,
-    /// Shows this version of it (None: the latest).
-    pub pick: Box<dyn Fn(Option<i64>)>,
-    /// Whether the chat beside it is open at first, and what opens it, or puts it away.
-    pub chatting: bool,
-    pub chat: Box<dyn Fn(bool)>,
 }
 
 /// The panel's handle for showing an artifact.
 pub(super) struct ArtifactView {
     ui: ArtifactPane,
-    title: gtk::Label,
     subtitle: gtk::Label,
-    versions: gtk::DropDown,
-    restore: gtk::Button,
     scroller: gtk::ScrolledWindow,
     shown: RefCell<Option<ArtifactPage>>,
     body: RefCell<Option<Rc<Drawn>>>,
     sources: Rc<Sources>,
-    /// Whether the versions are being listed, which picks none.
-    listing: Cell<bool>,
 }
 
 impl Component<Rc<ArtifactView>> for ArtifactPane {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<ArtifactView>) {
-        let wrapped = |class: &str| fitted(gtk::Label::builder().css_classes([class]).xalign(0.0).wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar).hexpand(true).build());
-        let (title, subtitle) = (wrapped("artifact-title"), wrapped("artifact-subtitle"));
-        let versions = gtk::DropDown::builder().valign(gtk::Align::Start).tooltip_text("Version").build();
-        versions.update_property(&[gtk::accessible::Property::Label("Version")]);
-        let restore = gtk::Button::builder().label("Restore").css_classes(["primary"]).valign(gtk::Align::Start)
-            .tooltip_text("Save this version as the latest").build();
-        let named = gtk::Box::builder().spacing(theme::GAP).build();
-        named.append(&title);
-        named.append(&restore);
-        named.append(&versions);
-        let chat = gtk::ToggleButton::builder().child(&icon::new(icon::CHATS)).css_classes(["icon"]).valign(gtk::Align::Start)
-            .tooltip_text("Chat").active(self.chatting).build();
-        chat.update_property(&[gtk::accessible::Property::Label("Chat")]);
-        named.append(&chat);
-        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["artifact-head"]).spacing(theme::SPACE_XS).build();
-        head.append(&named);
-        head.append(&subtitle);
+        let subtitle = fitted(gtk::Label::builder().css_classes(["artifact-subtitle"]).xalign(0.0).wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar).build());
         let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build();
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["artifact-view"]).build();
-        root.append(&Column::new(&head));
+        root.append(&Column::new(&subtitle));
         root.append(&scroller);
 
         let view = Rc::new_cyclic(|view| ArtifactView {
             sources: Sources::new(Providers { view: view.clone(), server: self.server.clone() }),
-            ui: self, title, subtitle, versions, restore, scroller, shown: RefCell::default(), body: RefCell::default(),
-            listing: Cell::default(),
+            ui: self, subtitle, scroller, shown: RefCell::default(), body: RefCell::default(),
         });
         scope.defer(glib::clone!(#[weak] view, move || view.closed()));
-        view.versions.connect_selected_notify(glib::clone!(#[weak] view, move |versions| {
-            if view.listing.get() { return; }
-            let at = versions.selected() as usize;
-            let picked = view.shown.borrow().as_ref().and_then(|page| page.versions.get(at).copied());
-            if let Some(picked) = picked { (view.ui.pick)((at > 0).then_some(picked)); }
-        }));
-        chat.connect_toggled(glib::clone!(#[weak] view, move |chat| (view.ui.chat)(chat.is_active())));
-        view.restore.connect_clicked(glib::clone!(#[weak] view, move |_| {
-            let older = view.shown.borrow().as_ref().map(|page| (page.slug.clone(), page.version));
-            let Some((slug, version)) = older else { return };
-            view.ui.server.services.restore_artifact(&slug, version);
-            (view.ui.pick)(None);
-        }));
         (root.upcast(), view)
     }
 }
@@ -102,11 +61,8 @@ impl ArtifactView {
         if before.as_ref() == Some(&page) {
             return;
         }
-        self.title.set_label(&page.title);
         self.subtitle.set_label(&page.subtitle);
         self.subtitle.set_visible(!page.subtitle.is_empty());
-        self.list_versions(&page);
-        self.restore.set_visible(!page.latest());
 
         let latest = page.latest();
         let same = before.is_some_and(|before| before.slug == page.slug && if latest { before.latest() } else { before.version == page.version });
@@ -140,20 +96,6 @@ impl ArtifactView {
 
     fn drawn(&self) -> Option<Rc<Drawn>> {
         self.body.borrow().clone()
-    }
-
-    fn list_versions(&self, page: &ArtifactPage) {
-        let names: Vec<String> = page.versions.iter().map(|version| format!("v{version}")).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.listing.set(true);
-        let listed = self.versions.model().and_downcast::<gtk::StringList>()
-            .is_some_and(|model| (0..).map_while(|at| model.string(at)).eq(names.iter().copied()));
-        if !listed {
-            self.versions.set_model(Some(&gtk::StringList::new(&names)));
-        }
-        self.versions.set_selected(page.versions.iter().position(|version| *version == page.version).map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
-        self.listing.set(false);
-        self.versions.set_visible(names.len() > 1);
     }
 
     /// Draws [body] afresh, from its top: to use if it's the [latest], else only to read.
