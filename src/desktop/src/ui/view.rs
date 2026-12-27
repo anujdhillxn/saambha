@@ -29,7 +29,7 @@ pub struct Listing {
     pub time: f64,
     /// The agent whose task it is, if it's one.
     pub agent: Option<String>,
-    /// Subtask conversations started from this one (and by those), oldest first.
+    /// Subtask conversations started from this one (and by those), newest first.
     pub subtasks: Vec<SubtaskRun>,
 }
 
@@ -42,7 +42,7 @@ pub(super) struct Subtasks {
     pub(super) agents: HashMap<String, String>,
 }
 
-/// [conversations] (the latest first), each of [subtasks] grouped under its ancestor conversation (oldest
+/// [conversations] (the latest first), each of [subtasks] grouped under its ancestor conversation (newest
 /// first); one whose ancestor isn't listed stands on its own. Each is named as [name] says, and of the [kind] said.
 fn nest(conversations: &[Summary], subtasks: &Subtasks, name: &dyn Fn(&Summary) -> String, kind: &dyn Fn(&str) -> Kind) -> Vec<Listing> {
     let Subtasks { parents, agents } = subtasks;
@@ -73,7 +73,7 @@ fn nest(conversations: &[Summary], subtasks: &Subtasks, name: &dyn Fn(&Summary) 
                 session,
             })
             .collect();
-        nested.sort_by(|a, b| a.time.total_cmp(&b.time));
+        nested.sort_by(|a, b| b.time.total_cmp(&a.time));
         Listing {
             session: top.session.clone(),
             kind: kind(&top.session),
@@ -95,7 +95,7 @@ pub struct TaskRun {
     pub finished: bool,
     /// Short plain-text preview of the run's reply.
     pub preview: String,
-    /// The subtasks it started (and those they started), oldest first.
+    /// The subtasks it started (and those they started), newest first.
     pub subtasks: Vec<SubtaskRun>,
 }
 
@@ -165,7 +165,7 @@ pub struct View {
     pub rows: Vec<(i64, crate::ui::chat::Row)>,
     /// The task being viewed (details card and run list), when opened from the sidebar.
     pub task: Option<Task>,
-    /// The runs of [task], oldest first.
+    /// The runs of [task], newest first.
     pub task_runs: Vec<TaskRun>,
     /// The task whose run conversation [current] is, or whose run started the subtask it is, if any.
     pub run_task: Option<String>,
@@ -287,14 +287,14 @@ pub(super) fn gather(conversations: &[Summary], first: &First, page: Option<Page
         None => viewing.and_then(|viewing| tasks.iter().find(|task| task.name == viewing)).cloned(),
     };
     let task_runs = task.as_ref().map(|task| {
-        task.runs.iter().map(|session| {
+        task.runs.iter().rev().map(|session| {
             let mut subtasks: Vec<SubtaskRun> = started(std::slice::from_ref(session)).into_iter().map(|started| SubtaskRun {
                 agent: subtasks.agents.get(&started).cloned(),
                 title: conversations.iter().find(|c| c.session == started).map(name).unwrap_or_default(),
                 time: started_at(&started),
                 session: started,
             }).collect();
-            subtasks.sort_by(|a, b| a.time.total_cmp(&b.time));
+            subtasks.sort_by(|a, b| b.time.total_cmp(&a.time));
             match conversations.iter().find(|c| c.session == *session) {
                 Some(c) => TaskRun {
                     session: session.clone(),
@@ -361,7 +361,7 @@ mod tests {
             .collect();
         assert_eq!(shown, [
             ("chat-2", None, vec![]),
-            ("chat-1", None, vec![("plain", None), ("task-a", Some("saambha-code")), ("task-b", Some("saambha-test"))]),
+            ("chat-1", None, vec![("task-b", Some("saambha-test")), ("task-a", Some("saambha-code")), ("plain", None)]),
             ("orphan", Some("saambha-audit"), vec![]), // its parent isn't listed (a scheduled task's, say)
         ]);
     }
@@ -385,7 +385,7 @@ mod tests {
         gather(&summaries, &first, page, tasks, subtasks, current, viewing, None, None)
     }
 
-    // CHAT-12, TASK-4
+    // CHAT-12, TASK-3, TASK-4
     #[test]
     fn a_view_tells_task_runs_from_conversations_and_tracks_latest_finished_run() {
         let conversations = [
@@ -403,8 +403,8 @@ mod tests {
         assert_eq!(lasts, [("news", Some(1.0)), ("idle", None)]);
         assert_eq!(view.task.map(|t| t.name).as_deref(), Some("news"));
         assert_eq!(view.task_runs, [
-            TaskRun { session: "news-1".into(), time: 1.0, finished: true, preview: "Two headlines.".into(), subtasks: Vec::new() },
             TaskRun { session: "news-2".into(), time: 2.0, finished: false, preview: String::new(), subtasks: Vec::new() },
+            TaskRun { session: "news-1".into(), time: 1.0, finished: true, preview: "Two headlines.".into(), subtasks: Vec::new() },
         ]);
     }
 
@@ -464,11 +464,11 @@ mod tests {
         let listed: Vec<(&str, Vec<&str>)> = view.listings.iter()
             .map(|l| (l.session.as_str(), l.subtasks.iter().map(|a| a.session.as_str()).collect()))
             .collect();
-        assert_eq!(listed, [("chat", vec!["own"]), ("news-2", vec![]), ("news-1", vec!["earlier", "later", "deeper"])]);
+        assert_eq!(listed, [("chat", vec!["own"]), ("news-2", vec![]), ("news-1", vec!["deeper", "later", "earlier"])]);
         assert_eq!(view.tasks[0].subtasks, ["deeper", "earlier", "later"]);
         let nested: Vec<Vec<(&str, Option<&str>)>> = view.task_runs.iter()
             .map(|run| run.subtasks.iter().map(|a| (a.session.as_str(), a.agent.as_deref())).collect()).collect();
-        assert_eq!(nested, [vec![("earlier", Some("saambha-code")), ("later", None), ("deeper", Some("saambha-audit"))], vec![]]);
+        assert_eq!(nested, [vec![], vec![("deeper", Some("saambha-audit")), ("later", None), ("earlier", Some("saambha-code"))]]);
     }
 
     // TASK-5

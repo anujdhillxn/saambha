@@ -60,6 +60,14 @@ pub(super) fn remove_rows(list: &gtk::ListBox) {
     }
 }
 
+/// How tall [row] is in [list].
+pub(super) fn row_height(list: &gtk::ListBox, row: &gtk::ListBoxRow) -> i32 {
+    list.append(row); // styled only in it
+    let height = row.measure(gtk::Orientation::Vertical, -1).1;
+    list.remove(row);
+    height
+}
+
 pub(super) fn on_activate<T: 'static>(scope: &Scope, list: &gtk::ListBox, handle: &Rc<T>, open: impl Fn(&T, usize) + 'static) {
     let activated = list.connect_row_activated(glib::clone!(#[weak] handle, move |_, row| open(&handle, row.index() as usize)));
     scope.listen(list, activated);
@@ -154,9 +162,15 @@ fn accordion_accessible_label(count: usize, running: bool) -> String {
     if running { format!("{count} {noun} · Running") } else { format!("{count} {noun}") }
 }
 
+/// Says whether what [toggle], with [chevron], folds away is shown.
+pub(super) fn set_expanded(toggle: &gtk::Button, chevron: &gtk::Label, expanded: bool) {
+    chevron.set_label(if expanded { "▾" } else { "▸" });
+    toggle.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+}
+
 /// A compact disclosure toggle button for nested subtask conversations, returning the button and its chevron label.
 pub(super) fn accordion_toggle(count: usize, running: bool, expanded: bool, compact: bool, parent_label: &str) -> (gtk::Button, gtk::Label) {
-    let chevron = gtk::Label::new(Some(if expanded { "▾" } else { "▸" }));
+    let chevron = gtk::Label::default();
     let text = if compact {
         count.to_string()
     } else {
@@ -174,7 +188,7 @@ pub(super) fn accordion_toggle(count: usize, running: bool, expanded: bool, comp
         gtk::accessible::Property::Label(&label),
         gtk::accessible::Property::Description(parent_label),
     ]);
-    button.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
+    set_expanded(&button, &chevron, expanded);
     (button, chevron)
 }
 

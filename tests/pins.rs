@@ -85,6 +85,7 @@ async fn pin_from_a_rows_menu_lists_it_first_across_a_restart_and_unpin_undoes_i
     let app = App::start("claude", &[("OPEN_CONVERSATION", &open)], &history).await;
     show_chat(&app).await;
     let others = [&titles[1], &titles[2]];
+    support::pages::hidden(&app, "CHAT-36: opened three conversations").await;
     let did = format!("conversations {titles:?}, {:?} open; picked Pin in the oldest, {:?}'s, row menu", titles[2], titles[0]);
     row_menu(&app, &titles[0], "Pin", &format!("conversations {titles:?}, {:?} open", titles[2])).await;
     assert!(app.until(&format!("CHAT-8: {did}"), async || pinned_first(&sidebar(&app).await, &titles[0], &others)).await,
@@ -496,4 +497,20 @@ async fn a_click_inside_a_row_that_takes_no_focus_then_tabbing_back_into_it_show
     app.pointer_away().await;
     let did = format!("{did}; then pressed Tab until focus was in that row");
     tab_into_row(&app, &titles, Some(&titles[1]), &did).await;
+}
+
+/// CHAT-36, CHAT-8
+#[tokio::test]
+async fn pinned_first_across_conversation_pages() {
+    let history: Vec<Value> = (0..25).map(|i| json!({"time": 1_700_000_000 + i*60,
+        "said": format!("chat {}", word()), "reply": word(), "session": word()})).collect();
+    let mut names: Vec<_> = history.iter().rev().map(|e| e["said"].as_str().unwrap().to_owned()).collect();
+    let app = App::start("claude", &[("OPEN_CONVERSATION", history[24]["session"].as_str().unwrap())], &history).await;
+    show_chat(&app).await;
+    support::pages::pop_out(&app, "CHAT-36").await;
+    row_menu(&app, &names[1], "Pin", "CHAT-36: opened 25 conversations").await;
+    names.swap(0,1);
+    assert!(eventually(async || sidebar(&app).await.contains(&"Pinned".to_string())).await,
+        "CHAT-36: pinned {}; expected Pinned heading; got {:?}", names[0], sidebar(&app).await);
+    support::pages::check(&app, "CHAT-36", &names).await;
 }

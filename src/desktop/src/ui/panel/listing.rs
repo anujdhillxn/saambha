@@ -1,8 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use crate::artifact_chats::Chats;
 use crate::status::{Activity, Step, Work};
 use crate::ui::view::{Kind, Listing, TaskListing};
+
+use super::paginator::subtask_page;
 
 /// A task as listed in the sidebar.
 #[derive(PartialEq)]
@@ -45,8 +48,8 @@ pub(super) struct ListedConversation {
     pub(super) title: String,
     /// The agent whose task it is, if it's a standalone agent conversation.
     pub(super) agent: Option<String>,
-    /// When it last said something.
-    pub(super) time: f64,
+    /// When it last said something, as shown.
+    pub(super) when: String,
     pub(super) mark: Mark,
     pub(super) pinned: bool,
     /// Whether its row has a menu: a task's or an artifact's is neither pinned, branched nor deleted.
@@ -55,8 +58,6 @@ pub(super) struct ListedConversation {
     pub(super) subtask_count: usize,
     /// Whether any subtask conversation nested under this parent is running.
     pub(super) subtasks_running: bool,
-    /// Whether this parent's subtask accordion is expanded.
-    pub(super) expanded: bool,
 }
 
 /// A subtask conversation listed under its expanded parent in the sidebar.
@@ -70,12 +71,14 @@ pub(super) struct ListedSubtask {
     pub(super) mark: Mark,
 }
 
-/// A row in the sidebar's Conversations list: a section heading, a conversation, or a nested subtask.
+/// A row in the sidebar's Conversations list: a section heading, a conversation, a nested subtask, or the
+/// paginator below the subtasks of the conversation named.
 #[derive(Debug, PartialEq)]
 pub(super) enum SidebarRow {
     Heading(&'static str),
     Conversation(ListedConversation),
     Subtask(ListedSubtask),
+    SubtaskPages(String),
 }
 
 /// The mark on a sidebar entry: none, a working indicator while only watched commands run in its conversation, or a
@@ -140,61 +143,57 @@ pub(super) fn sought<'a>(conversations: &'a [Listing], chats: &HashMap<String, C
     conversations.iter().filter(|c| listed(c) && (titled(&c.title) || c.subtasks.iter().any(|subtask| titled(&subtask.title)))).collect()
 }
 
-/// Builds the sidebar's Conversations rows: pinned conversations newest-first under "Pinned",
-/// followed by unpinned conversations under "Recent" when any are pinned, hiding pending deletes
-/// and expanding nested agent conversations only for parents in [expanded].
-pub(super) fn order_conversations<'a>(
-    conversations: impl IntoIterator<Item = &'a Listing>,
-    pinned: &HashSet<String>,
-    pending_deletes: &HashSet<String>,
-    expanded: &HashSet<String>,
-    activity: &Activity,
-) -> Vec<SidebarRow> {
-    let mut pinned_items = Vec::new();
-    let mut recent_items = Vec::new();
-    for l in conversations {
-        if pending_deletes.contains(&l.session) {
-            continue;
-        }
-        let is_pinned = pinned.contains(&l.session);
-        let is_expanded = !l.subtasks.is_empty() && expanded.contains(&l.session);
-        let subtasks_running = l.subtasks.iter().any(|a| activity.running.contains(&a.session));
-        let target = if is_pinned { &mut pinned_items } else { &mut recent_items };
-        target.push(SidebarRow::Conversation(ListedConversation {
+/// The top-level [conversations] in the order listed, each with whether it's in [pinned]: those that are, then the
+/// rest, both newest first, without those in [pending_deletes].
+pub(super) fn order_conversations<'a>(conversations: impl IntoIterator<Item = &'a Listing>, pinned: &HashSet<String>, pending_deletes: &HashSet<String>) -> Vec<(&'a Listing, bool)> {
+    let kept = conversations.into_iter().filter(|l| !pending_deletes.contains(&l.session));
+    let (pinned, recent): (Vec<_>, Vec<_>) = kept.map(|l| (l, pinned.contains(&l.session))).partition(|(_, pinned)| *pinned);
+    pinned.into_iter().chain(recent).collect()
+}
+
+/// The heading above the conversation [at] of [top], as ordered, if it's the [first] on its page or in its section;
+/// none while nothing is pinned.
+pub(super) fn heading(top: &[(&Listing, bool)], at: usize, first: bool) -> Option<&'static str> {
+    let pinned = top[at].1;
+    (top[0].1 && (first || top[at - 1].1 != pinned)).then_some(if pinned { "Pinned" } else { "Recent" })
+}
+
+/// The rows of the page [shown] of [top], as ordered: its conversations under their headings, with the
+/// subtasks of those in [expanded] nested under them, each at its page in [subtask_pages]. [when] says a time.
+pub(super) fn page_rows(top: &[(&Listing, bool)], shown: Range<usize>, expanded: &HashSet<String>, subtask_pages: &HashMap<String, usize>,
+                        activity: &Activity, when: impl Fn(f64) -> String) -> Vec<SidebarRow> {
+    let mut rows = Vec::new();
+    for at in shown.clone() {
+        rows.extend(heading(top, at, at == shown.start).map(SidebarRow::Heading));
+        let (l, pinned) = top[at];
+        rows.push(SidebarRow::Conversation(ListedConversation {
             session: l.session.clone(),
             title: l.title.clone(),
             agent: l.agent.clone(),
-            time: l.time,
+            when: when(l.time),
             mark: Mark::of(activity, Some(&l.session), activity.running.contains(&l.session)),
-            pinned: is_pinned,
+            pinned,
             menu: l.kind == Kind::Own,
             subtask_count: l.subtasks.len(),
-            subtasks_running,
-            expanded: is_expanded,
+            subtasks_running: l.subtasks.iter().any(|a| activity.running.contains(&a.session)),
         }));
-        if is_expanded {
-            for a in &l.subtasks {
-                let running = activity.running.contains(&a.session);
-                target.push(SidebarRow::Subtask(ListedSubtask {
-                    session: a.session.clone(),
-                    agent: a.agent.clone(),
-                    title: a.title.clone(),
-                    running,
-                    mark: Mark::of(activity, Some(&a.session), running),
-                }));
-            }
+        if l.subtasks.is_empty() || !expanded.contains(&l.session) {
+            continue;
         }
-    }
-    let mut rows = Vec::new();
-    if !pinned_items.is_empty() {
-        rows.push(SidebarRow::Heading("Pinned"));
-        rows.extend(pinned_items);
-        if !recent_items.is_empty() {
-            rows.push(SidebarRow::Heading("Recent"));
-            rows.extend(recent_items);
+        let (nested, _, pages) = subtask_page(l.subtasks.len(), subtask_pages.get(&l.session).copied().unwrap_or(0));
+        rows.extend(l.subtasks[nested].iter().map(|a| {
+            let running = activity.running.contains(&a.session);
+            SidebarRow::Subtask(ListedSubtask {
+                session: a.session.clone(),
+                agent: a.agent.clone(),
+                title: a.title.clone(),
+                running,
+                mark: Mark::of(activity, Some(&a.session), running),
+            })
+        }));
+        if pages > 1 {
+            rows.push(SidebarRow::SubtaskPages(l.session.clone()));
         }
-    } else {
-        rows.extend(recent_items);
     }
     rows
 }
@@ -307,40 +306,40 @@ mod tests {
         Listing { session: session.into(), kind: Kind::Own, title: session.into(), time, agent: None, subtasks }
     }
 
+    /// The rows of the page [shown] of [listings], in short.
+    fn page(listings: &[Listing], shown: Range<usize>, pinned: &[&str], pending: &[&str], expanded: &[&str], subtask_pages: &[(&str, usize)]) -> Vec<String> {
+        let set = |of: &[&str]| of.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        let top = order_conversations(listings, &set(pinned), &set(pending));
+        let activity = Activity { running: vec!["a2".into()], ..Activity::default() };
+        let subtask_pages = subtask_pages.iter().map(|(session, page)| (session.to_string(), *page)).collect();
+        page_rows(&top, shown, &set(expanded), &subtask_pages, &activity, |time| time.to_string()).into_iter().map(|row| match row {
+            SidebarRow::Heading(h) => format!("#{h}"),
+            SidebarRow::Conversation(c) => {
+                let subtasks = if c.subtask_count > 0 { format!(":{}", c.subtask_count) } else { String::new() };
+                format!("{}{subtasks}{}{}", c.session, if c.pinned { " pinned" } else { "" }, if c.subtasks_running { " running" } else { "" })
+            }
+            SidebarRow::Subtask(a) => format!(">{}{}{}", a.session, a.agent.map(|agent| format!(" by {agent}")).unwrap_or_default(), if a.running { " running" } else { "" }),
+            SidebarRow::SubtaskPages(parent) => format!("<{parent}>"),
+        }).collect()
+    }
+
+    // CHAT-8, CHAT-9
     #[test]
-    fn order_conversations_groups_pinned_above_recent_and_hides_pending_deletes() {
-        let listings = vec![listing("c3", 30.0, vec![]), listing("c2", 20.0, vec![]), listing("c1", 10.0, vec![])];
-        let empty = HashSet::new();
-        let activity = Activity::default();
+    fn pinned_conversations_come_above_recent_ones_without_pending_deletes() {
+        let listings = ["c3", "c2", "c1"].map(|session| listing(session, 1.0, vec![]));
 
-        // Without pins, no section headings are inserted.
-        let flat = order_conversations(&listings, &empty, &empty, &empty, &activity);
-        let flat_sessions: Vec<_> = flat.iter().map(|r| match r {
-            SidebarRow::Heading(h) => format!("#{h}"),
-            SidebarRow::Conversation(c) => c.session.clone(),
-            SidebarRow::Subtask(a) => format!(">{}", a.session),
-        }).collect();
-        assert_eq!(flat_sessions, ["c3", "c2", "c1"]);
+        assert_eq!(page(&listings, 0..3, &[], &[], &[], &[]), ["c3", "c2", "c1"]);
+        assert_eq!(page(&listings, 0..3, &["c1", "c3"], &[], &[], &[]), ["#Pinned", "c3 pinned", "c1 pinned", "#Recent", "c2"]);
+        assert_eq!(page(&listings, 0..2, &["c1", "c3"], &["c2"], &[], &[]), ["#Pinned", "c3 pinned", "c1 pinned"]);
+    }
 
-        // Pinning c1 and c3 puts them newest-first under Pinned, with c2 under Recent.
-        let pinned: HashSet<String> = ["c1".into(), "c3".into()].into();
-        let grouped = order_conversations(&listings, &pinned, &empty, &empty, &activity);
-        let grouped_rows: Vec<_> = grouped.iter().map(|r| match r {
-            SidebarRow::Heading(h) => format!("#{h}"),
-            SidebarRow::Conversation(c) => format!("{}:{}", c.session, c.pinned),
-            SidebarRow::Subtask(a) => format!(">{}", a.session),
-        }).collect();
-        assert_eq!(grouped_rows, ["#Pinned", "c3:true", "c1:true", "#Recent", "c2:false"]);
+    // CHAT-36
+    #[test]
+    fn each_page_starts_under_its_sections_heading() {
+        let listings = ["c4", "c3", "c2", "c1"].map(|session| listing(session, 1.0, vec![]));
 
-        // Pending deletes are hidden; if all unpinned are hidden, Recent heading is omitted.
-        let pending: HashSet<String> = ["c2".into()].into();
-        let hidden = order_conversations(&listings, &pinned, &pending, &empty, &activity);
-        let hidden_rows: Vec<_> = hidden.iter().map(|r| match r {
-            SidebarRow::Heading(h) => format!("#{h}"),
-            SidebarRow::Conversation(c) => c.session.clone(),
-            SidebarRow::Subtask(a) => format!(">{}", a.session),
-        }).collect();
-        assert_eq!(hidden_rows, ["#Pinned", "c3", "c1"]);
+        assert_eq!(page(&listings, 0..2, &["c1"], &[], &[], &[]), ["#Pinned", "c1 pinned", "#Recent", "c4"]);
+        assert_eq!(page(&listings, 2..4, &["c1"], &[], &[], &[]), ["#Recent", "c3", "c2"]);
     }
 
     // CHAT-35
@@ -369,36 +368,27 @@ mod tests {
         assert!(shown(&[Filter::Tasks], "hours").is_empty());
 
         let empty = HashSet::new();
-        let menus: Vec<bool> = order_conversations(sought(&conversations, &chats, &Filter::ALL, ""), &empty, &empty, &empty, &Activity::default())
+        let top = order_conversations(sought(&conversations, &chats, &Filter::ALL, ""), &empty, &empty);
+        let menus: Vec<bool> = page_rows(&top, 0..top.len(), &empty, &HashMap::new(), &Activity::default(), |t| t.to_string())
             .iter().map(|row| matches!(row, SidebarRow::Conversation(c) if c.menu)).collect();
         assert_eq!(menus, [false, true, false]);
     }
 
     // CHAT-19
     #[test]
-    fn order_conversations_collapses_nested_subtasks_by_default_and_expands_on_toggle() {
-        let subtasks = vec![
-            SubtaskRun { session: "a1".into(), agent: Some("saambha-code".into()), title: "Fix".into(), time: 11.0 },
+    fn subtasks_show_under_an_expanded_parent_at_most_ten_at_a_time() {
+        let subtasks = |count: usize| (1..=count).rev()
+            .map(|n| SubtaskRun { session: format!("a{n}"), agent: None, title: String::new(), time: n as f64 }).collect::<Vec<_>>();
+        let few = [listing("c2", 20.0, vec![]), listing("c1", 10.0, vec![
             SubtaskRun { session: "a2".into(), agent: None, title: "Look up".into(), time: 12.0 },
-        ];
-        let listings = vec![listing("c2", 20.0, vec![]), listing("c1", 10.0, subtasks)];
-        let empty = HashSet::new();
-        let activity = Activity { running: vec!["a2".into()], ..Activity::default() };
+            SubtaskRun { session: "a1".into(), agent: Some("saambha-code".into()), title: "Fix".into(), time: 11.0 },
+        ])];
+        let many = [listing("c1", 10.0, subtasks(12))];
 
-        // Collapsed by default: nested subtasks are hidden, parent carries count and running flag.
-        let collapsed = order_conversations(&listings, &empty, &empty, &empty, &activity);
-        assert_eq!(collapsed.len(), 2);
-        let SidebarRow::Conversation(parent) = &collapsed[1] else { panic!("expected parent row") };
-        assert_eq!((parent.subtask_count, parent.subtasks_running, parent.expanded), (2, true, false));
-
-        // Expanded: nested subtasks appear right under their parent in chronological order.
-        let expanded: HashSet<String> = ["c1".into()].into();
-        let open = order_conversations(&listings, &empty, &empty, &expanded, &activity);
-        let summary: Vec<String> = open.iter().map(|r| match r {
-            SidebarRow::Heading(h) => format!("#{h}"),
-            SidebarRow::Conversation(c) => format!("{}:{}({})", c.session, c.subtask_count, c.expanded),
-            SidebarRow::Subtask(a) => format!(">{}:{}:{}", a.session, a.agent.as_deref().unwrap_or("-"), a.running),
-        }).collect();
-        assert_eq!(summary, ["c2:0(false)", "c1:2(true)", ">a1:saambha-code:false", ">a2:-:true"]);
+        assert_eq!(page(&few, 0..2, &[], &[], &[], &[]), ["c2", "c1:2 running"], "collapsed by default");
+        assert_eq!(page(&few, 0..2, &[], &[], &["c1"], &[]), ["c2", "c1:2 running", ">a2 running", ">a1 by saambha-code"]);
+        let first = page(&many, 0..1, &[], &[], &["c1"], &[]);
+        assert_eq!((first.len(), &first[1], &first[10], &first[11]), (12, &">a12".into(), &">a3".into(), &"<c1>".into()));
+        assert_eq!(page(&many, 0..1, &[], &[], &["c1"], &[("c1", 1)]), ["c1:12 running", ">a2 running", ">a1", "<c1>"]);
     }
 }

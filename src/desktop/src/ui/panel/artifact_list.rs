@@ -72,15 +72,18 @@ impl Artifacts {
         let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XXS).build();
         let row = gtk::ListBoxRow::builder().child(&text).build();
         row.update_property(&[gtk::accessible::Property::Label(&artifact.title)]);
-        let delete = menu_item(icon::DELETE, "Delete", "Delete this artifact");
-        delete.add_css_class("danger");
-        let (button, menu) = row_menu(&Reveal::on(&row), "Artifact menu", &[&delete]);
-        let slug = artifact.slug.clone();
-        delete.connect_clicked(glib::clone!(#[weak(rename_to = artifacts)] self, #[weak] menu, move |_| {
-            menu.popdown();
-            let artifact = artifacts.listed.borrow().iter().find(|a| a.slug == slug).cloned();
-            if let Some(artifact) = artifact { (artifacts.ui.delete)(artifact); }
-        }));
+        let (artifacts, slug) = (Rc::downgrade(self), artifact.slug.clone());
+        let button = row_menu(&Reveal::on(&row), "Artifact menu", move |menu| {
+            let delete = menu_item(icon::DELETE, "Delete", "Delete this artifact");
+            delete.add_css_class("danger");
+            delete.connect_clicked(glib::clone!(#[strong] artifacts, #[strong] slug, #[weak] menu, move |_| {
+                menu.popdown();
+                let Some(artifacts) = artifacts.upgrade() else { return };
+                let artifact = artifacts.listed.borrow().iter().find(|a| a.slug == slug).cloned();
+                if let Some(artifact) = artifact { (artifacts.ui.delete)(artifact); }
+            }));
+            vec![delete]
+        });
         let named = gtk::Box::builder().spacing(theme::SPACE_XS).height_request(theme::ROW_CONTROL).build();
         named.append(&Faded::new(&artifact.title));
         button.set_valign(gtk::Align::Center);

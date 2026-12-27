@@ -3,7 +3,7 @@
 //! it fills and the harness and model under it, and what else can be done about it.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -36,6 +36,7 @@ mod finder;
 mod header;
 mod listing;
 mod live;
+mod paginator;
 mod reveal;
 mod settings;
 mod side_chat;
@@ -130,6 +131,10 @@ pub struct Panel {
     toast: Rc<Toast>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
+    /// The page of its runs the task view is on.
+    runs_page: std::cell::Cell<usize>,
+    /// The page of its subtasks each task run is on, the first if it's not here.
+    run_subtask_pages: RefCell<HashMap<String, usize>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
     /// The tasks whose card is folded away, kept across restarts.

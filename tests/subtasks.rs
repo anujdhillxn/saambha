@@ -615,3 +615,29 @@ async fn search_titles_including_collapsed_children(app: &App, parent: &str, pla
             "CHAT-35: {close:?} expected search hidden; saw {:?}",nodes(app).await);
     }
 }
+
+/// CHAT-19
+#[tokio::test]
+async fn conversation_subtask_pages() {
+    let _turn = ONE_AT_A_TIME.lock().await;
+    for count in [10, 11] {
+        let app = App::start("claude", &[], &[]).await;
+        let (parent, title) = parent(&app).await;
+        let mut names = vec![];
+        for _ in 0..count {
+            let text = format!("plain {}", word());
+            let (_, ran) = plain_subtask(&app, &parent, &[], &text, "claude").await;
+            assert!(eventually(async || woken(&app, "claude", &parent, &text, 0)).await,
+                "CHAT-19: {ran}; expected wakeup; calls: {:?}", runs(&app, "claude"));
+            names.push(text);
+        }
+        show_chat(&app).await;
+        if !app.on_screen().await.iter().any(|s| s == "New conversation") { app.click("Conversations").await; }
+        let hovered = async || { app.hover(&title, "0").await; entry(&app, &[&title], Some(count)).await.is_some() };
+        assert!(eventually(hovered).await, "CHAT-19: started {names:?} under {title}, hovered; expected toggle counting {count}, got {:?}", app.on_screen().await);
+        let toggle = entry(&app, &[&title], Some(count)).await.unwrap();
+        let _ = desktop(app.pid(), &["press", &toggle]).await;
+        names.reverse();
+        support::pages::check(&app, "CHAT-19", &names).await;
+    }
+}

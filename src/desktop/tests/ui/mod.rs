@@ -16,6 +16,8 @@ mod widgets;
 use widgets::*;
 mod conversations;
 use conversations::*;
+mod paging;
+use paging::*;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -53,8 +55,8 @@ struct World {
 }
 
 type Check = fn(&World) -> Result<(), String>;
-/// One that makes its own worlds.
-type Alone = fn() -> Result<(), String>;
+/// A check that makes a world of its own.
+type LoneCheck = fn() -> Result<(), String>;
 
 /// The exchanges in the long conversation.
 const LONG: u32 = 200; // past the 3 pages of 30 the chat holds at a time
@@ -130,9 +132,14 @@ pub(super) fn run() -> std::process::ExitCode {
             }
         }
     }
-    let alone: [(&str, Alone); 2] = [
+    let alone: [(&str, LoneCheck); 7] = [
         ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
         ("conversations_are_searched_and_filtered", conversations_are_searched_and_filtered),
+        ("sidebar_lists_come_in_pages_that_fit", sidebar_lists_come_in_pages_that_fit),
+        ("pinned_conversations_lead_the_first_page", pinned_conversations_lead_the_first_page),
+        ("a_conversations_subtasks_unfold_in_place", a_conversations_subtasks_unfold_in_place),
+        ("a_tasks_runs_come_in_pages", a_tasks_runs_come_in_pages),
+        ("a_rows_menu_is_built_when_opened", a_rows_menu_is_built_when_opened),
     ];
     for (name, check) in alone {
         match check() {

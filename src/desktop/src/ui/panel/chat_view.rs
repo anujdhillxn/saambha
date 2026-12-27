@@ -33,7 +33,7 @@ pub(super) struct ChatView {
     pub window: Rc<RefCell<Window>>,
     scroller: gtk::ScrolledWindow,
     paging: Rc<RefCell<Paging>>,
-    scope: Rc<Scope>,
+    pub(super) scope: Rc<Scope>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -42,6 +42,8 @@ enum Position {
     End,
     Free,
     FromEnd(f64),
+    /// Newest first (a task's runs), so it never follows the end.
+    Fixed,
 }
 
 #[derive(Default)]
@@ -95,14 +97,14 @@ impl Paging {
     }
 
     fn moved(&mut self, latest: bool) {
-        if !matches!(self.position, Position::FromEnd(_)) {
+        if !matches!(self.position, Position::FromEnd(_) | Position::Fixed) {
             self.position = if latest { Position::End } else { Position::Free };
         }
     }
 
     fn preserve(&self, distance: f64, removed: f64) -> Position {
         match self.position {
-            Position::End => Position::End,
+            Position::End | Position::Fixed => self.position,
             Position::Free => Position::FromEnd(distance - removed),
             Position::FromEnd(old) => Position::FromEnd(old - removed),
         }
@@ -111,7 +113,7 @@ impl Paging {
     fn resized(&mut self, upper: f64, end: f64) -> Option<f64> {
         match self.position {
             Position::End => Some(end),
-            Position::Free => None,
+            Position::Free | Position::Fixed => None,
             Position::FromEnd(distance) => {
                 self.position = Position::Free;
                 Some(upper - distance)
@@ -497,8 +499,14 @@ impl ChatView {
         }
     }
 
-    /// Scrolls to the end and sticks there as the chat grows.
+    /// Keeps it where it's scrolled to, whatever grows in it.
+    pub(super) fn fix(&self) {
+        self.paging.borrow_mut().position = Position::Fixed;
+    }
+
+    /// Scrolls to the end and sticks there as the chat grows, unless it's fixed.
     pub(super) fn scroll_to_end(&self) {
+        if self.paging.borrow().position == Position::Fixed { return; }
         self.paging.borrow_mut().position = Position::End;
         let adjustment = self.scroller.vadjustment();
         adjustment.set_value(end(&adjustment));
@@ -562,6 +570,15 @@ mod tests {
         assert!(!paging.request(Edge::Older));
         assert_eq!(paging.finish(), None);
         assert_eq!(paging.wanted(), None);
+    }
+
+    // TASK-3
+    #[test]
+    fn a_fixed_view_never_follows_the_end() {
+        let mut paging = Paging { position: Position::Fixed, ..Paging::default() };
+        paging.moved(true);
+        assert_eq!(paging.preserve(500., 0.), Position::Fixed);
+        assert_eq!(paging.resized(500., 300.), None);
     }
 
     #[test]

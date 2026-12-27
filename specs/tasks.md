@@ -9,20 +9,28 @@ How scheduled tasks (`saambha task <name> ...`) run and appear in the chat.
   belongs to the chosen harness. Running a task records the run conversation's picks in `preferences.json`
   and does not change the chat's active harness, model, or effort.
 - **TASK-3** Opening a task from the sidebar's **Tasks** section shows the task's details card (description,
-  schedule, command, and a *Run now* button) followed by the task's runs in chronological order. Each run
-  appears as a clickable link showing its timestamp, state (running or finished), and a short preview of its
-  reply. Clicking a run opens that run's full conversation, where the user can read the full exchange and
-  send follow-up messages.
+  schedule, command, and a *Run now* button) followed by the task's runs newest first, paginated so each
+  page holds as many runs as fit in the visible view height (at least 1). When there is more than one page,
+  a compact paginator sits at the bottom of the runs list with Previous and Next buttons (each with a
+  tooltip, accessible name, and keyboard activation, disabled at the first and last page respectively) and
+  a page indicator (`<page> / <total>`); it is hidden when all runs fit on one page. Each run appears as a
+  clickable link showing its timestamp, state (running or finished), and a short preview of its reply.
+  Clicking a run opens that run's full conversation, where the user can read the full exchange and send
+  follow-up messages.
 - **TASK-4** Task run conversations and subtask conversations (plain or agent) started by a task run are kept
   out of the sidebar's main **Conversations** list and are reached through their task's view. A task's row in
   the **Tasks** section shows its name, state (running, paused, when its latest run finished, or *Not run yet*),
   an unread dot when a run has finished since the task was last opened, and its timer on/off switch. A
-  task's running state includes any subtask conversation started by its runs.
+  task's running state includes any subtask conversation started by its runs. When the **Tasks** sidebar
+  list has more tasks than fit in the visible list height (at least 1 per page), a compact paginator sits
+  at the bottom of the list (Previous, `<page> / <total>`, Next) and is hidden when all tasks fit on one
+  page.
 - **TASK-5** Subtask conversations (plain or agent) started by a scheduled task run appear nested (indented)
   under their parent run in the task's view inside a collapsible accordion, collapsed by default. Each run
   with subtasks shows a toggle button with the number of nested subtasks (and a running indicator while any
   nested subtask is running). Clicking the run opens the run's conversation; clicking the toggle expands or
-  collapses its nested subtask entries in chronological order. Each nested subtask entry is clickable and
-  shows its title, its state (running or finished), and—for an agent subtask—its agent's name. Clicking it
-  opens that subtask conversation with a back link to the task, keeps the task selected in the **Tasks**
-  section.
+  collapses its nested subtask entries newest first, showing at most 10 per page. When a run has more than
+  10 subtasks, a compact paginator below them (Previous, `<page> / <total>`, Next) steps between pages; it
+  is hidden when 10 or fewer subtasks belong to the run. Each nested subtask entry is clickable and shows
+  its title, its state (running or finished), and—for an agent subtask—its agent's name. Clicking it opens
+  that subtask conversation with a back link to the task, keeps the task selected in the **Tasks** section.
