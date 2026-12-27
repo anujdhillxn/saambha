@@ -42,9 +42,7 @@ impl Artifacts {
     pub(super) fn hide(&self, artifact: &Listed) { self.pending.borrow_mut().insert(key(artifact)); }
     pub(super) fn restore(&self, artifact: &Listed) { self.pending.borrow_mut().remove(&key(artifact)); }
 
-    pub(super) fn hidden<'a>(&self, artifacts: &'a [Listed]) -> Vec<&'a str> {
-        artifacts.iter().filter(|artifact| self.pending.borrow().contains(&key(artifact))).map(|artifact| artifact.slug.as_str()).collect()
-    }
+    pub(super) fn hidden(&self, artifact: &Listed) -> bool { self.pending.borrow().contains(&key(artifact)) }
 
     pub(super) fn commit(&self, artifact: &Listed) {
         self.restore(artifact);
@@ -54,8 +52,7 @@ impl Artifacts {
     }
 
     /// Lists [artifacts], the one [open] selected.
-    pub(super) fn update(self: &Rc<Self>, mut artifacts: Vec<Listed>, open: Option<&str>) {
-        artifacts.retain(|artifact| !self.pending.borrow().contains(&key(artifact)));
+    pub(super) fn update(self: &Rc<Self>, artifacts: Vec<Listed>, open: Option<&str>) {
         let before = self.listed.replace(artifacts);
         let artifacts = self.listed.borrow();
         // Another version alone draws the same rows, which then keep the focus and an open menu.
@@ -82,7 +79,7 @@ impl Artifacts {
                 let artifact = artifacts.listed.borrow().iter().find(|a| a.slug == slug).cloned();
                 if let Some(artifact) = artifact { (artifacts.ui.delete)(artifact); }
             }));
-            vec![delete]
+            vec![delete.upcast()]
         });
         let named = gtk::Box::builder().spacing(theme::SPACE_XS).height_request(theme::ROW_CONTROL).build();
         named.append(&Faded::new(&artifact.title));

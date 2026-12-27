@@ -458,7 +458,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, artifacts, artifact, chats, mut artifact_chats } = view;
+        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, mut artifacts, artifact, chats, mut artifact_chats } = view;
         self.composer.shows(current.clone());
         if current.is_some() && artifact.is_none() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
@@ -469,11 +469,13 @@ impl Panel {
             self.composer.refresh_choices(); // this one can run in another harness
         }
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
-        self.switcher.update(current.as_deref(), chats, &listings, |session| self.conversations.hidden(session));
-        for slug in self.artifacts.hidden(&artifacts) {
-            artifact_chats.remove(slug);
-        }
-        self.conversations.update(&self.activity.borrow(), listings, artifact_chats, current.as_deref());
+        self.switcher.update(current.as_deref(), chats);
+        artifacts.retain(|artifact| {
+            let hidden = self.artifacts.hidden(artifact);
+            if hidden { artifact_chats.remove(&artifact.slug); }
+            !hidden
+        });
+        self.conversations.update(&self.activity.borrow(), listings, artifact_chats, artifacts.clone(), current.as_deref());
         let open_artifact = artifact.as_ref().map(|page| page.title.clone());
         self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");

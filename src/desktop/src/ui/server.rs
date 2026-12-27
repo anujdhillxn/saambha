@@ -307,21 +307,20 @@ mod tests {
         assert_eq!(listed(&beside), expected);
         assert_eq!(server.view(None, None, None).await.current, mine);
 
-        // ART-17: linked, it shows with the artifact as well as where it was.
-        let mine_id = mine.clone().unwrap();
-        services.artifact_chats.link("a", &mine_id);
+        // ART-17
+        let mine = mine.unwrap();
+        assert!(services.move_to_artifact(&mine, "a"));
         let empty = services.new_artifact_conversation("a", &chat);
-        let linked = server.view(None, None, Some(Opening { conversation: mine_id.clone(), ..opening.clone() })).await;
-        assert_eq!(linked.current, mine);
-        assert_eq!(listed(&linked), expected);
-        assert!(linked.artifact_chats["a"].links(&mine_id));
-        assert_eq!(linked.chats.iter().map(|c| (c.session.as_str(), c.title.as_str(), c.linked)).collect::<Vec<_>>(),
-                   [(empty.as_str(), "New conversation", false), (chat.as_str(), "about it", false), (mine_id.as_str(), "mine", true)]);
+        let moved = server.view(None, None, Some(Opening { conversation: mine.clone(), ..opening.clone() })).await;
+        assert_eq!(moved.current.as_ref(), Some(&mine));
+        assert!(moved.listings.iter().all(|l| l.kind == Kind::Artifact));
+        assert_eq!(moved.chats.iter().map(|c| (c.session.as_str(), c.title.as_str())).collect::<Vec<_>>(),
+                   [(empty.as_str(), "New conversation"), (mine.as_str(), "mine"), (chat.as_str(), "about it")]);
 
         services.delete_artifact("a", None).unwrap();
         save();
         services.chats_of_artifact("a");
         let gone = server.view(None, None, Some(opening)).await;
-        assert!(gone.artifact.is_none() && gone.current == mine, "another by its slug took its place");
+        assert!(gone.artifact.is_none() && gone.current.is_none(), "another by its slug took its place");
     }
 }

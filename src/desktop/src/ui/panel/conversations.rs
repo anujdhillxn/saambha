@@ -1,7 +1,10 @@
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
+use gtk::pango;
+
 use crate::artifact_chats::Chats;
+use crate::artifacts::Listed;
 use crate::ui::view::Listing;
 
 use super::*;
@@ -11,7 +14,7 @@ use super::listing::{Category, ListedConversation, ListedSubtask, Mark, SidebarR
 use super::paginator::{Paged, Paginator, subtask_page};
 use super::reveal::{Reveal, row_menu, toggle_shown};
 use super::sidebar::{accordion_toggle, list, on_activate, row_height, row_mark, say_empty, select, set_expanded};
-use super::widgets::menu_item;
+use super::widgets::{fitted, menu_item};
 
 /// Inputs and panel callbacks for mounting the Conversations list.
 pub(super) struct ConversationList {
@@ -20,6 +23,8 @@ pub(super) struct ConversationList {
     pub pins: Saved<HashSet<String>>,
     pub opened: Box<dyn Fn()>,
     pub delete: Box<dyn Fn(String, String)>,
+    /// Given a conversation and an artifact's slug.
+    pub open_in_artifact: Box<dyn Fn(String, String)>,
 }
 
 /// What the list is drawn from, kept to draw it again as it's searched and its categories are checked.
@@ -29,6 +34,8 @@ struct Given {
     conversations: Vec<Listing>,
     /// Each artifact's conversations, by its slug.
     chats: HashMap<String, Chats>,
+    /// Those to open a conversation in, in order.
+    artifacts: Vec<Listed>,
     current: Option<String>,
 }
 
@@ -83,15 +90,17 @@ impl Conversations {
     pub(super) fn nested(&self, session: &str) -> bool { self.nested.borrow().contains(session) }
 
     pub(super) fn hide(&self, session: &str) { self.pending.borrow_mut().insert(session.into()); }
-    pub(super) fn hidden(&self, session: &str) -> bool { self.pending.borrow().contains(session) }
     pub(super) fn restore(&self, session: &str) { self.pending.borrow_mut().remove(session); }
 
     pub(super) fn commit(&self, session: &str) {
         self.restore(session);
+        self.unpin(session);
+        self.ui.server.services.delete_conversation(session);
+    }
+
+    pub(super) fn unpin(&self, session: &str) {
         let mut pinned = self.pinned.borrow_mut();
         if pinned.remove(session) { self.ui.pins.save(&pinned); }
-        drop(pinned);
-        self.ui.server.services.delete_conversation(session);
     }
 
     pub(super) fn toggle_pin(self: &Rc<Self>, session: &str) {
@@ -106,10 +115,10 @@ impl Conversations {
     }
 
     /// Lists those of [conversations] searched for in the checked categories, [chats] being each artifact's by its slug,
-    /// [current] (a session) selected.
-    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, chats: HashMap<String, Chats>, current: Option<&str>) {
+    /// [current] (a session) selected. Their menus offer to open them in [artifacts].
+    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, chats: HashMap<String, Chats>, artifacts: Vec<Listed>, current: Option<&str>) {
         *self.nested.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
-        self.given.replace(Given { activity: activity.clone(), conversations, chats, current: current.map(String::from) });
+        self.given.replace(Given { activity: activity.clone(), conversations, chats, artifacts, current: current.map(String::from) });
         self.draw();
     }
 
@@ -238,7 +247,7 @@ impl Conversations {
     }
 
     /// The menu button at the end of the time line of the row for [session], shown by [reveal], offering to pin or unpin
-    /// it, branch it or delete it, without opening it.
+    /// it, branch it or delete it, without opening it, or to open it in an artifact.
     fn row_menu(self: &Rc<Self>, reveal: &Rc<Reveal>, session: &str, title: &str, pinned: bool) -> gtk::Button {
         let (rows, session, title) = (Rc::downgrade(self), session.to_string(), title.to_string());
         row_menu(reveal, "Conversation menu", move |menu| {
@@ -258,8 +267,41 @@ impl Conversations {
                 });
             }));
             rows.on_pick(&delete, menu, glib::clone!(#[strong] session, #[strong] title, move |rows| (rows.ui.delete)(session.clone(), title.clone())));
-            vec![pin, branch, delete]
+            let mut items: Vec<gtk::Widget> = vec![pin.upcast(), branch.upcast()];
+            items.extend(rows.open_in_artifact(menu, &session));
+            items.push(delete.upcast());
+            items
         })
+    }
+
+    /// The item of [menu] that shows and hides the artifacts to open [session] in under it, if there are any.
+    fn open_in_artifact(self: &Rc<Self>, menu: &gtk::Popover, session: &str) -> Option<gtk::Widget> {
+        let given = self.given.borrow();
+        if given.artifacts.is_empty() { return None }
+        let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(theme::NEST).build();
+        for Listed { slug, title, .. } in &given.artifacts {
+            let label = fitted(gtk::Label::builder().label(title).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
+            let item = gtk::Button::builder().child(&label).css_classes(["item"]).tooltip_text(title).build();
+            item.update_property(&[gtk::accessible::Property::Label(title)]);
+            self.on_pick(&item, menu, glib::clone!(#[to_owned] session, #[strong] slug, move |rows| (rows.ui.open_in_artifact)(session.clone(), slug.clone())));
+            listed.append(&item);
+        }
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true)
+            .width_request(theme::SIDEBAR_WIDTH).max_content_height(theme::MODEL_LIST_HEIGHT).child(&listed).visible(false).build();
+
+        let toggle = menu_item(icon::ARTIFACTS, "Open in artifact", "Move this conversation to an artifact, and open it there");
+        toggle.update_property(&[gtk::accessible::Property::Label("Open in artifact")]);
+        let chevron = gtk::Label::builder().hexpand(true).halign(gtk::Align::End).build();
+        toggle.child().and_downcast::<gtk::Box>().expect("its icon and name").append(&chevron);
+        set_expanded(&toggle, &chevron, false);
+        toggle.connect_clicked(glib::clone!(#[weak] scroll, move |toggle| {
+            scroll.set_visible(!scroll.get_visible());
+            set_expanded(toggle, &chevron, scroll.get_visible());
+        }));
+        let both = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        both.append(&toggle);
+        both.append(&scroll);
+        Some(both.upcast())
     }
 
     /// Does [act] when [item] is picked from [menu], closing it first.

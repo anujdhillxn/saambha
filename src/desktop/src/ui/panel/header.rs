@@ -164,6 +164,11 @@ impl Bar {
         self.title.set_tooltip_text(Some(title));
     }
 
+    /// Shows the chat beside the artifact, as its button does.
+    pub fn open_chat(&self) {
+        self.chat.set_active(true);
+    }
+
     pub fn show_artifact(&self, page: Option<&ArtifactPage>) {
         self.chat.set_visible(page.is_some());
         self.restore.set_visible(page.is_some_and(|page| !page.latest()));

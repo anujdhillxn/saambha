@@ -263,8 +263,8 @@ pub(super) fn using_an_artifact_leaves_it_as_its_kept(_: &World) -> Result<(), S
     Ok(())
 }
 
-/// ART-14, ART-15, ART-16, ART-17, CHAT-9, CHAT-17
-pub(super) fn an_artifact_has_its_own_chats_and_linked_ones_beside_it(shared: &World) -> Result<(), String> {
+/// ART-14, ART-15, ART-16, CHAT-17
+pub(super) fn an_artifact_has_its_own_chats_beside_it(shared: &World) -> Result<(), String> {
     let listed = find(&shared.card, "sidebar").unwrap().get_visible();
     let w = artifacts_world();
     let wide = json!({"type": "stack", "children": [{"type": "text", "text": "words ".repeat(200)}, {"type": "table", "columns": ["Role", "Where"], "rows": [["SWE", "Warsaw"]]},
@@ -287,19 +287,7 @@ pub(super) fn an_artifact_has_its_own_chats_and_linked_ones_beside_it(shared: &W
         button(&w.card, tooltip).and_downcast::<gtk::Button>().unwrap().emit_clicked();
         settle(&w);
     };
-    let link = || button(&w.card, "Link").and_downcast::<gtk::Button>().unwrap();
-    let offered = || {
-        link().emit_clicked();
-        all(link().upcast_ref(), "item").iter().map(|item| labels_in(item).join("")).collect::<Vec<_>>()
-    };
-    let pick = |label: &str| {
-        link().emit_clicked();
-        let item = all(link().upcast_ref(), "item").into_iter().find(|item| labels_in(item).join("") == label).unwrap_or_else(|| panic!("{label} isn't offered"));
-        item.downcast::<gtk::Button>().unwrap().emit_clicked();
-        settle(&w);
-    };
     let selected = |slug: &str| w.services.chats_of_artifact(slug).selected;
-    let (long, music) = ("what's the difference between git merge and git rebase", "play some music");
     let footer = find(&w.card, "footer").unwrap();
     let elsewhere = said();
     assert!(!elsewhere.is_empty());
@@ -368,55 +356,114 @@ pub(super) fn an_artifact_has_its_own_chats_and_linked_ones_beside_it(shared: &W
     assert!(second != chat && said().is_empty() && typed().is_empty());
     assert_eq!((chats(), switcher().unwrap().selected()), (vec!["New conversation".to_string(), "add a row".into()], 0));
 
-    let offers = offered();
-    assert!(offers.iter().any(|title| title == long) && !offers.iter().any(|title| title == "add a row" || title == "Unlink"), "{offers:?}");
-    pick(long);
-    assert_eq!((selected("a").as_str(), said()), ("earlier", vec![long.to_string()]));
-    lay_out(&w);
-    check_layout(&w, &mut problems);
-    assert!(!offered().contains(&long.to_string()), "it can be linked twice");
     switcher().unwrap().set_selected(1);
     settle(&w);
     assert_eq!((selected("a"), typed().as_str(), said()), (chat, "for a", vec!["add a row".to_string()]));
     assert!(tick.is_active() && tick.is_ancestor(&w.card), "switching chats drew the artifact again");
-    switcher().unwrap().set_selected(2);
+    switcher().unwrap().set_selected(0);
     settle(&w);
 
     open(&w, 1);
     assert_eq!(chats(), ["New conversation"]);
-    pick(long);
     open(&w, 0);
-    assert_eq!((selected("a").as_str(), said()), ("earlier", vec![long.to_string()]));
+    assert!(selected("a") == second && said().is_empty());
+    report(problems)
+}
 
-    pick("Unlink");
-    assert_eq!((selected("a"), chats().len()), (second, 2));
-    assert!(w.services.history.has("earlier") && w.services.artifact_chats.has("b", "earlier"));
-
-    let undo = || find(&w.card, "toast-action").and_downcast::<gtk::Button>().unwrap().emit_clicked();
-    for undone in [true, false] {
-        section(&w, "Conversations");
-        w.panel.delete_conversation("earlier".into(), long.into());
-        section(&w, "Artifacts");
-        open(&w, 1);
-        assert_eq!(chats(), ["New conversation"]);
-        assert!(said().is_empty() && !offered().contains(&long.to_string()));
-        if undone { undo() } else { w.panel.dismiss_toast() }
+/// ART-14, ART-17, CHAT-8
+pub(super) fn a_conversation_is_opened_in_an_artifact_from_its_rows_menu(_: &World) -> Result<(), String> {
+    let w = world();
+    show_listing(&w, true);
+    let rows = || (0..).map_while(|at| list(&w).row_at_index(at)).filter(|row| row.is_activatable()).collect::<Vec<_>>();
+    let open_menu = |row: &gtk::ListBoxRow| {
+        let button = find(row.upcast_ref(), "row-menu").and_downcast::<gtk::Button>().unwrap();
+        button.emit_clicked();
+        first_of::<gtk::Popover>(button.upcast_ref()).unwrap()
+    };
+    let items = |menu: &gtk::Popover| all(menu.upcast_ref(), "item").into_iter().filter(|item| shown_in(item, &menu.child().unwrap()))
+        .map(|item| labels_in(&item)[0].clone()).collect::<Vec<_>>();
+    let click = |menu: &gtk::Popover, label: &str| {
+        let item = all(menu.upcast_ref(), "item").into_iter().find(|item| labels_in(item)[0] == label).unwrap_or_else(|| panic!("no {label} in the menu"));
+        item.downcast::<gtk::Button>().unwrap().emit_clicked();
         settle(&w);
-        assert_eq!(chats().len(), if undone { 2 } else { 1 });
-        open(&w, 1);
-        assert_eq!(said().is_empty(), !undone, "it isn't back as it was");
-    }
-    assert!(!w.services.artifact_chats.has("b", "earlier"));
+    };
+    let pinned = || std::fs::read_to_string(w._dir.path().join("pinned.json")).unwrap();
+    let title_of = |slug: &str| w.services.artifacts.get(slug).unwrap().title;
+    let chat_toggle = || button(&header(&w), "Chat").and_downcast::<gtk::ToggleButton>().unwrap();
+    let said = || all(&w.card, "said").into_iter().filter(|said| shown_in(said, &w.card)).flat_map(|said| labels_in(&said)).collect::<Vec<_>>();
 
-    pick(music);
-    delete(&w, 1);
-    undo();
+    w.panel.toggle_pin("earlier");
+    told(&w); // so that nothing but the artifacts changes as they're saved
+    let row = rows()[0].clone();
+    let menu = open_menu(&row);
+    assert_eq!(items(&menu), ["Unpin", "Branch", "Delete"], "with no artifacts");
+    menu.popdown();
+    let long = "Zones, with a name long enough that it's cut short in a menu as wide as the sidebar";
+    for (slug, title) in [("z", long), ("b", "beta"), ("a", "Alpha")] {
+        save(&w, slug, title, "", json!({"type": "text", "text": slug}));
+    }
+
+    w._window.present();
+    wait_for(|| w._window.is_mapped() && row.width() > 0, "the window");
+    let menu = open_menu(&row);
+    assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Delete"], "the same row's menu, once some are saved");
+    click(&menu, "Open in artifact");
+    assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Alpha", "beta", long, "Delete"]);
+    wait_for(|| menu.is_mapped() && all(menu.upcast_ref(), "item").iter().all(|item| item.width() > 0), "the artifacts in the menu");
+    let mut problems = Vec::new();
+    walk(menu.upcast_ref(), menu.upcast_ref(), &mut problems);
+    click(&menu, "Open in artifact");
+    assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Delete"]);
+    menu.popdown();
+    w._window.set_visible(false);
+
+    // One deleted isn't offered, even while that can be undone; nor is one deleted since it was listed gone to.
+    section(&w, "Artifacts");
+    open(&w, 0);
+    chat_toggle().set_active(false);
+    delete(&w, 2);
+    section(&w, "Conversations");
+    let before = rows().len();
+    let menu = open_menu(&rows()[0]);
+    click(&menu, "Open in artifact");
+    assert_eq!(items(&menu), ["Unpin", "Branch", "Open in artifact", "Alpha", "beta", "Delete"]);
+    w.services.delete_artifact("a", None).unwrap();
+    click(&menu, "Alpha");
+    assert!(shown(&w).is_none() && rows().len() == before && pinned().contains("earlier"));
+
+    let menu = open_menu(&rows()[0]);
+    click(&menu, "beta");
+    assert_eq!((title(&w), said()), (Some(title_of("b")), vec!["what's the difference between git merge and git rebase".to_string()]));
+    assert!(chat_toggle().is_active() && find(&w.card, "beside").is_some(), "its chat is hidden");
+    assert_eq!(list(&w).selected_row(), list(&w).row_at_index(0), "the artifact isn't selected in Artifacts");
+    let chats = w.services.chats_of_artifact("b");
+    assert_eq!((chats.selected.as_str(), chats.owned.len()), ("earlier", 2));
+    assert!(!pinned().contains("earlier"));
+    lay_out(&w);
+    check_layout(&w, &mut problems);
+
+    section(&w, "Conversations");
+    assert_eq!(rows().len(), before - 1, "it's still in Conversations");
+    assert!(all(list(&w).upcast_ref(), "section-label").is_empty(), "it's still pinned");
+    assert_eq!(w.services.open.shown().as_deref(), Some("current"));
+
+    // The one open leaves New conversation open in its place.
+    let menu = open_menu(&list(&w).selected_row().unwrap());
+    click(&menu, "beta");
+    assert_eq!(w.services.chats_of_artifact("b").selected, "current");
+    section(&w, "Conversations");
+    assert!(said().is_empty() && w.services.open.shown().is_none());
+
+    section(&w, "Artifacts");
+    delete(&w, 0);
+    find(&w.card, "toast-action").and_downcast::<gtk::Button>().unwrap().emit_clicked();
     settle(&w);
-    assert_eq!((chats().len(), selected("b").as_str()), (2, "current"));
-    delete(&w, 1);
+    open(&w, 0);
+    assert!(!said().is_empty(), "undoing the delete lost its conversation");
+    delete(&w, 0);
     w.panel.quitting();
     settle(&w);
-    assert!(w.services.history.has("current") && w.services.artifacts.get("b").is_none());
+    assert!(!w.services.history.has("earlier") && !w.services.history.has("current"));
     report(problems)
 }
 

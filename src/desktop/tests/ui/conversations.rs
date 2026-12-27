@@ -196,7 +196,6 @@ pub(super) fn conversations_are_searched_and_shown_by_category() -> Result<(), S
     w.services.save_artifact(&artifact).unwrap();
     let owned = w.services.chats_of_artifact("a").selected;
     w.services.history.asked("chart the budget", false, &owned);
-    w.services.artifact_chats.link("a", "earlier");
     w.panel.show(None);
     settle(&w);
     show_listing(&w, true);
@@ -264,14 +263,14 @@ pub(super) fn conversations_are_searched_and_shown_by_category() -> Result<(), S
 
     let named_and_checked: Vec<_> = checks.iter().map(|check| (check.label().unwrap(), check.is_active())).collect();
     assert_eq!(named_and_checked.iter().map(|(name, on)| (name.as_str(), *on)).collect::<Vec<_>>(),
-               [("Conversations", true), ("Tasks", false), ("Artifacts", false), ("Linked", false)]);
+               [("Conversations", true), ("Tasks", false), ("Artifacts", false)]);
     assert!(!show_button.has_css_class("on"));
-    let [conversations, tasks, artifacts, linked] = &checks[..] else { unreachable!() };
+    let [conversations, tasks, artifacts] = &checks[..] else { unreachable!() };
     let menus = || all(list.upcast_ref(), "row-menu").len();
-    linked.set_active(true);
+    artifacts.set_active(true);
     assert!(show_button.has_css_class("on"), "not highlighted with a category added");
-    expect("Conversations and Linked", sessions(), &everything);
-    linked.set_active(false);
+    assert_eq!((rows().len(), menus()), (everything.len() + 1, everything.len()));
+    artifacts.set_active(false);
     assert!(!show_button.has_css_class("on"), "highlighted at the default");
     conversations.set_active(false);
     assert!(show_button.has_css_class("on"), "not highlighted with nothing checked");
@@ -285,20 +284,13 @@ pub(super) fn conversations_are_searched_and_shown_by_category() -> Result<(), S
     tasks.set_active(false);
     expect("Artifacts", sessions(), &[&owned]);
     assert_eq!(menus(), 0);
-    linked.set_active(true);
-    expect("Artifacts and Linked", sessions().into_iter().filter(|session| *session != owned).collect(), &["earlier"]);
-    assert_eq!((rows().len(), menus()), (2, 1));
     search.emit_clicked();
-    entry.set_text("budget");
-    expect("Artifacts and Linked, searched", sessions(), &[&owned]);
-    entry.set_text("");
-    artifacts.set_active(false);
-    expect("Linked", sessions(), &["earlier"]);
-    w.services.artifact_chats.unlink("a", "earlier");
-    w.panel.show(None);
-    settle(&w);
-    expect("Linked, with none", sessions(), &[]);
+    entry.set_text("BUDGET");
+    expect("Artifacts, searched", sessions(), &[&owned]);
+    entry.set_text("merge");
+    expect("Artifacts, searched for what's in another category", sessions(), &[]);
     assert!(says_none());
+    entry.set_text("");
 
     w._window.present();
     wait_for(|| show_button.is_mapped() && show_button.width() > 0, "the window");
@@ -309,7 +301,7 @@ pub(super) fn conversations_are_searched_and_shown_by_category() -> Result<(), S
     if places.windows(2).any(|pair| !under(&pair[0], &pair[1]) || pair[0].x() != pair[1].x() || pair[0].width() != pair[1].width()) {
         problems.push(format!("the menu's checkboxes aren't in one column: {}", places.iter().map(show).collect::<Vec<_>>().join("; ")));
     }
-    let colours: Vec<gdk::RGBA> = checks.iter().map(|check| check.color()).collect(); // Linked's is checked, the rest aren't
+    let colours: Vec<gdk::RGBA> = checks.iter().map(|check| check.color()).collect(); // Artifacts' is checked, the rest aren't
     if colours.iter().any(|colour| *colour != colours[0]) {
         problems.push(format!("the menu's checkboxes aren't all one colour: {colours:?}"));
     }
@@ -318,7 +310,7 @@ pub(super) fn conversations_are_searched_and_shown_by_category() -> Result<(), S
     }
     menu.popdown();
 
-    linked.set_active(false);
+    artifacts.set_active(false);
     conversations.set_active(true);
     assert!(!show_button.has_css_class("on"));
     report(problems)

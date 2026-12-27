@@ -34,15 +34,15 @@ impl Services {
         }
     }
 
-    /// The conversations of the artifact [slug], one of its own from the first time they're asked for.
+    /// The conversations of the artifact [slug], one from the first time they're asked for.
     pub fn chats_of_artifact(&self, slug: &str) -> Chats {
         self.artifact_chats.of(slug, &self.new_conversation_id)
     }
 
-    /// Selects a new conversation for the artifact [slug], unless [shown], the one its chat shows, is its own and
-    /// still empty: the one to show.
+    /// Selects a new conversation for the artifact [slug], unless [shown], the one its chat shows, is still
+    /// empty: the one to show.
     pub fn new_artifact_conversation(&self, slug: &str, shown: &str) -> String {
-        if self.chats_of_artifact(slug).owns(shown) && !self.history.has(shown) {
+        if !self.history.has(shown) {
             return shown.into();
         }
         let conversation = (self.new_conversation_id)();
@@ -50,8 +50,22 @@ impl Services {
         conversation
     }
 
+    /// Moves [conversation], one of the user's own, to the artifact [slug], which then has it selected; if it was
+    /// open, the next command starts a new one. Whether there is such an artifact.
+    pub fn move_to_artifact(&self, conversation: &str, slug: &str) -> bool {
+        if self.artifacts.get(slug).is_none() {
+            return false;
+        }
+        self.chats_of_artifact(slug);
+        self.artifact_chats.add(slug, conversation);
+        if self.open.shown().as_deref() == Some(conversation) {
+            self.new_conversation();
+        }
+        true
+    }
+
     /// What a message in [conversation] tells the agent of the artifact it's sent [beside], or else of the one
-    /// whose own conversation it is, at its latest version: nothing if there's neither.
+    /// whose conversation it is, at its latest version: nothing if there's neither.
     pub(super) fn about_artifact(&self, conversation: &str, beside: Option<&Viewed>) -> String {
         let viewed = beside.cloned().or_else(|| self.artifact_chats.owner(conversation).map(|slug| Viewed { slug, version: None }));
         let artifact = viewed.and_then(|Viewed { slug, version }| {
@@ -65,7 +79,7 @@ impl Services {
         artifact.map(|artifact| format!("[open artifact {artifact}] ")).unwrap_or_default()
     }
 
-    /// Deletes the artifact [slug] with its own conversations and the subtasks started from them, unless it's been saved
+    /// Deletes the artifact [slug] with its conversations and the subtasks started from them, unless it's been saved
     /// since [version], if that's given: whether it did.
     pub fn delete_artifact(&self, slug: &str, version: Option<i64>) -> Result<bool, String> {
         let deleted = self.artifacts.delete(slug, version)?;
@@ -116,7 +130,6 @@ mod tests {
         let chat = w.services.chats_of_artifact("a").selected;
         assert_eq!(w.services.chats_of_artifact("a").selected, chat);
         assert_ne!(w.services.chats_of_artifact("b").selected, chat);
-        w.services.artifact_chats.link("a", "other");
         let say = async |version: Option<Option<i64>>, conversation: &str, text: &str| {
             let beside = version.map(|version| Viewed { slug: "a".into(), version });
             w.services.run_beside(beside, Some(conversation), text, Source::Typed).await;
@@ -126,49 +139,49 @@ mod tests {
         say(Some(Some(1)), &chat, "what changed?").await;
         say(None, &chat, "go on").await;
         say(None, "other", "hi").await;
-        say(Some(None), "other", "add another").await;
 
         assert_eq!(asked(&w), [r#"[typed] [open artifact {"slug":"a","title":"Two","version":2}] add a row"#,
                                r#"[typed] [open artifact {"slug":"a","title":"One","version":1}] what changed?"#,
-                               r#"[typed] [open artifact {"slug":"a","title":"Two","version":2}] go on"#, "[typed] hi",
-                               r#"[typed] [open artifact {"slug":"a","title":"Two","version":2}] add another"#]);
+                               r#"[typed] [open artifact {"slug":"a","title":"Two","version":2}] go on"#, "[typed] hi"]);
         assert_eq!(w.services.history.first_said(&chat).as_deref(), Some("add a row"), "the context shows in the chat");
         assert_eq!(w.services.open.shown(), None, "it took the chat's conversation's place");
     }
 
     // ART-15
     #[tokio::test]
-    async fn a_new_chat_is_another_of_the_artifacts_own_unless_the_one_shown_is_empty() {
+    async fn a_new_chat_is_another_of_the_artifacts_unless_the_one_shown_is_empty() {
         let w = world();
         let first = w.services.chats_of_artifact("a").selected;
         assert_eq!(w.services.new_artifact_conversation("a", &first), first);
         w.services.run_in_shown(Some(&first), "hi", Source::Typed).await;
 
         let second = w.services.new_artifact_conversation("a", &first);
-        w.services.artifact_chats.link("a", "unsaid");
-        let third = w.services.new_artifact_conversation("a", "unsaid");
 
         let chats = w.services.chats_of_artifact("a");
-        assert_eq!((chats.owned, chats.selected), (vec![first, second, third.clone()], third));
+        assert_eq!((chats.owned, chats.selected), (vec![first, second.clone()], second));
     }
 
-    // ART-17
+    // ART-14, ART-16, ART-17
     #[tokio::test]
-    async fn a_linked_conversation_outlives_the_artifact_but_its_links_go_with_it() {
+    async fn a_conversation_moved_to_an_artifact_is_one_of_its_own() {
         let w = world();
-        for slug in ["a", "b"] {
-            save(&w, slug, "T");
-            w.services.chats_of_artifact(slug);
-            w.services.artifact_chats.link(slug, "mine");
-        }
-        w.services.run_in_shown(Some("mine"), "hi", Source::Typed).await;
+        save(&w, "a", "A");
+        w.services.run_in_shown(None, "hi", Source::Typed).await;
+        let mine = w.services.open.shown().unwrap();
+
+        assert!(!w.services.move_to_artifact(&mine, "gone"));
+        assert_eq!((w.services.artifact_chats.owner(&mine), w.services.open.shown()), (None, Some(mine.clone())));
+
+        assert!(w.services.move_to_artifact(&mine, "a"));
+        let chats = w.services.chats_of_artifact("a");
+        assert_eq!((chats.owned.len(), &chats.owned[1], &chats.selected), (2, &mine, &mine));
+        assert_eq!(w.services.open.shown(), None, "the next command would go on in it");
+
+        w.services.run_in_shown(Some(&mine), "go on", Source::Typed).await;
+        assert_eq!(asked(&w)[1], r#"[typed] [open artifact {"slug":"a","title":"A","version":1}] go on"#);
 
         w.services.delete_artifact("a", None).unwrap();
-        assert!(w.services.history.has("mine") && w.services.artifact_chats.has("b", "mine"));
-
-        assert!(w.services.delete_conversation("mine"));
-        let chats = w.services.chats_of_artifact("b");
-        assert!(chats.linked.is_empty() && chats.owns(&chats.selected));
+        assert!(!w.services.history.has(&mine));
     }
 
     // ART-14

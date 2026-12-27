@@ -8,7 +8,7 @@ pub(super) struct Finder {
     /// Empty while it's hidden.
     pub entry: gtk::SearchEntry,
     /// The menu's, in [Category::ALL]'s order.
-    checks: [gtk::CheckButton; 4],
+    checks: [gtk::CheckButton; 3],
 }
 
 impl Finder {
@@ -37,8 +37,7 @@ impl Finder {
             let (name, tooltip) = match category {
                 Category::Conversations => ("Conversations", "Your own conversations"),
                 Category::Tasks => ("Tasks", "Scheduled tasks' runs"),
-                Category::Artifacts => ("Artifacts", "Artifacts' own conversations"),
-                Category::Linked => ("Linked", "Conversations linked to an artifact"),
+                Category::Artifacts => ("Artifacts", "Artifacts' conversations"),
             };
             gtk::CheckButton::builder().label(name).active(Category::DEFAULT.contains(&category)).css_classes(["item"]).tooltip_text(tooltip).build()
         });

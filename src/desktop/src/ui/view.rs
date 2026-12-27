@@ -193,16 +193,14 @@ pub struct Opening {
 pub struct SideChat {
     pub session: String,
     pub title: String,
-    pub linked: bool,
 }
 
 impl SideChat {
-    /// Those of [chats], its own then those linked, the newest first, titled as [listings] has them.
+    /// Those of [chats], the newest first, titled as [listings] has them.
     pub(super) fn list(chats: &Chats, listings: &[Listing]) -> Vec<SideChat> {
-        let own = chats.owned.iter().rev().map(|session| (session, false));
-        own.chain(chats.linked.iter().rev().map(|session| (session, true))).map(|(session, linked)| {
+        chats.owned.iter().rev().map(|session| {
             let title = listings.iter().find(|listing| listing.session == *session).map(|listing| listing.title.clone());
-            SideChat { session: session.clone(), title: title.filter(|title| !title.is_empty()).unwrap_or_else(|| NEW_CONVERSATION.into()), linked }
+            SideChat { session: session.clone(), title: title.filter(|title| !title.is_empty()).unwrap_or_else(|| NEW_CONVERSATION.into()) }
         }).collect()
     }
 }

@@ -71,7 +71,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 48] = [
+    let checks: [(&str, Check); 49] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -111,7 +111,8 @@ pub(super) fn run() -> std::process::ExitCode {
         ("artifacts_are_listed_and_deleted_with_undo", artifacts_are_listed_and_deleted_with_undo),
         ("an_open_artifact_changes_in_place", an_open_artifact_changes_in_place),
         ("using_an_artifact_leaves_it_as_its_kept", using_an_artifact_leaves_it_as_its_kept),
-        ("an_artifact_has_its_own_chats_and_linked_ones_beside_it", an_artifact_has_its_own_chats_and_linked_ones_beside_it),
+        ("an_artifact_has_its_own_chats_beside_it", an_artifact_has_its_own_chats_beside_it),
+        ("a_conversation_is_opened_in_an_artifact_from_its_rows_menu", a_conversation_is_opened_in_an_artifact_from_its_rows_menu),
         ("an_artifact_shows_its_data_as_it_comes", an_artifact_shows_its_data_as_it_comes),
         ("a_stream_runs_while_its_artifact_shows", a_stream_runs_while_its_artifact_shows),
         ("a_table_and_a_chart_change_in_place", a_table_and_a_chart_change_in_place),

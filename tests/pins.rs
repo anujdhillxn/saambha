@@ -345,6 +345,8 @@ async fn click_menu(app: &App, title: &str, did: &str) {
     assert!(out.status.success(), "CHAT-8: {did}; hovered {title:?}'s row and expected a Conversation menu button to click; the row showed {:?}", String::from_utf8_lossy(&out.stdout));
     assert!(app.until(&format!("CHAT-8: {did}"), async || menu_open(app).await).await,
         "CHAT-8: {did}; expected its menu opened (Pin, Branch, Delete); on screen: {:?}", app.on_screen().await);
+    let shown=app.on_screen().await;
+    assert!(!shown.iter().any(|s|s=="Open in artifact"), "CHAT-8 ART-17: {did}; no artifacts exist, expected no Open in artifact on {title}; saw {shown:?}");
 }
 
 /// Waits for the row menu to close after [did].
