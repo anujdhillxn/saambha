@@ -10,17 +10,14 @@
   command starts one.
 - **CHAT-3** Once a conversation has run in any harness (`claude`, `agy`, `codex`, or `builtin`), the chat shows its
   context bar with the tokens the conversation's last model request used out of the model's context window,
-  kept across restarts. When the conversation's `(harness, model)` pair has a configured *Default context*
-  (MODEL-3), that token count is the context window for both the context bar and auto-compaction (CHAT-4),
-  and for `builtin` is sent to Ollama as `num_ctx`. Otherwise, the harness's detected window applies: for
-  `agy`, Gemini models use a 1M token window and other models use 200K (1M once usage exceeds 200K); for
-  `codex`, the bar uses the latest request's input and effective window, including after tool calls (if
-  Codex gives no request size for the current turn, the bar shows that turn's combined input tokens, even
-  if they exceed the window; if the effective window is unavailable, the bar uses the model's advertised
-  window, 272K if unknown); for `builtin`, every model uses the context length Ollama reports for it at
-  `SAAMBHA_OLLAMA_URL` (`num_ctx` in `POST /api/show`'s `parameters` if set, else `details.context_length`
-  in `GET /api/tags` or `<family>.context_length` in `POST /api/show`'s `model_info`, falling back to 4096
-  if unavailable), for both the context bar and auto-compaction (CHAT-4).
+  kept across restarts. For `agy`, Gemini models use a 1M token window and other models use 200K (1M once
+  usage exceeds 200K). For `codex`, the bar uses the latest request's input and effective window,
+  including after tool calls. If Codex gives no request size for the current turn, the bar shows that
+  turn's combined input tokens, even if they exceed the window. If the effective window is unavailable,
+  the bar uses the model's advertised window (272K if unknown). For `builtin`, every model uses the context
+  length Ollama reports for it at `SAAMBHA_OLLAMA_URL` (`num_ctx` in `POST /api/show`'s `parameters` if set,
+  else `details.context_length` in `GET /api/tags` or `<family>.context_length` in `POST /api/show`'s
+  `model_info`, falling back to 4096 if unavailable), for both the context bar and auto-compaction (CHAT-4).
   Usage totals include all calls.
 - **CHAT-4** Clicking the context bar compacts the current conversation. At or above the saved threshold
   (CHAT-15), compaction runs before the next message. In `agy` this sends `/compact` to its session.
@@ -85,7 +82,7 @@
   task has something unread. The chat opens on *Conversations*.
 - **CHAT-11** The chat offers the same harness segments, model list and effort slider as *Harnesses & models* (AGENT-4),
   showing every installed or configured harness regardless of which harnesses were selected during setup.
-  Models whose *Show in chat picker* switch is off (MODEL-5) are omitted from the chat's model list unless
+  Models whose *Show in chat picker* switch is off (MODEL-4) are omitted from the chat's model list unless
   the model is the shown conversation's current model. Switching the harness, model, or effort in the chat
   applies only to the shown conversation and does not change any default or model property. Switching to a
   model in the chat applies that `(harness, model)` pair's saved *Default effort* (MODEL-2) when set. When
@@ -118,7 +115,7 @@
   auto-compact threshold between 10% and 95% (clamped to that range). Dragging moves the mark and updates the
   bar's colour and tooltip live, without triggering compaction on release; a click without dragging compacts
   the conversation immediately (CHAT-4). When the shown conversation's `(harness, model)` pair has a per-model
-  *Auto-compact threshold* override (MODEL-4), that override governs the mark and auto-compaction for that
+  *Auto-compact threshold* override (MODEL-3), that override governs the mark and auto-compaction for that
   pair, and dragging the mark updates that pair's override. Otherwise, the global threshold applies across
   conversations (for `agy`, `codex`, and `builtin`), takes effect before the next command, and is saved in
   `preferences.json` (`auto_compact`, as a fraction from 0.10 to 0.95) so it persists across restarts,
@@ -168,7 +165,7 @@
   of the conversation, highlighted in the list; Settings opens on the page last picked, *Harnesses & models*
   at first, and leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
   *Harnesses & models* shows harness readiness (CHAT-22) and per-`(harness, model)` properties (AGENT-4,
-  AGENT-5, MODEL-1 to MODEL-5).
+  AGENT-5, MODEL-1 to MODEL-4).
   *Agents* lists named agents and their settings (AGENT-6, AGENT-7, AGENT-11).
   *About* shows the running Saambha version
   with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
@@ -200,19 +197,13 @@
   stop per effort supported by its harness. Changing it saves that pair's default effort in
   `preferences.json`. New conversations, scheduled tasks using that pair, and switching to that model in the
   chat (CHAT-11) use that pair's saved default effort, falling back to the harness's default effort when unset.
-- **MODEL-3** Each `(harness, model)` pair on *Harnesses & models* has a *Default context* numeric field
-  (in tokens, optional; empty represents *Auto*). Pressing Enter or leaving the field with a positive integer
-  saves it for that pair; clearing the field removes the override so the harness's detected window applies
-  (CHAT-3). Invalid input (non-numeric or not positive) shows an inline explanation and leaves the saved
-  value intact. When set, this token count is used for the context bar and auto-compaction (CHAT-3, CHAT-4),
-  and for `builtin` is sent to Ollama as `num_ctx`.
-- **MODEL-4** Each `(harness, model)` pair on *Harnesses & models* has an *Auto-compact threshold* numeric
+- **MODEL-3** Each `(harness, model)` pair on *Harnesses & models* has an *Auto-compact threshold* numeric
   field (percentage from 10 to 95, optional; empty represents *Global default*). Pressing Enter or leaving
   the field with an integer from 10 to 95 saves it (as a fraction 0.10 to 0.95) for that pair; clearing the
   field removes the override so the global threshold applies (CHAT-15). Invalid input (non-numeric or outside
   10–95) shows an inline explanation and leaves the saved value intact. When set, conversations using that
   `(harness, model)` pair use this threshold for the context bar mark and auto-compaction.
-- **MODEL-5** Each `(harness, model)` pair on *Harnesses & models* has a *Show in chat picker* switch, on
+- **MODEL-4** Each `(harness, model)` pair on *Harnesses & models* has a *Show in chat picker* switch, on
   by default. When off, that model is hidden from the chat's model list unless it is the shown conversation's
   current model (CHAT-11), while remaining listed and configurable on *Harnesses & models*.
 - **CHAT-22** Settings pages show what is set and change it in place, each change saved as it's
@@ -261,7 +252,7 @@
   harness. This includes cost, time, turns, input, output, cache reads and cache writes. For running
   totals (Claude session cost and Codex thread tokens), each reply accounts for the increase during
   that message. Codex cached input counts only as cache reads.
-- **CHAT-28** The `builtin` harness's model list (in the chat, subject to MODEL-5, and under *Harnesses & models*) holds every model Ollama
+- **CHAT-28** The `builtin` harness's model list (in the chat, subject to MODEL-4, and under *Harnesses & models*) holds every model Ollama
   reports as installed (`GET /api/tags` at `SAAMBHA_OLLAMA_URL`), each by its name as Ollama reports it.
 - **CHAT-29** Every harness lists the models that harness itself reports, with no static list,
   fallback list, or extra filtering in Saambha: `builtin` from Ollama (`GET /api/tags`, CHAT-28),
