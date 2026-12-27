@@ -69,12 +69,12 @@
   is permanently erased from Saambha's history without touching the underlying harness session.
   Scheduled-task conversations have no row menu and cannot be deleted this way.
 - **CHAT-10** The left rail stays visible in both the card and the pop-out window, even with the
-  sidebar closed. *Conversations*, *Tasks*, *Artifacts* and *Agents* sit at the top, with 9 pixels between buttons
+  sidebar closed. *Conversations*, *Tasks* and *Artifacts* sit at the top, with 9 pixels between buttons
   and the same gap from the header toggle to *Conversations*. A gear button labelled *Settings* sits
   at the bottom of the rail, with a *Logs* button directly above it; each has a tooltip and accessible
-  name. All six buttons support keyboard activation. Clicking *Logs* opens the detailed logs window
+  name. All five buttons support keyboard activation. Clicking *Logs* opens the detailed logs window
   (*Saambha logs*), or brings it to the front if open, and changes neither the sidebar nor its section. The sidebar shows one section at a time. *Conversations* shows the conversation list
-  and *New conversation*, *Tasks* shows scheduled tasks, *Artifacts* lists saved artifacts (ART-3), *Agents* lists named agents (AGENT-6) and
+  and *New conversation*, *Tasks* shows scheduled tasks, *Artifacts* lists saved artifacts (ART-3) and
   *Settings* lists the settings pages (CHAT-21). Switching sections keeps the current chat and draft.
   The active section's button is highlighted while the sidebar is open. Clicking a button
   opens the sidebar on its section, and clicking the active one leaves it open; only the header's
@@ -153,10 +153,11 @@
 ## Settings
 
 - **CHAT-21** The *Settings* sidebar lists its pages as rows, like conversations, never as buttons:
-  *Harnesses*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place of the
+  *Harnesses*, *Agents*, *Voice*, *Desktop*, *Advanced* and *About*. Picking one shows it in place of the
   conversation, highlighted in the list; Settings opens on the page last picked, *Harnesses* at first, and
   leaving Settings (another rail section, or closing the sidebar) brings the conversation back.
   *Harnesses* is *Defaults for new conversations* (AGENT-4) and the harnesses' readiness (CHAT-22).
+  *Agents* lists named agents and their settings (AGENT-6, AGENT-7, AGENT-11).
   *About* shows the running Saambha version
   with a *Copy version* action, available offline. All pages remain reachable by scrolling in the
   compact card.
@@ -180,7 +181,7 @@
   *Voice* has an on/off switch for voice, the
   microphone and speaker to use, and the speaking voice. *Desktop* has the *Start on login* switch and
   the *Voice shortcut* (SETUP-7's picker, bound as soon as it's picked). No page opens a window of its
-  own. Per-agent sandbox switches stay in the rail's *Agents* section (AGENT-11).
+  own. Per-agent sandbox switches live on the *Agents* page (AGENT-11).
 - **HARN-1** *Install* installs the selected harness from within Saambha, for this account only (no
   administrator prompt, npm or Node.js, nothing written outside the user's home). Clicking it first shows,
   under the line, the exact command it will run (the provider's own installer for *Claude Code* and
