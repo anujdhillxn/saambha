@@ -166,12 +166,6 @@ fn main() -> glib::ExitCode {
         .enable_all()
         .build()
         .expect("a runtime for the server");
-    if settings.database == settings::default_database(&glib::home_dir()) {
-        saambha::database::move_legacy(&settings.database).unwrap_or_else(|e| {
-            log::error!("{e}");
-            std::process::exit(1);
-        });
-    }
     // Judged before the database is made.
     let first_run = !settings.preferences_file.exists() && !settings.database.exists()
         && std::env::var_os("SAAMBHA_HARNESS").is_none() && open_conversation.is_empty();

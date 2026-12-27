@@ -492,14 +492,13 @@ async fn switching_rapidly_shows_the_last_pick_once() {
         "{what}; expected last pick to stay shown once (indices in {replies:?}); saw {:?}", app.on_screen().await);
 }
 
-/// HIST-1, HIST-2
+/// HIST-2
 #[tokio::test]
-async fn legacy_default_moves_and_migrates_with_uncheckpointed_history() {
+async fn v1_upgrades_in_place_with_uncheckpointed_history() {
     let seeded = exchanges(18);
     let work = prepare_work(&seeded);
     let dir = work.path().join(".local/share/saambha");
     std::fs::create_dir_all(&dir).unwrap();
-    let old = dir.join("history.sqlite3");
     let new = dir.join("saambha.sqlite3");
     let source = work.path().join(HISTORY_DATABASE);
     let db = rusqlite::Connection::open(&source).unwrap();
@@ -507,13 +506,11 @@ async fn legacy_default_moves_and_migrates_with_uncheckpointed_history() {
         PRAGMA journal_mode=WAL; UPDATE exchanges SET reply='pending' WHERE id=(SELECT max(id) FROM exchanges);").unwrap();
     let expected = read_history(&source);
     for suffix in ["", "-wal", "-shm"] {
-        std::fs::copy(work.path().join(format!("{HISTORY_DATABASE}{suffix}")), dir.join(format!("history.sqlite3{suffix}"))).unwrap();
+        std::fs::copy(work.path().join(format!("{HISTORY_DATABASE}{suffix}")), dir.join(format!("saambha.sqlite3{suffix}"))).unwrap();
     }
     drop(db);
-    let what = "legacy default v1 history.sqlite3 with last reply in WAL";
+    let what = "v1 saambha.sqlite3 with last reply in WAL";
     let _app = start(work, &[("HISTORY_DATABASE", "")], what).await;
-    assert!(!old.exists() && !dir.join("history.sqlite3-wal").exists() && !dir.join("history.sqlite3-shm").exists(),
-        "HIST-1: {what}; expected all legacy files moved; found {:?}", std::fs::read_dir(dir).unwrap().collect::<Vec<_>>());
     assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v3 saambha.sqlite3");
     check_kept("HIST-2", what, &expected, &read_history(&new));
 }

@@ -1,10 +1,9 @@
 //! Saambha's SQLite database (HIST-1, HIST-2), with the chat history and the artifacts in it: opened as it
 //! is, made if there's none, or brought up to the latest schema.
 
-use std::ffi::OsString;
 use std::fs::DirBuilder;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -15,7 +14,6 @@ const SCHEMA: [&str; 3] = [include_str!("database/history.sql"), include_str!("d
 const VERSION: i64 = SCHEMA.len() as i64;
 /// The oldest SQLite with the schema's STRICT tables (and RETURNING).
 const OLDEST_SQLITE: i32 = 3_037_000;
-const LEGACY_NAME: &str = "history.sqlite3";
 
 /// How the database is used.
 #[derive(Clone, Debug)]
@@ -72,28 +70,6 @@ impl Database {
         tx.commit()?;
         Ok(changed)
     }
-}
-
-/// Moves the database at [path] there from its old name in the same folder, if only that's there.
-pub fn move_legacy(path: &Path) -> Result<(), String> {
-    let legacy = path.with_file_name(LEGACY_NAME);
-    if path.exists() || !legacy.exists() {
-        return Ok(());
-    }
-    // The database last: cut short, the next start moves it to the sidecars it needs.
-    for suffix in ["-wal", "-shm", "-journal", ""] {
-        let (from, to) = (with_suffix(&legacy, suffix), with_suffix(path, suffix));
-        if from.exists() {
-            std::fs::rename(&from, &to).map_err(|e| format!("Can't move {} to {}: {e}", from.display(), to.display()))?;
-        }
-    }
-    Ok(())
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = OsString::from(path);
-    name.push(suffix);
-    name.into()
 }
 
 fn version(db: &Connection) -> rusqlite::Result<i64> {
@@ -292,39 +268,5 @@ pub mod tests {
                 assert_eq!(opened.join().unwrap(), Ok(0));
             }
         });
-    }
-
-    // HIST-1
-    #[test]
-    fn a_legacy_database_moves_with_what_its_wal_holds() {
-        let dir = tempfile::tempdir().unwrap();
-        let (used, legacy, path) = (dir.path().join("used.sqlite3"), dir.path().join("history.sqlite3"), dir.path().join("saambha.sqlite3"));
-        let db = version_1(&used);
-        db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0)).unwrap();
-        db.execute("UPDATE conversations SET title = 'In the WAL'", []).unwrap();
-        // As a crash would leave it, its sidecars there.
-        for suffix in ["", "-wal", "-shm"] {
-            std::fs::copy(with_suffix(&used, suffix), with_suffix(&legacy, suffix)).unwrap();
-        }
-
-        move_legacy(&path).unwrap();
-
-        assert!(["", "-wal", "-shm"].iter().all(|suffix| !with_suffix(&legacy, suffix).exists()));
-        assert_eq!(open_in(&dir).unwrap().summaries()[0].title, "In the WAL");
-    }
-
-    // HIST-1
-    #[test]
-    fn a_legacy_database_beside_the_database_or_none_moves_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let (legacy, path) = (dir.path().join("history.sqlite3"), dir.path().join("saambha.sqlite3"));
-        move_legacy(&path).unwrap();
-        assert!(!path.exists());
-        std::fs::write(&legacy, "old").unwrap();
-        std::fs::write(&path, "current").unwrap();
-
-        move_legacy(&path).unwrap();
-
-        assert_eq!((std::fs::read_to_string(&legacy).unwrap(), std::fs::read_to_string(&path).unwrap()), ("old".into(), "current".into()));
     }
 }
