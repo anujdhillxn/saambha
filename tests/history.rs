@@ -227,6 +227,31 @@ async fn a_database_of_another_schema_version_stops_startup() {
     refused(&format!("started with a history database in specs/saambha.sql's tables but user_version {version}"), std::fs::read(&path).unwrap()).await;
 }
 
+/// HIST-2
+#[tokio::test]
+async fn an_empty_version_zero_database_stops_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    // Force SQLite to write a real header even though there are no tables.
+    rusqlite::Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 0;").unwrap();
+    refused("started with an empty SQLite database at user_version 0", std::fs::read(path).unwrap()).await;
+}
+
+/// HIST-2
+#[tokio::test]
+async fn a_populated_version_zero_wal_database_stops_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).unwrap();
+    assert_eq!(mode, "wal", "HIST-2: expected SQLite to enable WAL for the version-0 fixture");
+    db.execute_batch("CREATE TABLE notes (body TEXT);").unwrap();
+    db.execute("INSERT INTO notes VALUES (?)", [word()]).unwrap();
+    // Checkpoint the row into the main file before taking the byte snapshot.
+    db.close().unwrap();
+    refused("started with a populated WAL-mode SQLite database at user_version 0", std::fs::read(path).unwrap()).await;
+}
+
 /// HIST-4, CHAT-8, CHAT-9, CHAT-14
 #[tokio::test]
 async fn a_branch_outlives_its_deleted_source_across_restarts() {

@@ -1,13 +1,16 @@
 //! Saambha's SQLite database (HIST-1, HIST-2), with the chat history and the artifacts in it: opened as it
 //! is, made if there's none, or brought up to the latest schema.
 
+use std::error::Error;
 use std::fs::DirBuilder;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::io::ErrorKind;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use tempfile::NamedTempFile;
 
 /// What each schema version adds to the one before, from version 1.
 const SCHEMA: [&str; 4] = [include_str!("database/history.sql"), include_str!("database/artifacts.sql"), include_str!("database/artifact_data.sql"),
@@ -38,20 +41,18 @@ impl Database {
         DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("Can't make the folder of Saambha's database {}: {e}", dir.display()))?;
         let failed = |e: rusqlite::Error| format!("Can't open Saambha's database {}: {e}", path.display());
         let unreadable = |version: i64| format!("Saambha's database {} is version {version}, which this Saambha can't read", path.display());
-        let fresh = !path.exists();
+        if !path.exists() {
+            create(path, dir, tuning).map_err(|e| format!("Can't make Saambha's database {}: {e}", path.display()))?;
+        }
         // Checked before connect() sets the journal mode, which would write to a database of another version.
-        if !fresh {
-            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
-            db.busy_timeout(tuning.busy).map_err(failed)?;
-            match version(&db).map_err(failed)? {
-                0..=VERSION => {}
-                other => return Err(unreadable(other)),
-            }
+        let checked = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(failed)?;
+        checked.busy_timeout(tuning.busy).map_err(failed)?;
+        match version(&checked).map_err(failed)? {
+            1..=VERSION => {}
+            other => return Err(unreadable(other)),
         }
-        let mut db = connect(path, tuning, OpenFlags::default()).map_err(failed)?;
-        if fresh {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("Can't keep {} private: {e}", path.display()))?;
-        }
+        drop(checked);
+        let mut db = connect(path, tuning).map_err(failed)?;
         upgrade(&mut db).map_err(failed)?;
         match version(&db).map_err(failed)? {
             VERSION => Ok(Database(Mutex::new(db))),
@@ -77,13 +78,22 @@ fn version(db: &Connection) -> rusqlite::Result<i64> {
     db.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
-/// Adds what [db]'s version lacks of the schema, all of it if [db] has no version yet and nothing in it, as
-/// a database just made has (another start may have done it meanwhile, which then stands).
+/// Makes an empty database at [path], in [dir], unless another start makes it first. It's only there once
+/// it's whole, so one without a version is never Saambha's.
+fn create(path: &Path, dir: &Path, tuning: &Tuning) -> Result<(), Box<dyn Error>> {
+    let file = NamedTempFile::new_in(dir)?;
+    upgrade(&mut connect(file.path(), tuning)?)?;
+    match file.persist_noclobber(path) {
+        Err(e) if e.error.kind() != ErrorKind::AlreadyExists => Err(e.error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Adds what [db]'s version lacks of the schema.
 fn upgrade(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let from = version(&tx)?;
-    let empty: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |row| row.get(0))?;
-    if (from > 0 || empty) && from < VERSION {
+    if (0..VERSION).contains(&from) {
         for added in &SCHEMA[from as usize..] {
             tx.execute_batch(added)?;
         }
@@ -94,8 +104,8 @@ fn upgrade(db: &mut Connection) -> rusqlite::Result<()> {
 
 /// Opens the database at [path] as [tuning] says, each change on disk before it's done (before, say,
 /// the command that shuts the PC down).
-fn connect(path: &Path, tuning: &Tuning, flags: OpenFlags) -> rusqlite::Result<Connection> {
-    let db = Connection::open_with_flags(path, flags)?;
+fn connect(path: &Path, tuning: &Tuning) -> rusqlite::Result<Connection> {
+    let db = Connection::open(path)?;
     db.busy_timeout(tuning.busy)?;
     db.pragma_update(None, "foreign_keys", true)?;
     if !db.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))? {
@@ -114,6 +124,7 @@ fn refused(why: &str) -> rusqlite::Error {
 
 #[cfg(test)]
 pub mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
     use super::*;
@@ -176,7 +187,7 @@ pub mod tests {
     fn a_version_1_database_is_upgraded_with_its_history_however_it_was_written() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("saambha.sqlite3");
-        drop(version_1(&path));
+        version_1(&path).pragma_update(None, "journal_mode", "WAL").unwrap();
 
         for _ in 0..2 {
             let history = open_in(&dir).unwrap();
@@ -270,6 +281,23 @@ pub mod tests {
 
     // HIST-2
     #[test]
+    fn a_database_without_a_version_is_refused_by_name_and_left_as_it_is() {
+        let populated = "CREATE TABLE other (x TEXT); INSERT INTO other VALUES ('kept');";
+        for made in ["", "VACUUM;", "PRAGMA journal_mode = WAL;", populated, &format!("PRAGMA journal_mode = WAL; {populated}")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("saambha.sqlite3");
+            Connection::open(&path).unwrap().execute_batch(made).unwrap();
+            let before = std::fs::read(&path).unwrap();
+
+            let why = open_in(&dir).err().unwrap();
+
+            assert!(why.contains("version 0") && why.contains(&path.display().to_string()), "{made}: {why}");
+            assert!(std::fs::read(&path).unwrap() == before, "{made}: the database changed");
+        }
+    }
+
+    // HIST-2
+    #[test]
     fn a_file_that_isnt_sqlite_is_refused_by_name_and_left_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("saambha.sqlite3");
@@ -293,5 +321,8 @@ pub mod tests {
                 assert_eq!(opened.join().unwrap(), Ok(0));
             }
         });
+
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(files, ["saambha.sqlite3"]);
     }
 }
