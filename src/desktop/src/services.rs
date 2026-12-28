@@ -6,7 +6,7 @@ use std::sync::Arc;
 use json_blocks::{ActionRegistry, ProviderRegistry};
 
 use crate::agent::{Answer, Assistant, Options};
-use crate::history::ChatHistory;
+use crate::history::{ChatHistory, Took};
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
 use crate::agent::harnesses::{Harnesses, Overrides};
@@ -273,9 +273,9 @@ impl Services {
                 answer => self.checked(&*assistant, &conversation, answer, options, &steps, &run).await,
             }
         }).await;
-        let (steps, usage) = steps.taken();
+        let took = steps.taken(&picks.harness);
         // Kept before the panel is told the command is done, so it shows the reply.
-        let saved = self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
+        let saved = self.answer_in(&conversation, exchange, reply.clone(), took).await;
         let speak = run.answer(&reply) || speak;
         drop(run);
         if how.ui {
@@ -330,11 +330,11 @@ impl Services {
         self.in_history(move |history| history.asked(&said, automatic, &conversation)).await
     }
 
-    /// Keeps [reply] to the [exchange] in [conversation], if it's kept in the history, and the [steps] and [usage] it took.
-    async fn answer_in(self: &Arc<Self>, conversation: &str, exchange: Option<i64>, reply: Reply, steps: Vec<String>, usage: Option<crate::agent::Usage>) -> bool {
+    /// Keeps [reply] to the [exchange] in [conversation], if it's kept in the history, and what it [took].
+    async fn answer_in(self: &Arc<Self>, conversation: &str, exchange: Option<i64>, reply: Reply, took: Took) -> bool {
         let Some(exchange) = exchange else { return false };
         let conversation = conversation.to_string();
-        self.in_history(move |history| history.answered(&conversation, exchange, &reply, steps, usage)).await
+        self.in_history(move |history| history.answered(&conversation, exchange, &reply, took)).await
     }
 
     /// Compacts [conversation], which [agent] runs with [picks], if it fills more than auto_compact of its
@@ -360,6 +360,7 @@ impl Services {
     /// [agent]'s answer to [text] in [conversation] with [options], unless [run] is stopped first (which
     /// kills the agent's run).
     async fn ask(&self, agent: &dyn Assistant, conversation: &str, text: &str, options: &Options, steps: &StepTracker, run: &Run) -> Answer {
+        steps.asked();
         let on_event = |event| steps.on_event(event);
         let mut stream = steps.stream.subscribe();
         let render = async {

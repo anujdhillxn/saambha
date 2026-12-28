@@ -135,9 +135,9 @@ impl Services {
             }
             Err(why) => (format!("blocked: it couldn't start: {why}"), Some(exchange)),
         };
-        let (steps, usage) = steps.taken();
+        let took = steps.taken(&self.team.worker(conversation).and_then(|worker| worker.runs).map(|(harness, _)| harness).unwrap_or_default());
         let reply = reply::plain(&said);
-        self.answer_in(conversation, exchange, reply.clone(), steps, usage).await;
+        self.answer_in(conversation, exchange, reply.clone(), took).await;
         if run.answer(&reply) {
             self.speaker.speak(&reply.summary);
         }

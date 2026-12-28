@@ -9,6 +9,7 @@ mod schema;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -21,6 +22,9 @@ use app_server::AppServer;
 
 /// The context window of a model models_cache.json doesn't list.
 const DEFAULT_WINDOW: usize = 272_000;
+
+/// How long a thread just forked has to report what it has used, which it does at once if at all.
+const FORK_USAGE_WAIT: Duration = Duration::from_secs(2);
 
 const SCHEMA_INSTRUCTIONS: &str = "\n\nFor the strict output schema, use null for omitted values where it's allowed, else empty strings and arrays, and name/value pairs for fields. In a flat reply, null in an entry that fills a stub keeps what the stub has. Files used by ref keep the original format.";
 
@@ -214,6 +218,7 @@ impl Codex {
                 _ => {}
             }
         }
+        on_event(Event::Point(turn.into()));
         let mut combined = 0;
         if let Some(total) = cumulative {
             sessions.save_totals(conversation, id, &total);
@@ -256,19 +261,41 @@ impl Codex {
         params
     }
 
-    async fn fork_thread(&self, from: &str, to: &str) -> Result<(), String> {
+    /// Forks the thread of [from] for [to]: up to the turn [at], if it's given.
+    async fn fork_thread(&self, from: &str, to: &str, at: Option<&str>) -> Result<(), String> {
         let sessions = &self.base.sessions;
         let thread = sessions.get(from).ok_or("there's no thread to fork")?;
         let model = (self.base.picks)(from).model;
         let mut server = self.app_server(to).await?;
-        let result = server.request("thread/fork", self.thread_params(Some(&thread), &model)).await?;
+        let mut params = self.thread_params(Some(&thread), &model);
+        if let Some(at) = at { params["lastTurnId"] = json!(at); }
+        let result = server.request("thread/fork", params).await?;
         let fork = result["thread"]["id"].as_str().filter(|id| !id.is_empty() && *id != thread)
             .ok_or("Codex didn't return a new thread")?;
+        if at.is_some() {
+            sessions.write(to, fork)?;
+            match tokio::time::timeout(FORK_USAGE_WAIT, server.thread_usage(fork)).await {
+                Ok(Ok(usage)) => self.keep_usage(to, fork, &usage, &model),
+                _ => log::warn!("Codex didn't tell what the fork {fork} has used"),
+            }
+            return Ok(());
+        }
         sessions.fork(from, &thread, to, fork)?;
         if let Some(context) = self.context(from) {
             self.base.sessions.save_context(to, context);
         }
         Ok(())
+    }
+
+    /// Keeps the [usage] Codex reports of [thread], [conversation]'s, which runs [model]: its totals and context.
+    fn keep_usage(&self, conversation: &str, thread: &str, usage: &Value, model: &str) {
+        if let Some(total) = totals(&usage["total"]) {
+            self.base.sessions.save_totals(conversation, thread, &total);
+        }
+        if let Some(used) = last_request_size(&usage["last"]) {
+            let window = usage["modelContextWindow"].as_u64().filter(|&n| n > 0).map_or_else(|| self.context_window(model), |n| n as usize);
+            self.base.sessions.save_context(conversation, Context { used, window });
+        }
     }
 
     /// Compacts [thread], [conversation]'s, with [model] through Codex's app server, and keeps the context
@@ -386,11 +413,13 @@ impl Assistant for Codex {
         })
     }
 
-    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(self.base.one_at_a_time(from, async move {
-            tokio::time::timeout(self.base.timeout, self.fork_thread(from, to)).await
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str, at: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+        let fork = async move {
+            tokio::time::timeout(self.base.timeout, self.fork_thread(from, to, at)).await
                 .unwrap_or_else(|_| Err(format!("fork took over {}s", self.base.timeout.as_secs())))
-        }))
+        };
+        // A run going on is past the point, so there's no waiting for it.
+        if at.is_some() { Box::pin(fork) } else { Box::pin(self.base.one_at_a_time(from, fork)) }
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -443,7 +472,6 @@ fn turn_usage(mut total: Usage, previous: Option<&Usage>, seconds: f64) -> Usage
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::time::Duration;
 
     use super::*;
     use crate::agent::tests::{Fakes, fake, harness};
@@ -482,7 +510,7 @@ mod tests {
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: play music"}"#.into()));
         assert_eq!(&events[..2], [Event::ToolUse("bash: ls skills".into()), Event::Text("Looking at the skills.".into())]);
-        let [_, _, Event::Delta { start: true, .. }, Event::Usage(got)] = &events[..] else { panic!("expected one step, commentary and usage: {events:?}") };
+        let [_, _, Event::Delta { start: true, .. }, Event::Point(_), Event::Usage(got)] = &events[..] else { panic!("expected one step, commentary and usage: {events:?}") };
         assert_eq!(Usage { seconds: 0.0, ..got.clone() },
             Usage { turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 5, ..Usage::default() });
     }
@@ -501,7 +529,7 @@ mod tests {
         assert_eq!(steering.taken(), 1);
         let steer = &rpc(&fakes)[4];
         assert_eq!((&steer["method"], &steer["params"]),
-                   (&json!("turn/steer"), &json!({"threadId": "thread-1", "expectedTurnId": "current", "input": [{"type": "text", "text": "and tea"}]})));
+                   (&json!("turn/steer"), &json!({"threadId": "thread-1", "expectedTurnId": "turn-1", "input": [{"type": "text", "text": "and tea"}]})));
     }
 
     // CHAT-18
@@ -813,7 +841,7 @@ mod tests {
     async fn a_hung_compaction_times_out() {
         let fakes = Fakes::default();
         let mut base = harness(&fakes, "codex", "gpt-test", "off");
-        base.timeout = Duration::from_secs(1);
+        base.timeout = Duration::from_secs(2);
         let codex = codex_with(&fakes, base);
         ask(&codex, "c1", "hi").await;
         fakes.set_mode("codex", "hang");
@@ -830,7 +858,7 @@ mod tests {
         let fakes = Fakes::default();
         let agent = codex(&fakes);
         ask(&agent, "c1", "first").await;
-        agent.branch("c1", "c2").await.unwrap();
+        agent.branch("c1", "c2", None).await.unwrap();
 
         let messages = rpc(&fakes);
         assert_eq!(messages[6]["method"], "thread/fork");
@@ -847,6 +875,48 @@ mod tests {
                 Usage { turns: 1, input_tokens: 10, output_tokens: 7, cache_read_tokens: 40, cache_write_tokens: 4, ..Usage::default() });
             assert_eq!(restarted.context(conversation).unwrap().used, 50);
         }
+    }
+
+    // CHAT-42, CHAT-27
+    #[tokio::test]
+    async fn a_fork_cut_at_a_reply_knows_what_was_said_up_to_there_and_counts_its_usage_from_there() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        let usage = |input: u64| std::fs::write(fakes.workspace.join("codex_usage"), json!({"inputTokens": input}).to_string()).unwrap();
+        let mut points = Vec::new();
+        for (text, input) in [("one", 100), ("two", 250), ("three", 900)] {
+            usage(input);
+            points.extend(ask(&agent, "c1", text).await.1.into_iter().filter_map(|e| if let Event::Point(at) = e { Some(at) } else { None }));
+        }
+        let knows = || -> Value {
+            let log = std::fs::read_to_string(fakes.workspace.join("codex_knows.jsonl")).unwrap();
+            serde_json::from_str::<Value>(log.lines().last().unwrap()).unwrap()["knows"].clone()
+        };
+        let said = |text: &str| json!({"say": format!("You said: {text}")}).to_string();
+
+        agent.branch("c1", "c2", Some(&points[1])).await.unwrap();
+        agent.branch("c2", "c3", Some(&points[0])).await.unwrap(); // a fork keeps its turns' ids
+        assert!(agent.branch("c2", "c4", Some(&points[2])).await.unwrap_err().contains("turn not found"));
+        assert!(!agent.knows("c4"));
+
+        usage(260);
+        let (_, events) = ask(&agent, "c2", "over here").await;
+        assert_eq!(knows(), json!(["one", said("one"), "two", said("two")]));
+        assert!(matches!(events.last(), Some(Event::Usage(Usage { input_tokens: 10, .. }))), "{events:?}");
+        ask(&agent, "c3", "and here").await;
+        assert_eq!(knows(), json!(["one", said("one")]));
+    }
+
+    // CHAT-41
+    #[tokio::test]
+    async fn a_cut_doesnt_wait_for_the_run_going_on() {
+        let fakes = Fakes::default();
+        let agent = codex(&fakes);
+        ask(&agent, "c1", "one").await;
+
+        let cut = agent.base.one_at_a_time("c1", agent.branch("c1", "c2", Some("turn-1"))).await;
+
+        cut.unwrap();
     }
 
     // CHAT-27
@@ -870,13 +940,13 @@ mod tests {
         ask(&agent, "c1", "first").await;
         fakes.set_mode("codex", "fail-fork");
 
-        assert!(agent.branch("c1", "c2").await.unwrap_err().contains("fork failed"));
+        assert!(agent.branch("c1", "c2", None).await.unwrap_err().contains("fork failed"));
         assert_eq!(agent.base.sessions.get("c1").as_deref(), Some("thread-1"));
         assert!(!agent.knows("c2"));
     }
 
     #[tokio::test]
     async fn a_missing_thread_cant_branch() {
-        assert!(codex(&Fakes::default()).branch("c1", "c2").await.is_err());
+        assert!(codex(&Fakes::default()).branch("c1", "c2", None).await.is_err());
     }
 }

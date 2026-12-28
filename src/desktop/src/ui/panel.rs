@@ -461,7 +461,7 @@ impl Panel {
         });
     }
 
-    fn act_on(&self, act: Act, message: &Message) {
+    fn act_on(self: &Rc<Self>, act: Act, message: &Message) {
         let runs = &self.server.services.runs;
         match (act, &message.kind) {
             (Act::Steer, Kind::Waiting(id, _)) => runs.steer(*id),
@@ -474,12 +474,37 @@ impl Panel {
             (Act::UseAgain, _) => if let Some(chat) = self.content() {
                 self.composer.use_again(&chat.text(message));
             },
+            (Act::Branch, kind) => if let Some((before, chat)) = message.branch.zip(self.content()) {
+                let draft = if *kind == Kind::Reply { drafts::Draft::default() } else { chat.draft_of(message) };
+                self.branch(chat.window.borrow().session.clone(), before, draft);
+            },
             _ => {}
         }
     }
 
+    /// Opens a new conversation with what [session] holds before the exchange [before], and [draft] in its input.
+    fn branch(self: &Rc<Self>, session: String, before: i64, draft: drafts::Draft) {
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
+        glib::spawn_future_local(async move {
+            server.branch_before(&session, before).await;
+            let Some(panel) = panel.upgrade() else { return };
+            panel.show_opened();
+            if draft != drafts::Draft::default() {
+                panel.composer.edit(draft);
+            }
+        });
+    }
+
+    /// Shows the conversation just opened, in place of a task or an artifact.
+    fn show_opened(self: &Rc<Self>) {
+        self.state.viewing.replace(None);
+        self.close_artifact();
+        self.show(None);
+        self.focus();
+    }
+
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, mut artifacts, artifact, chats, mut artifact_chats } = view;
+        let View { current, listings, tasks, conversation, rows, branchable, task, task_runs, run_task, context, worker, mut artifacts, artifact, chats, mut artifact_chats } = view;
         self.composer.shows(current.clone());
         if current.is_some() && artifact.is_none() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
@@ -517,6 +542,7 @@ impl Panel {
             self.show_chat(conversation.map(|c| c.page).unwrap_or_default(), rows, run_task);
             let activity = self.activity.borrow();
             if let Some((chat, current)) = self.content().zip(current.as_deref()) {
+                chat.branchable.set(branchable);
                 chat.show_waiting(activity.waiting_in(current), activity.unsteerable.get(current).copied());
             }
         }

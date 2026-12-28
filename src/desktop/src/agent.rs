@@ -38,6 +38,8 @@ pub enum Event {
     Text(String),
     /// A step it takes, a tool it runs, as [step] tells it.
     ToolUse(String),
+    /// Where its session is with its reply in it, which [Assistant::branch] can cut it at.
+    Point(String),
     /// What the run took, once it's done, from harnesses that report it.
     Usage(Usage),
 }
@@ -163,8 +165,9 @@ pub trait Assistant: Send + Sync {
     }
     /// Whether it has a session of [conversation] to carry on; else it starts one, handed the chat so far.
     fn knows(&self, conversation: &str) -> bool;
-    /// Copies its session of [from] for [to], a branch of it.
-    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>>;
+    /// Copies its session of [from] for [to], a branch of it: up to the point [at], if it's given, which fails if
+    /// the session doesn't have it.
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str, at: Option<&'a str>) -> BoxFuture<'a, Result<(), String>>;
     /// How much of the model's context [conversation] fills, where the harness knows.
     fn context(&self, _conversation: &str) -> Option<Context> {
         None
@@ -354,13 +357,16 @@ impl Harness {
     }
 
     /// Carries [from] on in [to], in a copy of its session as the session [new]: [file] is a session's
-    /// file, and what's in it names its session.
-    pub fn branch(&self, from: &str, to: &str, new: &str, file: impl Fn(&str) -> PathBuf) -> Result<(), String> {
+    /// file, and what's in it names its session. With [last], a field and its value, the copy ends at the record
+    /// that has it.
+    pub fn branch(&self, from: &str, to: &str, new: &str, last: Option<(&str, &str)>, file: impl Fn(&str) -> PathBuf) -> Result<(), String> {
         let old = self.sessions.get(from).ok_or("it has no session of the conversation")?;
         let (source, into) = (file(&old), file(new));
-        transcript::copy(&source, &into, &old, new)
+        transcript::copy(&source, &into, &old, new, last)
             .map_err(|e| format!("can't copy {} to {}: {e}", source.display(), into.display()))?;
-        self.sessions.fork(from, &old, to, new).inspect_err(|_| {
+        // The totals are the whole session's.
+        let kept = if last.is_some() { self.sessions.write(to, new) } else { self.sessions.fork(from, &old, to, new) };
+        kept.inspect_err(|_| {
             let _ = std::fs::remove_file(into);
         })
     }
@@ -760,7 +766,7 @@ pub mod tests {
 "#).unwrap();
         base.sessions.set("c1", "a1");
 
-        base.branch("c1", "c2", "b2", file).unwrap();
+        base.branch("c1", "c2", "b2", None, file).unwrap();
 
         let copy = std::fs::read_to_string(file("b2")).unwrap();
         let records: Vec<Value> = copy.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -769,9 +775,9 @@ pub mod tests {
             serde_json::json!({"sessionId":"b2","message":{"type":"tool_result","content":"a1","sessionId":"a1"}}),
         ]);
         assert_eq!(base.sessions.get("c2").as_deref(), Some("b2"));
-        assert!(base.branch("c3", "c4", "d4", file).is_err()); // no session to copy
+        assert!(base.branch("c3", "c4", "d4", None, file).is_err()); // no session to copy
         base.sessions.set("c5", "gone");
-        assert!(base.branch("c5", "c6", "f6", file).is_err()); // its file is missing
+        assert!(base.branch("c5", "c6", "f6", None, file).is_err()); // its file is missing
         assert_eq!(base.sessions.get("c6"), None);
     }
 
@@ -784,14 +790,14 @@ pub mod tests {
         let mut bytes = "not json\r\n".repeat(2000).into_bytes();
         bytes.push(0xff);
         std::fs::write(file("old"), &bytes).unwrap();
-        assert!(base.branch("c1", "c2", "new", file).is_err());
+        assert!(base.branch("c1", "c2", "new", None, file).is_err());
         assert!(!file("new").exists());
         assert!(!base.knows("c2"));
 
         bytes.pop();
         bytes.extend_from_slice(br#"{ "sessionId": "other" }"#);
         std::fs::write(file("old"), &bytes).unwrap();
-        base.branch("c1", "c2", "new", file).unwrap();
+        base.branch("c1", "c2", "new", None, file).unwrap();
         assert_eq!(std::fs::read(file("new")).unwrap(), bytes);
     }
 

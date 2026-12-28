@@ -242,7 +242,7 @@ impl Assistant for Agy {
         options.only(&["system_prompt", "raw", "history", "max_turns", "tools", "mcp_servers"])
     }
 
-    fn branch<'a>(&'a self, _from: &'a str, _to: &'a str) -> BoxFuture<'a, Result<(), String>> {
+    fn branch<'a>(&'a self, _from: &'a str, _to: &'a str, _at: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move { Err("agy can't copy a conversation".to_string()) })
     }
 
@@ -615,7 +615,7 @@ mod tests {
 
     #[tokio::test]
     async fn it_cant_branch() {
-        assert!(agy(&Fakes::default()).branch("c1", "c2").await.is_err());
+        assert!(agy(&Fakes::default()).branch("c1", "c2", None).await.is_err());
     }
 
     #[tokio::test]

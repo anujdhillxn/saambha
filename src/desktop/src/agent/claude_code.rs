@@ -126,6 +126,7 @@ impl ClaudeCode {
             })
         });
         let mut reply = String::new();
+        let mut point = None; // the last record of its reply in the transcript
         let mut succeeded = false;
         let mut error = None;
         let mut start = true;
@@ -159,6 +160,7 @@ impl ClaudeCode {
                 }
             }
             Some("assistant") => {
+                point = event["uuid"].as_str().map(String::from);
                 for block in event["message"]["content"].as_array().into_iter().flatten() {
                     match block["type"].as_str() {
                         Some("text") => {
@@ -218,6 +220,9 @@ impl ClaudeCode {
                         sessions.save_totals(conversation, id, &Usage { cost_usd, ..Usage::default() });
                     }
                 }
+                if let Some(point) = point.take() {
+                    on_event(Event::Point(point));
+                }
                 on_event(Event::Usage(used));
                 // the model's context window, kept for context()
                 let window = event["modelUsage"].as_object().and_then(|models| models.values().filter_map(|m| m["contextWindow"].as_u64()).max());
@@ -261,8 +266,10 @@ impl Assistant for ClaudeCode {
         options.only(&["system_prompt", "raw", "history", "max_turns", "tools", "mcp_servers"])
     }
 
-    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.base.branch(from, to, &(self.new_session_id)(), |session| self.transcripts.join(format!("{session}.jsonl"))) })
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str, at: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.base.branch(from, to, &(self.new_session_id)(), at.map(|at| ("uuid", at)), |session| self.transcripts.join(format!("{session}.jsonl")))
+        })
     }
 
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -444,7 +451,9 @@ mod tests {
         let reply = claude(&fakes).ask("c1", "what time is it", &|e| events.lock().unwrap().push(e)).await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
-        assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Delta { start: true, text: "{".into() }, Event::Text(r#"{"say":"You said: what time is it"}"#.into()),
+        let mut events = events.into_inner().unwrap();
+        assert!(matches!(events.remove(3), Event::Point(_)));
+        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Delta { start: true, text: "{".into() }, Event::Text(r#"{"say":"You said: what time is it"}"#.into()),
             Event::Usage(Usage { cost_usd: 0.0123, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400 })]);
     }
 
@@ -625,7 +634,7 @@ mod tests {
                 cost_usd: 0.25, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400,
             })));
             if price == "1.5" {
-                agent.branch("c1", "c2").await.unwrap();
+                agent.branch("c1", "c2", None).await.unwrap();
             }
         }
     }
@@ -638,7 +647,7 @@ mod tests {
         let source = claude.transcripts.join("sess-1.jsonl");
         let original = std::fs::read_to_string(&source).unwrap();
 
-        claude.branch("c1", "c2").await.unwrap();
+        claude.branch("c1", "c2", None).await.unwrap();
         claude.ask("c2", "over here", &|_| {}).await;
 
         let copy = std::fs::read_to_string(claude.transcripts.join("sess-2.jsonl")).unwrap();
@@ -648,7 +657,39 @@ mod tests {
         assert_eq!(records[3]["message"]["content"], "over here");
         assert_eq!(std::fs::read_to_string(source).unwrap(), original);
         assert_eq!(fakes.calls("claude")[1].after("--resume"), "sess-2");
-        assert!(claude.branch("none", "c3").await.is_err());
+        assert!(claude.branch("none", "c3", None).await.is_err());
+    }
+
+    // CHAT-42, CHAT-27
+    #[tokio::test]
+    async fn a_branch_cut_at_a_reply_knows_what_was_said_up_to_there_and_pays_from_there() {
+        let fakes = Fakes::default();
+        let claude = claude(&fakes);
+        let price = |price: &str| std::fs::write(fakes.workspace.join("claude_price"), price).unwrap();
+        let events = Mutex::new(Vec::new());
+        for (text, total) in [("one", "1"), ("two", "2"), ("three", "4")] {
+            price(total);
+            claude.ask("c1", text, &|e| events.lock().unwrap().push(e)).await;
+        }
+        let points: Vec<String> = events.into_inner().unwrap().into_iter().filter_map(|e| if let Event::Point(at) = e { Some(at) } else { None }).collect();
+        let knows = || -> Value {
+            let log = std::fs::read_to_string(fakes.workspace.join("claude_knows.jsonl")).unwrap();
+            serde_json::from_str::<Value>(log.lines().last().unwrap()).unwrap()["knows"].clone()
+        };
+        let said = |text: &str| serde_json::json!({"say": format!("You said: {text}")}).to_string();
+
+        claude.branch("c1", "c2", Some(&points[1])).await.unwrap();
+        claude.branch("c2", "c3", Some(&points[0])).await.unwrap();
+        assert!(claude.branch("c2", "c4", Some(&points[2])).await.is_err());
+        assert!(!claude.knows("c4"));
+
+        price("1.5"); // the copy has the price up to the reply before the one it's cut at
+        let paid = Mutex::new(None);
+        claude.ask("c2", "over here", &|e| if let Event::Usage(usage) = e { *paid.lock().unwrap() = Some(usage.cost_usd) }).await;
+        assert_eq!(paid.into_inner().unwrap(), Some(0.5));
+        assert_eq!(knows(), serde_json::json!(["one", said("one"), "two", said("two")]));
+        claude.ask("c3", "and here", &|_| {}).await;
+        assert_eq!(knows(), serde_json::json!(["one", said("one")]));
     }
 
     // CHAT-14
@@ -657,13 +698,13 @@ mod tests {
         let fakes = Fakes::default();
         let agent = claude(&fakes);
         agent.base.sessions.set("c1", "old");
-        assert!(agent.branch("c1", "c2").await.is_err());
+        assert!(agent.branch("c1", "c2", None).await.is_err());
         assert!(!agent.knows("c2"));
 
         agent.ask("c1", "original", &|_| {}).await;
         std::fs::create_dir(agent.transcripts.join("sess-2.jsonl")).unwrap();
 
-        assert!(agent.branch("c1", "c3").await.is_err());
+        assert!(agent.branch("c1", "c3", None).await.is_err());
         assert!(!agent.knows("c3"));
     }
 

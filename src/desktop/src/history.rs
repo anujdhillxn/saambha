@@ -42,6 +42,22 @@ impl Entry {
     }
 }
 
+/// Where a reply ended in the session of the harness that gave it, which the session can be cut at (CHAT-42).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Point {
+    pub harness: String,
+    /// The harness's own id for it.
+    pub at: String,
+}
+
+/// What a run leaves with its reply.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Took {
+    pub steps: Vec<String>,
+    pub usage: Option<Usage>,
+    pub point: Option<Point>,
+}
+
 /// A conversation, as the sidebar knows it without reading its exchanges.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
@@ -117,16 +133,17 @@ impl ChatHistory {
         })
     }
 
-    /// Keeps [reply] to the exchange [id] in [conversation], and the [steps] and [usage] it took. One
-    /// whose conversation was deleted meanwhile isn't kept.
-    pub fn answered(&self, conversation: &str, id: i64, reply: &Reply, steps: Vec<String>, usage: Option<Usage>) -> bool {
-        let steps = serde_json::to_string(&steps).expect("steps as JSON");
-        let usage = usage.map(|usage| serde_json::to_string(&usage).expect("usage as JSON"));
+    /// Keeps [reply] to the exchange [id] in [conversation], and what it [took]. One whose conversation was
+    /// deleted meanwhile isn't kept.
+    pub fn answered(&self, conversation: &str, id: i64, reply: &Reply, took: Took) -> bool {
+        let steps = serde_json::to_string(&took.steps).expect("steps as JSON");
+        let usage = took.usage.map(|usage| serde_json::to_string(&usage).expect("usage as JSON"));
+        let point = took.point.map(|point| serde_json::to_string(&point).expect("a point as JSON")).unwrap_or_default();
         let kept = self.db.write(|tx| {
             let changed = tx.execute(
-                "UPDATE exchanges SET reply = ?1, details = ?2, next_command = ?3, steps_json = ?4, usage_json = ?5 \
-                 WHERE id = ?6 AND conversation_id = (SELECT id FROM conversations WHERE session = ?7)",
-                params![reply.summary, reply.details, reply.next, steps, usage, id, conversation])?;
+                "UPDATE exchanges SET reply = ?1, details = ?2, next_command = ?3, steps_json = ?4, usage_json = ?5, session_point = ?6 \
+                 WHERE id = ?7 AND conversation_id = (SELECT id FROM conversations WHERE session = ?8)",
+                params![reply.summary, reply.details, reply.next, steps, usage, point, id, conversation])?;
             if changed == 1 {
                 first_answered(tx, conversation)?;
             }
@@ -228,18 +245,34 @@ impl ChatHistory {
         });
     }
 
-    /// Copies the conversation [from], with its title, as [to]'s beginning: a branch of it.
-    pub fn branch(&self, from: &str, to: &str) {
+    /// Where the last exchange of [conversation] before the exchange [before] ended in its harness's session, if
+    /// that's known; None if there's no exchange before it.
+    pub fn point_before(&self, conversation: &str, before: i64) -> Option<Option<Point>> {
+        let point: String = self.db.read(|db| {
+            db.prepare_cached("SELECT session_point FROM exchanges WHERE conversation_id = (SELECT id FROM conversations WHERE session = ?1) \
+                                AND id < ?2 ORDER BY id DESC LIMIT 1")?
+                .query_row(params![conversation, before], |row| row.get(0)).optional()
+        }).flatten()?;
+        Some(if point.is_empty() { None } else { json(&point, "session point") })
+    }
+
+    /// Copies the conversation [from], with its title, as [to]'s beginning: a branch of it, with only the
+    /// exchanges before the exchange [before], if it's given.
+    pub fn branch(&self, from: &str, to: &str, before: Option<i64>) {
         let copied = self.db.write(|tx| {
             let Some(id) = tx.query_row(
                 "INSERT INTO conversations(session, title, first_at, last_at, first_answered) \
                  SELECT ?2, title, first_at, last_at, first_answered FROM conversations WHERE session = ?1 RETURNING id",
                 params![from, to], |row| row.get::<_, i64>(0)).optional()? else { return Ok(()) };
             tx.execute(
-                "INSERT INTO exchanges(conversation_id, asked_at, automatic, said, reply, details, next_command, steps_json, usage_json, origin) \
-                 SELECT ?1, asked_at, automatic, said, reply, details, next_command, steps_json, usage_json, CASE WHEN origin = '' THEN ?2 ELSE origin END \
-                 FROM exchanges WHERE conversation_id = (SELECT id FROM conversations WHERE session = ?2) ORDER BY id",
-                params![id, from])?;
+                "INSERT INTO exchanges(conversation_id, asked_at, automatic, said, reply, details, next_command, steps_json, usage_json, origin, session_point) \
+                 SELECT ?1, asked_at, automatic, said, reply, details, next_command, steps_json, usage_json, CASE WHEN origin = '' THEN ?2 ELSE origin END, session_point \
+                 FROM exchanges WHERE conversation_id = (SELECT id FROM conversations WHERE session = ?2) AND id < ?3 ORDER BY id",
+                params![id, from, before.unwrap_or(i64::MAX)])?;
+            if before.is_some() {
+                tx.execute("UPDATE conversations SET last_at = (SELECT asked_at FROM exchanges WHERE conversation_id = ?1 ORDER BY id DESC LIMIT 1) WHERE id = ?1", [id])?;
+                first_answered(tx, to)?;
+            }
             Ok(())
         });
         if let Err(e) = copied {
@@ -345,9 +378,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let (history, _) = history(&dir);
             let odd = history.asked("odd", false, "a");
-            history.answered("a", odd, &reply("Odd", ""), vec!["skill spotify".into()], None);
+            history.answered("a", odd, &reply("Odd", ""), Took { steps: vec!["skill spotify".into()], ..Took::default() });
             let fine = history.asked("fine", false, "a");
-            history.answered("a", fine, &reply("Fine", ""), vec!["skill spotify".into()], None);
+            history.answered("a", fine, &reply("Fine", ""), Took { steps: vec!["skill spotify".into()], ..Took::default() });
             history.db.write(|tx| tx.execute("UPDATE exchanges SET steps_json = ?1, usage_json = ?2 WHERE id = ?3", params![steps, usage, odd])).unwrap();
 
             let shown = history.page("a", None, 10).entries;
@@ -384,8 +417,8 @@ mod tests {
         let other = history.asked("louder", false, "c2");
         assert_eq!(history.entries()[0], Entry { id: asked, ..Entry::exchange(1000.0, "play music", "", "", "c1") });
 
-        assert!(history.answered("c1", asked, &reply("Playing", "More."), vec!["skill spotify".into()], None));
-        assert!(!history.answered("c1", other, &reply("Not this one", ""), Vec::new(), None));
+        assert!(history.answered("c1", asked, &reply("Playing", "More."), Took { steps: vec!["skill spotify".into()], ..Took::default() }));
+        assert!(!history.answered("c1", other, &reply("Not this one", ""), Took::default()));
 
         assert_eq!(history.entries()[0], Entry { id: asked, steps: vec!["skill spotify".into()], ..Entry::exchange(1000.0, "play music", "Playing", "More.", "c1") });
         assert_eq!(history.entries()[1], Entry { id: other, ..Entry::exchange(1060.0, "louder", "", "", "c2") });
@@ -398,7 +431,7 @@ mod tests {
         let asked = history.asked("play music", false, "c1");
         history.delete("c1");
 
-        history.answered("c1", asked, &reply("Playing", ""), Vec::new(), None);
+        history.answered("c1", asked, &reply("Playing", ""), Took::default());
 
         assert!(!history.has("c1"));
         assert_eq!(history.entries(), []);
@@ -411,7 +444,7 @@ mod tests {
         add(&history, "a1", &reply("ok", "before"), "a");
         add(&history, "b1", &reply("ok", ""), "b");
 
-        history.branch("a", "c");
+        history.branch("a", "c", None);
         now.store(2000, Ordering::SeqCst);
         add(&history, "c2", &reply("ok", ""), "c");
         let copy = history.page("c", None, 10).entries[0].id;
@@ -423,6 +456,38 @@ mod tests {
         assert_eq!((copied.details.as_str(), copied.origin.as_str()), ("ticked", "a"));
     }
 
+    // CHAT-41, CHAT-42
+    #[test]
+    fn a_branch_from_a_message_ends_there_and_keeps_where_its_replies_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let (history, now) = history(&dir);
+        let first = history.asked("a1", false, "a");
+        assert_eq!((history.point_before("a", first), history.point_before("a", first + 1)), (None, Some(None)));
+        now.store(1060, Ordering::SeqCst);
+        let second = history.asked("a2", false, "a"); // the run of the first was given it
+        let point = Point { harness: "claude".into(), at: "u2".into() };
+        history.answered("a", second, &reply("ok", ""), Took { point: Some(point.clone()), ..Took::default() });
+        now.store(2000, Ordering::SeqCst);
+        add(&history, "a3", &reply("ok", ""), "a");
+        history.titled("a", "Tea");
+
+        history.branch("a", "b", Some(second + 1));
+        history.branch("b", "c", None);
+        history.branch("a", "d", Some(second));
+
+        let copied = |session: &str| {
+            let summary = history.summaries().into_iter().find(|s| s.session == session).unwrap();
+            let said: Vec<String> = history.page(session, None, 10).entries.into_iter().map(|e| e.said).collect();
+            (said.join(" "), summary.title, summary.last_at, summary.first_answered)
+        };
+        assert_eq!(copied("b"), ("a1 a2".into(), "Tea".into(), 1060.0, true));
+        assert_eq!(copied("d"), ("a1".into(), "Tea".into(), 1000.0, false));
+        assert_eq!(copied("a"), ("a1 a2 a3".into(), "Tea".into(), 2000.0, true));
+        assert_eq!((history.point_before("b", i64::MAX), history.point_before("c", i64::MAX)), (Some(Some(point.clone())), Some(Some(point))));
+        history.db.write(|tx| tx.execute("UPDATE exchanges SET session_point = '[1]'", [])).unwrap();
+        assert_eq!(history.point_before("b", i64::MAX), Some(None));
+    }
+
     #[test]
     fn a_title_is_kept_and_branches_keep_it_whenever_it_comes() {
         let dir = tempfile::tempdir().unwrap();
@@ -431,10 +496,10 @@ mod tests {
         history.asked("play some music", false, "d"); // the same, at the same time, elsewhere
         history.asked("louder", false, "a");
 
-        history.branch("a", "b");
+        history.branch("a", "b", None);
         history.titled("a", "Music playback");
-        history.branch("a", "c");
-        history.branch("c", "e");
+        history.branch("a", "c", None);
+        history.branch("c", "e", None);
 
         let mut titled: Vec<_> = history.summaries().into_iter().filter(|s| s.title == "Music playback").map(|s| s.session).collect();
         titled.sort();
@@ -495,7 +560,7 @@ mod tests {
         let summary = |history: &ChatHistory| history.summaries().into_iter().next().unwrap();
         assert_eq!(summary(&history), Summary { session: "a".into(), title: String::new(), first_at: 1000.0, last_at: 1060.0, first_answered: false });
 
-        history.answered("a", second, &reply("Hi", ""), Vec::new(), None); // the run of the first was given the second (CHAT-39)
+        history.answered("a", second, &reply("Hi", ""), Took::default()); // the run of the first was given the second (CHAT-39)
         assert!(summary(&history).first_answered);
         assert_eq!(history.first_reply("a"), Some(("Hi".into(), String::new())));
         assert_eq!(history.first_said("a").as_deref(), Some("hi"));
@@ -521,13 +586,13 @@ mod tests {
     /// Keeps [said] and its [reply] at once: the exchange.
     fn add(history: &ChatHistory, said: &str, reply: &Reply, conversation: &str) -> i64 {
         let id = history.asked(said, false, conversation);
-        history.answered(conversation, id, reply, Vec::new(), None);
+        history.answered(conversation, id, reply, Took::default());
         id
     }
 
     fn add_automatic(history: &ChatHistory, said: &str, conversation: &str) {
         let id = history.asked(said, true, conversation);
-        history.answered(conversation, id, &self::reply("Found 2", ""), Vec::new(), None);
+        history.answered(conversation, id, &self::reply("Found 2", ""), Took::default());
     }
 
     fn reply(summary: &str, details: &str) -> Reply {
@@ -583,7 +648,9 @@ mod tests {
         let (history, _) = history(&dir);
 
         let id = history.asked("play music", false, "s1");
-        history.answered("s1", id, &reply("Playing", ""), vec!["skill spotify".into(), "bash: spotify play".into()], Some(Usage { cost_usd: 0.01, ..Usage::default() }));
+        history.answered("s1", id, &reply("Playing", ""), Took {
+            steps: vec!["skill spotify".into(), "bash: spotify play".into()], usage: Some(Usage { cost_usd: 0.01, ..Usage::default() }), point: None,
+        });
 
         assert_eq!(history.entries()[0].steps, ["skill spotify", "bash: spotify play"]);
         assert_eq!(history.entries()[0].usage, Some(Usage { cost_usd: 0.01, ..Usage::default() }));

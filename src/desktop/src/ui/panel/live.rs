@@ -134,7 +134,7 @@ mod tests {
         let history = &w.services.history;
         let id = history.asked("Show it", false, "s");
         let details = saved::to_json(&Component::Slot(slot("/a.json", "one"))).unwrap();
-        history.answered("s", id, &crate::agent::reply::Reply { details, ..crate::agent::reply::plain("") }, Vec::new(), None);
+        history.answered("s", id, &crate::agent::reply::Reply { details, ..crate::agent::reply::plain("") }, crate::history::Took::default());
         let settings = crate::settings::Settings::new(w.dir.path(), w.dir.path(), |_| None).unwrap();
         let told = Rc::<RefCell<Vec<String>>>::default();
         let changed = { let told = told.clone(); move |details: String| told.borrow_mut().push(saved::as_text(&details)) };

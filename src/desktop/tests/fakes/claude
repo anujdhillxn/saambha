@@ -15,6 +15,9 @@
 # and, if there, replies with claude_reply (a reply JSON document) instead. While there's a claude_tool, its
 # tool runs on, logging each message to claude_given.jsonl as it comes, and while there's a claude_replying,
 # its reply, once begun, does.
+# Its session is a transcript, as the real CLI's: a record a line, those of messages with a uuid, which its reply's
+# event has too. Resumed, it knows what's in there, however it came to be: each turn logs that to claude_knows.jsonl,
+# {"session", "knows": [each message and reply before this turn]}.
 # Unit tests supply claude_config in the throwaway workspace to keep transcripts out of the user's home.
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
@@ -51,6 +54,9 @@ receive() {
 
 # Answers the message in the file $work/input.
 turn() {
+    transcript=$transcripts/$session.jsonl
+    jq -nc --arg s "$session" --slurpfile records <(cat "$transcript" 2>/dev/null || true) \
+        '{session: $s, knows: [$records[] | select(.type == "user" or .type == "assistant").message.content]}' >> claude_knows.jsonl
     echo_message "$work/input"
     if [ "$mode" = fail ]; then
         echo '{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": ""}'
@@ -90,11 +96,12 @@ turn() {
     fi
     price=$(cat claude_price 2>/dev/null || echo 0.0123)
     mkdir -p "$transcripts"
-    jq -nc --arg s "$session" --rawfile p "$work/input" --slurpfile r "$work/reply" --argjson price "$price" '
-        {type:"user", sessionId:$s, message:{role:"user",content:$p}},
-        {type:"assistant", sessionId:$s, message:{role:"assistant",content:$r[0]}},
-        {type:"cost-state", sessionId:$s, totalCostUSD:$price}' >> "$transcripts/$session.jsonl"
-    jq -nc --slurpfile r "$work/reply" '{type: "assistant", message: {content: [{type: "text", text: $r[0]}]}}'
+    said=$(cat /proc/sys/kernel/random/uuid) replied=$(cat /proc/sys/kernel/random/uuid)
+    jq -nc --arg s "$session" --arg said "$said" --arg replied "$replied" --rawfile p "$work/input" --slurpfile r "$work/reply" --argjson price "$price" '
+        {type:"user", uuid:$said, sessionId:$s, message:{role:"user",content:$p}},
+        {type:"assistant", uuid:$replied, sessionId:$s, message:{role:"assistant",content:$r[0]}},
+        {type:"cost-state", sessionId:$s, totalCostUSD:$price}' >> "$transcript"
+    jq -nc --slurpfile r "$work/reply" --arg replied "$replied" '{type: "assistant", uuid: $replied, message: {content: [{type: "text", text: $r[0]}]}}'
     jq -nc --slurpfile r "$work/reply" --arg s "$session" --argjson price "$price" '{type: "result", result: $r[0], session_id: $s, total_cost_usd: $price, duration_ms: 2500, num_turns: 2,
       usage: {input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3000, cache_creation_input_tokens: 400}}'
 }

@@ -69,6 +69,16 @@ impl AppServer {
         }
     }
 
+    /// The usage [thread] reports next.
+    pub async fn thread_usage(&mut self, thread: &str) -> Result<Value, String> {
+        loop {
+            let (method, params) = self.notification().await?;
+            if method == "thread/tokenUsage/updated" && params["threadId"] == thread {
+                return Ok(params["tokenUsage"].clone());
+            }
+        }
+    }
+
     async fn send(&mut self, message: Value) -> Result<(), String> {
         let line = format!("{message}\n");
         self.stdin.write_all(line.as_bytes()).await.map_err(|e| format!("can't write to codex app-server: {e}"))

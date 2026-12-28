@@ -73,15 +73,15 @@ fn bytes(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// Why the database at [path] isn't in specs/saambha.sql's schema version 3, if it isn't.
+/// Why the database at [path] isn't in specs/saambha.sql's schema version 4, if it isn't.
 fn schema_problem(path: &Path) -> Option<String> {
     let db = match rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(db) => db,
         Err(e) => return Some(format!("it doesn't open as SQLite: {e}")),
     };
     match db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
-        Ok(3) => {}
-        Ok(v) => return Some(format!("its user_version is {v}, not 3")),
+        Ok(4) => {}
+        Ok(v) => return Some(format!("its user_version is {v}, not 4")),
         Err(e) => return Some(format!("it isn't SQLite: {e}")),
     }
     let columns = |table: &str| -> Vec<String> {
@@ -92,7 +92,7 @@ fn schema_problem(path: &Path) -> Option<String> {
         ("artifacts", &["slug", "latest_version", "updated_at"][..]),
         ("artifact_versions", &["slug", "version", "title", "subtitle", "body_json", "data_json", "created_at"][..]),
         ("conversations", &["id", "session", "title", "first_at", "last_at", "first_answered"][..]),
-        ("exchanges", &["id", "conversation_id", "asked_at", "automatic", "said", "reply", "details", "next_command", "steps_json", "usage_json", "origin"][..]),
+        ("exchanges", &["id", "conversation_id", "asked_at", "automatic", "said", "reply", "details", "next_command", "steps_json", "usage_json", "origin","session_point"][..]),
     ] {
         let has = columns(table);
         let missing: Vec<&&str> = wanted.iter().filter(|c| !has.iter().any(|h| h == *c)).collect();
@@ -112,7 +112,7 @@ async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_change
     let app = start(work, &[("HISTORY_DATABASE", "")], what).await;
     assert!(eventually(async || db.is_file()).await, "HIST-1: {what}; expected it to make its database at ~/.local/share/saambha/saambha.sqlite3; not there");
     if let Some(why) = schema_problem(&db) {
-        panic!("HIST-1: {what}; expected the database it made in specs/saambha.sql's schema (user_version 3); {why}");
+        panic!("HIST-1: {what}; expected the database it made in specs/saambha.sql's schema (user_version 4); {why}");
     }
     assert_eq!(read_history(&db), Vec::<Value>::new(), "HIST-1: {what}; expected an empty history");
     let typed = format!("{} {}", word(), word());
@@ -219,7 +219,7 @@ async fn a_history_file_that_isnt_sqlite_stops_startup() {
 /// HIST-2
 #[tokio::test]
 async fn a_database_of_another_schema_version_stops_startup() {
-    let version = 4 + number(1000) as i64;
+    let version = 5 + number(1000) as i64;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");
     seed_history(&path, &exchanges(3));
@@ -502,7 +502,7 @@ async fn v1_upgrades_in_place_with_uncheckpointed_history() {
     let new = dir.join("saambha.sqlite3");
     let source = work.path().join(HISTORY_DATABASE);
     let db = rusqlite::Connection::open(&source).unwrap();
-    db.execute_batch("DROP TABLE artifact_versions; DROP TABLE artifacts; PRAGMA user_version=1;
+    db.execute_batch("ALTER TABLE exchanges DROP COLUMN session_point; DROP TABLE artifact_versions; DROP TABLE artifacts; PRAGMA user_version=1;
         PRAGMA journal_mode=WAL; UPDATE exchanges SET reply='pending' WHERE id=(SELECT max(id) FROM exchanges);").unwrap();
     let expected = read_history(&source);
     for suffix in ["", "-wal", "-shm"] {
@@ -511,7 +511,7 @@ async fn v1_upgrades_in_place_with_uncheckpointed_history() {
     drop(db);
     let what = "v1 saambha.sqlite3 with last reply in WAL";
     let _app = start(work, &[("HISTORY_DATABASE", "")], what).await;
-    assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v3 saambha.sqlite3");
+    assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v4 saambha.sqlite3");
     check_kept("HIST-2", what, &expected, &read_history(&new));
 }
 
@@ -530,27 +530,46 @@ async fn database_overrides_history_database() {
 /// HIST-1, HIST-2, ART-1, ART-2
 #[tokio::test]
 async fn v2_keeps_every_revision_and_history() {
+    migrate(2).await;
+}
+
+/// HIST-1, HIST-2
+#[tokio::test]
+async fn v3_keeps_every_revision_and_history() {
+    migrate(3).await;
+}
+
+async fn migrate(version:u8) {
     let seeded = exchanges(5);
     let work = prepare_work(&seeded);
     let path = work.path().join(HISTORY_DATABASE);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("ALTER TABLE artifact_versions DROP COLUMN data_json;
+    db.execute_batch("ALTER TABLE exchanges DROP COLUMN session_point; PRAGMA user_version=3;").unwrap();
+    if version==2 { db.execute_batch("ALTER TABLE artifact_versions DROP COLUMN data_json;
         CREATE INDEX artifact_versions_latest ON artifact_versions(slug,version DESC);
-        PRAGMA user_version=2;").unwrap();
+        PRAGMA user_version=2;").unwrap(); }
     let slug = word();
     db.execute("INSERT INTO artifacts VALUES (?,2,123)", [&slug]).unwrap();
     let titles = [word(),word()];
     for (i,title) in titles.iter().enumerate() {
-        db.execute("INSERT INTO artifact_versions VALUES (?,?,?,'',?,123)",
+        db.execute("INSERT INTO artifact_versions(slug,version,title,subtitle,body_json,created_at) VALUES (?,?,?,'',?,123)",
             rusqlite::params![slug,i+1,title,json!({"type":"text","text":title}).to_string()]).unwrap();
     }
+    let data=if version==3 {json!({"note":word()})} else {json!({})};
+    if version==3 {
+        db.execute("UPDATE artifact_versions SET data_json=?", [data.to_string()]).unwrap();
+    }
     drop(db);
-    let app = start(work,&[],"v2 with two revisions").await;
-    assert_eq!(schema_problem(&path),None,"HIST-2: expected v2 {slug} migrated to v3");
-    check_kept("HIST-2","v2 migration",&seeded,&read_history(&path));
+    let app = start(work,&[],&format!("v{version} with two revisions")).await;
+    assert_eq!(schema_problem(&path),None,"HIST-2: expected v{version} {slug} migrated to v4");
+    let unknown=rusqlite::Connection::open(&path).unwrap()
+        .query_row("SELECT count(*) FROM exchanges WHERE session_point=''",[],|r|r.get::<_,usize>(0));
+    assert!(matches!(unknown,Ok(n) if n==seeded.len()),
+        "HIST-2: expected all {} v{version} exchanges to have unknown session points, got {unknown:?}",seeded.len());
+    check_kept("HIST-2",&format!("v{version} migration"),&seeded,&read_history(&path));
     for (suffix,title) in [("/versions/1",&titles[0]),("/versions/2",&titles[1]),("",&titles[1])] {
         let (status,got) = app.device(HERE).get(&format!("/artifacts/{slug}{suffix}")).await;
-        assert!(status==200 && got["title"]==*title && got["body"]["text"]==*title && got["data"]==json!({}),
-            "HIST-2 ART-2: migrated {slug}{suffix}; expected 200, {title} and empty data; got {status} {got}");
+        assert!(status==200 && got["title"]==*title && got["body"]["text"]==*title && got["data"]==data,
+            "HIST-2 ART-2: migrated {slug}{suffix}; expected 200, {title} and data {data}; got {status} {got}");
     }
 }

@@ -92,8 +92,8 @@ if [[ -z "${thread:-}" ]]; then echo '{"type":"system","subtype":"init"}'; fi
 for ((i=1; ; i++)); do
     f="$HOME/chunk$i"
     until [[ -f "$f" ]]; do sleep .03; done
-    jq -c --arg s "${new:-}" --arg t "${thread:-}" '
-        if .method then .params += {threadId:$t,turnId:"current"}
+    jq -c --arg s "${new:-}" --arg t "${thread:-}" --arg turn "${turn:-}" '
+        if .method then .params += {threadId:$t,turnId:$turn} | if .params.turn then .params.turn.id=$turn else . end
         elif .type=="result" then .session_id=$s else . end' "$f"
     if jq -e '.type=="result" or .method=="turn/completed"' "$f" >/dev/null; then break; fi
 done
@@ -144,7 +144,7 @@ done
     let answer=format!("{partial}{end}");
     let finish=match harness {
         "claude"=>json!({"type":"result","subtype":"success","result":answer,"is_error":false}),
-        "codex"=>json!({"method":"turn/completed","params":{"turn":{"id":"current","status":"completed"}}}),
+        "codex"=>json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
         _=>json!({"index":0,"delta":{},"finish_reason":"stop"}),
     };
     feed.emit(&app,finish);

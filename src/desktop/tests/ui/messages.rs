@@ -2,6 +2,7 @@ use gtk::glib::translate::IntoGlib;
 use saambha::runs::{Message, Run};
 
 use super::*;
+use super::conversations::labels_in;
 
 const CONVERSATION: &str = "current";
 
@@ -125,7 +126,7 @@ pub(super) fn a_messages_buttons_show_below_it(world: &World) -> Result<(), Stri
                     continue;
                 };
                 pointed += 1;
-                if names != if reply { vec!["Copy"] } else { vec!["Copy", "Use again"] } {
+                if names != if reply { vec!["Copy", "Branch from here"] } else { vec!["Copy", "Use again", "Branch from here"] } {
                     problems.push(format!("{} has {names:?}", name(message)));
                 }
                 let (on, bar) = (bounds(message, &pane), bounds(&bar, &pane));
@@ -252,15 +253,15 @@ pub(super) fn a_messages_buttons_are_reached_by_keyboard(world: &World) -> Resul
             }
         }
         let mut path = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..3 {
             tab(gdk::Key::Tab);
             laid_out();
             path.push(focused());
         }
         tab(gdk::Key::ISO_Left_Tab);
         path.push(focused());
-        if path != ["Copy", "Use again", "Copy"] {
-            problems.push(format!("Tab, Tab and Shift+Tab went to {path:?}"));
+        if path != ["Copy", "Use again", "Branch from here", "Use again"] {
+            problems.push(format!("Tab three times and Shift+Tab went to {path:?}"));
         }
         tab(gdk::Key::Tab);
         if !tab(gdk::Key::Tab) || find(&world.card, "message-bar").unwrap().focus_child().is_some() {
@@ -298,6 +299,67 @@ pub(super) fn messages_are_copied_and_used_again(world: &World) -> Result<(), St
         let reply = copied(world);
         if !reply.contains("| Role | Company | Where |\n| --- | --- | --- |\n| SWE 4 | Netflix | Warsaw |") || reply.contains('{') {
             problems.push(format!("the reply was copied as {reply:?}"));
+        }
+    })
+}
+
+/// CHAT-41: *Branch from here* opens the conversation up to a reply, with an empty input, or up to before the user's
+/// message, with that in the input: from the first one, *New conversation*. A nested subtask's messages have none.
+pub(super) fn a_conversation_is_branched_from_a_message() -> Result<(), String> {
+    const PICTURED: &str = "look at this\n\n[Pasted pictures, read them to see them: /a.png]";
+    let world = &world_with(|dir| {
+        let said = |time: f64, said: &str, reply: &str, session: &str| json!({"time": time, "said": said, "reply": reply, "session": session}).to_string();
+        seed_history(&dir.join("saambha.sqlite3"), &[
+            said(1_796_200_000.0, "hello", "Hi.", "own"), said(1_796_200_060.0, PICTURED, "A cat.", "own"), said(1_796_200_120.0, "thanks", "Any time.", "own"),
+            said(1_796_200_030.0, "dig", "Dug.", "nested"),
+        ]);
+        std::fs::write(dir.join("subtasks.json"), json!({"nested": "own"}).to_string()).unwrap();
+    });
+    show_listing(world, true);
+    on_display(world, |problems| {
+        let open = |session: &str| {
+            world.services.resume(session);
+            type_in(world, "");
+            world.panel.show(Some(&Activity::default()));
+            settle(world);
+            laid_out();
+        };
+        let messages = || {
+            let chat = find(&main_widget(world), "chat").unwrap();
+            let words = |class: &str| all(&chat, class).into_iter().map(|m| labels_in(&m).join("")).collect::<Vec<_>>();
+            (words("said"), words("reply"))
+        };
+        let shown = |said: &[&str], replies: &[&str], input: &str, problems: &mut Vec<String>| {
+            let (now, typed) = (messages(), typed(world));
+            if now.0 != said || now.1 != replies || typed != input {
+                problems.push(format!("branched, it shows {now:?} with {typed:?} in the input"));
+            }
+        };
+        let branch = |class: &str, at: usize| {
+            open("own");
+            point_at(world, &all(&find(&main_widget(world), "chat").unwrap(), class)[at]);
+            press(world, "Branch from here");
+            wait_for(|| world.services.open.shown().as_deref() != Some("own"), "the branch to open");
+            laid_out();
+            settle(world);
+            laid_out();
+        };
+        branch("reply", 1);
+        shown(&["hello", PICTURED], &["Hi.", "A cat."], "", problems);
+        branch("said", 1);
+        shown(&["hello"], &["Hi."], "look at this", problems);
+        if first_of::<gtk::Picture>(&find(&world.card, "footer").unwrap()).is_none() {
+            problems.push("the message's picture isn't in the input".into());
+        }
+        branch("said", 0);
+        if world.services.open.shown().is_some() || typed(world) != "hello" {
+            problems.push(format!("from the first message, {:?} opened with {:?}", world.services.open.shown(), typed(world)));
+        }
+        open("nested");
+        point_at(world, &all(&find(&main_widget(world), "chat").unwrap(), "reply")[0]);
+        let names = buttons(world).map(|(_, names)| names).unwrap_or_default();
+        if names != ["Copy"] {
+            problems.push(format!("a nested subtask's reply has {names:?}"));
         }
     })
 }
