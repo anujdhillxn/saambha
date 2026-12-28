@@ -710,11 +710,9 @@ pub mod tests {
 
     // SKILL-9
     #[test]
-    fn the_memory_skill_says_where_memories_and_learnings_are_kept() {
+    fn the_memory_skill_says_where_memories_are_kept() {
         let (_, memory) = BUILTIN_SKILLS.iter().find(|(file, _)| *file == "memory/SKILL.md").unwrap();
-        for file in ["~/.local/share/saambha/memories.md", "~/.local/share/saambha/learnings.txt"] {
-            assert!(memory.contains(file), "{file}");
-        }
+        assert!(memory.contains("`~/.local/share/saambha/memories.md`"));
     }
 
     #[test]
