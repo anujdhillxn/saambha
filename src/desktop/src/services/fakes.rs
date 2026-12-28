@@ -10,6 +10,7 @@ use crate::BoxFuture;
 use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::Preferences;
+use crate::agent::steering::Steering;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Options};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
@@ -40,6 +41,9 @@ pub struct FakeAssistant {
     pub compacted: AtomicUsize,
     /// While set, each run waits for [hold] before it answers.
     pub holding: AtomicBool,
+    /// Whether it never takes what it's steered with, as when it's at its reply already.
+    pub busy_replying: AtomicBool,
+    pub unsteerable: AtomicBool,
     pub fail_branch: AtomicBool,
     pub hold: tokio::sync::Notify,
     /// The options each command ran with.
@@ -62,7 +66,7 @@ impl Drop for Dropped<'_> {
 }
 
 impl Assistant for FakeAssistant {
-    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, steering: &'a Steering, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             self.options.lock().unwrap().push(options.clone());
             let shown = || self.status.lock().unwrap().as_ref().map(|s| s.activity().work_in(conversation).map(|work| work.task.clone()));
@@ -77,6 +81,8 @@ impl Assistant for FakeAssistant {
                 self.hold.notified().await;
                 std::mem::forget(dropped);
             }
+            let taken = if self.busy_replying.load(Ordering::SeqCst) { 0 } else { std::iter::from_fn(|| steering.take()).count() };
+            let text = steering.with_taken(text, steering.taken() - taken);
             let steps = || self.status.lock().unwrap().as_ref().map(|s| s.activity().work_in(conversation).map(|work| work.steps.clone()).unwrap_or_default());
             on_event(Event::ToolUse("skill spotify".into()));
             self.tasks.lock().unwrap().extend(shown());
@@ -88,6 +94,10 @@ impl Assistant for FakeAssistant {
             }
             Answer::Agent(self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string()))
         })
+    }
+
+    fn steerable(&self) -> bool {
+        !self.unsteerable.load(Ordering::SeqCst)
     }
 
     fn check(&self, options: &Options) -> Result<(), String> {

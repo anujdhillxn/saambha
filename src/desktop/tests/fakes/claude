@@ -1,83 +1,124 @@
 #!/usr/bin/env bash
-# Fake `claude -p`: reads the prompt on stdin and replies "You said: <prompt>" in stream-json, as the real CLI would.
+# Fake `claude -p --input-format stream-json`: takes a user message a line on stdin until it's closed, and
+# replies to each "You said: <message>" in stream-json, as the real CLI would.
 #
-# Runs in the agent's workspace, where it logs each call to claude_calls.jsonl and reads claude_mode:
+# A message that comes while its tool runs is handed over once the tool is done, echoed then with
+# --replay-user-messages, and answered in the same reply: "You said: <message>\n<the one handed over>".
+# One that comes later has a turn of its own.
+#
+# Runs in the agent's workspace, where it logs each call to claude_calls.jsonl (its input: the first message)
+# and reads claude_mode:
 #   hang         never answers
 #   fail         fails every time, as when not logged in
 #   fail-resume  when asked to --resume, fails as the real CLI does: an error result, then exit 1
-# and, if there, replies with claude_reply (a reply JSON document) instead.
+#   fail-steered fails once handed a message, when asked to --resume
+# and, if there, replies with claude_reply (a reply JSON document) instead. While there's a claude_tool, its
+# tool runs on, logging each message to claude_given.jsonl as it comes, and while there's a claude_replying,
+# its reply, once begun, does.
 # Unit tests supply claude_config in the throwaway workspace to keep transcripts out of the user's home.
 set -euo pipefail
 mode=$(cat claude_mode 2>/dev/null || true)
 if [[ "$*" == "auth status" ]]; then [[ "$mode" != fail ]]; exit; fi
-if [[ " $* " == *" --input-format stream-json "* ]]; then
-    while IFS= read -r line; do
-        req_id=$(jq -r '.request_id // ""' <<< "$line")
-        if [ "$(jq -r '.request.subtype // ""' <<< "$line")" = initialize ]; then
-            if [ "$mode" = fail ]; then
-                jq -nc --arg id "$req_id" '{type: "control_response", response: {subtype: "error", request_id: $id, error: "Not logged in"}}'
-                exit 1
-            fi
-            jq -nc --arg id "$req_id" '{type: "control_response", response: {subtype: "success", request_id: $id, response: {models: [{value: "default"}, {value: "opus"}, {value: "sonnet"}, {value: "claude-haiku-5-5"}]}}}'
-            exit 0
-        fi
-    done
-    exit 0
-fi
-input=$(mktemp)
-trap 'rm -f "$input"' EXIT
-cat > "$input"
-jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input "$input" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input}' --args -- "$@" >> claude_calls.jsonl
-
-if [ "$mode" = hang ]; then
-    rm -f "$input"
-    exec sleep 300
-fi
 
 args=("$@")
-resume="" new=""
+resume="" new="" replay=""
 for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in
         --resume) resume=${args[i + 1]} ;;
         --session-id) new=${args[i + 1]} ;;
+        --replay-user-messages) replay=1 ;;
     esac
 done
-
-if [ "$mode" = fail ]; then
-    echo '{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": ""}'
-    echo "Not logged in. Please run /login" >&2
-    exit 1
-fi
-if [ "$mode" = rate-limit ]; then
-    echo '{"type": "result", "subtype": "success", "is_error": true, "result": "You'\''ve hit your weekly limit · resets Dec 24, 9:30am (Asia/Kolkata)"}'
-    exit 1
-fi
-if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
-    jq -nc --arg s "$resume" '{type: "result", subtype: "error_during_execution", is_error: true, result: "", session_id: $s}'
-    echo "No conversation found with session ID: $resume" >&2
-    exit 1
-fi
-
-reply=$(mktemp)
-trap 'rm -f "$input" "$reply"' EXIT
-if [ -f claude_reply ]; then
-    jq -c 'tojson' claude_reply > "$reply"
-else
-    jq -nc --rawfile p "$input" '{say: ("You said: " + $p)} | tojson' > "$reply" # a reply as the system prompt asks: JSON
-fi
 session=${resume:-$new}
-price=$(cat claude_price 2>/dev/null || echo 0.0123)
 config=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}
 if [ -d claude_config ]; then config=$PWD/claude_config; fi
 transcripts="$config/projects/${PWD//[^a-zA-Z0-9]/-}"
-mkdir -p "$transcripts"
-jq -nc --arg s "$session" --rawfile p "$input" --slurpfile r "$reply" --argjson price "$price" '
-    {type:"user", sessionId:$s, message:{role:"user",content:$p}},
-    {type:"assistant", sessionId:$s, message:{role:"assistant",content:$r[0]}},
-    {type:"cost-state", sessionId:$s, totalCostUSD:$price}' >> "$transcripts/$session.jsonl"
-echo '{"type": "system", "subtype": "init"}'
-echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "spotify"}}]}}'
-echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"{"}}}'
-jq -nc --slurpfile r "$reply" '{type: "assistant", message: {content: [{type: "text", text: $r[0]}]}}'
-jq -nc --slurpfile r "$reply" --arg s "$session" --argjson price "$price" '{type: "result", result: $r[0], session_id: $s, total_cost_usd: $price, duration_ms: 2500, num_turns: 2,
-  usage: {input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3000, cache_creation_input_tokens: 400}}'
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Echoes the message in the file $1, as it's handed to the agent.
+echo_message() {
+    if [ -n "$replay" ]; then jq -nc --rawfile text "$1" '{type: "user", message: {role: "user", content: $text}, isReplay: true}'; fi
+}
+
+# Keeps the messages that have come on stdin for after the tool.
+receive() {
+    while read -r -t 0 && IFS= read -r line; do
+        given+=("$line")
+        echo "$line" >> claude_given.jsonl
+    done
+}
+
+# Answers the message in the file $work/input.
+turn() {
+    echo_message "$work/input"
+    if [ "$mode" = fail ]; then
+        echo '{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": ""}'
+        echo "Not logged in. Please run /login" >&2
+        exit 1
+    fi
+    if [ "$mode" = rate-limit ]; then
+        echo '{"type": "result", "subtype": "success", "is_error": true, "result": "You'\''ve hit your weekly limit · resets Dec 24, 9:30am (Asia/Kolkata)"}'
+        exit 1
+    fi
+    if [ -n "$resume" ] && [ "$mode" = fail-resume ]; then
+        jq -nc --arg s "$resume" '{type: "result", subtype: "error_during_execution", is_error: true, result: "", session_id: $s}'
+        echo "No conversation found with session ID: $resume" >&2
+        exit 1
+    fi
+    echo '{"type": "system", "subtype": "init"}'
+    echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tool-1", "name": "Skill", "input": {"skill": "spotify"}}]}}'
+    given=()
+    while [ -e claude_tool ]; do
+        receive
+        sleep 0.02
+    done
+    receive
+    echo '{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": "done"}]}}'
+    for line in "${given[@]}"; do
+        jq -j '.message.content' <<< "$line" > "$work/given"
+        echo_message "$work/given"
+        if [ -n "$resume" ] && [ "$mode" = fail-steered ]; then exit 1; fi
+        { echo; cat "$work/given"; } >> "$work/input"
+    done
+    echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"{"}}}'
+    while [ -e claude_replying ]; do sleep 0.02; done
+    if [ -f claude_reply ]; then
+        jq -c 'tojson' claude_reply > "$work/reply"
+    else
+        jq -nc --rawfile p "$work/input" '{say: ("You said: " + $p)} | tojson' > "$work/reply" # a reply as the system prompt asks: JSON
+    fi
+    price=$(cat claude_price 2>/dev/null || echo 0.0123)
+    mkdir -p "$transcripts"
+    jq -nc --arg s "$session" --rawfile p "$work/input" --slurpfile r "$work/reply" --argjson price "$price" '
+        {type:"user", sessionId:$s, message:{role:"user",content:$p}},
+        {type:"assistant", sessionId:$s, message:{role:"assistant",content:$r[0]}},
+        {type:"cost-state", sessionId:$s, totalCostUSD:$price}' >> "$transcripts/$session.jsonl"
+    jq -nc --slurpfile r "$work/reply" '{type: "assistant", message: {content: [{type: "text", text: $r[0]}]}}'
+    jq -nc --slurpfile r "$work/reply" --arg s "$session" --argjson price "$price" '{type: "result", result: $r[0], session_id: $s, total_cost_usd: $price, duration_ms: 2500, num_turns: 2,
+      usage: {input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 3000, cache_creation_input_tokens: 400}}'
+}
+
+logged=""
+while IFS= read -r line; do
+    printf '%s' "$line" > "$work/line"
+    if [ "$(jq -r '.request.subtype // ""' "$work/line")" = initialize ]; then
+        req_id=$(jq -r '.request_id // ""' "$work/line")
+        if [ "$mode" = fail ]; then
+            jq -nc --arg id "$req_id" '{type: "control_response", response: {subtype: "error", request_id: $id, error: "Not logged in"}}'
+            exit 1
+        fi
+        jq -nc --arg id "$req_id" '{type: "control_response", response: {subtype: "success", request_id: $id, response: {models: [{value: "default"}, {value: "opus"}, {value: "sonnet"}, {value: "claude-haiku-5-5"}]}}}'
+        exit 0
+    fi
+    jq -j '.message.content' "$work/line" > "$work/input"
+    if [ -z "$logged" ]; then
+        jq -nc --arg cwd "$PWD" --arg conversation "${SAAMBHA_CONVERSATION:-}" --rawfile input "$work/input" '{args: $ARGS.positional, cwd: $cwd, conversation: $conversation, input: $input}' --args -- "$@" >> claude_calls.jsonl
+        logged=1
+    fi
+    if [ "$mode" = hang ]; then
+        rm -rf "$work"
+        exec sleep 300
+    fi
+    turn
+done

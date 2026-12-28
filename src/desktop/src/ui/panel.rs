@@ -19,6 +19,7 @@ use crate::artifact_chats::Viewed;
 use crate::ui::theme;
 use settings::SettingsSection;
 use chat_view::{ChatView, rows};
+use message_bar::{Act, Kind, Message, MessageBar};
 use super::component::{Component, Mounted, Place, Scope};
 use sidebar::{Section, mark_on, mark_pressed};
 pub use toast::{Toast, ToastAction};
@@ -36,6 +37,7 @@ mod finder;
 mod header;
 mod listing;
 mod live;
+mod message_bar;
 mod paginator;
 mod reveal;
 mod settings;
@@ -127,6 +129,7 @@ pub struct Panel {
     scroller: gtk::ScrolledWindow,
     /// Holds [Self::scroller].
     pane: gtk::Overlay,
+    message_bar: Rc<MessageBar>,
     /// Generic floating toast overlay at the bottom of the conversation's pane, or the artifact's.
     toast: Rc<Toast>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
@@ -221,7 +224,8 @@ impl Panel {
         if self.tasks.contains(&session) || self.conversations.nested(&session) {
             return;
         }
-        self.server.stop(Some(&session));
+        self.server.services.runs.stop_all_in(&session);
+        self.server.services.speaker.stop();
         let was_open = self.server.services.open.shown().as_deref() == Some(session.as_str());
         if was_open {
             self.state.viewing.replace(None);
@@ -457,6 +461,23 @@ impl Panel {
         });
     }
 
+    fn act_on(&self, act: Act, message: &Message) {
+        let runs = &self.server.services.runs;
+        match (act, &message.kind) {
+            (Act::Steer, Kind::Waiting(id, _)) => runs.steer(*id),
+            (Act::Edit, Kind::Waiting(id, _)) => if let Some(said) = runs.take_out(*id) {
+                self.composer.edit(drafts::Draft::of(&said));
+            },
+            (Act::Remove, Kind::Waiting(id, _)) => {
+                runs.take_out(*id);
+            }
+            (Act::UseAgain, _) => if let Some(chat) = self.content() {
+                self.composer.use_again(&chat.text(message));
+            },
+            _ => {}
+        }
+    }
+
     fn show_view(self: &Rc<Self>, view: View) {
         let View { current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker, mut artifacts, artifact, chats, mut artifact_chats } = view;
         self.composer.shows(current.clone());
@@ -494,7 +515,12 @@ impl Panel {
             self.show_task_view(task, task_runs);
         } else {
             self.show_chat(conversation.map(|c| c.page).unwrap_or_default(), rows, run_task);
+            let activity = self.activity.borrow();
+            if let Some((chat, current)) = self.content().zip(current.as_deref()) {
+                chat.show_waiting(activity.waiting_in(current), activity.unsteerable.get(current).copied());
+            }
         }
+        self.message_bar.settle();
         self.show_activity(current.as_deref(), true);
     }
 }
@@ -506,6 +532,8 @@ fn needs_view_refresh(prev: &Activity, next: &Activity, prev_current: Option<&st
     if prev_current != current
         || prev.running != next.running
         || prev.drafts.iter().any(|(id, draft)| draft.saved() && !next.drafts.contains_key(id))
+        || prev.waiting != next.waiting
+        || prev.unsteerable != next.unsteerable
         || prev.watching != next.watching
         || prev.titled != next.titled
         || prev.artifacts != next.artifacts
@@ -563,6 +591,14 @@ mod tests {
         let mut left_working = base.clone();
         left_working.working.pop();
         assert!(needs_view_refresh(&base, &left_working, Some("c1"), Some("c1")));
+
+        // A message comes to wait, or can't be steered: refresh.
+        let mut waits = base.clone();
+        waits.waiting.push(crate::status::Waiting { id: 1, conversation: "c1".into(), said: "And tea".into(), given: false });
+        assert!(needs_view_refresh(&base, &waits, Some("c1"), Some("c1")));
+        let mut unsteerable = waits.clone();
+        unsteerable.unsteerable.insert("c1".into(), "no");
+        assert!(needs_view_refresh(&waits, &unsteerable, Some("c1"), Some("c1")));
 
         // A watch starts: refresh.
         let mut watched = base.clone();

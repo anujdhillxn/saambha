@@ -51,6 +51,11 @@ pub const QUIT: Strokes = &[&[(5.5, 5.5), (18.5, 18.5)], &[(18.5, 5.5), (5.5, 18
 pub const PLAY: Strokes = &[&[(8.0, 6.0), (18.0, 12.0), (8.0, 18.0), (8.0, 6.0)]];
 pub const PIN: Strokes = &[&[(8.5, 4.0), (15.5, 4.0)], &[(9.5, 4.0), (9.5, 10.0), (7.0, 14.0), (17.0, 14.0), (14.5, 10.0), (14.5, 4.0)], &[(12.0, 14.0), (12.0, 20.0)]];
 pub const DELETE: Strokes = &[&[(5.5, 7.0), (18.5, 7.0)], &[(9.5, 7.0), (9.5, 4.5), (14.5, 4.5), (14.5, 7.0)], &[(7.5, 7.0), (8.5, 19.5), (15.5, 19.5), (16.5, 7.0)]];
+// A message's: a sheet over another; an arrow turning into the run; a pencil; and back round to the input.
+pub const COPY: Strokes = &[&[(9.5, 9.0), (18.5, 9.0), (18.5, 20.0), (9.5, 20.0), (9.5, 9.0)], &[(6.5, 15.0), (5.5, 15.0), (5.5, 4.0), (14.5, 4.0), (14.5, 5.0)]];
+pub const STEER: Strokes = &[&[(5.5, 5.0), (5.5, 14.0), (18.5, 14.0)], &[(13.5, 9.0), (18.5, 14.0), (13.5, 19.0)]];
+pub const EDIT: Strokes = &[&[(5.5, 18.5), (6.5, 14.0), (15.0, 5.5), (18.5, 9.0), (10.0, 17.5), (5.5, 18.5)], &[(12.5, 8.0), (16.0, 11.5)]];
+pub const USE_AGAIN: Strokes = &[&[(10.0, 5.0), (5.5, 9.5), (10.0, 14.0)], &[(5.5, 9.5), (15.0, 9.5), (18.5, 12.0), (18.5, 16.5), (15.0, 19.0), (11.0, 19.0)]];
 
 const GRID: f64 = 24.0;
 const LINE: f64 = 2.0;
@@ -95,7 +100,7 @@ mod tests {
 
     #[test]
     fn whole_pixels_wide() {
-        for strokes in [MENU, LOGS, BRANCH, NEW, SEARCH, FILTER, CLOSE, CONVERSATIONS, CHATS, TASKS, ARTIFACTS, SETTINGS, DONE, EXPAND, COLLAPSE, PREVIOUS, NEXT, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE] {
+        for strokes in [MENU, LOGS, BRANCH, NEW, SEARCH, FILTER, CLOSE, CONVERSATIONS, CHATS, TASKS, ARTIFACTS, SETTINGS, DONE, EXPAND, COLLAPSE, PREVIOUS, NEXT, SEND, STOP, PAUSE, PLAY, POP_OUT, POP_IN, MINIMIZE, MAXIMIZE, QUIT, PIN, DELETE, COPY, STEER, EDIT, USE_AGAIN] {
             let pixels = ink(strokes).1 * unit();
             assert!((pixels - pixels.round()).abs() < 1e-9, "{strokes:?} is {pixels} pixels wide");
         }

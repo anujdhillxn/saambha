@@ -53,6 +53,16 @@ pub struct Watching {
     pub command: String,
 }
 
+/// A message sent in a conversation, until its run starts or takes it and the history has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub id: u64,
+    pub conversation: String,
+    pub said: String,
+    /// Whether it waits no longer: its run starts, or it's been given to the one going on.
+    pub given: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     /// Why the local model isn't loaded, e.g. "Loading the model".
@@ -64,6 +74,10 @@ pub struct Activity {
     pub speaking: bool,
     /// The conversations with a run going on, a command's or a task's.
     pub running: Vec<String>,
+    /// The messages not in the history yet, those of a conversation in the order they'll run.
+    pub waiting: Vec<Waiting>,
+    /// The conversations whose run going on can't be given messages: why.
+    pub unsteerable: std::collections::BTreeMap<String, &'static str>,
     /// The background commands being watched, oldest first.
     pub watching: Vec<Watching>,
     /// How many titles conversations have been given, so the chat shows each as it comes.
@@ -107,6 +121,10 @@ impl Activity {
     /// What the agent is doing on the command in [conversation], if it's working on one.
     pub fn work_in(&self, conversation: &str) -> Option<&Work> {
         self.working.iter().find(|work| work.conversation == conversation)
+    }
+
+    pub fn waiting_in(&self, conversation: &str) -> Vec<Waiting> {
+        self.waiting.iter().filter(|waiting| waiting.conversation == conversation).cloned().collect()
     }
 
     /// The background commands being watched for [conversation], oldest first.
@@ -156,10 +174,10 @@ impl Status {
         });
     }
 
-    pub fn set_running(&self, running: Vec<String>) {
+    pub fn set_runs(&self, running: Vec<String>, waiting: Vec<Waiting>, unsteerable: std::collections::BTreeMap<String, &'static str>) {
         self.activity.send_if_modified(|a| {
-            let changed = a.running != running;
-            a.running = running;
+            let changed = (&a.running, &a.waiting, &a.unsteerable) != (&running, &waiting, &unsteerable);
+            (a.running, a.waiting, a.unsteerable) = (running, waiting, unsteerable);
             changed
         });
     }
@@ -282,6 +300,8 @@ mod tests {
             working: vec![Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps: Vec::new() }],
             speaking: true,
             running: Vec::new(),
+            waiting: Vec::new(),
+            unsteerable: Default::default(),
             watching: Vec::new(),
             titled: 0,
             artifacts: 0,
@@ -330,7 +350,7 @@ mod tests {
     #[test]
     fn done_keeps_working_while_another_run_is_queued_in_the_conversation() {
         let status = Status::new();
-        status.set_running(vec!["c1".into()]);
+        status.set_runs(vec!["c1".into()], vec![], Default::default());
         status.set_task("c1", "Running bash");
         status.set_steps("c1", vec![Step { note: false, what: "bash: ls".into(), done: false }]);
 
@@ -339,7 +359,7 @@ mod tests {
         assert_eq!(work.task, "Thinking");
         assert!(work.steps.is_empty());
 
-        status.set_running(Vec::new());
+        status.set_runs(vec![], vec![], Default::default());
         status.done("c1");
         assert!(status.activity().work_in("c1").is_none());
     }

@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::chart::Chart;
 use crate::rules::Rules;
+use crate::state::State;
 
 /// A standard UI component. Those with children nest any others. The interactive ones (inputs, selects,
 /// choices, checks and cards with one) hold a value the message's text can show by their [id] (see State); some
@@ -393,8 +394,54 @@ impl Component {
             Component::Failed { why } => vec![why.clone()],
             Component::Skeleton => Vec::new(),
         };
-        parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n")
+        joined(parts, "\n")
     }
+
+    /// It as markdown to paste elsewhere: its text as it was written, a table as a markdown table, and anything
+    /// else as the text it shows, in the order it's read.
+    pub fn markdown(&self) -> String {
+        self.written(&State::new(self))
+    }
+
+    /// As markdown, with the values of [state] in the text that shows them.
+    fn written(&self, state: &State) -> String {
+        let list = |children: &[Component]| children.iter().map(|c| c.written(state)).collect::<Vec<_>>();
+        match self {
+            Component::Text { text } | Component::Badge { text, .. } => state.fill(text),
+            Component::Check(_) => state.fill(&self.text()),
+            Component::Card { title, check, subtitle, link, fields, tags, body, children, .. } => {
+                let title = state.fill(title);
+                let title = if link.is_empty() { title } else { format!("[{title}]({link})") };
+                let done = check.as_ref().map_or("", |check| if check.done { "[x] " } else { "[ ] " });
+                let mut head = vec![format!("{done}{title}"), state.fill(subtitle), tags.join(", ")];
+                head.extend(fields.iter().map(|(name, value)| format!("{name}: {value}")));
+                joined([joined(head, "\n"), state.fill(body)].into_iter().chain(list(children)), "\n\n")
+            }
+            Component::Grid { children, .. } | Component::Stack { children, .. } => joined(list(children), "\n\n"),
+            Component::Table { columns, rows } => {
+                let line = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
+                let cell = |text: &str| text.replace('|', "\\|").split_whitespace().collect::<Vec<_>>().join(" ");
+                let headings = line(columns.iter().map(|column| cell(column.name())).collect());
+                let under = line(columns.iter().map(|_| "---".into()).collect());
+                let rows = rows.iter().map(|row| line(columns.iter().zip(row).map(|(column, value)| cell(&column.write(value))).collect()));
+                joined([headings, under].into_iter().chain(rows), "\n")
+            }
+            Component::List { items } => joined(items.iter().map(|item| match item {
+                Item::Text(text) => format!("- {}", state.fill(text)),
+                Item::Component(c) => format!("- {}", c.written(state).replace('\n', "\n  ")),
+            }), "\n"),
+            Component::Button { label, .. } => label.clone(),
+            Component::Image { alt, caption, .. } => state.fill(if caption.is_empty() { alt } else { caption }),
+            Component::Slot(slot) => slot.snapshot.written(state),
+            Component::Framed(framed) => joined(std::iter::once(framed.component.written(state)).chain(framed.errors.iter().cloned()), "\n"),
+            _ => self.text(),
+        }
+    }
+}
+
+/// [parts] that say something, with [between] them.
+fn joined(parts: impl IntoIterator<Item = String>, between: &str) -> String {
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(between)
 }
 
 #[cfg(test)]
@@ -413,6 +460,25 @@ mod tests {
         assert!(kept(r#"{"type":"table","columns":[{"name":"A","flash":true}],"rows":[]}"#).is_err());
         assert!(kept(&table.replace("null", r#""x""#)).is_err());
         assert!(kept(&table.replace(r#""x""#, "1")).is_err());
+    }
+
+    // CHAT-40
+    #[test]
+    fn markdown_keeps_text_as_written_and_tables_as_tables() {
+        let message = r#"{"type":"stack","children":[
+            {"type":"text","text":"**Picks** for $who:"},
+            {"type":"input","id":"who","value":"Ann"},
+            {"type":"table","columns":["Role","Pay | year"],"rows":[["SWE\nlead","a|b"]]},
+            {"type":"card","title":"Acme","link":"https://a.example","subtitle":"London","tags":["new"],"fields":{"Pay":"$1"},"body":"A *body*",
+             "children":[{"type":"button","label":"Apply","action":"jobs.apply"}]},
+            {"type":"list","items":["one",{"type":"table","columns":["A"],"rows":[["1"]]}]},
+            {"type":"image","src":"~/a.png","caption":"Mine"}]}"#;
+
+        let markdown = crate::saved::from_json(message).unwrap().markdown();
+
+        assert_eq!(markdown, "**Picks** for Ann:\n\nAnn\n\n| Role | Pay \\| year |\n| --- | --- |\n| SWE lead | a\\|b |\n\n\
+                              [Acme](https://a.example)\nLondon\nnew\nPay: $1\n\nA *body*\n\nApply\n\n\
+                              - one\n- | A |\n  | --- |\n  | 1 |\n\nMine");
     }
 
     #[test]

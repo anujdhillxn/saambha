@@ -13,6 +13,7 @@ pub mod process;
 pub mod reply;
 pub mod sandbox;
 pub mod sessions;
+pub mod steering;
 mod transcript;
 
 use std::collections::{BTreeMap, HashMap};
@@ -21,11 +22,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::BoxFuture;
 use crate::agent::preferences::Picks;
 use process::RunResult;
 use sessions::Sessions;
+use steering::Steering;
 
 /// What the agent is doing as it works.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,10 +134,15 @@ pub trait Assistant: Send + Sync {
     /// Runs [text] as a command in [conversation] (one of Saambha's): the agent's reply. Tells [on_event]
     /// what it's doing as it works.
     fn ask<'a>(&'a self, conversation: &'a str, text: &'a str, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        self.ask_with(conversation, text, &PLAIN, on_event)
+        Box::pin(async move { self.ask_with(conversation, text, &PLAIN, &Steering::default(), on_event).await })
     }
-    /// As ask, with [options] for this run only, which [check] has accepted.
-    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
+    /// As ask, with [options] for this run only, which [check] has accepted, and the messages [steering] gives
+    /// it as it goes, if it's [steerable].
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, steering: &'a Steering, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer>;
+    /// Whether the agent can be given messages while it runs.
+    fn steerable(&self) -> bool {
+        false
+    }
     /// The model [picks] names, asked [text] on its own: told only [prompt], with no tools, and nothing kept of
     /// it. [id] names the run, as a conversation would.
     fn ask_alone<'a>(&'a self, id: &'a str, prompt: &'a str, text: &'a str, picks: Picks) -> BoxFuture<'a, Answer> {
@@ -142,7 +150,7 @@ pub trait Assistant: Send + Sync {
             let options = Options {
                 picks: Some(picks), system_prompt: Some(prompt.into()), raw: true, ephemeral: true, tools: Some(Vec::new()), ..Options::default()
             };
-            self.ask_with(id, text, &options, &|_| {}).await
+            self.ask_with(id, text, &options, &Steering::default(), &|_| {}).await
         })
     }
     /// Whether it can run with [options]: if not, why, naming the option.
@@ -360,12 +368,12 @@ impl Harness {
     /// Runs the agent CLI [cmd] in the workspace, for [conversation], with [input] on its stdin and [env]
     /// added to its environment, passing each JSON event to [handle]. A CLI that can't be run fails as one
     /// that exits saying why.
-    pub async fn run(&self, cmd: &[String], conversation: &str, input: &str, env: &[(&str, &str)], handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
+    pub async fn run(&self, cmd: &[String], conversation: &str, input: UnboundedReceiver<String>, env: &[(&str, &str)], handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
         self.run_in(&self.workspace, cmd, conversation, input, env, handle).await
     }
 
     /// As [run], but in [folder] instead of the workspace.
-    pub async fn run_in(&self, folder: &Path, cmd: &[String], conversation: &str, input: &str, env: &[(&str, &str)],
+    pub async fn run_in(&self, folder: &Path, cmd: &[String], conversation: &str, input: UnboundedReceiver<String>, env: &[(&str, &str)],
                         handle: &mut (dyn FnMut(&Value) + Send)) -> RunResult {
         let env = with_conversation(conversation, env);
         let run = process::run_json_events(&self.in_sandbox(cmd, folder, &env), folder, &env, input, self.timeout, handle).await.unwrap_or_else(|e| RunResult {
@@ -554,6 +562,13 @@ pub mod tests {
         /// What the fake [cli] does from now on.
         pub fn set_mode(&self, cli: &str, mode: &str) {
             std::fs::write(self.workspace.join(format!("{cli}_mode")), mode).unwrap();
+        }
+
+        /// Ends the tool that [file] keeps a fake CLI at once [text] has reached it, as its [log] says.
+        pub async fn end_tool_once_given(&self, file: &str, log: &str, text: &str) {
+            let log = self.workspace.join(log);
+            crate::services::fakes::soon(|| std::fs::read_to_string(&log).is_ok_and(|log| log.contains(text))).await;
+            std::fs::remove_file(self.workspace.join(file)).unwrap();
         }
 
         pub fn calls(&self, cli: &str) -> Vec<Call> {
@@ -790,7 +805,7 @@ pub mod tests {
         let script = format!(r#"printf '{{"secret": "%s", "conversation": "%s"}}\n' "$(cat {} 2>/dev/null)" "${CONVERSATION_VAR}""#, w.path("home/secret").display());
 
         let mut events = Vec::new();
-        let run = base.run(&["sh".into(), "-c".into(), script], "c1", "", &[], &mut |e| events.push(e.clone())).await;
+        let run = base.run(&["sh".into(), "-c".into(), script], "c1", process::only(""), &[], &mut |e| events.push(e.clone())).await;
 
         assert_eq!(run.code, Some(0), "{}", run.stderr);
         assert_eq!(events, [serde_json::json!({"secret": "", "conversation": "c1"})]);

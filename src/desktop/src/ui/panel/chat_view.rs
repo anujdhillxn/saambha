@@ -7,12 +7,15 @@ use json_blocks_gtk::Host;
 
 use crate::history::Page;
 use crate::refs::Source;
+use crate::status::Waiting;
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::theme;
 
 use crate::ui::view::task_title;
+use super::drafts::Draft;
 use super::live::{self, Keeper};
+use super::message_bar::{Kind, Message};
 use super::widgets::{bubble, clear, taken};
 use super::window::{Edge, Window};
 use super::{CHAT_BATCH, Component, Panel, PanelState, Scope, Server, Shown, Step, Watching};
@@ -26,6 +29,9 @@ pub(super) struct ChatView {
     pub chat: gtk::Box,
     pub draft: gtk::Box,
     showing: RefCell<Option<crate::status::Draft>>,
+    /// The messages that wait to run, after those of [window], and why they can't be given to the run going on.
+    waiting: gtk::Box,
+    waiting_on: RefCell<(Vec<Waiting>, Option<&'static str>)>,
     pub working: gtk::Box,
     pub working_on: RefCell<Vec<Step>>,
     pub watching: gtk::Box,
@@ -141,6 +147,8 @@ impl Component<Rc<ChatView>> for Chat {
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let draft = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["draft"]).visible(false).build();
+        let waiting = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).visible(false).build();
+        chat.append(&waiting);
         chat.append(&working);
         chat.append(&draft);
         chat.append(&watching);
@@ -151,7 +159,7 @@ impl Component<Rc<ChatView>> for Chat {
         });
         let root = Column::scrolled(&chat);
         let content = Rc::new(ChatView {
-            server: self.server, state: self.state, chat, draft, showing: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
+            server: self.server, state: self.state, chat, draft, showing: Default::default(), waiting, waiting_on: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
             scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), scope,
         });
         ChatView::connect(&content);
@@ -287,7 +295,7 @@ impl ChatView {
             let window = self.window.borrow();
             (window.session.clone(), window.rows[from..].to_vec())
         };
-        let mut after = self.working.prev_sibling();
+        let mut after = self.waiting.prev_sibling();
         let mut widgets = Vec::new();
         for (_, row) in rows {
             let widget = self.row(row, &session);
@@ -424,6 +432,66 @@ impl ChatView {
         }
     }
 
+    /// Shows the messages [waiting], after the rest: [unsteerable] says why none can be given to the run going on,
+    /// if none can.
+    pub(super) fn show_waiting(&self, waiting: Vec<Waiting>, unsteerable: Option<&'static str>) {
+        if self.waiting_on.borrow().0 != waiting {
+            clear(&self.waiting);
+            for message in &waiting {
+                let bubble = bubble("said", &message.said);
+                if !message.given {
+                    bubble.add_css_class("waiting");
+                }
+                self.waiting.append(&bubble);
+            }
+            self.waiting.set_visible(!waiting.is_empty());
+        }
+        self.waiting_on.replace((waiting, unsteerable));
+    }
+
+    /// The message [widget] is in, if it's in one.
+    pub(super) fn message_at(&self, widget: &gtk::Widget) -> Option<Message> {
+        let child_of = |within: &gtk::Box| std::iter::successors(Some(widget.clone()), |widget| widget.parent())
+            .find(|widget| widget.parent().as_ref() == Some(within.upcast_ref()));
+        if let Some(widget) = child_of(&self.waiting) {
+            let (waiting, unsteerable) = &*self.waiting_on.borrow();
+            let message = &waiting[index(&widget)];
+            let kind = if message.given { Kind::Said } else { Kind::Waiting(message.id, *unsteerable) };
+            return Some(Message { kind, widgets: vec![widget] });
+        }
+        let widget = child_of(&self.chat)?;
+        let window = self.window.borrow();
+        let at = window.widgets.iter().position(|built| built.as_ref() == Some(&widget))?;
+        let rows = &window.rows[window.built..];
+        match rows[at].1 {
+            Row::Said(_) => Some(Message { kind: Kind::Said, widgets: vec![widget] }),
+            Row::Reply(_) | Row::Details(..) => {
+                let of_reply = |(exchange, row): &(i64, Row)| *exchange == rows[at].0 && matches!(row, Row::Reply(_) | Row::Details(..));
+                let widgets = rows.iter().zip(&window.widgets).filter(|(row, _)| of_reply(row)).filter_map(|(_, widget)| widget.clone()).collect();
+                Some(Message { kind: Kind::Reply, widgets })
+            }
+            Row::When(_) | Row::Steps(..) => None,
+        }
+    }
+
+    /// [message] as it's copied: the user's as it was written, a reply as markdown.
+    pub(super) fn text(&self, message: &Message) -> String {
+        let written = |said: &str| Draft::of(said).text;
+        if let Some(widget) = message.widgets.first().filter(|widget| widget.parent().as_ref() == Some(self.waiting.upcast_ref())) {
+            return written(&self.waiting_on.borrow().0[index(widget)].said);
+        }
+        let window = self.window.borrow();
+        let parts: Vec<String> = window.rows[window.built..].iter().zip(&window.widgets)
+            .filter(|(_, widget)| widget.as_ref().is_some_and(|widget| message.widgets.contains(widget)))
+            .map(|((_, row), _)| match row {
+                Row::Said(said) => written(said),
+                Row::Reply(reply) => reply.clone(),
+                Row::Details(details, _) => saved::from_json(details).map(|details| details.markdown()).unwrap_or_default(),
+                Row::When(_) | Row::Steps(..) => unreachable!("they're no messages"),
+            }).collect();
+        parts.join("\n\n")
+    }
+
     pub(super) fn draft_saved(&self) -> bool {
         self.showing.borrow().as_ref().is_some_and(crate::status::Draft::saved)
     }
@@ -507,6 +575,11 @@ impl ChatView {
         let adjustment = self.scroller.vadjustment();
         adjustment.set_value(end(&adjustment));
     }
+}
+
+/// Which child of its parent [widget] is.
+fn index(widget: &gtk::Widget) -> usize {
+    std::iter::successors(widget.prev_sibling(), |widget| widget.prev_sibling()).count()
 }
 
 /// How much of the chat [widgets], rows next to each other in it, take up, with the spacing between

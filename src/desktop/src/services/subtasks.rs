@@ -5,8 +5,9 @@ use std::sync::Arc;
 use crate::agent::harnesses::Overrides;
 use crate::agent::reply;
 use crate::agent::{Answer, Options};
+use crate::runs::{Message, Run, Turn};
 use super::steps::StepTracker;
-use super::{How, Services, Source};
+use super::{How, Services, Source, TAKEN_OUT, unsteerable};
 
 impl Services {
     /// Starts [text] as a subtask of [parent], in a new conversation of its own (returned) that works on
@@ -37,7 +38,8 @@ impl Services {
         tokio::task::spawn_blocking(move || me.team.start(&name, &parent, &made)).await.map_err(|e| e.to_string())??;
         // Kept before the task's conversation is handed out, so opening it shows the task.
         let exchange = self.agent_asked(&conversation, text).await;
-        tokio::spawn(self.clone().work_on(conversation.clone(), text.to_string(), exchange));
+        let run = self.runs.start(&conversation, false);
+        tokio::spawn(self.clone().work_on(conversation.clone(), text.to_string(), run, Some(exchange)));
         Ok(conversation)
     }
 
@@ -45,11 +47,9 @@ impl Services {
     pub fn continue_subtask(self: &Arc<Self>, conversation: &str, text: &str) -> Result<(), String> {
         let (conversation, text) = (conversation.to_string(), text.to_string());
         if self.team.task(&conversation).is_some() {
-            let me = self.clone();
-            tokio::spawn(async move {
-                let exchange = me.agent_asked(&conversation, &text).await;
-                me.work_on(conversation, text, exchange).await;
-            });
+            let message = Message { said: text.clone(), asked: text.clone(), speak: false };
+            let run = self.runs.start_with(&conversation, false, true, Arc::default(), Some(message));
+            tokio::spawn(self.clone().work_on(conversation, text, run, None));
         } else if self.subtasks.parent(&conversation).is_some() {
             tokio::spawn(self.clone().run_subtask(conversation, text));
         } else {
@@ -94,27 +94,57 @@ impl Services {
         exchange
     }
 
-    /// The agent works on [text], kept as [exchange], in its task's [conversation], then hands back
-    /// what it changed, and its parent is told both.
-    async fn work_on(self: Arc<Self>, conversation: String, text: String, exchange: i64) {
+    /// The agent works on [text], kept as [exchange] if it already is, in its task's [conversation] in the
+    /// turn of [run], then hands back what it changed, and its parent is told both.
+    async fn work_on(self: Arc<Self>, conversation: String, text: String, mut run: Run, exchange: Option<i64>) {
         let Some(task) = self.team.task(&conversation) else { return };
-        log::info!("AGENT {} in {conversation}: {text:?}", task.agent);
-        let run = self.runs.start(&conversation, false);
-        self.status.set_task(&conversation, "Working");
-        let steps = StepTracker::new(self.status.clone(), &conversation);
-        let said = match self.team.assistant(&conversation) {
-            Ok(agent) => match self.ask(&*agent, &conversation, &text, &Options::default(), &steps, &run).await {
-                Answer::Agent(text) | Answer::Saambha(text) => text,
-                Answer::Error(why) => reply::error(&why).summary,
-            },
-            Err(why) => format!("blocked: it couldn't start: {why}"),
+        let told = match run.turn().await {
+            Turn::Go => {
+                let (said, changes) = self.worked(&task.agent, &conversation, &text, run, exchange).await;
+                format!("{said}\n\n{changes}")
+            }
+            Turn::Answered(reply) => reply.summary, // what it changed is told with the run that answered
+            Turn::TakenOut => TAKEN_OUT.into(),
+        };
+        if self.erased(&conversation).await {
+            return;
+        }
+        let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{told}", task.agent);
+        self.run_in(&task.parent, &message, false, Source::Saambha, &How::desktop()).await;
+    }
+
+    /// [run], the agent [name]'s of [text] in its task's [conversation]: its reply, and what became of its changes.
+    async fn worked(self: &Arc<Self>, name: &str, conversation: &str, text: &str, run: Run, exchange: Option<i64>) -> (String, String) {
+        log::info!("AGENT {name} in {conversation}: {text:?}");
+        let exchange = match exchange {
+            Some(exchange) => exchange,
+            None => self.agent_asked(conversation, text).await,
+        };
+        run.kept();
+        self.status.set_task(conversation, "Working");
+        let steps = StepTracker::new(self.status.clone(), conversation);
+        let (said, exchange) = match self.team.assistant(conversation) {
+            Ok(agent) => {
+                run.set_unsteerable(unsteerable(&*agent));
+                self.steered(conversation, &run, Some(exchange), async {
+                    match self.ask(&*agent, conversation, text, &Options::default(), &steps, &run).await {
+                        Answer::Agent(text) | Answer::Saambha(text) => text,
+                        Answer::Error(why) => reply::error(&why).summary,
+                    }
+                }).await
+            }
+            Err(why) => (format!("blocked: it couldn't start: {why}"), Some(exchange)),
         };
         let (steps, usage) = steps.taken();
-        self.answer_in(&conversation, exchange, reply::plain(&said), steps, usage).await;
-        self.status.set_steps(&conversation, Vec::new());
-        self.status.set_task(&conversation, "Handing back");
+        let reply = reply::plain(&said);
+        self.answer_in(conversation, exchange, reply.clone(), steps, usage).await;
+        if run.answer(&reply) {
+            self.speaker.speak(&reply.summary);
+        }
+        self.status.set_steps(conversation, Vec::new());
+        self.status.set_task(conversation, "Handing back");
         let summary: String = text.lines().next().unwrap_or_default().chars().take(72).collect();
-        let (me, from, message) = (self.clone(), conversation.clone(), format!("{}: {summary}", task.agent));
+        let (me, from, message) = (self.clone(), conversation.to_string(), format!("{name}: {summary}"));
         let changes = match tokio::task::spawn_blocking(move || me.team.hand_back(&from, &message)).await {
             Ok(Ok(Some(handed))) => format!("Its changes are on the branch {} ({}).", handed.branch, handed.files.join(", ")),
             Ok(Ok(None)) => "It changed nothing.".to_string(),
@@ -122,12 +152,8 @@ impl Services {
             Err(why) => format!("Its changes couldn't be handed back: {why}"),
         };
         drop(run);
-        self.status.done(&conversation);
-        if self.erased(&conversation).await {
-            return;
-        }
-        let message = format!("[The agent {} replied in its task's conversation {conversation}]\n\n{said}\n\n{changes}", task.agent);
-        self.run_in(&task.parent, &message, false, Source::Saambha, &How::desktop()).await;
+        self.status.done(conversation);
+        (said, changes)
     }
 }
 
@@ -194,6 +220,29 @@ mod tests {
         assert_eq!(w.services.status.activity().running, [task]);
     }
 
+    // CHAT-39
+    #[tokio::test]
+    async fn an_agents_task_can_be_steered() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        w.agent.holding.store(true, std::sync::atomic::Ordering::SeqCst);
+        let task = w.services.delegate("saambha-code", "parent", "Turn strangers away").await.unwrap();
+        soon(|| !w.agent.asked.lock().unwrap().is_empty()).await;
+        let (services, conversation) = (w.services.clone(), task.clone());
+        let typed = tokio::spawn(async move { services.run_in_shown(Some(&conversation), "but not friends", Source::Typed).await });
+        soon(|| !w.services.status.activity().waiting.is_empty()).await;
+
+        w.services.runs.steer(w.services.status.activity().waiting[0].id);
+        w.agent.hold.notify_one();
+
+        let reply = typed.await.unwrap().summary;
+        assert!(reply.contains("Turn strangers away\\n\\n[typed] but not friends"), "{reply}");
+        let entries = w.services.history.entries();
+        let of_task: Vec<_> = entries.iter().filter(|e| e.session == task).map(|e| (e.said.as_str(), e.reply.as_str())).collect();
+        assert_eq!(of_task, [("Turn strangers away", ""), ("but not friends", reply.as_str())]);
+        assert_eq!(w.agent.asked.lock().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn an_agents_task_shows_as_work_until_its_changes_are_handed_back() {
         let w = world();
@@ -203,6 +252,9 @@ mod tests {
             let mut shown = Vec::new();
             while activity.changed().await.is_ok() {
                 let look = activity.borrow_and_update().look();
+                if look.0 == State::Ready && shown.is_empty() {
+                    continue; // it hasn't started
+                }
                 shown.push(look.clone());
                 if look.0 == State::Ready {
                     return shown;

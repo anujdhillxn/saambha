@@ -17,8 +17,9 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 
 use crate::BoxFuture;
-use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, McpServer, Options, PLAIN, TIMEOUT_REPLY, Usage, step, why_it_failed};
+use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, McpServer, Options, PLAIN, TIMEOUT_REPLY, Usage, process, step, why_it_failed};
 use crate::agent::preferences::Picks;
+use crate::agent::steering::Steering;
 
 /// Held while agy's settings are read and written, as runs side by side each trust their own folder.
 static SETTINGS: Mutex<()> = Mutex::new(());
@@ -163,7 +164,7 @@ impl Agy {
         let (mut reply, mut said, mut error, mut succeeded) = (String::new(), String::new(), None::<String>, false);
         let mut context_used = None::<usize>;
         let started = std::time::Instant::now();
-        let run = self.base.run_in(folder, &cmd, conversation, &input, &[], &mut |event: &Value| match event["event"].as_str() {
+        let run = self.base.run_in(folder, &cmd, conversation, process::only(&input), &[], &mut |event: &Value| match event["event"].as_str() {
             Some("step_update") => {
                 let update = &event["step_update"];
                 if let Some(used) = step_context(update) {
@@ -233,7 +234,7 @@ impl Assistant for Agy {
         self.base.knows(conversation)
     }
 
-    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, _: &'a Steering, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
         Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
     }
 
@@ -484,7 +485,7 @@ mod tests {
         };
         assert!(agy.check(&options).is_ok());
 
-        let reply = agy.ask_with("c1", "hi", &options, &|_| {}).await;
+        let reply = agy.ask_with("c1", "hi", &options, &Steering::default(), &|_| {}).await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: hi"}"#.into()));
         let [call] = fakes.calls("agy").try_into().unwrap();
@@ -503,7 +504,7 @@ mod tests {
         assert!(!agy.knows("c1"));
         assert!(!fakes.workspace.join("AGENTS.md").exists(), "agy's own folder is left as it was");
 
-        let reply = agy.ask_with("c2", "hi", &Options { raw: true, ..Options::default() }, &|_| {}).await;
+        let reply = agy.ask_with("c2", "hi", &Options { raw: true, ..Options::default() }, &Steering::default(), &|_| {}).await;
 
         assert_eq!(reply, Answer::Agent("You said: hi".into()));
         let call = fakes.calls("agy").pop().unwrap();
@@ -512,8 +513,8 @@ mod tests {
 
         fakes.set_mode("agy", "two-turns");
 
-        let capped = agy.ask_with("c3", "hi", &Options { max_turns: Some(1), ephemeral: true, ..Options::default() }, &|_| {}).await;
-        let enough = agy.ask_with("c4", "hi", &Options { max_turns: Some(2), ephemeral: true, ..Options::default() }, &|_| {}).await;
+        let capped = agy.ask_with("c3", "hi", &Options { max_turns: Some(1), ephemeral: true, ..Options::default() }, &Steering::default(), &|_| {}).await;
+        let enough = agy.ask_with("c4", "hi", &Options { max_turns: Some(2), ephemeral: true, ..Options::default() }, &Steering::default(), &|_| {}).await;
 
         assert_eq!(capped, Answer::Saambha("I stopped at the limit of 1 turns.".into()));
         assert_eq!(enough, Answer::Agent(r#"{"say":"You said: hi"}"#.into()));

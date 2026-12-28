@@ -287,6 +287,12 @@ def main(pid, command, *args):
         return 1
     root.set_cache_mask(Atspi.Cache.NONE)
     root.clear_cache()
+    if command == "sensitive":
+        for node in everything(root):
+            if node.get_name() == args[0] and node.get_role_name() in BUTTONS:
+                print(node.get_state_set().contains(Atspi.StateType.SENSITIVE))
+                return 0
+        return 1
     if command == "description-of":
         for node in everything(root):
             if node.get_name() == args[0] and node.get_description():

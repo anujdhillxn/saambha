@@ -15,6 +15,9 @@
 # the thread (unless fail-resume), replaying an earlier turn's usage and completion, and compacts it in a
 # turn of its own, as the real one does: 0 input tokens but 1200 in all, of a 2000 token window, after a
 # usage report for another thread (hang: never finishing).
+#
+# While there's a codex_tool, a turn's command runs on, and takes each `turn/steer` that names the turn: the
+# turn then answers them too, "You said: <message>\n<each one steered>". Any other time there's no turn to steer.
 set -euo pipefail
 mode=$(cat codex_mode 2>/dev/null || true)
 if [[ "$*" == "login status" ]]; then [[ "$mode" != fail ]]; exit; fi
@@ -48,13 +51,28 @@ if [ "${1:-}" = app-server ]; then
                 if [ -f codex_turn_rollout ]; then
                     find "$CODEX_HOME/sessions" -name "*-$thread.jsonl" -exec sh -c 'cat codex_turn_rollout >> "$1"' _ {} \;
                 fi
-                jq -c --arg mode "$mode" --slurpfile reply <(cat codex_reply 2>/dev/null || true) --slurpfile usage <(cat codex_usage 2>/dev/null || true) '
+                emit() { jq -nc --arg t "$thread" --arg method "$1" --argjson data "$2" '{method: $method, params: ({threadId: $t, turnId: "current"} + $data)}'; }
+                steered=()
+                if [ "$mode" != fail ]; then
+                    emit item/started '{"item": {"id": "cmd", "type": "commandExecution", "command": "ls skills"}}'
+                    while [ -e codex_tool ]; do
+                        IFS= read -r -t 0.02 given || continue
+                        echo "$given" >> codex_rpc.jsonl
+                        if [ "$(jq -r '.method + " " + .params.threadId + " " + .params.expectedTurnId' <<< "$given")" = "turn/steer $thread current" ]; then
+                            steered+=("$(jq -r '.params.input[0].text' <<< "$given")")
+                            jq -c '{id: .id, result: {turnId: "current"}}' <<< "$given"
+                        else
+                            jq -c '{id: .id, error: {message: "expected active turn id current"}}' <<< "$given"
+                        fi
+                    done
+                    emit item/completed '{"item": {"id": "cmd", "type": "commandExecution", "command": "ls skills"}}'
+                fi
+                jq -c --arg mode "$mode" --arg steered "$(printf '\n%s' "${steered[@]}")" --slurpfile reply <(cat codex_reply 2>/dev/null || true) --slurpfile usage <(cat codex_usage 2>/dev/null || true) '
                     .params as $p |
                     def emit($method; $data): {method:$method,params:({threadId:$p.threadId,turnId:"current"} + $data)};
-                    ($reply[0] // {say: ("You said: " + $p.input[0].text)} | tojson) as $text |
+                    ($reply[0] // {say: ("You said: " + $p.input[0].text + if $steered == "\n" then "" else $steered end)} | tojson) as $text |
                     if $mode == "fail" then emit("turn/completed";{turn:{id:"current",status:"failed",error:{message:"Not logged in: run codex login"}}})
                     else
-                    emit("item/started","item/completed";{item:{id:"cmd",type:"commandExecution",command:"ls skills"}}),
                     emit("item/completed";{item:{type:"agentMessage",phase:"commentary",text:"Looking at the skills."}}),
                     emit("item/agentMessage/delta";{itemId:"answer",delta:$text}),
                     emit("item/completed";{item:{type:"agentMessage",phase:"final_answer",text:$text}}),
@@ -62,6 +80,7 @@ if [ "${1:-}" = app-server ]; then
                     emit("thread/tokenUsage/updated";{tokenUsage:({total:($usage[0] // {inputTokens:3010,cachedInputTokens:3000,cacheWriteInputTokens:5,outputTokens:20})} + if $mode == "last-request" then {last:{inputTokens:700},modelContextWindow:2000} else {} end)}),
                     emit("turn/completed";{turn:{id:"current",status:"completed"}})
                     end' <<< "$line" ;;
+            turn/steer) jq -nc --argjson id "$id" '{id: $id, error: {message: "no active turn to steer"}}' ;;
             thread/resume)
                 if [ "$mode" = fail-resume ]; then
                     jq -nc --argjson id "$id" --arg t "$thread" '{id: $id, error: {code: -32600, message: ("no rollout found for thread id " + $t)}}'

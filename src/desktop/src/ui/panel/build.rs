@@ -72,7 +72,6 @@ impl Panel {
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
         let toast = Toast::new(std::time::Duration::from_secs(server.settings.toast_seconds));
         let pane = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
-        pane.add_overlay(toast.widget());
         // The conversation's parts kept a readable width, centred, in a wide window.
         main.append(&Column::new(&pinned));
         main.append(&pane);
@@ -96,6 +95,10 @@ impl Panel {
 
         let side_chat = listing.sibling("artifact_chat.json");
         let panel = Rc::new_cyclic(|panel: &std::rc::Weak<Self>| Panel {
+            message_bar: MessageBar::new(&pane,
+                glib::clone!(#[strong] panel, move |widget| panel.upgrade()?.content()?.message_at(widget)),
+                glib::clone!(#[strong] panel, move |message| panel.upgrade().and_then(|panel| panel.content()).map(|chat| chat.text(message)).unwrap_or_default()),
+                glib::clone!(#[strong] panel, move |act, message| if let Some(panel) = panel.upgrade() { panel.act_on(act, message); })),
             header: Mounted::new(|root| card.prepend(root), header::Header {
                 close: Box::new(close), pop: Box::new(pop),
                 sidebar: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
@@ -144,6 +147,10 @@ impl Panel {
             artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat, open: Rc::new(std::cell::Cell::new(true)), pane,
             server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::default(), runs_page: Default::default(), run_subtask_pages: RefCell::default(), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
+        panel.pane.add_overlay(panel.toast.widget());
+        let adjustment = panel.scroller.vadjustment();
+        adjustment.connect_value_changed(glib::clone!(#[weak] panel, move |_| panel.message_bar.settle()));
+        adjustment.connect_changed(glib::clone!(#[weak] panel, move |_| panel.message_bar.settle()));
         panel.show_sidebar();
         for (button, section) in panel.rail.iter().zip(Section::ALL) {
             button.connect_clicked(glib::clone!(#[weak] panel, move |_| panel.open_section(section)));

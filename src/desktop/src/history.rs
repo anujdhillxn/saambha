@@ -164,10 +164,11 @@ impl ChatHistory {
         }).flatten().flatten()
     }
 
-    /// The reply (spoken, and shown) to [conversation]'s first exchange, if it has one.
+    /// The first reply (spoken, and shown) in [conversation], if it has one.
     pub fn first_reply(&self, conversation: &str) -> Option<(String, String)> {
         self.db.read(|db| {
-            db.prepare_cached(&format!("SELECT reply, details FROM exchanges WHERE {FIRST}"))?
+            db.prepare_cached("SELECT reply, details FROM exchanges WHERE conversation_id = (SELECT id FROM conversations WHERE session = ?1) \
+                                AND (reply <> '' OR details <> '') ORDER BY id LIMIT 1")?
                 .query_row([conversation], |row| Ok((row.get(0)?, row.get(1)?))).optional()
         }).flatten()
     }
@@ -298,11 +299,11 @@ impl ChatHistory {
     }
 }
 
-/// Marks whether [session]'s first exchange has a reply.
+/// Marks whether [session]'s first run has replied: under its last exchange, if it was given more (CHAT-39).
 fn first_answered(tx: &Transaction, session: &str) -> rusqlite::Result<usize> {
     tx.execute(
-        "UPDATE conversations SET first_answered = (SELECT reply <> '' OR details <> '' FROM exchanges \
-         WHERE conversation_id = conversations.id ORDER BY id LIMIT 1) WHERE session = ?1",
+        "UPDATE conversations SET first_answered = EXISTS (SELECT 1 FROM exchanges \
+         WHERE conversation_id = conversations.id AND (reply <> '' OR details <> '')) WHERE session = ?1",
         [session])
 }
 
@@ -488,14 +489,15 @@ mod tests {
     fn a_conversations_summary_follows_its_exchanges() {
         let dir = tempfile::tempdir().unwrap();
         let (history, now) = history(&dir);
-        let first = history.asked("hi", false, "a");
+        history.asked("hi", false, "a");
         now.store(1060, Ordering::SeqCst);
-        add(&history, "more", &reply("ok", ""), "a");
+        let second = history.asked("more", false, "a");
         let summary = |history: &ChatHistory| history.summaries().into_iter().next().unwrap();
         assert_eq!(summary(&history), Summary { session: "a".into(), title: String::new(), first_at: 1000.0, last_at: 1060.0, first_answered: false });
 
-        history.answered("a", first, &reply("Hi", ""), Vec::new(), None);
+        history.answered("a", second, &reply("Hi", ""), Vec::new(), None); // the run of the first was given the second (CHAT-39)
         assert!(summary(&history).first_answered);
+        assert_eq!(history.first_reply("a"), Some(("Hi".into(), String::new())));
         assert_eq!(history.first_said("a").as_deref(), Some("hi"));
     }
 
