@@ -241,10 +241,6 @@ impl Panel {
         }
         content.window.borrow_mut().built = start;
         content.build_at_end(start);
-        let (width, height) = (self.scroller.width().min(theme::CONVERSATION_WIDEST), self.scroller.height());
-        if width > 0 && height > 0 {
-            while content.chat.measure(gtk::Orientation::Vertical, width).1 <= height && content.build_older() {}
-        }
         content
     }
 }

@@ -72,7 +72,8 @@ pub(super) fn watched_commands_show_with_per_watch_stop_without_main_stop(world:
 pub(super) fn activity_waits_for_conversation_switch(world: &World) -> Result<(), String> {
     let mut problems = Vec::new();
     let conversations = all(&world.card, "conversations")[0].clone().downcast::<gtk::ListBox>().unwrap();
-    let any_steps_visible = || all(&world.card, "steps").iter().any(|w| w.get_visible());
+    // what's working and watched, not a reply's folded steps
+    let steps_shown = || all(&world.card, "steps").iter().filter(|w| w.is::<gtk::Box>() && w.get_visible()).count();
     let stop_visible = || button(&world.card, "Stop").is_some_and(|b| b.get_visible());
     let active_in_current = Activity {
         working: vec![Work {
@@ -87,24 +88,24 @@ pub(super) fn activity_waits_for_conversation_switch(world: &World) -> Result<()
     conversations.row_at_index(1).unwrap().emit_activate();
     world.panel.show(Some(&active_in_current));
     wait_for(|| world.panel.settled(), "idle conversation to show");
-    if any_steps_visible() || stop_visible() {
+    if steps_shown() > 0 || stop_visible() {
         problems.push("  idle conversation showed activity belonging to another conversation".into());
     }
 
     conversations.row_at_index(0).unwrap().emit_activate();
-    if any_steps_visible() || stop_visible() {
+    if steps_shown() > 0 || stop_visible() {
         problems.push("  target conversation's activity appeared before its messages loaded".into());
     }
 
     world.panel.show(Some(&active_in_current));
-    if any_steps_visible() || stop_visible() {
+    if steps_shown() > 0 || stop_visible() {
         problems.push("  status update painted target conversation's activity before its messages loaded".into());
     }
 
     wait_for(|| world.panel.settled(), "target conversation to show");
-    let visible_step_boxes = all(&world.card, "steps").iter().filter(|w| w.get_visible()).count();
-    if visible_step_boxes != 2 || !stop_visible() {
-        problems.push(format!("  after switch settled: expected 2 visible activity boxes and Stop, got {visible_step_boxes} boxes and stop={}", stop_visible()));
+    let boxes = steps_shown();
+    if boxes != 2 || !stop_visible() {
+        problems.push(format!("  after switch settled: expected 2 visible activity boxes and Stop, got {boxes} boxes and stop={}", stop_visible()));
     }
 
     world.panel.show(Some(&world.busy));
