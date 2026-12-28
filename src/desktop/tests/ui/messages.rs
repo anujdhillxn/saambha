@@ -242,11 +242,12 @@ pub(super) fn a_messages_buttons_are_reached_by_keyboard(world: &World) -> Resul
         let (pane, bar) = (pane(world), find(&world.card, "message-bar").unwrap());
         let adjustment = said[0].ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().unwrap().vadjustment();
         let start = adjustment.value();
-        for value in [start + 15.0, adjustment.upper(), start] {
+        let half_out = start + f64::from(bounds(&bar, &pane).center().y());
+        for value in [half_out, adjustment.upper(), start] {
             adjustment.set_value(value);
             laid_out();
             let (message, bar) = (bounds(&said[0], &pane), bounds(&bar, &pane));
-            if (bar.y() - message.y() - message.height()).abs() > 1.0 {
+            if (bar.y() - message.y() - message.height()).abs() > EPSILON {
                 problems.push(format!("scrolled to {value}, the buttons of the message at {} are at {}", show(&message), show(&bar)));
             }
         }

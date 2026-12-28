@@ -8,43 +8,49 @@ async fn ui(app:&App,args:&[&str])->String {
 
 use support::Node;
 
-// GTK reports the content origin with the outer size for padded widgets.
-// Undo the inset, not the size, so even a one-pixel overlap still fails.
-fn drawn(n:&Node,x:i64,y:i64)->Node {
-    let mut rect=n.clone();
-    rect.at[0]-=x;
-    rect.at[1]-=y;
-    rect
-}
-
-fn label_box(nodes:&[Node],text:&str)->Option<Node> {
+fn message_box<'a>(nodes:&'a [Node],text:&str)->Option<&'a Node> {
     // The conversation title may repeat the first message.
-    nodes.iter().rev().find(|n|n.shown() && n.name==text).cloned()
+    nodes.iter().rev().find(|n|n.shown() && n.name==text)
 }
 
-fn message_box(nodes:&[Node],text:&str)->Option<Node> {
-    label_box(nodes,text).map(|n|drawn(&n,12,8))
-}
-
-fn buttons(nodes:&[Node])->Vec<Node> {
+fn buttons(nodes:&[Node])->Vec<&Node> {
     nodes.iter().filter(|n| n.shown() && matches!(n.role.as_str(),"button"|"push button")
-        && matches!(n.name.as_str(),"Copy"|"Use again"|"Steer"|"Edit"|"Remove"))
-        .map(|n|drawn(n,4,2)).collect()
+        && matches!(n.name.as_str(),"Copy"|"Use again"|"Steer"|"Edit"|"Remove")).collect()
 }
 
-fn below(nodes:&[Node],first:&str,last:&str,want:&[&str])->bool {
+async fn painted(app:&App,hints:Value)->Vec<[i64;4]> {
+    let out=desktop(app.pid(),&["painted",&hints.to_string()]).await;
+    serde_json::from_slice(&out.stdout).unwrap_or_default()
+}
+
+async fn below(app:&App,nodes:&[Node],first:&str,last:&str,want:&[&str],others:&[&str])->bool {
     let got=buttons(nodes);
     if got.len()!=want.len() || !want.iter().all(|s|got.iter().any(|b| b.name==*s)) {return false;}
-    // In the composite reply these are unpadded labels inside the stack,
-    // not single text bubbles (whose own boxes include their padding).
-    let bounds=if first==last {message_box} else {label_box};
-    let (Some(start),Some(end))=(bounds(nodes,first),bounds(nodes,last)) else {return false;};
-    let reply=want==["Copy"];
-    got.iter().all(|b| (0..=4).contains(&(b.at[1]-end.bottom())))
-        && got.iter().any(|b| {
-            let offset=if reply {b.at[0]-start.at[0]} else {b.right()-end.right()};
-            offset.abs()<=4
-        })
+    let (Some(start),Some(end))=(message_box(nodes,first),message_box(nodes,last)) else {return false;};
+    let mut bar=got.iter().min_by_key(|n|n.at[0]).unwrap().at;
+    bar[2]=got.iter().map(|n|n.right()).max().unwrap()-bar[0];
+    let mut hints=vec![json!(["bar",bar]),json!(["bubble",start.at])];
+    if first!=last {
+        hints[1]=json!(["label",start.at]);
+        hints.push(json!(["label",end.at]));
+    }
+    for text in others.iter().filter(|&&text| text!=first) {
+        let Some(row)=message_box(nodes,text) else {return false;};
+        hints.push(json!(["bubble",row.at]));
+    }
+    let boxes=painted(app,json!(hints)).await;
+    if boxes.len()!=hints.len() {return false;}
+    let [x,y,w,h]=boxes[0];
+    let end=boxes[if first==last {1} else {2}];
+    let gap=y-end[1]-end[3];
+    let alignment=if want==["Copy"] {x-boxes[1][0]} else {x+w-end[0]-end[2]};
+    // In these fixtures the whole bar should fit in the chat viewport.
+    let visible=nodes.iter().any(|p|p.role=="scroll pane" && p.at[0]<=x && p.at[1]<=y
+        && p.right()>=x+w && p.bottom()>=y+h);
+    let ok=visible && (0..=h/2).contains(&gap) && alignment.abs()<=h/2
+        && boxes[1..].iter().all(|r|y>=r[1]+r[3] || y+h<=r[1]);
+    if !ok {eprintln!("CHAT-37: expected {want:?} directly below {first:?}; painted bar then message bounds {boxes:?}");}
+    ok
 }
 
 async fn bar(app:&App,message:&str,want:&[&str]) {
@@ -55,46 +61,39 @@ async fn check_bar(app:&App,first:&str,last:&str,want:&[&str]) {
     assert!(eventually(async || {
         // Re-locate the message on every poll: the bar may move after activation.
         desktop(app.pid(),&["mouseover",first]).await.status.success()
-            && below(&support::nodes(app).await,first,last,want)
+            && below(app,&support::nodes(app).await,first,last,want,&[]).await
     }).await,"CHAT-37: hovering {first:?} through {last:?}, expected only {want:?} below its {} end, saw {:?}, last label (AT-SPI) {:?}",
         if want==["Copy"] {"left"} else {"right"},
-        buttons(&support::nodes(app).await),label_box(&support::nodes(app).await,last));
+        buttons(&support::nodes(app).await),message_box(&support::nodes(app).await,last));
 }
 
-/// CHAT-37
-#[tokio::test]
-async fn pointer_reaches_each_adjacent_message_and_its_buttons() {
-    let titles=Model::start(Answer::Fail).await;
-    let app=streaming(&titles.url).await;
-    let messages:[String;4]=std::array::from_fn(|_|word());
-    for text in &messages {send(&app,text).await;}
+async fn adjacent(app:&App,messages:[&str;4]) {
     app.pointer_away().await;
     let boxes=|nodes:&[Node]|messages.each_ref().map(|text|message_box(nodes,text).map(|n|n.at));
-    let before=boxes(&support::nodes(&app).await);
+    let before=boxes(&support::nodes(app).await);
     assert!(before.iter().all(Option::is_some),"CHAT-37: sent four short messages {messages:?}, expected all visible; got {before:?}");
     // In particular go straight up from one waiting message to the one above.
     for i in [3,2,1,0,1,2,3] {
-        let text=&messages[i];
+        let text=messages[i];
         let want:&[&str]=if i==0 {&["Copy","Use again"]} else {&["Steer","Edit","Copy","Remove"]};
-        ui(&app,&["mouseover",text]).await;
+        ui(app,&["mouseover",text]).await;
         assert!(eventually(async || {
-            let nodes=support::nodes(&app).await;
-            below(&nodes,text,text,want) && buttons(&nodes).iter().all(|button|
-                messages.iter().all(|m|message_box(&nodes,m).is_some_and(|row|!button.level_with(&row))))
+            let nodes=support::nodes(app).await;
+            below(app,&nodes,text,text,want,&messages).await
         }).await,
-            "CHAT-37: moved directly to {text} in {messages:?} at {before:?}; expected only {want:?} below its right end without covering any row, got {:?}",buttons(&support::nodes(&app).await));
-        assert_eq!(boxes(&support::nodes(&app).await),before,"CHAT-37: hovering {text} moved messages {messages:?}");
+            "CHAT-37: moved directly to {text} in {messages:?} at {before:?}; expected only {want:?} below its right end without covering any row, got {:?}",buttons(&support::nodes(app).await));
+        assert_eq!(boxes(&support::nodes(app).await),before,"CHAT-37: hovering {text} moved messages {messages:?}");
     }
-    ui(&app,&["walk-to-button","Copy"]).await;
-    let nodes=support::nodes(&app).await;
-    assert!(below(&nodes,&messages[3],&messages[3],&["Steer","Edit","Copy","Remove"]),
+    ui(app,&["walk-to-button","Copy"]).await;
+    let nodes=support::nodes(app).await;
+    assert!(below(app,&nodes,messages[3],messages[3],&["Steer","Edit","Copy","Remove"],&messages).await,
         "CHAT-37: moved from {} to Copy, expected its bar to remain, got {:?}",messages[3],buttons(&nodes));
     app.pointer_away().await;
     assert!(eventually(async || {
-        let nodes=support::nodes(&app).await;
+        let nodes=support::nodes(app).await;
         buttons(&nodes).is_empty() && boxes(&nodes)==before
     }).await,"CHAT-37: moved away from {messages:?}; expected no bar and unchanged boxes {before:?}, got {:?} and {:?}",
-        buttons(&support::nodes(&app).await),boxes(&support::nodes(&app).await));
+        buttons(&support::nodes(app).await),boxes(&support::nodes(app).await));
 }
 
 async fn copy(app:&App,message:&str)->String {
@@ -151,6 +150,7 @@ async fn waiting_messages() {
     send(&app,&first).await;
     assert!(eventually(async || app.path("run1").exists()).await,"CHAT-38: sent {first}, expected agy run, got {:?}",agy_runs(&app));
     for msg in [&second,&edit,&remove] {send(&app,msg).await;}
+    adjacent(&app,[&first,&second,&edit,&remove]).await;
     bar(&app,&remove,&waiting).await;
     assert_eq!(ui(&app,&["sensitive","Steer"]).await,"False","CHAT-39: waiting {remove} on agy, expected insensitive Steer");
     ui(&app,&["click","Remove"]).await;
@@ -314,9 +314,9 @@ async fn reply_buttons_scroll_out_with_the_end_of_a_long_reply() {
                 && (m.at[0]..m.right()).contains(&(p.at[0]+p.at[2]/2))
                 && (m.at[1]..m.bottom()).contains(&(p.at[1]+p.at[3]/2))) else {return false;};
             if fraction=="0" {
-                m.bottom()>pane.bottom() && buttons(&nodes).iter().all(|b|b.at[1]>=m.bottom())
+                m.bottom()>pane.bottom() && buttons(&nodes).iter().all(|b|b.at[1]>=pane.bottom())
             } else {
-                below(&nodes,&reply,&reply,&["Copy"]) && buttons(&nodes).iter().all(|b|pane.holds(b))
+                below(&app,&nodes,&reply,&reply,&["Copy"],&[]).await
             }
         }).await,"{case}; scrolled to {fraction} ({scroll}), expected Copy below the reply, out of view at the top and visible at the bottom; reply {:?}, panes and buttons {:?}",
             message_box(&support::nodes(&app).await,&reply).map(|n|n.at),

@@ -61,7 +61,8 @@ class Shot:
         else:
             window = Gdk.get_default_root_window()
             pixbuf = Gdk.pixbuf_get_from_window(window, 0, 0, window.get_width(), window.get_height())
-            pixbuf.savev(path, "png", [], [])
+            if path:
+                pixbuf.savev(path, "png", [], [])
         self.w, self.h = pixbuf.get_width(), pixbuf.get_height()
         self.data = pixbuf.get_pixels()
         self.stride = pixbuf.get_rowstride()
@@ -246,6 +247,68 @@ def analyse(shot, w, h, strict=False, nested=False):
                                "column_lines": lines, "cells": cells})
     print(json.dumps(report))
     return 0
+
+
+def bubble_box(shot, rect):
+    """Locate a padded bubble by its painted background. GTK reports
+    the outer size but the content origin. Search backwards by up to half
+    the size for the strongest inside/outside transition along each edge.
+    Use the bottom edge so a tall bubble can extend above the viewport."""
+    x, y, w, h = rect
+    bottom = y + h
+    strip = min(h, w)
+    rows = range(bottom - strip, bottom - strip // 2)
+    cols = range(x, x + w // 2)
+    fill = Counter(shot.px(i, j) for i in cols for j in rows).most_common(1)[0][0]
+
+    def edge(a, b):
+        return int(a == fill and b != fill) - int(a != fill and b == fill)
+
+    def lower(j):
+        return sum(edge(shot.px(i, j-1), shot.px(i, j)) for i in cols)
+
+    bottom = max(range(bottom - strip // 2, bottom + 1), key=lower)
+    rows = range(bottom - strip, bottom)
+
+    # Rounded ends need not have a sharp vertical edge. Slide the known
+    # width across the strip, maximizing coverage of the fill colour.
+    counts = [sum(shot.px(i, j) == fill for j in rows) for i in range(x - w//2, x+w)]
+    offset = max(range(w//2 + 1), key=lambda k: sum(counts[k:k+w]))
+    return [x - w//2 + offset, bottom - h, w, h]
+
+
+def message_geometry(shot, kind, x, y, w, h):
+    if kind == "bar":
+        # The bar is transparent. Locate its icons, not an assumed
+        # background or a fixed inset from the accessible bounds.
+        area = (x-h//2, y, x+w-1, y+h-1)
+        bg = background(shot, *area)
+        # Start inside the icon row and walk out to blank scanlines,
+        # excluding nearby message text and the next row's border.
+        def ink(j):
+            return text_box(shot, area[0], j, area[2], j, bg)
+        mid = y + h//3
+        top, bottom = mid, mid
+        while top > y-h//2 and ink(top-1):
+            top -= 1
+        while bottom < y+h-1 and ink(bottom+1):
+            bottom += 1
+        bounds = text_box(shot, area[0], top, area[2], bottom, bg)
+        if not bounds:
+            return None
+        l, t, r, b = bounds
+        x, y = (l+r+1-w)//2, (t+b+1-h)//2
+    elif kind == "label":
+        # Unpadded label inside a composite reply.
+        area = (x, y, x+w-1, y+h-1)
+        ink = text_box(shot, *area, background(shot, *area))
+        if not ink:
+            return None
+        x, y, r, b = ink
+        w, h = r-x+1, b-y+1
+    else:
+        return bubble_box(shot, (x, y, w, h))
+    return x, y, w, h
 
 
 if __name__ == "__main__":

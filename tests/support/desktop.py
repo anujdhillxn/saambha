@@ -504,6 +504,26 @@ def main(pid, command, *args):
                 print(json.dumps({"left": min(a for a, _ in spans), "right": max(b for _, b in spans), "window": width}))
                 return 0
         return 1
+    if command == "painted":
+        from screen import Shot, message_geometry
+        # Window-relative GTK hints; find the actual edges on the X display.
+        window = max((root.get_child_at_index(i) for i in range(root.get_child_count())),
+                     key=lambda w: w.get_extents(Atspi.CoordType.WINDOW).width)
+        size = window.get_extents(Atspi.CoordType.WINDOW)
+        at = x_window(pid, size.width, size.height)
+        if not at:
+            return 1
+        shot = Shot(None)
+        result = []
+        for kind, (x, y, w, h) in json.loads(args[0]):
+            x, y = x + at[0], y + at[1]
+            box = message_geometry(shot, kind, x, y, w, h)
+            if not box:
+                return 1
+            x, y, w, h = box
+            result.append([x-at[0], y-at[1], w, h])
+        print(json.dumps(result))
+        return 0
     if command == "hover-pane":
         for i in range(root.get_child_count()):
             window = root.get_child_at_index(i)
