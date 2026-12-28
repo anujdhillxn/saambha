@@ -108,8 +108,8 @@ fn schema_problem(path: &Path) -> Option<String> {
 async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_changes() {
     let work = prepare_work(&[]);
     let db = work.path().join(".local/share/saambha/saambha.sqlite3");
-    let what = "a fresh profile, no SAAMBHA_HISTORY_DATABASE set";
-    let app = start(work, &[("HISTORY_DATABASE", "")], what).await;
+    let what = "a fresh profile, no SAAMBHA_DATABASE set";
+    let app = start(work, &[("DATABASE", "")], what).await;
     assert!(eventually(async || db.is_file()).await, "HIST-1: {what}; expected it to make its database at ~/.local/share/saambha/saambha.sqlite3; not there");
     if let Some(why) = schema_problem(&db) {
         panic!("HIST-1: {what}; expected the database it made in specs/saambha.sql's schema (user_version 4); {why}");
@@ -121,7 +121,7 @@ async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_change
     let kept = async || { let h = read_history(&db); h.len() == 1 && h[0]["said"] == json!(typed) };
     assert!(eventually(kept).await, "HIST-1: {what}, then sent POST /commands {typed:?}; expected it as the database's one exchange (said {typed:?}); it holds {:#?}", read_history(&db));
     let before = read_history(&db);
-    let app = app.restart(&[("HISTORY_DATABASE", "")]).await;
+    let app = app.restart(&[("DATABASE", "")]).await;
     assert_eq!(read_history(&db), before, "HIST-1: {what}, sent {typed:?}, then restarted; expected the same history, nothing lost or duplicated");
     drop(app);
 }
@@ -535,21 +535,24 @@ async fn v1_upgrades_in_place_with_uncheckpointed_history() {
     }
     drop(db);
     let what = "v1 saambha.sqlite3 with last reply in WAL";
-    let _app = start(work, &[("HISTORY_DATABASE", "")], what).await;
+    let _app = start(work, &[("DATABASE", "")], what).await;
     assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v4 saambha.sqlite3");
     check_kept("HIST-2", what, &expected, &read_history(&new));
 }
 
 /// HIST-1
 #[tokio::test]
-async fn database_overrides_history_database() {
-    let work = prepare_work(&exchanges(2));
+async fn database_overrides_default_path() {
+    let work = prepare_work(&[]);
+    let dir = work.path().join(".local/share/saambha");
+    std::fs::create_dir_all(&dir).unwrap();
+    seed_history(&dir.join("saambha.sqlite3"), &exchanges(2));
     let path = work.path().join(word());
     let seeded = exchanges(7);
     seed_history(&path, &seeded);
-    let _app = start(work, &[("DATABASE", path.to_str().unwrap()), ("OPEN_CONVERSATION", seeded[0]["session"].as_str().unwrap())], "both database settings").await;
+    let _app = start(work, &[("DATABASE", path.to_str().unwrap()), ("OPEN_CONVERSATION", seeded[0]["session"].as_str().unwrap())], "SAAMBHA_DATABASE with a populated default database").await;
     assert!(eventually(async || _app.on_screen().await.contains(&seeded[0]["reply"].as_str().unwrap().to_owned())).await,
-        "HIST-1: both paths set; expected DATABASE reply {}, saw {:?}", seeded[0]["reply"], _app.on_screen().await);
+        "HIST-1: with a populated default database, expected SAAMBHA_DATABASE reply {}, saw {:?}", seeded[0]["reply"], _app.on_screen().await);
 }
 
 /// HIST-1, HIST-2, ART-1, ART-2
