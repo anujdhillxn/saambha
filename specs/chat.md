@@ -324,9 +324,10 @@
   and scrolls with its own, out of view too. The pointer can go from a message to its buttons without them going. Showing and hiding it moves nothing else.
   Each button has a tooltip and accessible name and works from the keyboard. Steps, times,
   live activity and a live draft have none. The chat beside an artifact (ART-15) has the same.
-  - The user's message has *Copy* and *Use again*, which adds its text to the input, unsent, after any there.
+  - The user's message has *Copy*, *Use again*, which adds its text to the input, unsent, after any there, and
+    *Branch from here* (CHAT-41).
   - A message that waits (CHAT-38) has *Steer*, *Edit*, *Copy* and *Remove*.
-  - A reply has *Copy*.
+  - A reply has *Copy* and *Branch from here*.
 - **CHAT-38** A message sent in a conversation where a run is going on waits, and runs when those sent before it
   are done. While it waits it's shown dimmed. *Edit* takes it out of the conversation and puts its text and
   pictures back in the input, before any there. *Remove* takes it out. A message taken out never runs, and isn't
@@ -341,3 +342,15 @@
 - **CHAT-40** *Copy* puts a message on the clipboard, and its icon turns to a check for a moment. The user's
   message is copied as it was written, and a reply as markdown: its text as the agent wrote it, a `table` as a
   markdown table, and any other component as the text it shows, in reading order, never as JSON.
+- **CHAT-41** *Branch from here* opens a new conversation that holds this one up to that message, and shows it,
+  sending nothing. From a reply, it holds everything up to and including that reply, with an empty input. From
+  the user's message, it holds everything before it, with the message's text and pictures in the input, unsent;
+  from the first one, that is *New conversation* with them in the input. The new conversation has the title and
+  the harness, model and effort of the one it's from, which stays as it was and carries on with any run going on
+  in it. Only conversations that have *Branch* in their menu (CHAT-8) have the button.
+- **CHAT-42** In a conversation branched from a message (CHAT-41), the agent knows all that was said, run and read
+  up to there, and nothing after it, where its harness still has that point in its session: `builtin`, `claude`
+  and `codex` do for replies they gave in the conversation's current harness. Otherwise (`agy`, a reply from
+  before Saambha kept these points, a harness switched since, a point its harness has compacted away, or a
+  session that can't be cut) the agent is handed the chat up to there with the next message, as when the harness
+  is switched. Either way the branch opens, and can be branched again.

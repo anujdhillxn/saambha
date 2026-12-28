@@ -1,7 +1,8 @@
--- Saambha's database (HIST-1, ART-1): schema version 3 (PRAGMA user_version = 3), foreign_keys ON.
+-- Saambha's database (HIST-1, ART-1): schema version 4 (PRAGMA user_version = 4), foreign_keys ON.
 -- Times are Unix seconds. A conversation's session is its id; an exchange is one command and its answer,
 -- in insertion order by id. automatic marks Saambha's own commands; details is the reply's component JSON;
--- origin is the conversation a branched exchange was copied from.
+-- origin is the conversation a branched exchange was copied from; session_point is where the answer ended in
+-- its harness's session, as JSON ({"harness": "claude", "at": "<the harness's own id>"}), or '' if unknown.
 CREATE TABLE conversations (
     id             INTEGER PRIMARY KEY,
     session        TEXT NOT NULL UNIQUE,
@@ -22,7 +23,8 @@ CREATE TABLE exchanges (
     next_command    TEXT NOT NULL DEFAULT '',
     steps_json      TEXT NOT NULL DEFAULT '[]',
     usage_json      TEXT,
-    origin          TEXT NOT NULL DEFAULT ''
+    origin          TEXT NOT NULL DEFAULT '',
+    session_point   TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 -- Each artifact has a unique slug and a monotonic latest_version;
