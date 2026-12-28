@@ -274,3 +274,18 @@ async fn live_nested_and_flat() {
     shown(&app, &format!("{sent}, restarted without live files"), &latest, &absent).await;
 }
 mod actions;
+
+/// COMP-22, CHAT-33
+#[tokio::test]
+async fn markdown_rows_arrive_before_validation() {
+    let titles = Model::start(Answer::Fail).await;
+    let app = streaming(&titles.url).await;
+    app.type_in_chat(&word()).await;
+    let [a,b,c,d,e,f] = std::array::from_fn(|_| word());
+    let start = format!(r#"{{"reply":{{"type":"text","text":"|{a}|{b}|\n|---|---|\n|{c}|{d}|\n"#);
+    delta(&app,1,1,&start).await;
+    shown(&app,&format!("COMP-22: {start}"), &[&a,&b,&c,&d], &[&e,&f]).await;
+    let row = format!(r#"|{e}|{f}|\n"#);
+    delta(&app,1,2,&row).await;
+    shown(&app,&format!("COMP-22: {start}{row}"), &[&a,&b,&c,&d,&e,&f], &[]).await;
+}

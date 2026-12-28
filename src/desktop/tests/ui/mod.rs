@@ -71,7 +71,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 50] = [
+    let checks: [(&str, Check); 51] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -92,6 +92,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("removing_a_live_refs_focused_card_keeps_the_scroll", removing_a_live_refs_focused_card_keeps_the_scroll),
         ("a_live_refs_stack_becomes_a_grid_and_back_with_the_focus_kept", a_live_refs_stack_becomes_a_grid_and_back_with_the_focus_kept),
         ("a_slot_refilled_is_as_if_drawn_afresh", a_slot_refilled_is_as_if_drawn_afresh),
+        ("markdown_tables_are_grids_that_change_in_place", markdown_tables_are_grids_that_change_in_place),
         ("what_is_typed_and_ticked_shows_and_reaches_actions", what_is_typed_and_ticked_shows_and_reaches_actions),
         ("long_intermediate_notes_wrap_inside_the_conversation", long_intermediate_notes_wrap_inside_the_conversation),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),

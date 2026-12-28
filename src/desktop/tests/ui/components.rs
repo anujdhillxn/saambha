@@ -342,6 +342,9 @@ pub(super) fn a_slot_refilled_is_as_if_drawn_afresh(_: &World) -> Result<(), Str
     let snapshots = [
         json!({"type": "text", "text": "One"}),
         json!({"type": "text", "text": "$name two"}),
+        json!({"type": "text", "text": "One\n\n| A | $name |\n|---|--:|\n| 1 | $name |\n| 2 |\n\nTwo"}),
+        json!({"type": "text", "text": "| A | B |\n|---|--:|\n| 2 | 3 |\n\n| C |\n|:-:|"}),
+        json!({"type": "card", "title": "Bare", "body": "One\n\n| A |\n|---|\n| $ok |"}),
         check("One", false), check("", true),
         full.clone(),
         json!({"type": "card", "title": "Bare"}),
@@ -382,6 +385,53 @@ pub(super) fn a_slot_refilled_is_as_if_drawn_afresh(_: &World) -> Result<(), Str
             }
         }
     }
+    report(problems)
+}
+
+/// COMP-22
+pub(super) fn markdown_tables_are_grids_that_change_in_place(_: &World) -> Result<(), String> {
+    let handle = Rc::new(std::cell::RefCell::new(None));
+    let host = json_blocks_gtk::Host {
+        theme: theme::blocks(),
+        done: Box::new(|_, _| {}),
+        choose: Box::new(|_, _, _| {}),
+        changed: Box::new(|_, _| {}),
+        act: Box::new(|_, _, _| {}),
+        slot: Box::new(glib::clone!(#[strong] handle, move |_, drawn| { handle.replace(Some(drawn)); })),
+    };
+    let slot = |rows: &str| -> json_blocks::Slot {
+        let text = format!("Before\n\n| Item | Middle | Price |\n|---|:-:|--:|\n{rows}\n\nAfter");
+        serde_json::from_value(json!({"snapshot": {"type": "text", "text": text}})).unwrap()
+    };
+    let input: Component = serde_json::from_value(json!({"type": "input", "id": "name", "value": "Ada"})).unwrap();
+    let root = Component::Stack { direction: Default::default(), children: vec![input, Component::Slot(slot("| **a** | $name | 1 |\n| b |"))] };
+    let shown = json_blocks_gtk::draw(&root, &Rc::new(host));
+    let window = gtk::Window::builder().child(&shown).default_width(theme::CONVERSATION_WIDTH).build();
+    window.present();
+    let labels = |class: &str| all(&shown, class).into_iter().map(|w| w.downcast::<gtk::Label>().unwrap()).collect::<Vec<_>>();
+    let texts = |class: &str| labels(class).iter().map(|label| label.text().to_string()).collect::<Vec<_>>();
+    wait_for(|| shown.height() > 0, "the text to be laid out");
+
+    assert_eq!((texts("ui-text"), texts("ui-heading")), (vec!["Before".to_string(), "After".into()], vec!["Item".to_string(), "Middle".into(), "Price".into()]));
+    assert_eq!(texts("ui-cell"), ["a", "Ada", "1", "b", "", ""]);
+    for row in [labels("ui-heading"), labels("ui-cell")[..3].to_vec()] {
+        assert_eq!(row.iter().map(gtk::Label::xalign).collect::<Vec<_>>(), [0.0, 0.5, 1.0]);
+    }
+    let (table, text) = (find(&shown, "ui-table").unwrap(), labels("ui-text"));
+    let [before, grid, after] = [text[0].upcast_ref(), &table, text[1].upcast_ref()].map(|widget| bounds(widget, &shown));
+    let mut problems = Vec::new();
+    if before.y() + before.height() > grid.y() || grid.y() + grid.height() > after.y() {
+        problems.push(format!("the table at {grid:?} isn't between {before:?} and {after:?}"));
+    }
+    walk(&shown, &shown, &mut problems);
+
+    let was = labels("ui-cell");
+    all(&shown, "ui-input")[0].downcast_ref::<gtk::Entry>().unwrap().set_text("a | *b*");
+    assert_eq!(texts("ui-cell"), ["a", "a | *b*", "1", "b", "", ""]);
+    handle.take().unwrap().refill(&slot("| c | 3 | |\n| **a** | $name | 2 |"));
+    assert_eq!(texts("ui-cell"), ["c", "3", "", "a", "a | *b*", "2"]);
+    assert!(labels("ui-cell")[3..] == was[..3] && find(&shown, "ui-table").unwrap() == table, "the row that stays was drawn again");
+    window.close();
     report(problems)
 }
 

@@ -25,5 +25,6 @@ Your whole reply is one JSON document, with no text or code fence around it. The
 - "branch": only when they want to take something to another conversation: their request in full, sent in a copy of this one.
 
 Components:
-- {"type": "text", "text": "<markdown>"}
+- {"type": "text", "text": "<markdown>"}: tables too, drawn as grids
 - {"type": "choices", "text": "<question>", "multiple": false, "options": ["<option>", ...]}: for options to pick from, each a short request ("Use IMAP"); the pick is their next message.
+- card, grid, stack, list, fields, badge, table, chart, image, check, input, select, button, ref: read ui-components before using any.

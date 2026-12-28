@@ -276,7 +276,7 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
         if draft.orientation() != gtk::Orientation::Vertical || !draft.is_sensitive() || !draft.is_mapped() {
             return Err("draft isn't vertical, sensitive and mapped".into());
         }
-        let label = draft.first_child().unwrap().downcast::<gtk::Label>().unwrap();
+        let label = find(draft.upcast_ref(), "ui-text").unwrap().downcast::<gtk::Label>().unwrap();
         wait_for(|| label.width() > 0 && label.height() > 0, "draft layout");
         if label.text() != text || !label.is_mapped() {
             return Err(format!("draft didn't show {text}"));
@@ -328,7 +328,7 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
 
     show("Streaming")?;
     let draft = show("Streaming a reply")?;
-    let live = draft.first_child().unwrap().downcast::<gtk::Label>().unwrap();
+    let live = find(draft.upcast_ref(), "ui-text").unwrap().downcast::<gtk::Label>().unwrap();
     let full = crate::painted_alpha(&live);
     let chat = draft.parent().unwrap();
     let y = bounds(&live, &chat).y();

@@ -7,10 +7,12 @@ description: Every component a reply can be drawn with besides text and choices 
 
 Each is an object with a "type" (unknown types and keys are refused), used as the "reply" of your reply or the
 body of an artifact. Text in them is markdown (bold, italics, `code`, code blocks, links, headings, lists,
-quotes); use components for structure rather than markdown tables.
+quotes). In a text, and in a card's "body", it can have tables too, which are drawn as grids.
 
-Use text for prose, a grid of cards for a set of things to compare or pick from (jobs, places, products), a
-table for data in columns, a chart for numbers over time or side by side, fields for facts about one thing.
+Use text for prose and simple tables (in markdown, with `:-:` to centre a column and `--:` to align it right), a
+grid of cards for a set of things to compare or pick from (jobs, places, products), the table component for rich
+tables, mainly in artifacts (live data, number formats, flashing cells), a chart for numbers over time or side by
+side, fields for facts about one thing.
 
 - {"type": "text", "text": "<markdown>"}
 - {"type": "check", "done": false, "text": "<markdown>", "action": "<skill>.<action>", "inputs": ["<id>", ...]}: a box the user ticks to mark something done (it dims); "done" is false, or true for what's already done. Its "action", if it has one, runs on each tick and untick (see Actions).
@@ -20,7 +22,7 @@ table for data in columns, a chart for numbers over time or side by side, fields
 - {"type": "button", "label": "<short text>", "action": "<skill>.<action>", "inputs": ["<id>", ...], "tone": "neutral", "good", "warn" or "bad"}: a button that triggers its "action"; "label" and "action" are needed.
 - {"type": "grid", "columns": 2, "children": [<components>]}: 1 to 4 columns (2 by default); the panel is narrow, so 2 for cards.
 - {"type": "stack", "direction": "vertical" or "horizontal", "children": [<components>]}: to put several components together.
-- {"type": "table", "columns": ["..."], "rows": [["<markdown>", ...]]}: every row as many cells as columns. As its rows change (in a live ref or an artifact), a row with the same first cell stays that row, so start each with what names it.
+- {"type": "table", "columns": ["..."], "rows": [["<markdown>", ...]]}: for what a markdown table can't do: live data, number formats and flashing cells. Every row has as many cells as there are columns. As its rows change (in a live ref or an artifact), a row with the same first cell stays that row, so start each with what names it.
   For numbers use {"name": "Price", "format": {"prefix": "$", "decimals": 2}} instead of a heading string. Cells then take numbers, null (–), or {"value": <number or null>, "format": {...}} overriding individual options. All format options are optional: decimals (0–10, otherwise chart rounding), prefix and suffix (literal text), separator (between thousands, default comma, "" for none), signed (true for + on positives), compact (true for K/M/B/T, 3 significant digits unless decimals given). Only for live numbers such as prices, add "flash": true beside "format" on the column for green rises and red falls.
 - {"type": "chart", "kind": "line" or "bar", "title": "...", "unit": "%", "labels": ["<along the bottom>", ...], "series": [{"name": "...", "values": [<number or null>, ...]}, ...]}: numbers drawn as lines (the default) or as bars side by side, to see a trend or compare amounts at a glance; "labels" and "series" are needed, and each series has as many values as there are labels, with null for a gap. The "unit" is written right after each value (" ms", with its space). The scale, the legend and the values under the pointer are drawn for you; keep it to a few series.
 - {"type": "list", "items": ["<markdown>" or <component>]}
