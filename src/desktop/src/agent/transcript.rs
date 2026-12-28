@@ -40,16 +40,21 @@ pub(super) fn latest<T>(path: impl AsRef<Path>, mut find: impl FnMut(&str) -> Op
     if end == 0 { None } else { visit(&mut line, terminated) }
 }
 
-pub(super) fn copy(source: &Path, into: &Path, old: &str, new: &str) -> io::Result<()> {
+/// Copies the session [old] in [source] into [into] as the session [new]: all of it, or with [last], a field and its
+/// value, up to the record that has it, which it must have.
+pub(super) fn copy(source: &Path, into: &Path, old: &str, new: &str, last: Option<(&str, &str)>) -> io::Result<()> {
     let file = File::open(source)?;
     let len = file.metadata()?.len();
     let mut reader = BufReader::new(file.take(len));
     let mut temp = tempfile::NamedTempFile::new_in(into.parent().unwrap())?;
     let mut writer = BufWriter::new(&mut temp);
     let mut line = String::new();
-    while reader.read_line(&mut line)? != 0 {
+    let mut cut = false;
+    while !cut && reader.read_line(&mut line)? != 0 {
+        let mut record = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
+        cut = last.is_some_and(|(field, value)| record[field] == value);
         // Session IDs inside messages and tool arguments are part of the conversation.
-        if let Ok(mut record) = serde_json::from_str::<serde_json::Value>(&line) && record["sessionId"] == old {
+        if record["sessionId"] == old {
             record["sessionId"] = new.into();
             writeln!(writer, "{record}")?;
         } else {
@@ -57,7 +62,10 @@ pub(super) fn copy(source: &Path, into: &Path, old: &str, new: &str) -> io::Resu
         }
         line.clear();
     }
-    if reader.get_ref().limit() != 0 {
+    if last.is_some() && !cut {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the session no longer has that point"));
+    }
+    if !cut && reader.get_ref().limit() != 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     writer.flush()?;

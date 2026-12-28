@@ -300,7 +300,7 @@ impl Harnesses {
     }
 
     /// The [shown] conversation (or *New conversation*, [None]) runs with [picks] from now on.
-    fn pick(&self, shown: Option<&str>, picks: Picks) {
+    pub fn pick(&self, shown: Option<&str>, picks: Picks) {
         match shown {
             Some(conversation) => self.preferences.ran(conversation, &picks),
             None => *self.new.lock().unwrap() = picks.clone(),

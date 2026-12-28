@@ -28,8 +28,8 @@ impl Services {
             let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &steps, &run).await;
             self.checked(&*agent, &conversation, answer, &Options::default(), &steps, &run).await
         }).await;
-        let (steps, usage) = steps.taken();
-        let saved = self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
+        let took = steps.taken(&picks.harness);
+        let saved = self.answer_in(&conversation, exchange, reply.clone(), took).await;
         self.harnesses.ran_with(&conversation, &picks);
         if run.answer(&reply) {
             self.speaker.speak(&reply.summary);

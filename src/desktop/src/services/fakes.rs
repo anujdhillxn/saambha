@@ -45,6 +45,8 @@ pub struct FakeAssistant {
     pub busy_replying: AtomicBool,
     pub unsteerable: AtomicBool,
     pub fail_branch: AtomicBool,
+    /// Each session copied: from, to, and the point it was cut at.
+    pub branched: Mutex<Vec<(String, String, Option<String>)>>,
     pub hold: tokio::sync::Notify,
     /// The options each command ran with.
     pub options: Mutex<Vec<Options>>,
@@ -92,6 +94,7 @@ impl Assistant for FakeAssistant {
             if let Some(why) = self.error.lock().unwrap().clone() {
                 return Answer::Error(why);
             }
+            on_event(Event::Point(format!("point-{}", self.asked.lock().unwrap().len())));
             Answer::Agent(self.reply.lock().unwrap().clone().unwrap_or(json!({"say": format!("You said: {text}")}).to_string()))
         })
     }
@@ -107,11 +110,16 @@ impl Assistant for FakeAssistant {
 
     fn knows(&self, conversation: &str) -> bool {
         !self.strict || self.ran_in.lock().unwrap().iter().any(|ran| ran == conversation)
+            || self.branched.lock().unwrap().iter().any(|(_, to, _)| to == conversation)
     }
 
-    fn branch<'a>(&'a self, _from: &'a str, _to: &'a str) -> BoxFuture<'a, Result<(), String>> {
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str, at: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            if self.fail_branch.load(Ordering::SeqCst) { Err("copy failed".into()) } else { Ok(()) }
+            if self.fail_branch.load(Ordering::SeqCst) {
+                return Err("copy failed".into());
+            }
+            self.branched.lock().unwrap().push((from.into(), to.into(), at.map(String::from)));
+            Ok(())
         })
     }
 

@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use gtk::glib;
 use gtk::prelude::*;
@@ -39,6 +39,8 @@ pub(super) struct ChatView {
     pub window: Rc<RefCell<Window>>,
     scroller: gtk::ScrolledWindow,
     paging: Rc<RefCell<Paging>>,
+    /// Whether its messages can be branched from.
+    pub branchable: Cell<bool>,
     pub(super) scope: Rc<Scope>,
 }
 
@@ -160,7 +162,7 @@ impl Component<Rc<ChatView>> for Chat {
         let root = Column::scrolled(&chat);
         let content = Rc::new(ChatView {
             server: self.server, state: self.state, chat, draft, showing: Default::default(), waiting, waiting_on: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
-            scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), scope,
+            scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), branchable: Cell::default(), scope,
         });
         ChatView::connect(&content);
         (root.upcast(), content)
@@ -455,19 +457,21 @@ impl ChatView {
         if let Some(widget) = child_of(&self.waiting) {
             let (waiting, unsteerable) = &*self.waiting_on.borrow();
             let message = &waiting[index(&widget)];
-            let kind = if message.given { Kind::Said } else { Kind::Waiting(message.id, *unsteerable) };
-            return Some(Message { kind, widgets: vec![widget] });
+            // One given to the run going on comes after all that's in the history.
+            let (kind, branch) = if message.given { (Kind::Said, Some(i64::MAX)) } else { (Kind::Waiting(message.id, *unsteerable), None) };
+            return Some(Message { kind, widgets: vec![widget], branch: branch.filter(|_| self.branchable.get()) });
         }
         let widget = child_of(&self.chat)?;
         let window = self.window.borrow();
         let at = window.widgets.iter().position(|built| built.as_ref() == Some(&widget))?;
         let rows = &window.rows[window.built..];
+        let branch = |before: i64| self.branchable.get().then_some(before);
         match rows[at].1 {
-            Row::Said(_) => Some(Message { kind: Kind::Said, widgets: vec![widget] }),
+            Row::Said(_) => Some(Message { kind: Kind::Said, widgets: vec![widget], branch: branch(rows[at].0) }),
             Row::Reply(_) | Row::Details(..) => {
                 let of_reply = |(exchange, row): &(i64, Row)| *exchange == rows[at].0 && matches!(row, Row::Reply(_) | Row::Details(..));
                 let widgets = rows.iter().zip(&window.widgets).filter(|(row, _)| of_reply(row)).filter_map(|(_, widget)| widget.clone()).collect();
-                Some(Message { kind: Kind::Reply, widgets })
+                Some(Message { kind: Kind::Reply, widgets, branch: branch(rows[at].0 + 1) })
             }
             Row::When(_) | Row::Steps(..) => None,
         }
@@ -475,20 +479,25 @@ impl ChatView {
 
     /// [message] as it's copied: the user's as it was written, a reply as markdown.
     pub(super) fn text(&self, message: &Message) -> String {
-        let written = |said: &str| Draft::of(said).text;
+        self.draft_of(message).text
+    }
+
+    /// [message] as it's put in the input: its text, as it's copied, and the pictures sent with it.
+    pub(super) fn draft_of(&self, message: &Message) -> Draft {
         if let Some(widget) = message.widgets.first().filter(|widget| widget.parent().as_ref() == Some(self.waiting.upcast_ref())) {
-            return written(&self.waiting_on.borrow().0[index(widget)].said);
+            return Draft::of(&self.waiting_on.borrow().0[index(widget)].said);
         }
         let window = self.window.borrow();
         let parts: Vec<String> = window.rows[window.built..].iter().zip(&window.widgets)
             .filter(|(_, widget)| widget.as_ref().is_some_and(|widget| message.widgets.contains(widget)))
             .map(|((_, row), _)| match row {
-                Row::Said(said) => written(said),
+                Row::Said(said) => said.clone(),
                 Row::Reply(reply) => reply.clone(),
                 Row::Details(details, _) => saved::from_json(details).map(|details| details.markdown()).unwrap_or_default(),
                 Row::When(_) | Row::Steps(..) => unreachable!("they're no messages"),
             }).collect();
-        parts.join("\n\n")
+        let text = parts.join("\n\n");
+        if message.kind == Kind::Reply { Draft { text, pictures: Vec::new() } } else { Draft::of(&text) }
     }
 
     pub(super) fn draft_saved(&self) -> bool {

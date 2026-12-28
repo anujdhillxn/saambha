@@ -61,7 +61,8 @@ impl Server {
             for listing in view.listings.iter_mut().filter(|listing| owned.contains(&listing.session)) {
                 listing.kind = Kind::Artifact;
             }
-            View { artifacts: services.artifacts.list(), artifact, chats: beside, artifact_chats: chats.all(), ..view }
+            let branchable = view.listings.iter().any(|listing| listing.kind == Kind::Own && Some(&listing.session) == view.current.as_ref());
+            View { branchable, artifacts: services.artifacts.list(), artifact, chats: beside, artifact_chats: chats.all(), ..view }
         }).await.expect("gathering what the panel shows")
     }
 
@@ -225,6 +226,12 @@ impl Server {
         let (services, conversation) = (self.services.clone(), conversation.to_string());
         self.runtime.spawn(async move { services.branch_off(&conversation).await.is_some() }).await.unwrap_or(false)
     }
+
+    /// Opens a new conversation with what [conversation] holds before the exchange [before].
+    pub async fn branch_before(&self, conversation: &str, before: i64) {
+        let (services, conversation) = (self.services.clone(), conversation.to_string());
+        let _ = self.runtime.spawn(async move { services.branch_before(&conversation, before).await }).await;
+    }
 }
 
 /// Changes the details of [reply], the exchange [exchange] in [session], in the history, with what's unsaved of
@@ -298,6 +305,7 @@ mod tests {
 
         let beside = server.view(None, None, Some(opening.clone())).await;
         assert_eq!((beside.current.as_ref(), beside.conversation.as_ref().map(|c| &c.session)), (Some(&chat), Some(&chat)));
+        assert!(!beside.branchable, "an artifact's");
         let listed = |view: &View| {
             let mut listed: Vec<_> = view.listings.iter().map(|l| (l.session.clone(), l.kind, l.subtasks.len())).collect();
             listed.sort_by_key(|(_, kind, _)| *kind != Kind::Own);
@@ -305,7 +313,11 @@ mod tests {
         };
         let expected = [(mine.clone().unwrap(), Kind::Own, 0), (chat.clone(), Kind::Artifact, 1)];
         assert_eq!(listed(&beside), expected);
-        assert_eq!(server.view(None, None, None).await.current, mine);
+        let own = server.view(None, None, None).await;
+        assert_eq!((own.current, own.branchable), (mine.clone(), true));
+        services.resume(&subtask);
+        assert!(!server.view(None, None, None).await.branchable, "a nested subtask's");
+        services.resume(mine.as_deref().unwrap());
 
         // ART-17
         let mine = mine.unwrap();

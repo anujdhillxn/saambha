@@ -15,7 +15,7 @@ fn message_box<'a>(nodes:&'a [Node],text:&str)->Option<&'a Node> {
 
 fn buttons(nodes:&[Node])->Vec<&Node> {
     nodes.iter().filter(|n| n.shown() && matches!(n.role.as_str(),"button"|"push button")
-        && matches!(n.name.as_str(),"Copy"|"Use again"|"Steer"|"Edit"|"Remove")).collect()
+        && matches!(n.name.as_str(),"Copy"|"Branch from here"|"Use again"|"Steer"|"Edit"|"Remove")).collect()
 }
 
 async fn painted(app:&App,hints:Value)->Vec<[i64;4]> {
@@ -43,7 +43,7 @@ async fn below(app:&App,nodes:&[Node],first:&str,last:&str,want:&[&str],others:&
     let [x,y,w,h]=boxes[0];
     let end=boxes[if first==last {1} else {2}];
     let gap=y-end[1]-end[3];
-    let alignment=if want==["Copy"] {x-boxes[1][0]} else {x+w-end[0]-end[2]};
+    let alignment=if want==["Copy","Branch from here"] {x-boxes[1][0]} else {x+w-end[0]-end[2]};
     // In these fixtures the whole bar should fit in the chat viewport.
     let visible=nodes.iter().any(|p|p.role=="scroll pane" && p.at[0]<=x && p.at[1]<=y
         && p.right()>=x+w && p.bottom()>=y+h);
@@ -63,7 +63,7 @@ async fn check_bar(app:&App,first:&str,last:&str,want:&[&str]) {
         desktop(app.pid(),&["mouseover",first]).await.status.success()
             && below(app,&support::nodes(app).await,first,last,want,&[]).await
     }).await,"CHAT-37: hovering {first:?} through {last:?}, expected only {want:?} below its {} end, saw {:?}, last label (AT-SPI) {:?}",
-        if want==["Copy"] {"left"} else {"right"},
+        if want==["Copy","Branch from here"] {"left"} else {"right"},
         buttons(&support::nodes(app).await),message_box(&support::nodes(app).await,last));
 }
 
@@ -75,7 +75,7 @@ async fn adjacent(app:&App,messages:[&str;4]) {
     // In particular go straight up from one waiting message to the one above.
     for i in [3,2,1,0,1,2,3] {
         let text=messages[i];
-        let want:&[&str]=if i==0 {&["Copy","Use again"]} else {&["Steer","Edit","Copy","Remove"]};
+        let want:&[&str]=if i==0 {&["Copy","Use again","Branch from here"]} else {&["Steer","Edit","Copy","Remove"]};
         ui(app,&["mouseover",text]).await;
         assert!(eventually(async || {
             let nodes=support::nodes(app).await;
@@ -123,9 +123,9 @@ async fn message_actions_and_markdown() {
     send(&app,&user).await;
     finish(&app,1,1,&reply).await;
     shown(&app,&format!("CHAT-37: {reply}"),&[&intro,&last],&["Stop"]).await;
-    bar(&app,&user,&["Copy","Use again"]).await;
+    bar(&app,&user,&["Copy","Use again","Branch from here"]).await;
     assert_eq!(copy(&app,&user).await,user,"CHAT-40: Copy should preserve user input");
-    check_bar(&app,&intro,&last,&["Copy"]).await;
+    check_bar(&app,&intro,&last,&["Copy","Branch from here"]).await;
     let got=copy(&app,&intro).await;
     let lines:Vec<_>=got.lines().map(|l|l.trim().trim_matches('|').replace(' ',"")).collect();
     assert!(got.contains(&format!("**{intro}**")) && lines.windows(3).any(|w|w[0]==format!("{a}|{b}") && w[1].contains("---") && w[1].contains('|') && w[2]==format!("{x}|{y}"))
@@ -133,7 +133,7 @@ async fn message_actions_and_markdown() {
         "CHAT-40: copied {reply}, expected original markdown, markdown table then check text; got {got:?}");
     app.pointer_away().await;
     ui(&app,&["type",&draft]).await;
-    bar(&app,&user,&["Copy","Use again"]).await;
+    bar(&app,&user,&["Copy","Use again","Branch from here"]).await;
     ui(&app,&["click","Use again"]).await;
     let field=changed_field(&app,&user).await;
     assert!(field.starts_with(&draft)&&field.ends_with(&user)&&agy_runs(&app).len()==1,
@@ -165,7 +165,7 @@ async fn waiting_messages() {
     shown(&app,&sent,&[&second,&third],&[&remove]).await;
     for (i,msg) in [&first,&second,&third].into_iter().enumerate(){
         assert!(eventually(async || agy_runs(&app).len()>i).await,"{sent}: expected run for {msg}, got {:?}",agy_runs(&app));
-        bar(&app,msg,&["Copy","Use again"]).await;
+        bar(&app,msg,&["Copy","Use again","Branch from here"]).await;
         let calls=agy_runs(&app);
         assert!(calls.len()==i+1 && calls[i]["input"].as_str().unwrap_or_default().contains(msg),"{sent}: expected only through {msg}, got {calls:?}");
         finish(&app,i+1,1,&json!({"say":word()})).await;
@@ -213,13 +213,17 @@ async fn steer_before_next_builtin_step() {
     assert_eq!(sequence,[&steer,&one,&later,&two],"{sent}: expected one joint answer {one} under steering message then waiting exchange; saw {screen:?}");
 }
 
-async fn steer_cli(harness:&'static str,late:bool) {
-    let titles=Model::start(Answer::Fail).await;
+async fn with_codex(harness:&'static str,titles:&Model)->App {
     let work=support::prepare_work(&[]);
     let bin=work.path().join("steer-codex");
     std::fs::write(&bin,format!("#!/bin/bash\ncd \"$HOME\"\nexec '{}' \"$@\"\n",support::fake("codex"))).unwrap();
     std::fs::set_permissions(&bin,std::fs::Permissions::from_mode(0o755)).unwrap();
-    let app=App::start_with_files(work,harness,&[("OLLAMA_URL",&titles.url),("CODEX_BIN",bin.to_str().unwrap())]).await;
+    App::start_with_files(work,harness,&[("OLLAMA_URL",&titles.url),("CODEX_BIN",bin.to_str().unwrap())]).await
+}
+
+async fn steer_cli(harness:&'static str,late:bool) {
+    let titles=Model::start(Answer::Fail).await;
+    let app=with_codex(harness,&titles).await;
     let gate=match (harness,late) {
         ("codex",_)=>"codex_tool",
         (_,true)=>"agent/claude_replying",
@@ -288,7 +292,7 @@ async fn changed_field(app:&App,addition:&str)->String {
 
 async fn steer_message(app:&App,message:&str) {
     ui(app,&["click","Steer"]).await;
-    bar(app,message,&["Copy","Use again"]).await;
+    bar(app,message,&["Copy","Use again","Branch from here"]).await;
 }
 
 /// CHAT-37
@@ -316,11 +320,11 @@ async fn reply_buttons_scroll_out_with_the_end_of_a_long_reply() {
                 && (m.at[0]..m.right()).contains(&(p.at[0]+p.at[2]/2))
                 && (m.at[1]..m.bottom()).contains(&(p.at[1]+p.at[3]/2))) else {return false;};
             let got=buttons(&nodes);
-            let [copy]=got.as_slice() else {return false;};
+            let [copy,_]=got.as_slice() else {return false;};
             if copy.name!="Copy" {return false;}
             if fraction=="0" {
                 if m.bottom()<=pane.bottom() || copy.at[1]<pane.bottom() {return false;}
-            } else if !below(&app,&nodes,&reply,&reply,&["Copy"],&[]).await {
+            } else if !below(&app,&nodes,&reply,&reply,&["Copy","Branch from here"],&[]).await {
                 return false;
             }
             let &(reply_y,copy_y)=initial.get_or_init(||(m.at[1],copy.at[1]));
@@ -329,4 +333,164 @@ async fn reply_buttons_scroll_out_with_the_end_of_a_long_reply() {
             message_box(&support::nodes(&app).await,&reply).map(|n|n.at),
             support::nodes(&app).await.iter().filter(|n|n.role=="scroll pane" || n.name=="Copy").collect::<Vec<_>>());
     }
+}
+
+async fn branch_at(app:&App,text:&str,user:bool) {
+    let actions:&[&str]=if user {&["Copy","Use again","Branch from here"]} else {&["Copy","Branch from here"]};
+    bar(app,text,actions).await;
+    ui(app,&["click","Branch from here"]).await;
+    let draft=if user {text} else {""};
+    assert!(eventually(async || desktop(app.pid(),&["field",draft]).await.status.success()).await,
+        "CHAT-41: branched at {text:?}; expected draft {draft:?}, got {:?}",ui(app,&["field"]).await);
+}
+
+/// CHAT-37, CHAT-41, CHAT-42
+#[tokio::test]
+async fn branch_from_reply_hands_off_only_the_prefix() {
+    let titles=Model::start(Answer::Fail).await;
+    let app=streaming(&titles.url).await;
+    let [first,answer,later,last,next,reply]=std::array::from_fn(|_|word());
+    let case=format!("CHAT-41, CHAT-42: agy {first}/{answer}, {later}/{last}; branch at {answer}");
+    for (n,q,a) in [(1,&first,&answer),(2,&later,&last)] {
+        send(&app,q).await;
+        finish(&app,n,1,&json!({"say":a})).await;
+        shown(&app,&case,&[a],&["Stop"]).await;
+    }
+    branch_at(&app,&answer,false).await;
+    shown(&app,&case,&[&first,&answer],&[&later,&last]).await;
+    assert_eq!(agy_runs(&app).len(),2,"{case}: expected no new run");
+    send(&app,&next).await;
+    finish(&app,3,1,&json!({"say":reply})).await;
+    shown(&app,&case,&[&reply],&[&last]).await;
+    let calls=agy_runs(&app);
+    let input=calls.last().and_then(|c|c["input"].as_str()).unwrap_or_default();
+    assert!(calls.len()==3 && [&first,&answer,&next].iter().all(|s|input.contains(s.as_str()))
+        && !input.contains(&later) && !input.contains(&last),
+        "{case}: sent {next}, expected only the prefix and new message, got {calls:?}");
+    branch_at(&app,&first,true).await;
+    shown(&app,&case,&["New conversation"],&[&answer,&reply]).await;
+    assert_eq!(agy_runs(&app).len(),3,"{case}: branching again at {first} must send nothing");
+}
+
+/// CHAT-37, CHAT-41, CHAT-42
+#[tokio::test]
+async fn branch_before_user_message_keeps_the_tool_result() {
+    let bin=support::fake_claude();
+    let settings=[("CLAUDE_BIN",bin.as_str())];
+    let app=App::start("claude",&settings,&[]).await;
+    app.click_dot().await;
+    let [first,answer,later,last,next]=std::array::from_fn(|_|word());
+    let case=format!("CHAT-41, CHAT-42: Claude {first}/{answer}, {later}/{last}; branch before {later}");
+    for (q,a) in [(&first,&answer),(&later,&last)] {
+        app.write("agent/claude_reply",&json!({"say":a}).to_string());
+        send(&app,q).await;
+        shown(&app,&case,&[a],&["Stop"]).await;
+    }
+    let app=app.restart(&settings).await;
+    app.click_dot().await;
+    shown(&app,&case,&[&last],&[]).await;
+    branch_at(&app,&later,true).await;
+    shown(&app,&case,&[&first,&answer],&[&last]).await;
+    assert_eq!(runs(&app).len(),2,"{case}: expected no new run");
+    app.type_in_chat(&next).await;
+    assert!(eventually(async || runs(&app).len()==3).await,
+        "{case}: sent {next}, expected third run, got {:?}",runs(&app));
+    let calls=runs(&app);
+    let tool=calls[1]["history"].as_str().unwrap_or_default().lines()
+        .filter_map(|s|serde_json::from_str::<Value>(s).ok())
+        .find_map(|v|v.pointer("/message/content/0/content")?.as_str().map(String::from));
+    let copy=calls[2]["history"].as_str().unwrap_or_default();
+    assert!(calls[2]["session"]!=calls[1]["session"] && copy.contains(&first) && copy.contains(&answer)
+        && tool.is_some_and(|t|copy.contains(&t)) && !copy.contains(&later) && !copy.contains(&last),
+        "{case}: expected independent session through first tool result and reply only, got {calls:?}");
+}
+
+/// CHAT-41, CHAT-42
+#[tokio::test]
+async fn codex_branch_of_a_branch_keeps_only_the_selected_turns() {
+    let titles=Model::start(Answer::Fail).await;
+    let app=with_codex("codex",&titles).await;
+    app.click_dot().await;
+    let [first,answer,later,last,next,reply,end,done]=std::array::from_fn(|_|word());
+    let case=format!("CHAT-42: codex {first}/{answer}, {later}/{last}; branch at {answer}, send {next}/{reply}, branch again at {answer}");
+    for (q,a) in [(&first,&answer),(&later,&last),(&next,&reply),(&end,&done)] {
+        if q==&next || q==&end {
+            branch_at(&app,&answer,false).await;
+            shown(&app,&case,&[&first,&answer],&[&last,&reply]).await;
+        }
+        app.write("codex_reply",&json!({"say":a}).to_string());
+        send(&app,q).await;
+        shown(&app,&case,&[a],&["Stop"]).await;
+    }
+    let log=app.file("codex_knows.jsonl");
+    let calls=log.lines().filter_map(|l|serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+    assert!(calls.len()==4 && calls[1]["knows"].to_string().contains(&answer)
+        && calls[1]["knows"].to_string().contains(&first)
+        && (2..4).all(|i|calls[i]["knows"]==calls[1]["knows"] && calls[..i].iter().all(|c|c["thread"]!=calls[i]["thread"])),
+        "{case}: expected both new threads to know exactly what the second turn knew, got {log}");
+}
+
+/// CHAT-41, CHAT-42
+#[tokio::test]
+async fn builtin_branch_keeps_tool_context() {
+    use support::model::Step;
+    let model=Model::start(Answer::Text(word())).await;
+    let name=format!("{}:latest",word());
+    model.install(std::slice::from_ref(&name));
+    model.context(&name,Context {num_ctx:Some(100_000),..Default::default()});
+    let [first,answer,later,last,next,reply,tool]=std::array::from_fn(|_|word());
+    let case=format!("CHAT-42: builtin {first}/{answer} with tool {tool}, {later}/{last}, branch at {answer}, send {next}");
+    model.hold();
+    let app=App::start("builtin",&[("OLLAMA_URL",&model.url),("BUILTIN_MODEL",&name)],&[]).await;
+    app.click_dot().await;
+    let say=|a:&str|Step::Say(json!({"say":a}).to_string());
+    send(&app,&first).await;
+    let shell=||model.requests().into_iter().find_map(|(_,r)|r["tools"].as_array()?.iter()
+        .find(|t|t["function"]["parameters"]["properties"]["command"]["type"]=="string")
+        .and_then(|t|t["function"]["name"].as_str()).map(String::from));
+    assert!(eventually(async || shell().is_some()).await,"{case}: expected tool taking a command, got {:?}",model.requests());
+    model.script(&[Step::Call(shell().unwrap(),json!({"command":format!("echo {tool}")})),say(&answer),say(&last),say(&reply)]);
+    model.release();
+    shown(&app,&case,&[&answer],&["Stop"]).await;
+    for (q,a) in [(&later,&last),(&next,&reply)] {
+        if q==&next {
+            branch_at(&app,&answer,false).await;
+            shown(&app,&case,&[&answer,"Send"],&[&last]).await;
+        }
+        send(&app,q).await;
+        shown(&app,&case,&[a],&["Stop"]).await;
+    }
+    let msgs=model.requests().into_iter().rev().find(|(_,r)|r["tools"].as_array().is_some_and(|a|!a.is_empty()))
+        .map(|(_,r)|r["messages"].clone()).unwrap_or_default();
+    let text=msgs.to_string();
+    assert!([&first,&answer,&next].iter().all(|s|text.contains(s.as_str())) && !text.contains(&later) && !text.contains(&last)
+        && msgs.as_array().into_iter().flatten().any(|m|m["role"]=="tool" && m["content"].to_string().contains(&tool)),
+        "{case}: expected first exchange including tool result, then new prompt only; got {msgs}");
+}
+
+/// CHAT-41, CHAT-42
+#[tokio::test]
+async fn branch_after_switch_hands_prefix_to_current_harness() {
+    let app=App::start("claude",&[("CLAUDE_MODEL","claude-haiku-5-5")],&[]).await;
+    app.click_dot().await;
+    let [first,answer,later,last,next]=std::array::from_fn(|_|word());
+    let case=format!("CHAT-42: Claude {first}/{answer}, {later}/{last}; switched to agy, branched at {answer}, sent {next}");
+    for (q,a) in [(&first,&answer),(&later,&last)] {
+        app.write("agent/claude_reply",&json!({"say":a}).to_string());
+        send(&app,q).await;
+        shown(&app,&case,&[a],&["Stop"]).await;
+    }
+    app.click("claude · claude-haiku-5-5 ▾").await;
+    app.click("agy").await;
+    app.click("gemini-4-neon").await;
+    shown(&app,&case,&["agy · gemini-4-neon"],&[]).await;
+    branch_at(&app,&answer,false).await;
+    shown(&app,&case,&["agy · gemini-4-neon",&answer],&[&last]).await;
+    send(&app,&next).await;
+    assert!(eventually(async || !agy_runs(&app).is_empty()).await,"{case}: expected agy run, saw {:?}",app.on_screen().await);
+    let calls=agy_runs(&app);
+    let input=calls[0]["input"].as_str().unwrap_or_default();
+    assert!(calls.len()==1 && [&first,&answer,&next].iter().all(|s|input.contains(s.as_str()))
+        && !input.contains(&later) && !input.contains(&last) && calls[0]["args"].to_string().contains("gemini-4-neon"),
+        "{case}: expected selected model and only prefix and new prompt; got {calls:?}");
 }

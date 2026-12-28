@@ -350,7 +350,7 @@
   in it. Only conversations that have *Branch* in their menu (CHAT-8) have the button.
 - **CHAT-42** In a conversation branched from a message (CHAT-41), the agent knows all that was said, run and read
   up to there, and nothing after it, where its harness still has that point in its session: `builtin`, `claude`
-  and `codex` do for replies they gave in the conversation's current harness. Otherwise (`agy`, a reply from
-  before Saambha kept these points, a harness switched since, a point its harness has compacted away, or a
-  session that can't be cut) the agent is handed the chat up to there with the next message, as when the harness
+  and `codex` do for replies they gave in the conversation's current harness. Otherwise (`agy`, a reply with
+  no saved session point, a harness switched since, a point its harness has compacted away, or a session that
+  can't be cut) the agent is handed the chat up to there with the next message, as when the harness
   is switched. Either way the branch opens, and can be branched again.

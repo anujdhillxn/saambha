@@ -163,6 +163,8 @@ pub struct View {
     /// with its exchange.
     pub conversation: Option<Opened>,
     pub rows: Vec<(i64, crate::ui::chat::Row)>,
+    /// Whether its messages can be branched from: it's one with a row menu.
+    pub branchable: bool,
     /// The task being viewed (details card and run list), when opened from the sidebar.
     pub task: Option<Task>,
     /// The runs of [task], newest first.
@@ -322,7 +324,7 @@ pub(super) fn gather(conversations: &[Summary], first: &First, page: Option<Page
     }).unwrap_or_default();
     View {
         current, listings, tasks, conversation, rows, task, task_runs, run_task, context, worker,
-        artifacts: Vec::new(), artifact: None, chats: Vec::new(), artifact_chats: HashMap::new(),
+        branchable: false, artifacts: Vec::new(), artifact: None, chats: Vec::new(), artifact_chats: HashMap::new(),
     }
 }
 

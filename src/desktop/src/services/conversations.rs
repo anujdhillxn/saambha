@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::agent::preferences::Picks;
 use crate::history::ChatHistory;
 use crate::runs::Turn;
 use super::{COMPACTING, How, Services, Source};
@@ -41,7 +42,7 @@ impl Services {
     pub async fn branch_off(self: &Arc<Self>, from: &str) -> Option<String> {
         let to = (self.new_conversation_id)();
         let (picks, assistant) = self.harnesses.running(from);
-        if assistant.knows(from) && let Err(why) = assistant.branch(from, &to).await {
+        if assistant.knows(from) && let Err(why) = assistant.branch(from, &to, None).await {
             if matches!(picks.harness.as_str(), "claude" | "codex") {
                 log::warn!("Can't branch the conversation {from}: {why}");
                 self.status.branch_failed();
@@ -49,12 +50,36 @@ impl Services {
             }
             log::info!("The harness can't copy the conversation ({why}): it's handed the chat instead");
         }
-        let (original, copy) = (from.to_string(), to.clone());
-        self.in_history(move |history| history.branch(&original, &copy)).await;
-        self.harnesses.ran_with(&to, &picks);
-        self.open.open(&to);
-        log::info!("Branched the conversation {from} as {to}");
+        self.open_branch(from, &to, None, &picks).await;
         Some(to)
+    }
+
+    /// Opens a new conversation with the exchanges of [from] before the exchange [before], which its harness knows
+    /// from a cut copy of its session, or else is handed with the next message. With none before it, that's
+    /// *New conversation*, to run with what [from] does.
+    pub async fn branch_before(self: &Arc<Self>, from: &str, before: i64) {
+        let picks = self.harnesses.picks_for(from);
+        let conversation = from.to_string();
+        let Some(point) = self.in_history(move |history| history.point_before(&conversation, before)).await else {
+            self.new_conversation();
+            self.harnesses.pick(None, picks);
+            return;
+        };
+        let to = (self.new_conversation_id)();
+        if let Some(point) = point.filter(|point| point.harness == picks.harness)
+            && let Err(why) = self.harnesses.assistant(&picks).branch(from, &to, Some(&point.at)).await {
+            log::info!("The harness can't cut the conversation {from} there ({why}): it's handed the chat instead");
+        }
+        self.open_branch(from, &to, Some(before), &picks).await;
+    }
+
+    /// Opens [to], whose session is there if it has one, with the history of [from], up to [before] if it's given.
+    async fn open_branch(self: &Arc<Self>, from: &str, to: &str, before: Option<i64>, picks: &Picks) {
+        let (original, copy) = (from.to_string(), to.to_string());
+        self.in_history(move |history| history.branch(&original, &copy, before)).await;
+        self.harnesses.ran_with(to, picks);
+        self.open.open(to);
+        log::info!("Branched the conversation {from} as {to}");
     }
 
     /// Compacts [conversation], to free the model's context, once what runs there is done.
@@ -121,7 +146,9 @@ pub(super) fn handoff(history: &ChatHistory, conversation: &str) -> String {
     history.backwards(conversation, |entry| {
         let reply = [entry.reply.as_str(), entry.details.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
         let said = if entry.automatic { String::new() } else { format!("User: {}\n", entry.said) };
-        let exchange = format!("{said}You: {reply}\n\n");
+        // A message whose run was given another has no reply of its own.
+        let reply = if reply.is_empty() { reply } else { format!("You: {reply}\n") };
+        let exchange = format!("{said}{reply}\n");
         length += exchange.len();
         if length > HANDOFF_CHARS {
             return false;
@@ -152,7 +179,7 @@ mod tests {
     fn exchange(w: &fakes::World, conversation: &str, said: &str, reply: &str, automatic: bool) {
         w.now.fetch_add(1, Ordering::SeqCst);
         let time = w.services.history.asked(said, automatic, conversation);
-        w.services.history.answered(conversation, time, &reply::plain(reply), Vec::new(), None);
+        w.services.history.answered(conversation, time, &reply::plain(reply), crate::history::Took::default());
     }
 
     #[test]
@@ -220,6 +247,110 @@ mod tests {
         assert_eq!(*w.claude.asked.lock().unwrap(), ["[typed] branch off"]);
         assert_eq!(w.services.open.get().as_deref(), Some("conv-1"));
         assert_eq!(w.services.history.summaries().len(), 1);
+    }
+
+    /// [conversation]'s messages and replies.
+    fn chat(w: &fakes::World, conversation: &str) -> Vec<(String, String)> {
+        w.services.history.page(conversation, None, 100).entries.into_iter().map(|e| (e.said, e.reply)).collect()
+    }
+
+    /// Runs "one", "two" and "three" in conv-1 with claude: their exchanges.
+    async fn three_said(w: &fakes::World) -> Vec<i64> {
+        w.services.harnesses.switch_harness("claude", None);
+        for text in ["one", "two", "three"] {
+            w.services.run_command(text, false, Source::Typed).await;
+        }
+        w.services.history.entries().iter().map(|e| e.id).collect()
+    }
+
+    // CHAT-41, CHAT-42
+    #[tokio::test]
+    async fn a_branch_from_a_message_is_cut_from_the_session_there_and_so_is_a_branch_of_it() {
+        let w = world();
+        let said = three_said(&w).await;
+        let before = (chat(&w, "conv-1"), w.shown_picks());
+
+        w.services.branch_before("conv-1", said[1] + 1).await; // from the second reply
+        assert_eq!((w.services.open.shown().as_deref(), w.shown_picks()), (Some("conv-2"), before.1.clone()));
+        assert_eq!(chat(&w, "conv-2"), before.0[..2]);
+        let copied = w.services.history.page("conv-2", None, 10).entries[1].id;
+        w.services.branch_before("conv-2", copied).await; // from its second message
+        assert_eq!(chat(&w, "conv-3"), before.0[..1]);
+        w.services.run_command("over here", false, Source::Typed).await;
+
+        assert_eq!(*w.claude.branched.lock().unwrap(), [("conv-1".into(), "conv-2".into(), Some("point-2".into())),
+                                                       ("conv-2".into(), "conv-3".into(), Some("point-1".into()))]);
+        assert_eq!(w.claude.asked.lock().unwrap().last().unwrap(), "[typed] over here");
+        assert_eq!(chat(&w, "conv-1"), before.0);
+    }
+
+    // CHAT-42
+    #[tokio::test]
+    async fn a_branch_whose_session_cant_be_cut_there_is_handed_the_chat_up_to_there() {
+        for why in ["the session can't be cut", "the point isn't known"] {
+            let w = world();
+            let said = three_said(&w).await;
+            let (from, last) = if why == "the session can't be cut" {
+                w.claude.fail_branch.store(true, Ordering::SeqCst);
+                ("conv-1", said[1])
+            } else {
+                for text in ["one", "two", "three"] {
+                    exchange(&w, "old", text, "ok", false);
+                }
+                w.services.harnesses.ran_with("old", &picks("claude", "haiku", "low"));
+                ("old", w.services.history.entries()[4].id)
+            };
+
+            w.services.branch_before(from, last + 1).await;
+            let to = w.services.open.shown().unwrap();
+            assert_eq!(chat(&w, &to).len(), 2, "{why}");
+            w.services.run_command("over here", false, Source::Typed).await;
+
+            let asked = w.claude.asked.lock().unwrap().last().unwrap().clone();
+            assert!(asked.starts_with("[Saambha] This conversation") && asked.ends_with("[typed] over here"), "{why}: {asked}");
+            assert!(asked.contains("User: one\n") && asked.contains("User: two\n") && !asked.contains("three"), "{why}: {asked}");
+            assert_eq!(w.services.status.activity().branch_failures, 0);
+        }
+    }
+
+    // CHAT-42
+    #[tokio::test]
+    async fn a_reply_of_a_harness_switched_from_isnt_cut_in_the_one_switched_to() {
+        let w = world();
+        let said = three_said(&w).await;
+        w.services.harnesses.switch_harness("builtin", Some("conv-1"));
+
+        w.services.branch_before("conv-1", said[0] + 1).await;
+
+        assert!(w.claude.branched.lock().unwrap().is_empty() && w.assistant.branched.lock().unwrap().is_empty());
+        assert_eq!(w.shown_picks().harness, "builtin");
+    }
+
+    // CHAT-41
+    #[tokio::test]
+    async fn a_branch_from_the_first_message_is_a_new_conversation_with_the_same_picks() {
+        let w = world();
+        let said = three_said(&w).await;
+        assert_eq!(w.services.harnesses.defaults().harness, "builtin");
+
+        w.services.branch_before("conv-1", said[0]).await;
+
+        assert_eq!((w.services.open.shown(), w.shown_picks()), (None, picks("claude", "haiku", "low")));
+        assert_eq!(w.services.history.summaries().len(), 1);
+        w.services.run_in_shown(None, "again", Source::Typed).await;
+        assert_eq!(w.claude.asked.lock().unwrap().last().unwrap(), "[typed] again");
+    }
+
+    // CHAT-42
+    #[tokio::test]
+    async fn a_reply_stopped_or_failed_has_no_point_in_the_session() {
+        let w = world();
+        w.services.run_command("one", false, Source::Typed).await;
+        *w.assistant.error.lock().unwrap() = Some("down".into());
+        w.services.run_command("two", false, Source::Typed).await;
+
+        let points = [1, 2].map(|n| w.services.history.point_before("conv-1", w.services.history.entries()[n - 1].id + 1).unwrap().map(|p| p.at));
+        assert_eq!(points, [Some("point-1".into()), None]);
     }
 
     // CHAT-14

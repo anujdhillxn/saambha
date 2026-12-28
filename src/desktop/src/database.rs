@@ -10,7 +10,8 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 /// What each schema version adds to the one before, from version 1.
-const SCHEMA: [&str; 3] = [include_str!("database/history.sql"), include_str!("database/artifacts.sql"), include_str!("database/artifact_data.sql")];
+const SCHEMA: [&str; 4] = [include_str!("database/history.sql"), include_str!("database/artifacts.sql"), include_str!("database/artifact_data.sql"),
+                            include_str!("database/session_points.sql")];
 const VERSION: i64 = SCHEMA.len() as i64;
 /// The oldest SQLite with the schema's STRICT tables (and RETURNING).
 const OLDEST_SQLITE: i32 = 3_037_000;
@@ -167,7 +168,7 @@ pub mod tests {
         let path = dir.path().join("saambha.sqlite3");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let db = Connection::open(path).unwrap();
-        assert_eq!((version(&db).unwrap(), schema(&db)), (3, published()));
+        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
     }
 
     // HIST-1, HIST-2
@@ -185,7 +186,7 @@ pub mod tests {
         }
 
         let db = Connection::open(path).unwrap();
-        assert_eq!((version(&db).unwrap(), schema(&db)), (3, published()));
+        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
     }
 
     // HIST-2
@@ -201,13 +202,37 @@ pub mod tests {
         assert_eq!(open_in(&dir).unwrap().summaries()[0].title, "Music");
 
         let db = Connection::open(&path).unwrap();
-        assert_eq!((version(&db).unwrap(), schema(&db)), (3, published()));
+        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
         let artifacts = crate::artifacts::Artifacts::new(database(dir.path()), 50, || 10.0);
         let kept = artifacts.get("a").unwrap();
         assert_eq!((kept.subtitle.as_str(), &kept.body["text"], kept.data, kept.updated_at, kept.versions), ("Sub", &"x".into(), serde_json::json!({}), 6.0, vec![2, 1]));
         assert_eq!(artifacts.revision("a", 1).unwrap().created_at, 5.0);
         artifacts.delete("a", None).unwrap();
         assert_eq!(artifacts.revision("a", 1), None, "its versions go with it");
+    }
+
+    // HIST-2
+    #[test]
+    fn a_version_3_database_is_upgraded_with_every_exchange_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saambha.sqlite3");
+        version_1(&path).execute_batch(&format!("{}{}
+            PRAGMA user_version = 3;
+            INSERT INTO exchanges VALUES (7, 1, 2.0, 1, 'louder', 'Louder', 'd', 'n', '[\"bash\"]', NULL, 'o');", SCHEMA[1], SCHEMA[2])).unwrap();
+        let before = open_rows(&path);
+
+        assert_eq!(open_in(&dir).unwrap().point_before("s", 8), Some(None));
+
+        let db = Connection::open(&path).unwrap();
+        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
+        assert_eq!(open_rows(&path), before);
+    }
+
+    /// The exchanges in the database at [path], as version 3 has them.
+    fn open_rows(path: &Path) -> Vec<String> {
+        let db = Connection::open(path).unwrap();
+        let mut query = db.prepare("SELECT json_array(id, conversation_id, asked_at, automatic, said, reply, details, next_command, steps_json, usage_json, origin) FROM exchanges ORDER BY id").unwrap();
+        query.query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
     }
 
     // HIST-2
@@ -229,7 +254,7 @@ pub mod tests {
     // HIST-2
     #[test]
     fn a_database_of_another_version_is_refused_by_name_and_left_as_it_is() {
-        for other in [4, -1] {
+        for other in [5, -1] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("saambha.sqlite3");
             open_in(&dir).unwrap().asked("hello", false, "a");

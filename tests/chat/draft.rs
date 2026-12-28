@@ -70,6 +70,8 @@ async fn draft_lifecycle() {
     shown(&app, "opened fresh chat", &["Type a command", "Send"], &[&previous]).await;
     let previous = draft_grows_switches_and_stops(&app, 3).await;
     app.click("New conversation").await;
+    // The sidebar title also contains the command; watch only the chat.
+    app.click("Hide the sidebar").await;
     shown(&app, "opened fresh chat", &["Type a command", "Send"], &[&previous]).await;
     draft_clears_on_failure(&app, 4).await;
 }
@@ -98,8 +100,6 @@ async fn draft_grows_switches_and_stops(app: &App, run: usize) -> String {
     shown(app, &format!("returned to {typed}"), &live, &[&say, "Thinking"]).await;
     app.click("Stop").await;
     shown(app, "stopped agy", &[], &cleared).await;
-    // The sidebar title also contains the command; watch only the chat.
-    app.click("Hide the sidebar").await;
     typed
 }
 

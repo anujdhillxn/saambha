@@ -37,7 +37,8 @@ impl Sessions {
         }
     }
 
-    fn write(&self, conversation: &str, session: &str) -> Result<(), String> {
+    /// [conversation] runs in [session] from now on.
+    pub fn write(&self, conversation: &str, session: &str) -> Result<(), String> {
         let path = self.path(conversation).ok_or_else(|| format!("Invalid conversation id: {conversation:?}"))?;
         std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&path, session))
             .map_err(|e| format!("Can't keep the session of {conversation} in {}: {e}", path.display()))

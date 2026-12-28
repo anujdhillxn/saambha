@@ -27,6 +27,8 @@ pub(super) struct Message {
     pub kind: Kind,
     /// Its widgets, down the chat.
     pub widgets: Vec<gtk::Widget>,
+    /// The exchange a branch from it ends before, if it can be branched from.
+    pub branch: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +37,7 @@ pub(super) enum Act {
     Edit,
     Remove,
     UseAgain,
+    Branch,
 }
 
 type MessageAt = Box<dyn Fn(&gtk::Widget) -> Option<Message>>;
@@ -240,10 +243,18 @@ impl MessageBar {
             Kind::Said => {
                 self.add(icon::COPY, "Copy", MessageBar::copy);
                 self.add(icon::USE_AGAIN, "Use again", |buttons, message, _| (buttons.act)(Act::UseAgain, message));
+                self.add_branch(message);
             }
             Kind::Reply => {
                 self.add(icon::COPY, "Copy", MessageBar::copy);
+                self.add_branch(message);
             }
+        }
+    }
+
+    fn add_branch(self: &Rc<Self>, message: &Message) {
+        if message.branch.is_some() {
+            self.add(icon::BRANCH, "Branch from here", |buttons, message, _| (buttons.act)(Act::Branch, message));
         }
     }
 

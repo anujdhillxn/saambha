@@ -32,6 +32,8 @@ const RETRIES: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 /// The context window of a model Ollama doesn't tell one for.
 const UNKNOWN_WINDOW: usize = 4096;
+/// The field of a reply in a session that names it as a point the session can be cut at. The model isn't shown it.
+const POINT: &str = "point";
 
 pub struct Builtin {
     pub base: Harness,
@@ -40,6 +42,7 @@ pub struct Builtin {
     pub mcp: Mcp,
     pub session_dir: PathBuf,
     pub new_session_id: Box<dyn Fn() -> String + Send + Sync>,
+    pub new_point: Box<dyn Fn() -> String + Send + Sync>,
     /// Tells each model's context window.
     pub ollama: Arc<dyn Ollama>,
     /// The share of the window past which the conversation is compacted (the rest is room for the reply),
@@ -91,9 +94,13 @@ impl Builtin {
 
     /// [model]'s answer, retrying an error that may pass.
     async fn complete(&self, model: &str, messages: &[Value], tools: &[Value], effort: &str, on_event: EventHandler<'_>) -> Result<Completion, String> {
+        let messages: Vec<Value> = messages.iter().cloned().map(|mut message| {
+            message.as_object_mut().expect("a message").remove(POINT);
+            message
+        }).collect();
         let mut retries = 0;
         loop {
-            match self.chat.complete(model, effort, messages, tools, on_event).await {
+            match self.chat.complete(model, effort, &messages, tools, on_event).await {
                 Ok(message) => return Ok(message),
                 Err(e) if e.transient && retries < RETRIES => {
                     let delay = RETRY_DELAY * 2u32.pow(retries);
@@ -187,6 +194,9 @@ impl Builtin {
             let calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
             let mut step = vec![json!({"role": "assistant", "content": said})];
             if calls.is_empty() {
+                let point = (self.new_point)();
+                step[0][POINT] = json!(point);
+                on_event(Event::Point(point));
                 conversation.append(&step);
                 return match said {
                     said if !said.is_empty() => Answer::Agent(said),
@@ -273,8 +283,15 @@ impl Assistant for Builtin {
         }))
     }
 
-    fn branch<'a>(&'a self, from: &'a str, to: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.base.branch(from, to, &(self.new_session_id)(), |session| self.conversation(session).path) })
+    fn branch<'a>(&'a self, from: &'a str, to: &'a str, at: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let new = (self.new_session_id)();
+            self.base.branch(from, to, &new, at.map(|at| (POINT, at)), |session| self.conversation(session).path)?;
+            if let Some(window) = self.base.sessions.get(from).and_then(|session| self.conversation(&session).window()) {
+                self.conversation(&new).set_window(window);
+            }
+            Ok(())
+        })
     }
 
     fn context(&self, conversation: &str) -> Option<Context> {
@@ -388,6 +405,7 @@ mod tests {
             mcp: Mcp { http: crate::http::client().build().expect("an HTTP client"), workspace: fakes.workspace.clone() },
             session_dir: fakes.dir.path().join("sessions"),
             new_session_id: Box::new(move || format!("session-{}", n.fetch_add(1, Ordering::SeqCst) + 1)),
+            new_point: { let n = AtomicUsize::new(0); Box::new(move || format!("point-{}", n.fetch_add(1, Ordering::SeqCst) + 1)) },
             ollama: Arc::new(Windows(Some(16384))),
             auto_compact: Arc::new(AutoCompact::new(Arc::new(Preferences::new(fakes.dir.path().join("preferences.json"))), 0.75)),
         }
@@ -533,7 +551,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, Arc::default()), "hello").await;
 
         assert_eq!(reply, Answer::Agent("You said: hello".into()));
-        assert_eq!(events, [Event::Text("You said: hello".into())]);
+        assert_eq!(events, [Event::Text("You said: hello".into()), Event::Point("point-1".into())]);
     }
 
     #[tokio::test]
@@ -561,7 +579,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "play some music").await;
 
         assert_eq!(reply, Answer::Agent("Playing music".into()));
-        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into())]);
+        assert_eq!(events, [Event::ToolUse("skill spotify".into()), Event::Text("Playing music".into()), Event::Point("point-1".into())]);
         let skill = &chat.last_messages()[3];
         assert_eq!((&skill["role"], &skill["tool_call_id"]), (&json!("tool"), &json!("call_0")));
         assert!(skill["content"].as_str().unwrap().contains("playerctl"));
@@ -576,7 +594,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "move the sound").await;
 
         assert_eq!(reply, Answer::Agent("Switched it".into()));
-        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into())]);
+        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into()), Event::Point("point-1".into())]);
         assert_eq!(chat.last_messages()[3]["content"], "91");
     }
 
@@ -775,13 +793,44 @@ mod tests {
         let builtin = builtin(&fakes, chat.clone());
         ask(&builtin, "My locker code is 4821.").await;
 
-        builtin.branch("c1", "c2").await.unwrap();
+        builtin.branch("c1", "c2", None).await.unwrap();
         builtin.ask("c2", "What was it?", &|_| {}).await;
 
         let said: Vec<Value> = chat.last_messages()[1..].iter().map(|m| m["content"].clone()).collect();
         assert_eq!(said, ["My locker code is 4821.", "You said: My locker code is 4821.", "What was it?"]);
         assert_eq!(builtin.conversation("session-1").load().len(), 2);
-        assert!(builtin.branch("none", "c3").await.is_err());
+        assert!(builtin.branch("none", "c3", None).await.is_err());
+    }
+
+    // CHAT-42
+    #[tokio::test]
+    async fn a_branch_cut_at_a_reply_knows_all_up_to_there_unless_its_compacted_away() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        let builtin = builtin(&fakes, chat.clone());
+        chat.calls("", &[("bash", json!({"command": "echo 4821"}))]);
+        for text in ["one", "two", "three"] {
+            let (_, events) = ask(&builtin, text).await;
+            assert!(events.iter().any(|e| matches!(e, Event::Point(_))));
+        }
+
+        builtin.branch("c1", "c2", Some("point-2")).await.unwrap();
+        builtin.branch("c2", "c3", Some("point-1")).await.unwrap();
+        assert!(builtin.branch("c2", "c4", Some("point-3")).await.is_err());
+        assert_eq!(builtin.context("c2").unwrap().window, 16384);
+        let said = || chat.last_messages()[1..].iter().map(|m| m["content"].clone()).collect::<Vec<_>>();
+        builtin.ask("c2", "over here", &|_| {}).await;
+        assert_eq!(said(), ["one", "", "4821", "You said: one", "two", "You said: two", "over here"]);
+        assert!(chat.last_messages().iter().all(|m| m.get(POINT).is_none()), "the model isn't told the points");
+        builtin.ask("c3", "and here", &|_| {}).await;
+        assert_eq!(said(), ["one", "", "4821", "You said: one", "and here"]);
+
+        ask(&builtin, &"word ".repeat(2000)).await;
+        chat.says("## Facts and preferences\n- none");
+        builtin.compact("c1").await.unwrap();
+        assert!(builtin.branch("c1", "c5", Some("point-3")).await.is_err());
+        builtin.branch("c1", "c6", Some("point-6")).await.unwrap(); // kept as it was, after the summary
+        assert!(!builtin.knows("c5"));
     }
 
     #[tokio::test]

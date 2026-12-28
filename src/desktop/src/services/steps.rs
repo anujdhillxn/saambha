@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::agent::{Event, Usage};
+use crate::history::{Point, Took};
 use crate::status::{Status, Step};
 
 #[derive(Default)]
@@ -21,6 +22,8 @@ pub(super) struct StepTracker {
     pub(super) stream: tokio::sync::watch::Sender<String>,
     steps: Mutex<Activity>,
     usage: Mutex<Option<Usage>>,
+    /// Where the harness's session is with its last reply in it.
+    point: Mutex<Option<String>>,
 }
 
 impl StepTracker {
@@ -32,7 +35,7 @@ impl StepTracker {
     pub(super) fn unshown(conversation: &str) -> Self {
         Self {
             stream: tokio::sync::watch::Sender::new(String::new()),
-            status: None, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default(),
+            status: None, conversation: conversation.into(), steps: Mutex::default(), usage: Mutex::default(), point: Mutex::default(),
         }
     }
 
@@ -42,6 +45,7 @@ impl StepTracker {
         // A step is done once the agent moves on: to its next step, or to saying something.
         let mut move_on = || if let Some(last) = steps.last_mut() { last.done = true };
         match event {
+            Event::Point(point) => { self.point.lock().unwrap().replace(point); }
             Event::Usage(usage) => {
                 let mut total = self.usage.lock().unwrap();
                 match total.as_mut() {
@@ -96,9 +100,18 @@ impl StepTracker {
         }
     }
 
-    /// The steps taken, to keep with the reply, and what they used.
-    pub(super) fn taken(self) -> (Vec<String>, Option<Usage>) {
-        (self.steps.into_inner().unwrap().rows.into_iter().filter(|step| !step.note).map(|step| step.what).collect(), self.usage.into_inner().unwrap())
+    /// The agent is asked, again if it was before: where its last reply ended isn't where this one does.
+    pub(super) fn asked(&self) {
+        self.point.lock().unwrap().take();
+    }
+
+    /// What the run in [harness] took, to keep with the reply.
+    pub(super) fn taken(self, harness: &str) -> Took {
+        Took {
+            steps: self.steps.into_inner().unwrap().rows.into_iter().filter(|step| !step.note).map(|step| step.what).collect(),
+            usage: self.usage.into_inner().unwrap(),
+            point: self.point.into_inner().unwrap().map(|at| Point { harness: harness.into(), at }),
+        }
     }
 }
 
@@ -135,7 +148,7 @@ mod tests {
         }
         assert_eq!(rows().iter().map(|s| (s.what.as_str(), s.note)).collect::<Vec<_>>(),
             [("Checking files", true), ("read", false), ("Found it", true), ("edit", false)]);
-        assert_eq!(tracker.taken().0, ["read", "edit"]);
+        assert_eq!(tracker.taken("claude").steps, ["read", "edit"]);
         status.done("c1");
         assert!(status.activity().work_in("c1").is_none());
     }
@@ -153,7 +166,9 @@ mod tests {
             cost_usd: 0.02, seconds: 12.8, turns: 1,
             input_tokens: 200, output_tokens: 50, cache_read_tokens: 4000, cache_write_tokens: 100,
         }));
-        let (steps, usage) = tracker.taken();
+        tracker.on_event(Event::Point("p1".into()));
+        let Took { steps, usage, point } = tracker.taken("claude");
+        assert_eq!(point, Some(Point { harness: "claude".into(), at: "p1".into() }));
         assert_eq!(steps, vec!["bash: cargo test"]);
         let usage = usage.expect("accumulated usage");
         assert!((usage.cost_usd - 0.12).abs() < 1e-9);

@@ -118,12 +118,7 @@ impl Panel {
             }),
             conversations: Mounted::new(|root| conversations.append(root), conversations::ConversationList {
                 server: server.clone(), finder, pins: listing.sibling("pinned.json"),
-                opened: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
-                    panel.state.viewing.replace(None);
-                    panel.close_artifact();
-                    panel.show(None);
-                    panel.focus();
-                })),
+                opened: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.show_opened(); })),
                 delete: Box::new(glib::clone!(#[strong] panel, move |session, title| if let Some(panel) = panel.upgrade() {
                     panel.delete_conversation(session, title);
                 })),
