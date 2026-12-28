@@ -123,11 +123,13 @@ fn inbox_spy(dir: &Path) -> String {
     let script = format!(
         r#"#!/usr/bin/env bash
 input=$(mktemp)
-cat > "$input"
+if [[ "$*" == "auth status" ]]; then exit 0; fi
+IFS= read -r line || exit 1
+printf '%s\n' "$line" > "$input"
 {{
   printf '%s\n' "$@"
   for a in "$@"; do [ -f "$a" ] && cat "$a"; done
-  cat "$input"
+  jq -r '.message.content' "$input"
 }} | grep -oE '/[^[:space:]"'"'"'`<>()]*/inbox/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*' | sort -u | while read -r p; do
   if [ -d "$p" ]; then echo "exists $p"; else echo "missing $p"; fi
 done > "$input.seen" || true

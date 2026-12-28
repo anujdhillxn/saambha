@@ -293,7 +293,7 @@ async fn leave_fullscreen(app: App, last: String, action: &str) {
     let current = id(&chat_window(&app).unwrap());
     // A fresh non-default rectangle distinguishes restoration from a new window's defaults.
     let wanted = [number(10, width / 5), number(10, height / 5),
-                  number(width / 2, width * 3 / 4), number(height / 2, height * 3 / 4)];
+                  number(width * 3 / 5, width * 3 / 4), number(height / 2, height * 3 / 4)];
     let coords = wanted.map(|v| v.to_string());
     let mut args = vec!["move", &current];
     args.extend(coords.iter().map(String::as_str));

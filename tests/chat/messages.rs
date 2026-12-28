@@ -7,15 +7,20 @@ async fn ui(app:&App,args:&[&str])->String {
 }
 
 async fn bar(app:&App,message:&str,want:&[&str]) {
-    let buttons=async || support::nodes(app).await.into_iter()
+    let buttons=|nodes:&[support::Node]| nodes.iter()
         .filter(|n| n.shown() && matches!(n.role.as_str(),"button"|"push button") && matches!(n.name.as_str(),"Copy"|"Use again"|"Steer"|"Edit"|"Remove"))
-        .map(|n|n.name).collect::<Vec<_>>();
+        .cloned().collect::<Vec<_>>();
     assert!(eventually(async || {
         // Re-locate the message on every poll: the bar may move after activation.
         if !desktop(app.pid(),&["mouseover",message]).await.status.success() {return false;}
-        let got=buttons().await;
-        got.len()==want.len() && want.iter().all(|s|got.iter().any(|b| b==s))
-    }).await,"CHAT-37: hovering {message:?}, expected only {want:?}, saw {:?}, screen {:?}",buttons().await,app.on_screen().await);
+        let nodes=support::nodes(app).await;
+        let got=buttons(&nodes);
+        // These user messages are fully visible: the buttons straddle their top edge.
+        // The only reply has a unique Copy-only bar below its multi-component body.
+        let aligned=want==["Copy"] || nodes.iter().rev().find(|n|n.shown() && n.name==message)
+            .is_some_and(|m|got.iter().all(|b| b.at[1]<=m.at[1] && m.at[1]<=b.bottom()));
+        aligned && got.len()==want.len() && want.iter().all(|s|got.iter().any(|b| b.name==*s))
+    }).await,"CHAT-37: hovering {message:?}, expected only {want:?} on that message, saw {:?}, screen {:?}",buttons(&support::nodes(app).await),app.on_screen().await);
 }
 
 async fn copy(app:&App,message:&str)->String {
