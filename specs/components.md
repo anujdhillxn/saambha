@@ -1,6 +1,6 @@
 # Reply components
 
-How the chat draws the components of a reply (see the system prompt's component list).
+How the chat draws the components of a reply (see the `ui-components` built-in skill, plus `text` and `choices` in the system prompt).
 
 - **COMP-1** A table reads as a grid: it has an outline like a card's (same hairline border colour and
   corner radius), its header row has a background distinct from the body rows, and every row and column is
