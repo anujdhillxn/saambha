@@ -67,9 +67,9 @@ enum Shown {
 const KEEP_SCROLL_FRAMES: u32 = 30;
 /// The chat's rows built at a time: the latest when a conversation opens, the ones before as it's
 /// scrolled up to (or while what's shown doesn't fill the chat), so a long conversation opens as
-/// quickly as a short one. About an exchange's worth: GTK lays out every row built, in view or not, and
-/// a long reply takes tens of milliseconds.
-const CHAT_BATCH: usize = 4;
+/// quickly as a short one. Enough to fill the card, unless all are one line, and not many more: GTK lays
+/// out every row built, in view or not, and a long reply takes tens of milliseconds.
+const CHAT_BATCH: usize = 12;
 
 #[derive(Default)]
 pub struct PanelState {
