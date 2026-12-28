@@ -1,8 +1,8 @@
 # Desktop history
 
 - **HIST-1** Saambha's database is an SQLite database (3.37 or later, `PRAGMA user_version = 4`,
-  `foreign_keys = ON`) at `SAAMBHA_DATABASE` (falling back to `SAAMBHA_HISTORY_DATABASE` when unset,
-  default `~/.local/share/saambha/saambha.sqlite3`), in the schema `specs/saambha.sql` gives.
+  `foreign_keys = ON`) at `SAAMBHA_DATABASE` (default `~/.local/share/saambha/saambha.sqlite3`),
+  in the schema `specs/saambha.sql` gives.
   A fresh profile starts with an empty database and creates it. Saambha shows whatever history a database
   in that schema holds, however it was written, and keeps every change across restarts.
   An exchange whose `steps_json` or `usage_json` Saambha can't read shows without its steps or usage;
