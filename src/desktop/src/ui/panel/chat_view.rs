@@ -291,21 +291,32 @@ impl ChatView {
 
     /// Builds the rows the chat holds from [from] on, after those built.
     fn build_at_end(&self, from: usize) {
-        let (session, rows) = {
-            let window = self.window.borrow();
-            (window.session.clone(), window.rows[from..].to_vec())
-        };
-        let mut after = self.waiting.prev_sibling();
-        let mut widgets = Vec::new();
-        for (_, row) in rows {
-            let widget = self.row(row, &session);
-            if let Some(widget) = &widget {
-                self.chat.insert_child_after(widget, after.as_ref());
-                after = Some(widget.clone());
-            }
-            widgets.push(widget);
-        }
+        let to = self.window.borrow().rows.len();
+        let widgets = self.build(from..to, self.waiting.prev_sibling());
         self.window.borrow_mut().widgets.extend(widgets);
+    }
+
+    /// The widgets of the rows [range], put in the chat after [after], with room below each message for its buttons.
+    fn build(&self, range: std::ops::Range<usize>, mut after: Option<gtk::Widget>) -> Vec<Option<gtk::Widget>> {
+        let (session, rows, next) = {
+            let window = self.window.borrow();
+            (window.session.clone(), window.rows[range.clone()].to_vec(), window.rows.get(range.end).cloned())
+        };
+        let details = |row: Option<&(i64, Row)>| matches!(row, Some((_, Row::Details(text, _))) if saved::from_json(text).is_some());
+        let ends: Vec<bool> = rows.iter().enumerate().map(|(at, (_, row))| match row {
+            Row::Said(_) | Row::Details(..) => true,
+            Row::Reply(_) => !details(rows.get(at + 1).or(next.as_ref())), // which are of the same message
+            Row::When(_) | Row::Steps(..) => false,
+        }).collect();
+        rows.into_iter().zip(ends).map(|((_, row), ends)| {
+            let widget = self.row(row, &session)?;
+            if ends {
+                widget.set_margin_bottom(theme::MESSAGE_ROOM);
+            }
+            self.chat.insert_child_after(&widget, after.as_ref());
+            after = Some(widget.clone());
+            Some(widget)
+        }).collect()
     }
 
     pub(super) fn sticking(&self) -> bool {
@@ -349,25 +360,12 @@ impl ChatView {
     }
 
     fn build_older(self: &Rc<Self>) -> bool {
-        let (session, batch) = {
-            let window = self.window.borrow();
-            let at = window.built.saturating_sub(CHAT_BATCH);
-            (window.session.clone(), window.rows[at..window.built].to_vec())
-        };
-        if batch.is_empty() {
+        let built = self.window.borrow().built;
+        if built == 0 {
             self.request(Edge::Older);
             return false;
         }
-        let mut after: Option<gtk::Widget> = None;
-        let mut widgets = Vec::new();
-        for (_, row) in batch {
-            let widget = self.row(row, &session);
-            if let Some(widget) = &widget {
-                self.chat.insert_child_after(widget, after.as_ref());
-                after = Some(widget.clone());
-            }
-            widgets.push(widget);
-        }
+        let widgets = self.build(built.saturating_sub(CHAT_BATCH)..built, None);
         let mut window = self.window.borrow_mut();
         window.built -= widgets.len();
         window.widgets.splice(0..0, widgets);
@@ -442,6 +440,7 @@ impl ChatView {
                 if !message.given {
                     bubble.add_css_class("waiting");
                 }
+                bubble.set_margin_bottom(theme::MESSAGE_ROOM);
                 self.waiting.append(&bubble);
             }
             self.waiting.set_visible(!waiting.is_empty());
@@ -582,11 +581,11 @@ fn index(widget: &gtk::Widget) -> usize {
     std::iter::successors(widget.prev_sibling(), |widget| widget.prev_sibling()).count()
 }
 
-/// How much of the chat [widgets], rows next to each other in it, take up, with the spacing between
-/// them and the rest.
+/// How much of the chat [widgets], rows next to each other in it, take up, with the room below them and the
+/// spacing between them and the rest.
 fn height(widgets: &[gtk::Widget]) -> f64 {
     let bounds = |widget: &gtk::Widget| widget.get_visible().then(|| widget.parent().and_then(|chat| widget.compute_bounds(&chat))).flatten()
-        .map(|b| (f64::from(b.y()), f64::from(b.y() + b.height())));
+        .map(|b| (f64::from(b.y()), f64::from(b.y() + b.height()) + f64::from(widget.margin_bottom())));
     let placed: Vec<(&gtk::Widget, (f64, f64))> = widgets.iter().filter_map(|widget| Some((widget, bounds(widget)?))).collect();
     let Some(&(first, (top, _))) = placed.iter().min_by(|a, b| a.1.0.total_cmp(&b.1.0)) else { return 0.0 };
     let &(last, (_, bottom)) = placed.iter().max_by(|a, b| a.1.1.total_cmp(&b.1.1)).expect("placed");

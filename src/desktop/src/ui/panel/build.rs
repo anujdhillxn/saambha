@@ -71,7 +71,7 @@ impl Panel {
         let main = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
         let pinned = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["pinned"]).visible(false).build();
         let toast = Toast::new(std::time::Duration::from_secs(server.settings.toast_seconds));
-        let pane = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
+        let pane = gtk::Overlay::builder().child(&scroller).vexpand(true).overflow(gtk::Overflow::Hidden).build();
         // The conversation's parts kept a readable width, centred, in a wide window.
         main.append(&Column::new(&pinned));
         main.append(&pane);

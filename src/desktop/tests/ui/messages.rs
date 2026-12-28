@@ -15,9 +15,13 @@ fn controller<C: IsA<glib::Object>>(widget: &gtk::Widget) -> C {
     (0..controllers.n_items()).find_map(|i| controllers.item(i).and_downcast::<C>()).unwrap()
 }
 
-fn point(world: &World, x: f32, y: f32) {
+fn move_to(world: &World, x: f32, y: f32) {
     let motion: gtk::EventControllerMotion = controller(&pane(world));
     motion.emit_by_name::<()>("motion", &[&f64::from(x), &f64::from(y)]);
+}
+
+fn point(world: &World, x: f32, y: f32) {
+    move_to(world, x, y);
     laid_out();
 }
 
@@ -91,9 +95,9 @@ fn on_display(world: &World, check: impl FnOnce(&mut Vec<String>)) -> Result<(),
     report(problems)
 }
 
-/// CHAT-37: a bar of buttons floats over the message pointed at, at its right end, across the top edge of the
-/// user's and the bottom edge of a reply, in view whatever is, and moves nothing.
-pub(super) fn a_messages_buttons_float_over_it(world: &World) -> Result<(), String> {
+/// CHAT-37: a bar of buttons shows right below the message pointed at, at the right end of the user's and the
+/// left end of a reply, out of view if that is, and moves nothing.
+pub(super) fn a_messages_buttons_show_below_it(world: &World) -> Result<(), String> {
     on_display(world, |problems| {
         let (pane, chat) = (pane(world), find(&main_widget(world), "chat").unwrap());
         let adjustment = chat.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().unwrap().vadjustment();
@@ -125,17 +129,18 @@ pub(super) fn a_messages_buttons_float_over_it(world: &World) -> Result<(), Stri
                     problems.push(format!("{} has {names:?}", name(message)));
                 }
                 let (on, bar) = (bounds(message, &pane), bounds(&bar, &pane));
-                let edge = if reply { on.y() + on.height() } else { on.y() };
-                let top = (edge - bar.height() / 2.0).clamp(0.0, view.height() - bar.height());
-                let left = (on.x() + on.width() - bar.width()).max(0.0);
+                let top = on.y() + on.height();
+                let left = if reply { on.x() } else { on.x() + on.width() - bar.width() };
                 if (bar.y() - top).abs() > 1.0 || (bar.x() - left).abs() > 1.0 {
                     problems.push(format!("{} at {} has its buttons at {}, not {left},{top}", name(message), show(&on), show(&bar)));
                 }
                 if rows(&chat) != before {
                     problems.push(format!("the buttons of {} moved the chat", name(message)));
                 }
-                // On to the buttons themselves.
-                point(world, bar.x() + bar.width() / 2.0, bar.y() + bar.height() / 2.0);
+                // On to the buttons themselves, if they're in view.
+                if view.contains_point(&bar.center()) {
+                    point(world, bar.center().x(), bar.center().y());
+                }
                 if buttons(world).map(|(_, now)| now) != Some(names) {
                     problems.push(format!("the buttons of {} went as they were pointed at", name(message)));
                 }
@@ -160,6 +165,67 @@ pub(super) fn a_messages_buttons_float_over_it(world: &World) -> Result<(), Stri
     })
 }
 
+/// CHAT-37: the chat keeps as much room below a message as its buttons take, so those of one-line messages in a
+/// row, sent or waiting, cover none of the others, and stay as the pointer goes to them.
+pub(super) fn one_line_messages_in_a_row_have_room_for_their_buttons(world: &World) -> Result<(), String> {
+    on_display(world, |problems| {
+        let db = rusqlite::Connection::open(world._dir.path().join("saambha.sqlite3")).unwrap();
+        let before: i64 = db.query_row("SELECT max(id) FROM exchanges", [], |row| row.get(0)).unwrap();
+        let details = json!({"type": "text", "text": "and shown"}).to_string();
+        for (said, reply, details) in [("ok", "Said", details.as_str()), ("ok", "", ""), ("a somewhat longer one", "", ""), ("ok", "Done.", ""), ("ok", "Yes.", "")] {
+            db.execute("INSERT INTO exchanges(conversation_id, asked_at, said, reply, details)
+                        SELECT id, last_at + 1, ?1, ?2, ?3 FROM conversations WHERE session = ?4", (said, reply, details, CONVERSATION)).unwrap();
+        }
+        let runs = &world.services.runs;
+        let _going = runs.start(CONVERSATION, true);
+        let _waiting = ["yes", "a somewhat longer one", "no"].map(|said| {
+            runs.start_with(CONVERSATION, true, true, Default::default(), Some(Message { said: said.into(), asked: said.into(), speak: false }))
+        });
+        world.panel.show(Some(&world.services.status.activity()));
+        settle(world);
+        world.panel.focus(); // to the end
+        laid_out();
+        let (pane, main) = (pane(world), main_widget(world));
+        let mut messages: Vec<_> = [all(&main, "said"), all(&main, "reply")].concat().into_iter()
+            .map(|message| (bounds(&message, &pane), message.has_css_class("reply"), message)).collect();
+        messages.sort_by(|a, b| a.0.y().total_cmp(&b.0.y()));
+        let row = messages.split_off(messages.len() - 9);
+        let said = messages.last().unwrap();
+        let shown = said.2.next_sibling().unwrap();
+        let between = bounds(&shown, &pane).y() - said.0.y() - said.0.height();
+        if (between - theme::SPACE_S as f32).abs() > EPSILON || shown.margin_bottom() == 0 {
+            problems.push(format!("a reply's parts are {between} apart, with {} below it", shown.margin_bottom()));
+        }
+        for (i, (at, reply, message)) in row.iter().enumerate() {
+            leave(world);
+            point_at(world, message);
+            let Some((bar, names)) = buttons(world) else {
+                problems.push(format!("{} has no buttons", name(message)));
+                continue;
+            };
+            let place = bounds(&bar, &pane);
+            if (place.y() - at.y() - at.height()).abs() > EPSILON {
+                problems.push(format!("{} at {} has its buttons at {}", name(message), show(at), show(&place)));
+            }
+            if let Some((next, ..)) = row.get(i + 1) && (next.y() - place.y() - place.height()).abs() > EPSILON {
+                problems.push(format!("the buttons at {} don't fill the room above {}", show(&place), show(next)));
+            }
+            // From the end of the message away from them.
+            let from = (if *reply { at.x() + at.width() - 1.0 } else { at.x() + 1.0 }, at.y() + 1.0);
+            let to = place.center();
+            for step in 0..=100 {
+                let part = step as f32 / 100.0;
+                move_to(world, from.0 + (to.x() - from.0) * part, from.1 + (to.y() - from.1) * part);
+                if buttons(world).map(|(_, now)| now).as_ref() != Some(&names) || bounds(&bar, &pane) != place {
+                    problems.push(format!("the buttons of {} went {step}% of the way to them", name(message)));
+                    break;
+                }
+            }
+        }
+        db.execute("DELETE FROM exchanges WHERE id > ?1", [before]).unwrap();
+    })
+}
+
 /// CHAT-37: the keyboard's focus in a message shows its buttons too, which Tab goes to, and past.
 pub(super) fn a_messages_buttons_are_reached_by_keyboard(world: &World) -> Result<(), String> {
     on_display(world, |problems| {
@@ -171,6 +237,18 @@ pub(super) fn a_messages_buttons_are_reached_by_keyboard(world: &World) -> Resul
         laid_out();
         if buttons(world).is_none() {
             problems.push("a focused message has no buttons".into());
+        }
+        // They scroll with it, out of view and back.
+        let (pane, bar) = (pane(world), find(&world.card, "message-bar").unwrap());
+        let adjustment = said[0].ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().unwrap().vadjustment();
+        let start = adjustment.value();
+        for value in [start + 15.0, adjustment.upper(), start] {
+            adjustment.set_value(value);
+            laid_out();
+            let (message, bar) = (bounds(&said[0], &pane), bounds(&bar, &pane));
+            if (bar.y() - message.y() - message.height()).abs() > 1.0 {
+                problems.push(format!("scrolled to {value}, the buttons of the message at {} are at {}", show(&message), show(&bar)));
+            }
         }
         let mut path = Vec::new();
         for _ in 0..2 {

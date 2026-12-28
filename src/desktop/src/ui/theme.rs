@@ -117,6 +117,8 @@ pub const TITLE_FADE: i32 = 2 * SPACE_XL;
 pub const ICON: i32 = 16;
 /// A sidebar row's time line, as tall as the controls revealed on it, so revealing them keeps the row's height.
 pub const ROW_CONTROL: i32 = ICON + 2 * SPACE_XXS;
+/// Below each message in the chat, besides the chat's spacing: together they're as tall as its buttons.
+pub const MESSAGE_ROOM: i32 = ROW_CONTROL - SPACE_S;
 /// Around each thing in a header (an icon by its button's padding, the rest by their margins), and
 /// nothing more between them: any two side by side are twice this apart.
 pub const ICON_PAD: i32 = SPACE_S;

@@ -1,4 +1,4 @@
-//! The buttons on a message of the chat: one bar, over the message under the pointer, or else the one with the
+//! The buttons on a message of the chat: one bar, below the message under the pointer, or else the one with the
 //! keyboard's focus, so none is kept for the others.
 
 use std::cell::{Cell, RefCell};
@@ -72,7 +72,8 @@ impl MessageBar {
         buttons.follow_pointer();
         buttons.follow_focus();
         pane.connect_get_child_position(glib::clone!(#[weak] buttons, #[upgrade_or] None, move |_, child| {
-            (child == buttons.bar.upcast_ref::<gtk::Widget>()).then(|| buttons.place()).flatten()
+            let at = (child == buttons.bar.upcast_ref::<gtk::Widget>()).then(|| buttons.place()).flatten()?;
+            Some(gdk::Rectangle::new(at.x().round() as i32, at.y().round() as i32, at.width() as i32, at.height() as i32))
         }));
         buttons
     }
@@ -155,6 +156,7 @@ impl MessageBar {
 
     /// The chat was built anew or moved: once it's laid out, the bar is on what's now under the pointer or focused.
     pub(super) fn settle(self: &Rc<Self>) {
+        self.pane.queue_allocate(); // the bar scrolls with its message, in the same frame
         if self.pointer.get().is_none() && self.on.borrow().is_none() || self.settling.replace(true) {
             return;
         }
@@ -191,8 +193,9 @@ impl MessageBar {
             return self.shown();
         }
         (self.message_at)(&picked).or_else(|| {
-            // Between the parts of a reply.
-            self.shown().filter(|on| self.bounds(on).is_some_and(|bounds| bounds.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))))
+            // Between the parts of a reply, or on the way from the message to its buttons.
+            let point = gtk::graphene::Point::new(x as f32, y as f32);
+            self.shown().filter(|on| self.bounds(on).zip(self.place()).is_some_and(|(at, bar)| at.union(&bar).contains_point(&point)))
         })
     }
 
@@ -213,18 +216,15 @@ impl MessageBar {
         message.widgets.iter().filter_map(|widget| widget.compute_bounds(&self.pane)).reduce(|a, b| a.union(&b))
     }
 
-    /// Where the bar goes: across the message's top edge, or a reply's bottom edge, at its right end, or as near as
-    /// is in view.
-    fn place(&self) -> Option<gdk::Rectangle> {
-        let message = self.bounds(self.on.borrow().as_ref()?)?;
+    /// Where the bar goes: right below the message, at the user's right end and a reply's left.
+    fn place(&self) -> Option<gtk::graphene::Rect> {
+        let on = self.on.borrow();
+        let on = on.as_ref()?;
+        let message = self.bounds(on)?;
         let (_, size) = self.bar.preferred_size();
-        let edge = if self.on.borrow().as_ref()?.kind == Kind::Reply { message.y() + message.height() } else { message.y() };
-        let within = |at: f32, size: i32, space: i32| (at.round() as i32).clamp(0, (space - size).max(0));
-        Some(gdk::Rectangle::new(
-            within(message.x() + message.width() - size.width() as f32, size.width(), self.pane.width()),
-            within(edge - size.height() as f32 / 2.0, size.height(), self.pane.height()),
-            size.width(), size.height(),
-        ))
+        let (width, height) = (size.width() as f32, size.height() as f32);
+        let x = if on.kind == Kind::Reply { message.x() } else { message.x() + message.width() - width };
+        Some(gtk::graphene::Rect::new(x, message.y() + message.height(), width, height))
     }
 
     fn fill(self: &Rc<Self>, message: &Message) {
