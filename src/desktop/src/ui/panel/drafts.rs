@@ -11,6 +11,36 @@ pub struct Draft {
     pub pictures: Vec<PathBuf>,
 }
 
+/// What a message says before the files of the pictures pasted into it, which the agent reads, and after them.
+const PICTURES: (&str, &str) = ("[Pasted pictures, read them to see them: ", "]");
+
+impl Draft {
+    /// It as the message sent.
+    pub fn message(&self) -> String {
+        if self.pictures.is_empty() {
+            return self.text.clone();
+        }
+        let files: Vec<String> = self.pictures.iter().map(|path| path.display().to_string()).collect();
+        format!("{}\n\n{}{}{}", self.text, PICTURES.0, files.join(", "), PICTURES.1).trim().to_string()
+    }
+
+    /// The draft that was sent as [message].
+    pub fn of(message: &str) -> Draft {
+        let pasted = message.strip_suffix(PICTURES.1).and_then(|rest| rest.rsplit_once(PICTURES.0))
+            .filter(|(text, _)| text.is_empty() || text.ends_with("\n\n"));
+        match pasted {
+            Some((text, files)) => Draft { text: text.trim_end().into(), pictures: files.split(", ").map(PathBuf::from).collect() },
+            None => Draft { text: message.into(), pictures: Vec::new() },
+        }
+    }
+
+    /// It with [after] after it, on a line of its own.
+    pub fn then(self, after: Draft) -> Draft {
+        let text = [self.text, after.text].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+        Draft { text, pictures: self.pictures.into_iter().chain(after.pictures).collect() }
+    }
+}
+
 /// The drafts of the conversations not shown, and which one the input holds now.
 #[derive(Default)]
 pub struct Drafts {
@@ -39,6 +69,21 @@ mod tests {
 
     fn draft(text: &str, pictures: &[&str]) -> Draft {
         Draft { text: text.into(), pictures: pictures.iter().map(PathBuf::from).collect() }
+    }
+
+    // CHAT-38, CHAT-40
+    #[test]
+    fn a_message_is_its_draft_again() {
+        for draft in [draft("Look", &["/a b/1.png", "/2.png"]), draft("", &["/1.png"]), draft("Two\n\nlines [x]", &[])] {
+            assert_eq!(Draft::of(&draft.message()), draft);
+        }
+    }
+
+    // CHAT-37, CHAT-38
+    #[test]
+    fn what_is_added_goes_on_a_line_of_its_own() {
+        assert_eq!(draft("a", &["1"]).then(draft("b", &["2"])), draft("a\nb", &["1", "2"]));
+        assert_eq!(draft("", &[]).then(draft("b", &[])), draft("b", &[]));
     }
 
     // CHAT-17

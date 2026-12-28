@@ -16,6 +16,7 @@ use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, Options, TIMEOUT_REPLY, Usage, step};
 use crate::agent::preferences::Picks;
 use crate::agent::sessions::Sessions;
+use crate::agent::steering::Steering;
 use app_server::AppServer;
 
 /// The context window of a model models_cache.json doesn't list.
@@ -107,19 +108,21 @@ impl Codex {
     }
 
     /// Runs [text] in [conversation], in its thread of it.
-    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
+    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, steering: &Steering, on_event: EventHandler<'_>) -> Answer {
         let picks = self.base.picks_for(conversation, options);
         let thread = self.base.sessions.get(conversation);
         let picks = &picks;
+        let taken = steering.taken();
         self.base.resume_or_start(thread, |thread| async move {
-            tokio::time::timeout(self.base.timeout, self.run(conversation, text, thread.as_deref(), picks, on_event)).await
+            tokio::time::timeout(self.base.timeout, self.run(conversation, &steering.with_taken(text, taken), thread.as_deref(), picks, steering, on_event)).await
                 .unwrap_or_else(|_| Ok(Answer::Error(TIMEOUT_REPLY.into())))
         }).await
     }
 
     /// The reply to [text] in [conversation], run in Codex's [thread] (None: a new one, which it's then
-    /// carried on in), or why it failed.
-    async fn run(&self, conversation: &str, text: &str, thread: Option<&str>, picks: &Picks, on_event: EventHandler<'_>) -> Result<Answer, String> {
+    /// carried on in), or why it failed. What [steering] gives it goes to the turn while a tool runs, for
+    /// Codex to pass on after it: any other time, the turn may already be at its reply.
+    async fn run(&self, conversation: &str, text: &str, thread: Option<&str>, picks: &Picks, steering: &Steering, on_event: EventHandler<'_>) -> Result<Answer, String> {
         let Picks { model, effort, .. } = picks.clone();
         let effort = if effort == "off" { "low".to_string() } else { effort }; // Codex can't turn it off
         let before = thread.and_then(|thread| self.rollout(thread))
@@ -150,9 +153,30 @@ impl Codex {
         let mut shown = HashSet::new();
         let mut streaming = None;
         let (mut reply, mut said, mut cumulative, mut size, mut window) = (None, None, None, None, None);
+        let (mut tools, mut refused) = (HashSet::new(), false);
         loop {
-            let (method, p) = server.turn_notification(id, turn).await?;
+            let (method, p) = tokio::select! {
+                text = steering.given(steering.taken()), if !tools.is_empty() && !refused => {
+                    let params = json!({"threadId": id, "expectedTurnId": turn, "input": [{"type": "text", "text": text}]});
+                    match server.request("turn/steer", params).await {
+                        Ok(_) => { steering.take(); }
+                        Err(why) => {
+                            log::warn!("Codex takes no more messages in this turn: {why}");
+                            refused = true;
+                        }
+                    }
+                    continue;
+                }
+                notification = server.turn_notification(id, turn) => notification?,
+            };
             let item = &p["item"];
+            if !matches!(item["type"].as_str(), None | Some("agentMessage" | "reasoning" | "userMessage")) {
+                match method.as_str() {
+                    "item/started" => { tools.insert(item["id"].to_string()); }
+                    "item/completed" => { tools.remove(&item["id"].to_string()); }
+                    _ => {}
+                }
+            }
             match (method.as_str(), item["type"].as_str()) {
                 ("item/agentMessage/delta", _) => {
                     if let Some(text) = p["delta"].as_str().filter(|s| !s.is_empty()) {
@@ -344,15 +368,19 @@ impl Assistant for Codex {
         self.base.knows(conversation)
     }
 
-    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, steering: &'a Steering, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, steering, on_event)))
+    }
+
+    fn steerable(&self) -> bool {
+        true
     }
 
     fn ask_alone<'a>(&'a self, id: &'a str, prompt: &'a str, text: &'a str, picks: Picks) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             let made = tempfile::tempdir().and_then(|dir| Ok((self.alone(dir.path(), prompt)?, dir)));
             match made {
-                Ok((codex, _dir)) => codex.ask_with(id, text, &Options { picks: Some(picks), ..Options::default() }, &|_| {}).await,
+                Ok((codex, _dir)) => codex.ask_with(id, text, &Options { picks: Some(picks), ..Options::default() }, &Steering::default(), &|_| {}).await,
                 Err(e) => Answer::Error(format!("can't set Codex up: {e}")),
             }
         })
@@ -457,6 +485,23 @@ mod tests {
         let [_, _, Event::Delta { start: true, .. }, Event::Usage(got)] = &events[..] else { panic!("expected one step, commentary and usage: {events:?}") };
         assert_eq!(Usage { seconds: 0.0, ..got.clone() },
             Usage { turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 5, ..Usage::default() });
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn a_message_given_as_a_command_runs_is_answered_with_the_first() {
+        let fakes = Fakes::default();
+        let (codex, steering) = (codex(&fakes), Steering::default());
+        std::fs::write(fakes.workspace.join("codex_tool"), "").unwrap();
+        steering.give("and tea");
+
+        let (reply, ()) = tokio::join!(codex.ask_with("c1", "make coffee", &crate::agent::PLAIN, &steering, &|_| {}), fakes.end_tool_once_given("codex_tool", "codex_rpc.jsonl", "and tea"));
+
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: make coffee\nand tea"}"#.into()));
+        assert_eq!(steering.taken(), 1);
+        let steer = &rpc(&fakes)[4];
+        assert_eq!((&steer["method"], &steer["params"]),
+                   (&json!("turn/steer"), &json!({"threadId": "thread-1", "expectedTurnId": "current", "input": [{"type": "text", "text": "and tea"}]})));
     }
 
     // CHAT-18

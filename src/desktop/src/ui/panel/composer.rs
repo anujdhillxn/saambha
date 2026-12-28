@@ -264,6 +264,26 @@ impl Composer {
         self.show_pictures();
     }
 
+    /// Puts [message] back to be changed, before what's typed and pasted already.
+    pub(super) fn edit(self: &Rc<Self>, message: drafts::Draft) {
+        let at = message.text.chars().count() as i32;
+        self.set_input(message.then(self.input()));
+        self.text.buffer().place_cursor(&self.text.buffer().iter_at_offset(at));
+        self.show_cursor();
+    }
+
+    /// Adds [text] after what's typed already.
+    pub(super) fn use_again(self: &Rc<Self>, text: &str) {
+        self.set_input(self.input().then(drafts::Draft { text: text.into(), pictures: Vec::new() }));
+        self.show_cursor();
+    }
+
+    /// Puts the keyboard where the cursor is, in view.
+    fn show_cursor(&self) {
+        self.text.grab_focus();
+        self.text.scroll_mark_onscreen(&self.text.buffer().get_insert());
+    }
+
     fn show_pictures(self: &Rc<Self>) {
         clear(&self.attachments);
         let pictures = self.state.attached.borrow();
@@ -315,7 +335,7 @@ impl Composer {
         buffer.set_text("");
         clear(&self.attachments);
         self.attachments.set_visible(false);
-        let text = with_pictures(&typed, &pictures);
+        let text = drafts::Draft { text: typed, pictures }.message();
         let conversation = self.current();
         let beside = self.state.beside(conversation.as_deref());
         let (composer, server) = (Rc::downgrade(self), self.server.clone());
@@ -409,13 +429,4 @@ impl Composer {
             self.models.append(&slider);
         }
     }
-}
-
-/// A command and the pictures pasted into it, which the agent reads from their files.
-fn with_pictures(typed: &str, pictures: &[std::path::PathBuf]) -> String {
-    if pictures.is_empty() {
-        return typed.to_string();
-    }
-    let files: Vec<String> = pictures.iter().map(|p| p.display().to_string()).collect();
-    format!("{typed}\n\n[Pasted pictures, read them to see them: {}]", files.join(", ")).trim().to_string()
 }

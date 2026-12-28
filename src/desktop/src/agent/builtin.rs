@@ -20,6 +20,7 @@ use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, DONE_REPLY, Event, EventHandler, Harness, Options, PLAIN, SILENT_REPLY, SkillsDirs, TIMEOUT_REPLY};
 use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::AutoCompact;
+use crate::agent::steering::Steering;
 use chat::{Chat, Completion};
 use conversation::Conversation;
 use mcp::{Mcp, Servers};
@@ -68,7 +69,7 @@ impl Builtin {
 
     /// Runs [text] in [conversation] with [options], in its session of it (a new one, if it has none), or
     /// in one thrown away after if they're ephemeral.
-    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
+    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, steering: &Steering, on_event: EventHandler<'_>) -> Answer {
         let throwaway = match options.ephemeral.then(tempfile::tempdir).transpose() {
             Ok(throwaway) => throwaway,
             Err(e) => return Answer::Error(e.to_string()),
@@ -81,7 +82,7 @@ impl Builtin {
                 new
             })),
         };
-        tokio::time::timeout(self.base.timeout, self.converse(conversation, &messages, text, options, on_event)).await
+        tokio::time::timeout(self.base.timeout, self.converse(conversation, &messages, text, options, steering, on_event)).await
             .unwrap_or_else(|_| {
                 log::error!("{} timed out after {}s", self.base.name, self.base.timeout.as_secs());
                 Answer::Error(TIMEOUT_REPLY.into())
@@ -133,7 +134,9 @@ impl Builtin {
     /// Asks the model in [conversation] (Saambha's [id]) with [options], runs the tools it calls, and asks
     /// again until it answers, or has been asked max_turns times. Each step is saved whole (the model's
     /// message with what its tools gave back), so a timeout leaves the conversation as it was after the last.
-    async fn converse(&self, id: &str, conversation: &Conversation, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
+    /// What [steering] gives it goes between two steps.
+    async fn converse(&self, id: &str, conversation: &Conversation, text: &str, options: &Options, steering: &Steering,
+                      on_event: EventHandler<'_>) -> Answer {
         let user = json!({"role": "user", "content": text});
         conversation.append(std::slice::from_ref(&user));
         let mut messages = self.with_prompt(conversation.load(), options);
@@ -154,6 +157,11 @@ impl Builtin {
                 return Answer::Saambha(format!("I stopped at the limit of {turns} turns."));
             }
             turns += 1;
+            while acted && let Some(text) = steering.take() {
+                let given = json!({"role": "user", "content": text});
+                conversation.append(std::slice::from_ref(&given));
+                messages.push(given);
+            }
             let window = self.ollama.context_length(&picks.model).await.unwrap_or(UNKNOWN_WINDOW);
             conversation.set_window(window);
             let past = (window as f64 * self.auto_compact.get(&picks.pair())) as usize;
@@ -236,8 +244,12 @@ impl Assistant for Builtin {
         self.base.knows(conversation)
     }
 
-    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, steering: &'a Steering, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, steering, on_event)))
+    }
+
+    fn steerable(&self) -> bool {
+        true
     }
 
     fn check(&self, options: &Options) -> Result<(), String> {
@@ -399,7 +411,7 @@ mod tests {
         let builtin = builtin(&fakes, chat.clone());
         let options = Options { raw: true, ephemeral: true, tools: Some(vec!["read".into()]), ..Options::default() };
 
-        let reply = builtin.ask_with("c1", "hello", &options, &|_| {}).await;
+        let reply = builtin.ask_with("c1", "hello", &options, &Steering::default(), &|_| {}).await;
 
         assert_eq!(reply, Answer::Agent("You said: hello".into()));
         let request = chat.requests.lock().unwrap()[0].clone();
@@ -416,11 +428,34 @@ mod tests {
         let chat = Arc::new(FakeChat::default());
         let picks = crate::agent::preferences::Picks { harness: "builtin".into(), model: "gemma4:12b".into(), effort: "low".into() };
 
-        builtin(&fakes, chat.clone()).ask_with("c1", "hello", &Options { system_prompt: Some("Be terse.".into()), picks: Some(picks), ..Options::default() }, &|_| {}).await;
+        builtin(&fakes, chat.clone()).ask_with("c1", "hello", &Options { system_prompt: Some("Be terse.".into()), picks: Some(picks), ..Options::default() }, &Steering::default(), &|_| {}).await;
 
         let request = chat.requests.lock().unwrap()[0].clone();
         assert_eq!((&request["model"], &request["effort"]), (&json!("gemma4:12b"), &json!("low")));
         assert!(request["messages"][0]["content"].as_str().unwrap().starts_with("Be terse.\n\n<skills>"));
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn a_message_given_as_it_works_goes_after_its_tools_and_not_past_its_reply() {
+        let fakes = Fakes::default();
+        let chat = Arc::new(FakeChat::default());
+        chat.calls("", &[("bash", json!({"command": "true"}))]);
+        let (builtin, steering) = (builtin(&fakes, chat.clone()), Steering::default());
+        let give = |event| match event {
+            Event::ToolUse(_) => steering.give("and tea"),
+            Event::Text(_) => steering.give("too late"),
+            _ => {}
+        };
+
+        let reply = builtin.ask_with("c1", "make coffee", &PLAIN, &steering, &give).await;
+
+        assert_eq!((reply, steering.taken()), (Answer::Agent("You said: and tea".into()), 1));
+        assert_eq!(chat.messages(0).last().unwrap()["content"], "make coffee");
+        let roles: Vec<Value> = chat.messages(1)[1..].iter().map(|message| message["role"].clone()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "user"]);
+        builtin.ask("c1", "next", &|_| {}).await;
+        assert!(chat.last_messages().contains(&json!({"role": "user", "content": "and tea"}))); // kept in the session
     }
 
     // CMD-2
@@ -431,7 +466,7 @@ mod tests {
         chat.calls("", &[("bash", json!({"command": "true"}))]).calls("", &[("bash", json!({"command": "true"}))]);
         let options = Options { max_turns: Some(1), tools: Some(vec!["read".into()]), ..Options::default() };
 
-        let reply = builtin(&fakes, chat.clone()).ask_with("c1", "go", &options, &|_| {}).await;
+        let reply = builtin(&fakes, chat.clone()).ask_with("c1", "go", &options, &Steering::default(), &|_| {}).await;
 
         assert_eq!(reply, Answer::Saambha("I stopped at the limit of 1 turns.".into()));
         assert_eq!(chat.requests.lock().unwrap().len(), 1);
@@ -452,7 +487,7 @@ mod tests {
         chat.calls("", &[("mcp__cam__shot", json!({"of": "a cat"})), ("mcp__web__fail", json!({}))]).says("A cat");
         let options = Options { tools: Some(vec!["read".into()]), mcp_servers: servers.into(), ..Options::default() };
 
-        let reply = builtin(&fakes, chat.clone()).ask_with("c1", "show me", &options, &|_| {}).await;
+        let reply = builtin(&fakes, chat.clone()).ask_with("c1", "show me", &options, &Steering::default(), &|_| {}).await;
 
         assert_eq!(reply, Answer::Agent("A cat".into()));
         let request = chat.requests.lock().unwrap()[0].clone();
@@ -474,7 +509,7 @@ mod tests {
         let server = crate::agent::McpServer::Stdio { command: "/no/such".into(), args: Vec::new(), env: Default::default() };
         let options = Options { mcp_servers: [("x".to_string(), server)].into(), ..Options::default() };
 
-        let reply = builtin(&fakes, Arc::default()).ask_with("c1", "go", &options, &|_| {}).await;
+        let reply = builtin(&fakes, Arc::default()).ask_with("c1", "go", &options, &Steering::default(), &|_| {}).await;
 
         assert!(matches!(&reply, Answer::Error(said) if said.contains("can't reach the MCP server \"x\"")), "{reply:?}");
     }

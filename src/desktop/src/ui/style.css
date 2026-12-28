@@ -224,6 +224,10 @@ window.overlay {
   font-size: var(--text-body);
   color: @text_muted;
 }
+.said.waiting { opacity: 0.55; }
+.card .message-bar button.icon { min-width: var(--icon); padding: var(--space-xxs) var(--space-xs); color: @text_muted; }
+.card .message-bar button.icon:hover { color: @text; }
+.card .message-bar button.icon:disabled { color: @text_faint; opacity: 0.5; }
 .steps {
   padding: var(--field-y) var(--field-x);
   border: var(--hairline) solid @border;

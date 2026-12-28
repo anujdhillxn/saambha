@@ -315,3 +315,29 @@
   (`<page> / <total>`); when all conversations fit on one page, the paginator is hidden. Resizing the
   window or changing the number of conversations recalculates the page size and clamps the current page
   into range.
+
+## Buttons on messages
+
+- **CHAT-37** While the pointer is over a message or its buttons, or keyboard focus is in either, a small
+  bar of icon buttons shows for that message, and for no other. It's right below the message, in space the chat
+  always keeps there: at the right end of the user's message, and the left end of a reply. It covers no message,
+  and scrolls with its own, out of view too. The pointer can go from a message to its buttons without them going. Showing and hiding it moves nothing else.
+  Each button has a tooltip and accessible name and works from the keyboard. Steps, times,
+  live activity and a live draft have none. The chat beside an artifact (ART-15) has the same.
+  - The user's message has *Copy* and *Use again*, which adds its text to the input, unsent, after any there.
+  - A message that waits (CHAT-38) has *Steer*, *Edit*, *Copy* and *Remove*.
+  - A reply has *Copy*.
+- **CHAT-38** A message sent in a conversation where a run is going on waits, and runs when those sent before it
+  are done. While it waits it's shown dimmed. *Edit* takes it out of the conversation and puts its text and
+  pictures back in the input, before any there. *Remove* takes it out. A message taken out never runs, and isn't
+  in the history. Once a message starts to run, or is given to a run (CHAT-39), it waits no longer.
+- **CHAT-39** *Steer* gives a waiting message to the run going on in its conversation, without stopping it: the
+  agent gets it after the tool calls it is making, before its next step, in the same session. One reply then
+  answers both, and shows under the message given last, with the run's steps and usage; the messages before it
+  in that run have no reply of their own. Other waiting messages go on waiting. If the run ends before it takes
+  the message, the message runs next. It is never lost, and never run twice. `builtin`, `claude` and `codex`
+  can be steered, as can a named agent's task on them. With `agy`, and while a conversation is being compacted,
+  *Steer* is insensitive and its tooltip says why. Stopping a steered run stops it as any other.
+- **CHAT-40** *Copy* puts a message on the clipboard, and its icon turns to a check for a moment. The user's
+  message is copied as it was written, and a reply as markdown: its text as the agent wrote it, a `table` as a
+  markdown table, and any other component as the text it shows, in reading order, never as JSON.

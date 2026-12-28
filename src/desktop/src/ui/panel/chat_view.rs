@@ -7,12 +7,15 @@ use json_blocks_gtk::Host;
 
 use crate::history::Page;
 use crate::refs::Source;
+use crate::status::Waiting;
 use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::theme;
 
 use crate::ui::view::task_title;
+use super::drafts::Draft;
 use super::live::{self, Keeper};
+use super::message_bar::{Kind, Message};
 use super::widgets::{bubble, clear, taken};
 use super::window::{Edge, Window};
 use super::{CHAT_BATCH, Component, Panel, PanelState, Scope, Server, Shown, Step, Watching};
@@ -26,6 +29,9 @@ pub(super) struct ChatView {
     pub chat: gtk::Box,
     pub draft: gtk::Box,
     showing: RefCell<Option<crate::status::Draft>>,
+    /// The messages that wait to run, after those of [window], and why they can't be given to the run going on.
+    waiting: gtk::Box,
+    waiting_on: RefCell<(Vec<Waiting>, Option<&'static str>)>,
     pub working: gtk::Box,
     pub working_on: RefCell<Vec<Step>>,
     pub watching: gtk::Box,
@@ -141,6 +147,8 @@ impl Component<Rc<ChatView>> for Chat {
         let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let draft = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["draft"]).visible(false).build();
+        let waiting = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).visible(false).build();
+        chat.append(&waiting);
         chat.append(&working);
         chat.append(&draft);
         chat.append(&watching);
@@ -151,7 +159,7 @@ impl Component<Rc<ChatView>> for Chat {
         });
         let root = Column::scrolled(&chat);
         let content = Rc::new(ChatView {
-            server: self.server, state: self.state, chat, draft, showing: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
+            server: self.server, state: self.state, chat, draft, showing: Default::default(), waiting, waiting_on: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
             scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), scope,
         });
         ChatView::connect(&content);
@@ -283,21 +291,32 @@ impl ChatView {
 
     /// Builds the rows the chat holds from [from] on, after those built.
     fn build_at_end(&self, from: usize) {
-        let (session, rows) = {
-            let window = self.window.borrow();
-            (window.session.clone(), window.rows[from..].to_vec())
-        };
-        let mut after = self.working.prev_sibling();
-        let mut widgets = Vec::new();
-        for (_, row) in rows {
-            let widget = self.row(row, &session);
-            if let Some(widget) = &widget {
-                self.chat.insert_child_after(widget, after.as_ref());
-                after = Some(widget.clone());
-            }
-            widgets.push(widget);
-        }
+        let to = self.window.borrow().rows.len();
+        let widgets = self.build(from..to, self.waiting.prev_sibling());
         self.window.borrow_mut().widgets.extend(widgets);
+    }
+
+    /// The widgets of the rows [range], put in the chat after [after], with room below each message for its buttons.
+    fn build(&self, range: std::ops::Range<usize>, mut after: Option<gtk::Widget>) -> Vec<Option<gtk::Widget>> {
+        let (session, rows, next) = {
+            let window = self.window.borrow();
+            (window.session.clone(), window.rows[range.clone()].to_vec(), window.rows.get(range.end).cloned())
+        };
+        let details = |row: Option<&(i64, Row)>| matches!(row, Some((_, Row::Details(text, _))) if saved::from_json(text).is_some());
+        let ends: Vec<bool> = rows.iter().enumerate().map(|(at, (_, row))| match row {
+            Row::Said(_) | Row::Details(..) => true,
+            Row::Reply(_) => !details(rows.get(at + 1).or(next.as_ref())), // which are of the same message
+            Row::When(_) | Row::Steps(..) => false,
+        }).collect();
+        rows.into_iter().zip(ends).map(|((_, row), ends)| {
+            let widget = self.row(row, &session)?;
+            if ends {
+                widget.set_margin_bottom(theme::MESSAGE_ROOM);
+            }
+            self.chat.insert_child_after(&widget, after.as_ref());
+            after = Some(widget.clone());
+            Some(widget)
+        }).collect()
     }
 
     pub(super) fn sticking(&self) -> bool {
@@ -341,25 +360,12 @@ impl ChatView {
     }
 
     fn build_older(self: &Rc<Self>) -> bool {
-        let (session, batch) = {
-            let window = self.window.borrow();
-            let at = window.built.saturating_sub(CHAT_BATCH);
-            (window.session.clone(), window.rows[at..window.built].to_vec())
-        };
-        if batch.is_empty() {
+        let built = self.window.borrow().built;
+        if built == 0 {
             self.request(Edge::Older);
             return false;
         }
-        let mut after: Option<gtk::Widget> = None;
-        let mut widgets = Vec::new();
-        for (_, row) in batch {
-            let widget = self.row(row, &session);
-            if let Some(widget) = &widget {
-                self.chat.insert_child_after(widget, after.as_ref());
-                after = Some(widget.clone());
-            }
-            widgets.push(widget);
-        }
+        let widgets = self.build(built.saturating_sub(CHAT_BATCH)..built, None);
         let mut window = self.window.borrow_mut();
         window.built -= widgets.len();
         window.widgets.splice(0..0, widgets);
@@ -422,6 +428,67 @@ impl ChatView {
         if !self.sticking() {
             self.scroll_to(&adjustment, value.max(0.0));
         }
+    }
+
+    /// Shows the messages [waiting], after the rest: [unsteerable] says why none can be given to the run going on,
+    /// if none can.
+    pub(super) fn show_waiting(&self, waiting: Vec<Waiting>, unsteerable: Option<&'static str>) {
+        if self.waiting_on.borrow().0 != waiting {
+            clear(&self.waiting);
+            for message in &waiting {
+                let bubble = bubble("said", &message.said);
+                if !message.given {
+                    bubble.add_css_class("waiting");
+                }
+                bubble.set_margin_bottom(theme::MESSAGE_ROOM);
+                self.waiting.append(&bubble);
+            }
+            self.waiting.set_visible(!waiting.is_empty());
+        }
+        self.waiting_on.replace((waiting, unsteerable));
+    }
+
+    /// The message [widget] is in, if it's in one.
+    pub(super) fn message_at(&self, widget: &gtk::Widget) -> Option<Message> {
+        let child_of = |within: &gtk::Box| std::iter::successors(Some(widget.clone()), |widget| widget.parent())
+            .find(|widget| widget.parent().as_ref() == Some(within.upcast_ref()));
+        if let Some(widget) = child_of(&self.waiting) {
+            let (waiting, unsteerable) = &*self.waiting_on.borrow();
+            let message = &waiting[index(&widget)];
+            let kind = if message.given { Kind::Said } else { Kind::Waiting(message.id, *unsteerable) };
+            return Some(Message { kind, widgets: vec![widget] });
+        }
+        let widget = child_of(&self.chat)?;
+        let window = self.window.borrow();
+        let at = window.widgets.iter().position(|built| built.as_ref() == Some(&widget))?;
+        let rows = &window.rows[window.built..];
+        match rows[at].1 {
+            Row::Said(_) => Some(Message { kind: Kind::Said, widgets: vec![widget] }),
+            Row::Reply(_) | Row::Details(..) => {
+                let of_reply = |(exchange, row): &(i64, Row)| *exchange == rows[at].0 && matches!(row, Row::Reply(_) | Row::Details(..));
+                let widgets = rows.iter().zip(&window.widgets).filter(|(row, _)| of_reply(row)).filter_map(|(_, widget)| widget.clone()).collect();
+                Some(Message { kind: Kind::Reply, widgets })
+            }
+            Row::When(_) | Row::Steps(..) => None,
+        }
+    }
+
+    /// [message] as it's copied: the user's as it was written, a reply as markdown.
+    pub(super) fn text(&self, message: &Message) -> String {
+        let written = |said: &str| Draft::of(said).text;
+        if let Some(widget) = message.widgets.first().filter(|widget| widget.parent().as_ref() == Some(self.waiting.upcast_ref())) {
+            return written(&self.waiting_on.borrow().0[index(widget)].said);
+        }
+        let window = self.window.borrow();
+        let parts: Vec<String> = window.rows[window.built..].iter().zip(&window.widgets)
+            .filter(|(_, widget)| widget.as_ref().is_some_and(|widget| message.widgets.contains(widget)))
+            .map(|((_, row), _)| match row {
+                Row::Said(said) => written(said),
+                Row::Reply(reply) => reply.clone(),
+                Row::Details(details, _) => saved::from_json(details).map(|details| details.markdown()).unwrap_or_default(),
+                Row::When(_) | Row::Steps(..) => unreachable!("they're no messages"),
+            }).collect();
+        parts.join("\n\n")
     }
 
     pub(super) fn draft_saved(&self) -> bool {
@@ -509,11 +576,16 @@ impl ChatView {
     }
 }
 
-/// How much of the chat [widgets], rows next to each other in it, take up, with the spacing between
-/// them and the rest.
+/// Which child of its parent [widget] is.
+fn index(widget: &gtk::Widget) -> usize {
+    std::iter::successors(widget.prev_sibling(), |widget| widget.prev_sibling()).count()
+}
+
+/// How much of the chat [widgets], rows next to each other in it, take up, with the room below them and the
+/// spacing between them and the rest.
 fn height(widgets: &[gtk::Widget]) -> f64 {
     let bounds = |widget: &gtk::Widget| widget.get_visible().then(|| widget.parent().and_then(|chat| widget.compute_bounds(&chat))).flatten()
-        .map(|b| (f64::from(b.y()), f64::from(b.y() + b.height())));
+        .map(|b| (f64::from(b.y()), f64::from(b.y() + b.height()) + f64::from(widget.margin_bottom())));
     let placed: Vec<(&gtk::Widget, (f64, f64))> = widgets.iter().filter_map(|widget| Some((widget, bounds(widget)?))).collect();
     let Some(&(first, (top, _))) = placed.iter().min_by(|a, b| a.1.0.total_cmp(&b.1.0)) else { return 0.0 };
     let &(last, (_, bottom)) = placed.iter().max_by(|a, b| a.1.1.total_cmp(&b.1.1)).expect("placed");

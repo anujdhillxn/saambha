@@ -10,6 +10,7 @@
                                      out across its window: {"left", "right", "window"} JSON, the
                                      leftmost and rightmost x of what it shows (its scroll bars aside)
                                      and the window's width, in the window's pixels
+    desktop.py <pid> hover-pane <label>  moves the pointer to the center of the scroll pane containing <label>
     desktop.py <pid> scroll <label> [<fraction>]
                                      the scroll position of the pane showing a label starting <label>,
                                      as {"at", "max", "page"} JSON (pixels); moves it to <fraction> of the way
@@ -287,6 +288,12 @@ def main(pid, command, *args):
         return 1
     root.set_cache_mask(Atspi.Cache.NONE)
     root.clear_cache()
+    if command == "sensitive":
+        for node in everything(root):
+            if node.get_name() == args[0] and node.get_role_name() in BUTTONS:
+                print(node.get_state_set().contains(Atspi.StateType.SENSITIVE))
+                return 0
+        return 1
     if command == "description-of":
         for node in everything(root):
             if node.get_name() == args[0] and node.get_description():
@@ -495,6 +502,40 @@ def main(pid, command, *args):
                     frame = frame.get_parent()
                 width = frame.get_extents(Atspi.CoordType.WINDOW).width
                 print(json.dumps({"left": min(a for a, _ in spans), "right": max(b for _, b in spans), "window": width}))
+                return 0
+        return 1
+    if command == "painted":
+        from screen import Shot, message_geometry
+        # Window-relative GTK hints; find the actual edges on the X display.
+        window = max((root.get_child_at_index(i) for i in range(root.get_child_count())),
+                     key=lambda w: w.get_extents(Atspi.CoordType.WINDOW).width)
+        size = window.get_extents(Atspi.CoordType.WINDOW)
+        at = x_window(pid, size.width, size.height)
+        if not at:
+            return 1
+        shot = Shot(None)
+        result = []
+        for kind, (x, y, w, h) in json.loads(args[0]):
+            x, y = x + at[0], y + at[1]
+            box = message_geometry(shot, kind, x, y, w, h)
+            if not box:
+                return 1
+            x, y, w, h = box
+            result.append([x-at[0], y-at[1], w, h])
+        print(json.dumps(result))
+        return 0
+    if command == "hover-pane":
+        for i in range(root.get_child_count()):
+            window = root.get_child_at_index(i)
+            for pane in showing(window):
+                if pane.get_role_name() != "scroll pane" or not any(n.get_name() == args[0] for n in showing(pane)):
+                    continue
+                size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                at = x_window(pid, size.width, size.height)
+                if at is None:
+                    return 1
+                box = pane.get_extents(Atspi.CoordType.WINDOW)
+                Atspi.generate_mouse_event(at[0]+box.x+box.width//2, at[1]+box.y+box.height//2, "abs")
                 return 0
         return 1
     if command in ("scroll", "scroll-to-first", "scroll-click"):
@@ -793,7 +834,7 @@ def main(pid, command, *args):
                 print("disabled")
             return 0
         return 1
-    if command in ("shade", "background", "mouseover", "screen-boxes", "menu-hover"):
+    if command in ("shade", "background", "mouseover", "walk-to-button", "screen-boxes", "menu-hover"):
         gi.require_version("Gdk", "3.0")
         from gi.repository import Gdk
         found = {}
@@ -828,7 +869,7 @@ def main(pid, command, *args):
             return 0
         found = {name: (window, node.get_component_iface().get_extents(Atspi.CoordType.WINDOW))
                  for name, (window, node) in found.items()}
-        if command == "mouseover":
+        if command in ("mouseover", "walk-to-button"):
             if args[0] not in found:
                 return 1
             window, box = found[args[0]]
@@ -836,7 +877,18 @@ def main(pid, command, *args):
             at = x_window(pid, size.width, size.height)
             if at is None:
                 return 1
-            Atspi.generate_mouse_event(at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2, "abs")
+            target = at[0] + box.x + box.width // 2, at[1] + box.y + box.height // 2
+            if command == "walk-to-button":
+                # Cross the gap as a pointer would, not in a single jump.
+                pointer = Gdk.Display.get_default().get_default_seat().get_pointer()
+                _, x, y = pointer.get_position()
+                dx, dy = target[0] - x, target[1] - y
+                steps = max(abs(dx), abs(dy), 1)
+                for i in range(1, steps + 1):
+                    Atspi.generate_mouse_event(x + dx * i // steps, y + dy * i // steps, "abs")
+                    time.sleep(0.005)
+                return 0
+            Atspi.generate_mouse_event(*target, "abs")
             time.sleep(0.35)
         screen = Gdk.get_default_root_window()
         shot = Gdk.pixbuf_get_from_window(screen, 0, 0, screen.get_width(), screen.get_height())

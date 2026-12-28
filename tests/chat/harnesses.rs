@@ -82,6 +82,8 @@ async fn exercise(harness:&'static str) {
         let (start,tail)=if harness=="codex" {
             let (head,rest)=fake.split_once("if [ -f codex_turn_rollout ];").unwrap();
             (head,format!(";;\nthread/resume){}",rest.split_once("thread/resume)").unwrap().1))
+        } else if let Some((start,_))=fake.rsplit_once("\n    turn\ndone") {
+            (start,"break\ndone".to_string())
         } else {
             (fake.split_once("reply=$(mktemp)").unwrap().0,String::new())
         };

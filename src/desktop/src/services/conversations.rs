@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use crate::history::ChatHistory;
-use super::{How, Services, Source};
+use crate::runs::Turn;
+use super::{COMPACTING, How, Services, Source};
 
 /// Of a conversation carried on in another harness, the most of its chat the new one is given.
 const HANDOFF_CHARS: usize = 24_000;
@@ -56,11 +57,17 @@ impl Services {
         Some(to)
     }
 
-    /// Compacts [conversation], to free the model's context.
+    /// Compacts [conversation], to free the model's context, once what runs there is done.
     pub async fn compact(&self, conversation: &str) -> Result<(), String> {
+        let mut run = self.runs.start_with(conversation, false, false, Arc::default(), None);
+        if run.turn().await != Turn::Go {
+            return Err("the conversation was deleted".into());
+        }
+        run.set_unsteerable(Some(COMPACTING));
         self.status.set_task(conversation, "Compacting");
         let (_, assistant) = self.harnesses.running(conversation);
         let compacted = assistant.compact(conversation).await;
+        drop(run);
         self.status.done(conversation);
         match &compacted {
             Ok(()) => log::info!("Compacted the conversation"),
@@ -97,7 +104,8 @@ impl Services {
     /// Erases [conversation], whatever it's of, stopping what runs in it and closing it if it's open: whether it had
     /// anything in the history.
     pub(super) fn erase(&self, conversation: &str) -> bool {
-        self.runs.stop_in(conversation);
+        self.runs.clear(conversation);
+        self.runs.stop_all_in(conversation);
         let removed = self.history.delete(conversation);
         if self.open.shown().as_deref() == Some(conversation) {
             self.new_conversation();

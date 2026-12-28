@@ -18,6 +18,8 @@ mod conversations;
 use conversations::*;
 mod paging;
 use paging::*;
+mod messages;
+use messages::*;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -71,7 +73,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 51] = [
+    let checks: [(&str, Check); 56] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -103,6 +105,11 @@ pub(super) fn run() -> std::process::ExitCode {
         ("activity_waits_for_conversation_switch", activity_waits_for_conversation_switch),
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
+        ("a_messages_buttons_show_below_it", a_messages_buttons_show_below_it),
+        ("one_line_messages_in_a_row_have_room_for_their_buttons", one_line_messages_in_a_row_have_room_for_their_buttons),
+        ("a_messages_buttons_are_reached_by_keyboard", a_messages_buttons_are_reached_by_keyboard),
+        ("messages_are_copied_and_used_again", messages_are_copied_and_used_again),
+        ("a_waiting_message_has_its_own_buttons", a_waiting_message_has_its_own_buttons),
         ("the_auto_compact_mark_is_dragged_along_the_context_bar", the_auto_compact_mark_is_dragged_along_the_context_bar),
         ("a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up", a_long_conversation_opens_at_its_latest_and_the_rest_comes_as_its_scrolled_up),
         ("a_new_reply_after_many_steps_scrolls_to_the_end", a_new_reply_after_many_steps_scrolls_to_the_end),

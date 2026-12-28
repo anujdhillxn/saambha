@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::agent::Options;
 use crate::agent::reply::Reply;
 use super::steps::StepTracker;
-use super::Services;
+use super::{Services, unsteerable};
 
 impl Services {
     /// Runs [text] as the task [name], in a new conversation of its own, with the picks for
@@ -21,13 +21,19 @@ impl Services {
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
         let exchange = self.ask_in(&conversation, text, true).await;
         self.tasks.record(name, &conversation);
-        let run = self.runs.start_with(&conversation, false, true, stop);
+        let run = self.runs.start_with(&conversation, false, true, stop, None);
+        run.set_unsteerable(unsteerable(&*agent));
         self.status.set_task(&conversation, &format!("Running task {name}"));
-        let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &steps, &run).await;
-        let reply = self.checked(&*agent, &conversation, answer, &Options::default(), &steps, &run).await;
+        let (reply, exchange) = self.steered(&conversation, &run, Some(exchange), async {
+            let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &steps, &run).await;
+            self.checked(&*agent, &conversation, answer, &Options::default(), &steps, &run).await
+        }).await;
         let (steps, usage) = steps.taken();
         let saved = self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
         self.harnesses.ran_with(&conversation, &picks);
+        if run.answer(&reply) {
+            self.speaker.speak(&reply.summary);
+        }
         drop(run);
         self.status.finish(&conversation, saved);
         Ok(reply)

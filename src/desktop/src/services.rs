@@ -14,7 +14,7 @@ use crate::agent::preferences::Picks;
 use crate::agent::reply::{self, Reply};
 use crate::artifact_chats::Viewed;
 use crate::refs;
-use crate::runs::{Run, Runs};
+use crate::runs::{Message, Run, Runs, Turn};
 use crate::skill_scripts;
 use crate::status::Status;
 use crate::voice_output::narrator::Speaker;
@@ -67,6 +67,12 @@ pub struct Services {
     /// Starts Saambha over as `saambha <args>` (in place, keeping the process).
     pub restart: Box<dyn Fn(Vec<String>) + Send + Sync>,
 }
+
+/// Why a run can't be steered (CHAT-39).
+const UNSTEERABLE: &str = "agy can't be steered while it runs";
+const COMPACTING: &str = "It can't be steered while the conversation is compacted";
+/// The reply to a message that was taken out before it ran.
+const TAKEN_OUT: &str = "The message was taken out before it ran.";
 
 /// Where a command came from, which decides how it's answered and shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,6 +214,22 @@ impl Services {
         log::info!("INPUT: {text:?}");
         let conversation = conversation.to_string();
         let options = &how.options;
+        let about = if options.raw { String::new() } else { self.about_artifact(&conversation, how.beside.as_ref()) };
+        // Commands to read are marked, so the agent answers them in full instead of as speech.
+        let mut asked = match source {
+            _ if options.raw => text.to_string(),
+            Source::Spoken => format!("{about}{text}"),
+            Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
+            Source::Typed | Source::Saambha => format!("[typed] {about}{text}"),
+        };
+        let command = how.ui && matches!(source, Source::Spoken | Source::Typed);
+        let message = (source != Source::Saambha).then(|| Message { said: text.into(), asked: asked.clone(), speak });
+        let mut run = self.runs.start_with(&conversation, command, how.ui, how.stop.clone(), message);
+        match run.turn().await {
+            Turn::Go => {}
+            Turn::Answered(reply) => return reply,
+            Turn::TakenOut => return reply::plain(TAKEN_OUT),
+        }
         let steps = if how.ui { StepTracker::new(self.status.clone(), &conversation) } else { StepTracker::unshown(&conversation) };
         let (picks, assistant) = match &options.picks {
             Some(picks) => (picks.clone(), self.harnesses.assistant(picks)),
@@ -216,14 +238,6 @@ impl Services {
                 (picks.clone(), self.harnesses.assistant(&picks))
             }
             None => self.harnesses.running(&conversation),
-        };
-        let about = if options.raw { String::new() } else { self.about_artifact(&conversation, how.beside.as_ref()) };
-        // Commands to read are marked, so the agent answers them in full instead of as speech.
-        let mut asked = match source {
-            _ if options.raw => text.to_string(),
-            Source::Spoken => format!("{about}{text}"),
-            Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
-            Source::Typed | Source::Saambha => format!("[typed] {about}{text}"),
         };
         let exchange = if options.ephemeral {
             None
@@ -234,36 +248,35 @@ impl Services {
                 let from = conversation.clone();
                 asked = self.in_history(move |history| handoff(history, &from)).await + &asked;
             }
-            // Kept before the panel is told the command runs, so it shows the command in its conversation.
             let exchange = self.ask_in(&conversation, text, source == Source::Saambha).await;
+            run.kept();
             if !started {
                 self.title(&conversation, text);
             }
             Some(exchange)
         };
-        let command = how.ui && matches!(source, Source::Spoken | Source::Typed);
-        let run = self.runs.start_with(&conversation, command, how.ui, how.stop.clone());
         if how.ui {
             self.status.set_task(&conversation, "Thinking");
             self.harnesses.unload_stale(&picks.model).await;
         }
         if !options.ephemeral {
-            self.compact_if_full(&*assistant, &picks, &conversation, how.ui).await;
+            self.compact_if_full(&*assistant, &picks, &conversation, how.ui, &run).await;
         }
+        run.set_unsteerable(unsteerable(&*assistant));
         if how.ui {
             self.status.set_task(&conversation, "Thinking");
         }
-        let answer = self.ask(&*assistant, &conversation, &asked, options, &steps, &run).await;
-        let reply = match answer {
-            Answer::Error(why) => reply::error(&why),
-            Answer::Agent(text) | Answer::Saambha(text) if options.raw => reply::plain(&text),
-            answer => self.checked(&*assistant, &conversation, answer, options, &steps, &run).await,
-        };
+        let (reply, exchange) = self.steered(&conversation, &run, exchange, async {
+            match self.ask(&*assistant, &conversation, &asked, options, &steps, &run).await {
+                Answer::Error(why) => reply::error(&why),
+                Answer::Agent(text) | Answer::Saambha(text) if options.raw => reply::plain(&text),
+                answer => self.checked(&*assistant, &conversation, answer, options, &steps, &run).await,
+            }
+        }).await;
         let (steps, usage) = steps.taken();
-        let saved = if let Some(exchange) = exchange {
-            // Kept before the panel is told the command is done, so it shows the reply.
-            self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await
-        } else { false };
+        // Kept before the panel is told the command is done, so it shows the reply.
+        let saved = self.answer_in(&conversation, exchange, reply.clone(), steps, usage).await;
+        let speak = run.answer(&reply) || speak;
         drop(run);
         if how.ui {
             self.status.finish(&conversation, saved && !options.raw);
@@ -275,6 +288,28 @@ impl Services {
             tokio::spawn(self.clone().carry_on_in_branch(conversation, reply.branch.clone()));
         }
         reply
+    }
+
+    /// [work], which comes to the reply of [run] in [conversation], and the exchange it answers: [exchange], or
+    /// that of the last message the run was given, each kept in the history as its agent gets it.
+    async fn steered<T>(self: &Arc<Self>, conversation: &str, run: &Run, mut exchange: Option<i64>, work: impl Future<Output = T>) -> (T, Option<i64>) {
+        let work = async {
+            let done = work.await;
+            run.steering.close();
+            done
+        };
+        let keep = async {
+            let mut taken = 0;
+            while run.steering.took(taken).await {
+                if let Some(said) = run.given() { // none if the conversation was deleted
+                    exchange = Some(self.ask_in(conversation, &said, false).await);
+                    run.took();
+                }
+                taken += 1;
+            }
+        };
+        let (done, ()) = tokio::join!(work, keep);
+        (done, exchange)
     }
 
     /// Runs [read] on the history off the runtime's threads, as it can wait for the database.
@@ -295,20 +330,22 @@ impl Services {
         self.in_history(move |history| history.asked(&said, automatic, &conversation)).await
     }
 
-    /// Keeps [reply] to the [exchange] in [conversation], and the [steps] and [usage] it took.
-    async fn answer_in(self: &Arc<Self>, conversation: &str, exchange: i64, reply: Reply, steps: Vec<String>, usage: Option<crate::agent::Usage>) -> bool {
+    /// Keeps [reply] to the [exchange] in [conversation], if it's kept in the history, and the [steps] and [usage] it took.
+    async fn answer_in(self: &Arc<Self>, conversation: &str, exchange: Option<i64>, reply: Reply, steps: Vec<String>, usage: Option<crate::agent::Usage>) -> bool {
+        let Some(exchange) = exchange else { return false };
         let conversation = conversation.to_string();
         self.in_history(move |history| history.answered(&conversation, exchange, &reply, steps, usage)).await
     }
 
     /// Compacts [conversation], which [agent] runs with [picks], if it fills more than auto_compact of its
-    /// model's context, showing it if [shown].
-    async fn compact_if_full(&self, agent: &dyn Assistant, picks: &Picks, conversation: &str, shown: bool) {
+    /// model's context, before [run], showing it if [shown].
+    async fn compact_if_full(&self, agent: &dyn Assistant, picks: &Picks, conversation: &str, shown: bool, run: &Run) {
         let Some(context) = agent.context(conversation) else { return };
         if (context.used as f64) < context.window as f64 * self.auto_compact.get(&picks.pair()) {
             return;
         }
         log::info!("The conversation fills {} of {} tokens: compacting it first", context.used, context.window);
+        run.set_unsteerable(Some(COMPACTING));
         if shown {
             self.status.set_task(conversation, "Compacting");
         }
@@ -334,12 +371,13 @@ impl Services {
             }
         };
         let answer = tokio::select! {
-            answer = agent.ask_with(conversation, text, options, &on_event) => answer,
-            () = render => unreachable!("the tracker holds the sender"),
+            biased; // one stopped as it waited never starts
             () = run.stop.notified() => {
                 log::info!("Stopped by the user");
                 Answer::Saambha("Stopped.".into())
             }
+            answer = agent.ask_with(conversation, text, options, &run.steering, &on_event) => answer,
+            () = render => unreachable!("the tracker holds the sender"),
         };
         if !matches!(answer, Answer::Agent(_)) {
             self.status.draft(conversation, None);
@@ -402,7 +440,7 @@ impl Services {
         self.speaker.stop();
     }
 
-    /// Stops what's running in [conversation], a command or a task, and any speech.
+    /// Stops what's running in [conversation], a command or a task, and any speech. Messages waiting there run next.
     pub fn stop_in(&self, conversation: &str) {
         self.runs.stop_in(conversation);
         self.speaker.stop();
@@ -418,6 +456,10 @@ impl Services {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         (self.restart)(args);
     }
+}
+
+fn unsteerable(agent: &dyn Assistant) -> Option<&'static str> {
+    (!agent.steerable()).then_some(UNSTEERABLE)
 }
 
 mod artifacts;
@@ -650,5 +692,129 @@ mod tests {
 
         assert_eq!(task.await.unwrap().unwrap().summary, "Stopped.");
         assert!(w.services.status.activity().running.is_empty());
+    }
+
+    /// Sends [text], typed, in [conversation], once those before it are in: its reply, when it comes.
+    async fn send(w: &fakes::World, conversation: &str, text: &str) -> tokio::task::JoinHandle<Reply> {
+        let (services, conversation, sent) = (w.services.clone(), conversation.to_string(), text.to_string());
+        let reply = tokio::spawn(async move { services.run_in_shown(Some(&conversation), &sent, Source::Typed).await });
+        let known = || w.services.status.activity().waiting.iter().any(|waiting| waiting.said == text)
+            || w.services.history.entries().iter().any(|entry| entry.said == text);
+        fakes::soon(known).await;
+        reply
+    }
+
+    fn said(w: &fakes::World) -> Vec<(String, String)> {
+        w.services.history.entries().into_iter().map(|entry| (entry.said, entry.reply)).collect()
+    }
+
+    /// The assistant is at work on its [n]th command.
+    async fn at_work(w: &fakes::World, n: usize) {
+        fakes::soon(|| w.assistant.asked.lock().unwrap().len() == n).await;
+    }
+
+    fn waiting(w: &fakes::World, text: &str) -> u64 {
+        w.services.status.activity().waiting.iter().find(|waiting| waiting.said == text).unwrap().id
+    }
+
+    // CHAT-38
+    #[tokio::test]
+    async fn messages_wait_for_those_before_them_and_one_taken_out_leaves_nothing() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let first = send(&w, "c1", "a").await;
+        at_work(&w, 1).await;
+        let (second, third) = (send(&w, "c1", "b").await, send(&w, "c1", "c").await);
+        assert_eq!(said(&w), [("a".into(), String::new())]);
+
+        assert_eq!(w.services.runs.take_out(waiting(&w, "b")).as_deref(), Some("b"));
+        assert_eq!(second.await.unwrap().summary, TAKEN_OUT);
+        w.services.stop_in("c1"); // the one waiting runs next
+        assert_eq!(first.await.unwrap().summary, "Stopped.");
+        at_work(&w, 2).await;
+        w.assistant.hold.notify_one();
+        third.await.unwrap();
+
+        assert_eq!(said(&w), [("a".into(), "Stopped.".into()), ("c".into(), "You said: [typed] c".into())]);
+        assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] a", "[typed] c"]);
+        assert_eq!(w.services.status.activity(), crate::status::Activity { titled: w.services.status.activity().titled, ..Default::default() });
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn one_reply_answers_a_run_and_what_its_steered_with_under_the_last() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let first = send(&w, "c1", "a").await;
+        at_work(&w, 1).await;
+        let (second, third) = (send(&w, "c1", "b").await, send(&w, "c1", "c").await);
+
+        w.services.runs.steer(waiting(&w, "c"));
+        w.assistant.hold.notify_one();
+
+        let reply = first.await.unwrap();
+        assert_eq!(reply.summary, "You said: [typed] a\n\n[typed] c");
+        assert_eq!(third.await.unwrap(), reply);
+        at_work(&w, 2).await;
+        w.assistant.hold.notify_one();
+        second.await.unwrap();
+        let entries = w.services.history.entries();
+        assert_eq!(said(&w), [("a".into(), String::new()), ("c".into(), reply.summary), ("b".into(), "You said: [typed] b".into())]);
+        assert!(entries[0].steps.is_empty() && !entries[1].steps.is_empty());
+        assert!(w.services.history.summaries()[0].first_answered);
+        assert_eq!(w.services.history.first_reply("c1").unwrap().0, entries[1].reply);
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn a_message_the_run_doesnt_take_runs_next() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        w.assistant.busy_replying.store(true, Ordering::SeqCst);
+        let first = send(&w, "c1", "a").await;
+        at_work(&w, 1).await;
+        let (second, third) = (send(&w, "c1", "b").await, send(&w, "c1", "c").await);
+
+        w.services.runs.steer(waiting(&w, "c"));
+        for n in 1..=3 {
+            at_work(&w, n).await;
+            w.assistant.hold.notify_one();
+        }
+
+        for reply in [first, second, third] {
+            reply.await.unwrap();
+        }
+        assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] a", "[typed] c", "[typed] b"]);
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn a_run_says_when_it_cant_be_steered() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        w.assistant.unsteerable.store(true, Ordering::SeqCst);
+        let first = send(&w, "c1", "a").await;
+        at_work(&w, 1).await;
+
+        assert_eq!(w.services.status.activity().unsteerable["c1"], UNSTEERABLE);
+        w.assistant.hold.notify_one();
+        first.await.unwrap();
+        assert!(w.services.status.activity().unsteerable.is_empty());
+    }
+
+    // CHAT-12, CHAT-38
+    #[tokio::test]
+    async fn deleting_a_conversation_takes_out_what_waits_in_it() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let first = send(&w, "c1", "a").await;
+        at_work(&w, 1).await;
+        let second = send(&w, "c1", "b").await;
+
+        assert!(w.services.delete_conversation("c1"));
+
+        first.await.unwrap();
+        assert_eq!(second.await.unwrap().summary, TAKEN_OUT);
+        assert!(!w.services.history.has("c1"));
     }
 }

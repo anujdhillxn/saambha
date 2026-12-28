@@ -18,7 +18,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// retries get it too), logging each run's arguments and prompt to `image_calls.jsonl`.
 const FAKE_CLAUDE: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
-input=$(cat)
+if [[ "$*" == "auth status" ]]; then exit 0; fi
+IFS= read -r line
+input=$(jq -er '.message.content' <<< "$line")
 session=$(cat /proc/sys/kernel/random/uuid)
 jq -nc --arg input "$input" '{args: $ARGS.positional, input: $input}' --args -- "$@" >> image_calls.jsonl
 reply=$(jq -c 'tojson' image_reply)

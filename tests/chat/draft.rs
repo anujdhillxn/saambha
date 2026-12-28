@@ -289,3 +289,4 @@ async fn markdown_rows_arrive_before_validation() {
     delta(&app,1,2,&row).await;
     shown(&app,&format!("COMP-22: {start}{row}"), &[&a,&b,&c,&d,&e,&f], &[]).await;
 }
+mod messages;

@@ -1,19 +1,23 @@
-//! The Claude Code harness: `claude -p` in the workspace.
+//! The Claude Code harness: `claude -p` in the workspace, given its messages on stdin as it runs.
 //!
 //! Claude Code finds the sudo / rm -rf guard in .claude/settings.json because it runs with the workspace
 //! as its cwd. It only looks for skills in .claude/skills, so that is kept a folder of links to the skills. It reads
 //! only those settings, not the user's own (their skills, plugins, MCP servers, memory), which also turn
 //! off what Claude Code brings for developers (CLAUDE.md files, its bundled skills and plugins).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::Value;
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::BoxFuture;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Harness, McpServer, Options, PLAIN, TIMEOUT_REPLY, Usage, step, why_it_failed};
 use crate::agent::preferences::Picks;
+use crate::agent::process::RunResult;
+use crate::agent::steering::Steering;
 
 const TOOLS: &str = "Bash,Skill,WebSearch,WebFetch,Read,Edit";
 /// The tools that run without asking: all but WebFetch, which is allowed only on the sites approved in
@@ -47,14 +51,15 @@ impl ClaudeCode {
     }
 
     /// Runs [text] in [conversation] with [options], in its session of it unless they're ephemeral.
-    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, on_event: EventHandler<'_>) -> Answer {
+    async fn ask_locked(&self, conversation: &str, text: &str, options: &Options, steering: &Steering, on_event: EventHandler<'_>) -> Answer {
         if !options.raw && let Some(Err(why)) = self.base.skills_dir.as_ref().map(|dirs| link_skills(&self.base.workspace, &dirs.skills())) {
             log::error!("Can't give Claude Code its skills: {why}");
             return Answer::Error(why);
         }
         let session = if options.ephemeral { None } else { self.base.sessions.get(conversation) };
+        let taken = steering.taken();
         self.base.resume_or_start(session, |session| async move {
-            self.run(conversation, text, session.as_deref(), options, on_event).await
+            self.run(conversation, &steering.with_taken(text, taken), session.as_deref(), options, steering, on_event).await
         }).await
     }
 
@@ -73,7 +78,8 @@ impl ClaudeCode {
         }
         allowed.extend(options.mcp_servers.keys().map(|name| format!("mcp__{name}")));
         let mut cmd: Vec<String> = [
-            &self.binary, "-p", // the prompt is on its stdin: an argument can only be so long
+            &self.binary, "-p",
+            "--input-format", "stream-json", "--replay-user-messages", // each message on its stdin comes back as the agent gets it
             "--output-format", "stream-json", "--include-partial-messages",
             "--model", &model,
             "--effort", &effort,
@@ -104,8 +110,10 @@ impl ClaudeCode {
     }
 
     /// The reply to [text] in [conversation], run with [options] in [session] (None: a new one, which
-    /// it's then carried on in unless they're ephemeral), or why it failed.
-    async fn run(&self, conversation: &str, text: &str, session: Option<&str>, options: &Options, on_event: EventHandler<'_>)
+    /// it's then carried on in unless they're ephemeral), or why it failed. What [steering] gives it is
+    /// written only while a tool runs, for Claude Code to pass on after it: one it hasn't passed on by its
+    /// reply would start a turn of its own.
+    async fn run(&self, conversation: &str, text: &str, session: Option<&str>, options: &Options, steering: &Steering, on_event: EventHandler<'_>)
                  -> Result<Answer, String> {
         let cmd = self.command(conversation, session, options);
         let previous = session.and_then(|id| {
@@ -121,7 +129,25 @@ impl ClaudeCode {
         let mut succeeded = false;
         let mut error = None;
         let mut start = true;
-        let run = self.base.run(&cmd, conversation, text, &[], &mut |event: &Value| match event["type"].as_str() {
+        let (stdin, input) = mpsc::unbounded_channel();
+        let _ = stdin.send(user_line(text));
+        let stdin = Mutex::new(Some(stdin));
+        let written = Mutex::new(VecDeque::new()); // the messages given that it hasn't passed on yet
+        let (mut tools, running) = (HashSet::new(), watch::Sender::new(false));
+        let cut = Notify::new();
+        let steer = async {
+            let mut next = steering.taken();
+            loop {
+                let text = steering.given(next).await;
+                next += 1;
+                let _ = running.subscribe().wait_for(|running| *running).await;
+                if let Some(stdin) = &*stdin.lock().unwrap() {
+                    let _ = stdin.send(user_line(&text));
+                    written.lock().unwrap().push_back(text);
+                }
+            }
+        };
+        let mut handle = |event: &Value| match event["type"].as_str() {
             Some("stream_event") => {
                 let part = &event["event"];
                 if part["type"] == "content_block_start" || part["type"] == "message_start" {
@@ -143,13 +169,38 @@ impl ClaudeCode {
                             reply = said.to_string();
                         }
                         Some("tool_use") => {
+                            tools.insert(block["id"].to_string());
+                            running.send_replace(true);
                             on_event(Event::ToolUse(step(block["name"].as_str().unwrap_or("tool"), &block["input"])));
                         }
                         _ => {}
                     }
                 }
             }
-            Some("result") if !event["is_error"].as_bool().unwrap_or(false) => {
+            Some("user") => {
+                let content = &event["message"]["content"];
+                for block in content.as_array().into_iter().flatten().filter(|block| block["type"] == "tool_result") {
+                    tools.remove(&block["tool_use_id"].to_string());
+                }
+                running.send_replace(!tools.is_empty());
+                let mut written = written.lock().unwrap();
+                if written.front().is_some_and(|text| content.as_str().or(content[0]["text"].as_str()) == Some(text)) {
+                    written.pop_front();
+                    steering.take();
+                }
+            }
+            Some("result") => {
+                stdin.lock().unwrap().take();
+                if !written.lock().unwrap().is_empty() {
+                    cut.notify_one();
+                }
+                if event["is_error"].as_bool().unwrap_or(false) {
+                    let reason = event["result"].as_str().unwrap_or_default().trim();
+                    if !reason.is_empty() {
+                        error = Some(reason.to_string());
+                    }
+                    return;
+                }
                 succeeded = true;
                 let result = event["result"].as_str().unwrap_or_default().trim();
                 if !result.is_empty() {
@@ -175,14 +226,14 @@ impl ClaudeCode {
                     let _ = std::fs::write(self.transcripts.join("saambha-context-window"), window.to_string());
                 }
             }
-            Some("result") if event["is_error"].as_bool().unwrap_or(false) => {
-                let reason = event["result"].as_str().unwrap_or_default().trim();
-                if !reason.is_empty() {
-                    error = Some(reason.to_string());
-                }
-            }
             _ => {}
-        }).await;
+        };
+        let run = tokio::select! {
+            run = self.base.run(&cmd, conversation, input, &[], &mut handle) => run,
+            () = steer => unreachable!("it can always be given more"),
+            // Killed before it starts on a message that came too late for its reply, which is run next instead.
+            () = cut.notified() => RunResult { code: Some(0), stderr: String::new(), timed_out: false },
+        };
         if run.timed_out {
             return Ok(Answer::Error(TIMEOUT_REPLY.into()));
         }
@@ -198,8 +249,12 @@ impl Assistant for ClaudeCode {
         self.base.knows(conversation)
     }
 
-    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
-        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, on_event)))
+    fn ask_with<'a>(&'a self, conversation: &'a str, text: &'a str, options: &'a Options, steering: &'a Steering, on_event: EventHandler<'a>) -> BoxFuture<'a, Answer> {
+        Box::pin(self.base.one_at_a_time(conversation, self.ask_locked(conversation, text, options, steering, on_event)))
+    }
+
+    fn steerable(&self) -> bool {
+        true
     }
 
     fn check(&self, options: &Options) -> Result<(), String> {
@@ -213,7 +268,7 @@ impl Assistant for ClaudeCode {
     fn compact<'a>(&'a self, conversation: &'a str) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(self.base.one_at_a_time(conversation, async move {
             let session = self.base.sessions.get(conversation).ok_or("there's no conversation to compact")?;
-            self.run(conversation, "/compact", Some(&session), &PLAIN, &|_| {}).await.map(|_| ())
+            self.run(conversation, "/compact", Some(&session), &PLAIN, &Steering::default(), &|_| {}).await.map(|_| ())
         }))
     }
 
@@ -243,6 +298,11 @@ impl Assistant for ClaudeCode {
     fn busy(&self) -> bool {
         self.base.busy()
     }
+}
+
+/// The user's message [text], as Claude Code reads it on its stdin.
+fn user_line(text: &str) -> String {
+    format!("{}\n", serde_json::json!({"type": "user", "message": {"role": "user", "content": text}}))
 }
 
 /// Claude Code's [tools] (comma-separated) but Skill.
@@ -345,7 +405,7 @@ mod tests {
             ..Options::default()
         };
 
-        claude.ask_with("c1", "hi", &options, &|_| {}).await;
+        claude.ask_with("c1", "hi", &options, &Steering::default(), &|_| {}).await;
 
         let [call] = fakes.calls("claude").try_into().unwrap();
         assert_eq!((call.after("--model"), call.after("--effort"), call.after("--system-prompt")), ("sonnet", "high", "Be terse."));
@@ -362,10 +422,10 @@ mod tests {
         let fakes = Fakes::default();
         let claude = claude(&fakes);
 
-        claude.ask_with("c1", "hi", &Options { raw: true, ..Options::default() }, &|_| {}).await;
+        claude.ask_with("c1", "hi", &Options { raw: true, ..Options::default() }, &Steering::default(), &|_| {}).await;
         assert!(!fakes.workspace.join(".claude/skills").exists());
         claude.ask_with("c2", "hi", &Options { tools: Some(Vec::new()), mcp_servers: [("web".to_string(), McpServer::Http {
-            url: "https://mcp.example".into(), headers: [("A".to_string(), "b".to_string())].into() })].into(), ..Options::default() }, &|_| {}).await;
+            url: "https://mcp.example".into(), headers: [("A".to_string(), "b".to_string())].into() })].into(), ..Options::default() }, &Steering::default(), &|_| {}).await;
 
         let [raw, bare] = fakes.calls("claude").try_into().unwrap();
         assert!(!raw.args.contains(&"--system-prompt".to_string()));
@@ -386,6 +446,55 @@ mod tests {
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: what time is it"}"#.into()));
         assert_eq!(*events.lock().unwrap(), [Event::ToolUse("skill spotify".into()), Event::Delta { start: true, text: "{".into() }, Event::Text(r#"{"say":"You said: what time is it"}"#.into()),
             Event::Usage(Usage { cost_usd: 0.0123, seconds: 2.5, turns: 2, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 400 })]);
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn a_message_given_as_a_tool_runs_is_answered_with_the_first() {
+        let fakes = Fakes::default();
+        let (claude, steering) = (claude(&fakes), Steering::default());
+        std::fs::write(fakes.workspace.join("claude_tool"), "").unwrap();
+        steering.give("and tea");
+
+        let (reply, ()) = tokio::join!(claude.ask_with("c1", "make coffee", &PLAIN, &steering, &|_| {}), fakes.end_tool_once_given("claude_tool", "claude_given.jsonl", "and tea"));
+
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: make coffee\nand tea"}"#.into()));
+        assert_eq!((steering.taken(), fakes.calls("claude").len()), (1, 1));
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn a_message_given_as_it_replies_is_left_for_the_next_run() {
+        let fakes = Fakes::default();
+        let (claude, steering, replying) = (claude(&fakes), Steering::default(), tokio::sync::Notify::new());
+        std::fs::write(fakes.workspace.join("claude_replying"), "").unwrap();
+
+        let give = async {
+            replying.notified().await;
+            steering.give("and tea");
+            std::fs::remove_file(fakes.workspace.join("claude_replying")).unwrap();
+        };
+        let on_event = |e| if matches!(e, Event::Delta { .. }) { replying.notify_one() };
+        let (reply, ()) = tokio::join!(claude.ask_with("c1", "make coffee", &PLAIN, &steering, &on_event), give);
+
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: make coffee"}"#.into()));
+        assert_eq!((steering.taken(), fakes.calls("claude").len()), (0, 1));
+    }
+
+    // CHAT-39
+    #[tokio::test]
+    async fn a_steered_run_that_starts_over_has_all_it_was_given() {
+        let fakes = Fakes::default();
+        let (claude, steering) = (claude(&fakes), Steering::default());
+        claude.ask("c1", "hi", &|_| {}).await;
+        fakes.set_mode("claude", "fail-steered");
+        std::fs::write(fakes.workspace.join("claude_tool"), "").unwrap();
+        steering.give("and tea");
+
+        let (reply, ()) = tokio::join!(claude.ask_with("c1", "make coffee", &PLAIN, &steering, &|_| {}), fakes.end_tool_once_given("claude_tool", "claude_given.jsonl", "and tea"));
+
+        assert_eq!(reply, Answer::Agent(r#"{"say":"You said: make coffee\n\nand tea"}"#.into()));
+        assert_eq!(steering.taken(), 1);
     }
 
     #[tokio::test]
