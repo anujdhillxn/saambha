@@ -67,6 +67,7 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
         name,
         workspace: settings.workspace.clone(),
         system_prompt_file: settings.system_prompt_file(),
+        default_prompt: Some(crate::agent::BUILTIN_SYSTEM_PROMPT),
         // $names the system prompt can use
         prompt_vars: vec![
             ("workspace".into(), settings.workspace.to_string_lossy().into()),
@@ -146,18 +147,7 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
         "codex" => "codex",
         other => return Err(format!("{} runs in {other:?}: agents run in \"claude\" or \"codex\"", definition.name)),
     };
-    let base = Harness {
-        name: harness,
-        workspace: workspace.to_path_buf(),
-        system_prompt_file: prompt_file,
-        prompt_vars: Vec::new(),
-        skills_dir: None,
-        picks: fixed(Picks { model: definition.model.clone().unwrap_or_else(|| picks(settings, harness).model), ..picks(settings, harness) }),
-        sessions: Sessions::new(state.join("sessions")),
-        timeout: definition.time.unwrap_or(Duration::from_secs(settings.agent_timeout)),
-        sandbox: Some(Arc::new(sandbox)),
-        locks: Default::default(),
-    };
+    let base = agent_base(settings, harness, definition, workspace, state, prompt_file, sandbox);
     if harness == "codex" {
         // Codex finds its login in its home: the user's own, shared, when it's given.
         let auth = definition.credentials.iter().any(|login| login == "codex").then(|| credentials("codex", &home)).transpose()?;
@@ -173,6 +163,24 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
         }
     }
     Ok(Arc::new(ClaudeCode::agent(base, settings.claude_bin.clone(), &definition.tools, &config, Box::new(sessions::uuid))))
+}
+
+/// What [definition]'s harness [name] shares with the others: its prompt only ever its own, in [prompt_file].
+fn agent_base(settings: &Settings, name: &'static str, definition: &crate::agents::definition::Definition, workspace: &Path, state: &Path,
+              prompt_file: PathBuf, sandbox: crate::agent::sandbox::Sandbox) -> Harness {
+    Harness {
+        name,
+        workspace: workspace.to_path_buf(),
+        system_prompt_file: prompt_file,
+        default_prompt: None,
+        prompt_vars: Vec::new(),
+        skills_dir: None,
+        picks: fixed(Picks { model: definition.model.clone().unwrap_or_else(|| picks(settings, name).model), ..picks(settings, name) }),
+        sessions: Sessions::new(state.join("sessions")),
+        timeout: definition.time.unwrap_or(Duration::from_secs(settings.agent_timeout)),
+        sandbox: Some(Arc::new(sandbox)),
+        locks: Default::default(),
+    }
 }
 
 /// The harness settings.harness names, as settings set it up.
@@ -345,6 +353,18 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(state.join("prompts/t1.md")).unwrap(), "You code.");
         assert!(agent_assistant(&settings, &agent("agy"), &workspace, "You code.", &state).err().unwrap().contains("agents run in \"claude\" or \"codex\""));
+    }
+
+    // SKILL-8
+    #[test]
+    fn an_agent_whose_prompt_is_missing_isnt_given_saambhas() {
+        let dir = tempfile::tempdir().unwrap();
+        let definition = crate::agents::definition::parse(crate::agents::definition::tests::CODE).unwrap();
+        let sandbox = crate::agent::sandbox::tests::world().sandbox.clone();
+
+        let base = agent_base(&settings(&dir, &[]), "claude", &definition, dir.path(), dir.path(), dir.path().join("gone.md"), sandbox);
+
+        assert_eq!(base.system_prompt(), "");
     }
 
     // SKILL-1, SKILL-3, SKILL-4

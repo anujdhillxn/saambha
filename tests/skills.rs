@@ -1,4 +1,4 @@
-//! Skills directories (specs/skills.md SKILL-1..4), from the outside. Each run's skills are read from what
+//! Skills directories (specs/skills.md SKILL-1..4, SKILL-8..9), from the outside. Each run's skills are read from what
 //! the harness is given: the fake codex (support/codex) logs the text of every file in its CODEX_HOME; the
 //! fake agy logs the skill folders in its workspace's .agents/skills. Skill names, texts and folders are
 //! fresh each run; directories are configured in preferences.json's advanced.skills_dir, with
@@ -66,14 +66,53 @@ async fn start_codex(work: tempfile::TempDir) -> App {
     App::start_with_files(work, "codex", &extra).await
 }
 
-/// SKILL-4, SKILL-3: with no skills directory configured, a run still carries the built-in saambha-agents skill.
+/// SKILL-3, SKILL-4, SKILL-9: check actual skill files, not just pointers in the prompt.
 #[tokio::test]
-async fn saambha_agents_ships_built_in() {
+async fn built_in_skills_need_no_configuration() {
     let app = start_codex(prepare_work(&[])).await;
-    let did = "SKILL-4: SAAMBHA_HARNESS=codex, no advanced.skills_dir, no SAAMBHA_SKILLS_DIR";
-    let files = codex_files(&app, &word(), true, did).await;
-    assert!(files.contains("saambha-agents"),
-        "{did}; expected the run given the built-in skill saambha-agents (agent/skills/saambha-agents/SKILL.md); CODEX_HOME's files hold: {files:?}");
+    let text = word();
+    let did = format!("SKILL-4: sent {text:?} to codex without configured skill directories");
+    let files = codex_files(&app, &text, true, &did).await;
+    for name in ["saambha-agents", "ui-components", "artifacts", "background-work", "create-skill", "memory"] {
+        let suffix = format!("/{name}/SKILL.md");
+        let body = files.split("\n== ").filter_map(|entry| entry.split_once('\n'))
+            .find(|(path, _)| path.ends_with(&suffix)).map_or("", |(_, body)| body.trim());
+        assert!(!body.is_empty(), "{did}; expected nonempty {suffix}; got CODEX_HOME files: {files:?}");
+        if name == "memory" {
+            assert!(body.contains("~/.local/share/saambha/memories.md"),
+                "SKILL-9: {did}; expected memory instructions for ~/.local/share/saambha/memories.md; got {body:?}");
+        }
+    }
+}
+
+/// SKILL-8: keep agy running to count the exact bytes, including final newlines lost in its log.
+#[tokio::test]
+async fn rendered_system_prompt_fits_agy() {
+    let work = prepare_work(&[]);
+    std::fs::remove_file(work.path().join("agent/system-prompt.md")).unwrap(); // use the shipped prompt
+    let mode = work.path().join("agy/agy_mode");
+    std::fs::create_dir_all(mode.parent().unwrap()).unwrap();
+    std::fs::write(mode, "hang").unwrap();
+    let app = App::start_with_files(work, "agy", &[("SKILLS_DIR", "")]).await;
+    app.click_dot().await;
+    app.click("New conversation").await;
+    let text = word();
+    app.type_in_chat(&text).await;
+    let did = format!("SKILL-8: sent {text:?} to agy without configured skill directories");
+    let cwd = || app.file("agy/agy_calls.jsonl").lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|c| c["input"].as_str().is_some_and(|p| p.contains(&text)))
+        .and_then(|c| c["cwd"].as_str().map(std::path::PathBuf::from));
+    assert!(app.until(&did, async || cwd().is_some()).await,
+        "{did}; expected an agy workspace; calls: {}", app.file("agy/agy_calls.jsonl"));
+    let path = cwd().unwrap().join("AGENTS.md");
+    let prompt = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{did}; expected readable {path:?}: {e}"));
+    assert!(prompt.len() <= 4096, "{did}; expected at most 4096 bytes in {path:?}; got {}", prompt.len());
+    for marker in ["saambha", "say", "reply", "next", "branch", "text", "choices"] {
+        assert!(prompt.to_lowercase().contains(marker), "{did}; expected {marker:?} in rendered prompt; got {prompt:?}");
+    }
+    for variable in ["$workspace", "$skills_dir", "$app", "$repo"] {
+        assert!(!prompt.contains(variable), "{did}; expected {variable} substituted; got {prompt:?}");
+    }
 }
 
 /// SKILL-1, SKILL-2: advanced.skills_dir as an array of `/` and `~/` paths, one missing: every existing one's
