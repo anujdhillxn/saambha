@@ -301,6 +301,12 @@ def main(pid, command, *args):
                     print(Atspi.Text.get_text(text, span.start_offset, span.end_offset))
                     return 0
         return 1
+    if command == "name-lines":
+        # Preserve line breaks within a single multi-line label.
+        for node in everything(root):
+            if node.get_name():
+                print(node.get_name())
+        return 0
     if command == "names":
         for node in everything(root):
             for text in (node.get_name(), node.get_description()):

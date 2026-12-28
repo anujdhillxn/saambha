@@ -7,11 +7,13 @@ use std::rc::Rc;
 
 use gtk::{glib, pango};
 use gtk::prelude::*;
-use json_blocks::{Column, TableCell, Component, Direction, State, Tone, Triggered};
+use json_blocks::{Component, Direction, State, Tone, Triggered};
 
 use crate::draw::{Message, SlotHandle};
 use crate::chart::{self, Drawing};
-use crate::reuse::{Child, children, reuse, reuse_rows};
+use crate::reuse::{Child, children, reuse};
+use crate::table::Table;
+use crate::text::Text;
 use crate::whole::{self, WRAPS, column, glib_escape, plain, rich};
 use crate::{markdown, tooltip};
 
@@ -74,11 +76,11 @@ pub struct Node {
 /// The widgets in a node's that change.
 enum Parts {
     Words(Words),
+    Text(Text),
     Check { row: gtk::Box, done: Done, text: Option<Words> },
     Card(Box<Card>),
     Children(Vec<Node>),
-    /// The cells of a table's headings, and of its rows.
-    Table { headings: Vec<Words>, rows: Vec<Vec<Words>> },
+    Table(Table),
     Chart(Drawing),
     Input { entry: gtk::Entry, changed: glib::SignalHandlerId },
     Button(gtk::Button),
@@ -98,7 +100,7 @@ struct Card {
     subtitle: Option<Words>,
     tags: Option<gtk::Widget>,
     fields: Option<gtk::Widget>,
-    body: Option<Words>,
+    body: Option<Text>,
     children: Vec<Node>,
 }
 
@@ -142,7 +144,7 @@ impl Node {
             Child::Text(_) => None,
         });
         match (&mut self.parts, new) {
-            (Parts::Words(words), Component::Text { text }) => words.show(text, rich, state),
+            (Parts::Text(shown), Component::Text { text }) => shown.show(text, state),
             (Parts::Words(words), Component::Badge { text, tone }) => {
                 words.show(text, plain, state);
                 set_tone(&words.label, tone);
@@ -154,9 +156,9 @@ impl Node {
             }
             (Parts::Card(card), Component::Card { .. }) => card.show(was, new, place),
             (Parts::Children(nodes), _) => arrange(nodes, was, new, place, Cursor { within: &self.widget, last: None }),
-            (Parts::Table { headings, rows: cells }, Component::Table { rows, columns }) => {
+            (Parts::Table(table), Component::Table { rows, columns }) => {
                 let was = if let Some(Component::Table { rows, .. }) = was { rows.as_slice() } else { &[] };
-                arrange_rows(&self.widget, headings, cells, was, rows, columns, place.message.host.theme.flash_ms);
+                table.show_cells(was, rows, columns, place.message.host.theme.flash_ms);
             }
             (Parts::Chart(drawing), Component::Chart(chart)) => drawing.show(chart),
             (Parts::Input { entry, changed }, Component::Input { id, value, placeholder, .. }) => {
@@ -242,7 +244,15 @@ impl Card {
         at.words(&mut self.subtitle, subtitle, "ui-subtitle", plain, state);
         at.whole(&mut self.tags, was_tags == Some(tags), || (!tags.is_empty()).then(|| whole::tags(tags, space).upcast()));
         at.whole(&mut self.fields, was_fields == Some(fields), || (!fields.is_empty()).then(|| whole::fields(fields, space).upcast()));
-        at.words(&mut self.body, body, "ui-text", rich, state);
+        if body.is_empty() {
+            if let Some(body) = self.body.take() {
+                detach(body.widget.upcast_ref());
+            }
+        } else {
+            let shown = self.body.get_or_insert_with(|| Text::new(space));
+            shown.show(body, state);
+            at.put(shown.widget.upcast_ref());
+        }
         arrange(&mut self.children, was, new, place, at);
     }
 }
@@ -253,7 +263,10 @@ fn widgets(component: &Component, place: &Rc<Place>) -> (gtk::Widget, Parts) {
     let space = &host.theme.spacing;
     let whole = |widget: gtk::Widget| (widget, Parts::Whole);
     match component {
-        Component::Text { .. } => words("ui-text"),
+        Component::Text { .. } => {
+            let text = Text::new(space);
+            (text.widget.clone().upcast(), Parts::Text(text))
+        }
         Component::Check(_) => {
             let row = gtk::Box::builder().spacing(space.s).css_classes(["ui-check"]).build();
             let done = Done::new(&row, place);
@@ -275,13 +288,9 @@ fn widgets(component: &Component, place: &Rc<Place>) -> (gtk::Widget, Parts) {
         }
         Component::List { .. } => (column(space.xs).upcast(), Parts::Children(Vec::new())),
         Component::Table { columns, .. } => {
-            let table = gtk::Grid::builder().overflow(gtk::Overflow::Hidden).css_classes(["ui-table"]).build();
-            let headings = columns.iter().map(|heading| {
-                let words = Words::new("ui-heading");
-                words.set(&glib_escape(heading.name()));
-                words
-            }).collect();
-            (table.upcast(), Parts::Table { headings, rows: Vec::new() })
+            let table = Table::new(columns.iter().map(|column| if column.format().is_some() { gtk::Justification::Right } else { gtk::Justification::Left }).collect());
+            table.head(columns.iter().map(|column| glib_escape(column.name())));
+            (table.widget.clone().upcast(), Parts::Table(table))
         }
         Component::Chart(_) => {
             let (widget, drawing) = chart::chart(&host.theme);
@@ -312,7 +321,7 @@ fn widgets(component: &Component, place: &Rc<Place>) -> (gtk::Widget, Parts) {
         }
         Component::Badge { .. } => {
             let label = gtk::Label::builder().use_markup(true).halign(gtk::Align::Start).css_classes(["ui-badge"]).build();
-            (label.clone().upcast(), Parts::Words(Words { label, version: Rc::default() }))
+            (label.clone().upcast(), Parts::Words(Words { label, version: Version::default() }))
         }
         Component::Image { src, alt, caption } => whole(whole::image(src, alt, caption, &host.theme, state).upcast()),
         Component::Slot(slot) => {
@@ -381,87 +390,20 @@ fn arrange(nodes: &mut Vec<Node>, was: Option<&Component>, new: &Component, plac
     }
 }
 
-fn flash(cell: &Words, change: Option<std::cmp::Ordering>, ms: u64) {
-    use std::cmp::Ordering;
-    let label = &cell.label;
-    let current = cell.version.clone();
-    let version = current.get() + 1;
-    current.set(version);
-    let fade = if label.has_css_class("fade-a") { "fade-b" } else { "fade-a" };
-    for class in ["rise", "fall", "fade-a", "fade-b"] {
-        label.remove_css_class(class);
-    }
-    let colour = match change {
-        Some(Ordering::Greater) => "rise",
-        Some(Ordering::Less) => "fall",
-        _ => return,
-    };
-    label.add_css_class(colour);
-    if label.settings().is_gtk_enable_animations() {
-        label.add_css_class(fade);
-    }
-    let weak = label.downgrade();
-    glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
-        if let Some(label) = weak.upgrade().filter(|_| current.get() == version) {
-            label.remove_css_class(colour);
-            label.remove_css_class(fade);
-        }
-    });
-}
-
-/// Has [cells], the rows of [table] that show what [was], under its [headings], show [new] instead: a row that stands
-/// for an earlier one keeps its cells, of which only those that differ change.
-fn arrange_rows(table: &gtk::Widget, headings: &[Words], cells: &mut Vec<Vec<Words>>, was: &[Vec<TableCell>], new: &[Vec<TableCell>], columns: &[Column], flash_ms: u64) {
-    let mut held: Vec<_> = cells.drain(..).map(Some).collect();
-    let kept: Vec<_> = reuse_rows(was, new).into_iter().map(|from| from.map(|from| (held[from].take().unwrap(), &was[from]))).collect();
-    for cell in held.into_iter().flatten().flatten() {
-        detach(cell.label.upcast_ref());
-    }
-    cells.extend(kept.into_iter().zip(new).map(|(kept, row)| {
-        let (its, old) = kept.map_or_else(
-            || (row.iter().map(|_| Words::new("ui-cell")).collect(), None),
-            |(cells, old)| (cells, Some(old)),
-        );
-        for (i, ((cell, value), column)) in its.iter().zip(row).zip(columns).enumerate() {
-            match value {
-                TableCell::Text(text) => cell.set(&markdown::to_pango(text)),
-                _ => cell.set(&glib_escape(&column.write(value))),
-            }
-            if let Some(old) = old && old[i] != *value {
-                flash(cell, column.change(&old[i], value), flash_ms);
-            }
-        }
-        its
-    }));
-    let mut at = Cursor { within: table, last: None };
-    for (y, row) in std::iter::once(headings).chain(cells.iter().map(Vec::as_slice)).enumerate() {
-        for (x, Words { label, .. }) in row.iter().enumerate() {
-            if columns[x].format().is_some() { label.set_xalign(1.0); }
-            label.set_yalign(0.0);
-            at.put(label.upcast_ref());
-            place_in(table, label.upcast_ref(), x as i32, y as i32);
-            // Each cell draws the lines on its right and below; the outline closes the last ones.
-            for (class, last) in [("last-column", x + 1 == row.len()), ("last-row", y == new.len())] {
-                if last { label.add_css_class(class) } else { label.remove_css_class(class) }
-            }
-        }
-    }
-}
-
 /// Puts [widget], in the grid [within], in its cell.
-fn place_in(within: &gtk::Widget, widget: &gtk::Widget, column: i32, row: i32) {
+pub fn place_in(within: &gtk::Widget, widget: &gtk::Widget, column: i32, row: i32) {
     let cell = within.layout_manager().map(|layout| layout.layout_child(widget)).and_downcast::<gtk::GridLayoutChild>().expect("a grid's cell");
     cell.set_column(column);
     cell.set_row(row);
 }
 
-struct Cursor<'a> {
-    within: &'a gtk::Widget,
-    last: Option<gtk::Widget>,
+pub struct Cursor<'a> {
+    pub within: &'a gtk::Widget,
+    pub last: Option<gtk::Widget>,
 }
 
 impl Cursor<'_> {
-    fn put(&mut self, widget: &gtk::Widget) {
+    pub fn put(&mut self, widget: &gtk::Widget) {
         if widget.parent().as_ref() != Some(self.within) || widget.prev_sibling() != self.last {
             widget.insert_after(self.within, self.last.as_ref());
         }
@@ -495,7 +437,7 @@ impl Cursor<'_> {
 
 /// Takes [widget] out of what holds it, and the focus out of it first: GTK would give it to the next widget
 /// that takes it, and scroll there.
-fn detach(widget: &gtk::Widget) {
+pub fn detach(widget: &gtk::Widget) {
     if let Some(root) = widget.root() && root.focus().is_some_and(|focus| focus == *widget || focus.is_ancestor(widget)) {
         root.set_focus(None::<&gtk::Widget>);
     }
@@ -551,8 +493,7 @@ fn set_tone(widget: &impl IsA<gtk::Widget>, tone: &Tone) {
 /// A label whose text can refer to what the message's components hold.
 pub struct Words {
     pub label: gtk::Label,
-    /// Goes up as it's given another text, so what follows the last one's references stops.
-    version: Rc<Cell<u32>>,
+    pub version: Version,
 }
 
 fn words(class: &str) -> (gtk::Widget, Parts) {
@@ -562,29 +503,48 @@ fn words(class: &str) -> (gtk::Widget, Parts) {
 
 impl Words {
     pub fn new(class: &str) -> Words {
-        Words { label: whole::label("", class), version: Rc::default() }
+        Words { label: whole::label("", class), version: Version::default() }
     }
 
     /// Shows [text] as [markup] makes it, again each time what it refers to in [state] changes.
     pub fn show(&self, text: &str, markup: impl Fn(&str, &State) -> String + 'static, state: &State) {
-        self.set(&markup(text, state));
-        let version = self.version.get() + 1;
-        self.version.set(version);
+        self.version.follow(&self.label, text, state, move |label, text, state| set_markup(label, &markup(text, state)));
+    }
+
+    pub fn set(&self, markup: &str) {
+        set_markup(&self.label, markup);
+    }
+}
+
+/// Set again, even to the same, a label loses what's selected in it.
+fn set_markup(label: &gtk::Label, markup: &str) {
+    if label.label() != markup {
+        label.set_label(markup);
+    }
+}
+
+/// Goes up as a widget is given something else to show, so what was still to change it for the last one stops.
+#[derive(Default)]
+pub struct Version(Rc<Cell<u32>>);
+
+impl Version {
+    pub fn next(&self) -> impl Fn() -> bool + use<> {
+        let (current, version) = (self.0.clone(), self.0.get() + 1);
+        current.set(version);
+        move || current.get() == version
+    }
+
+    pub fn follow<W: IsA<gtk::Widget>>(&self, widget: &W, text: &str, state: &State, show: impl Fn(&W, &str, &State) + 'static) {
+        show(widget, text, state);
+        let current = self.next();
         if !text.contains('$') {
             return;
         }
-        let (label, current, text) = (self.label.downgrade(), self.version.clone(), text.to_string());
+        let (widget, text) = (widget.downgrade(), text.to_string());
         state.on_change(move |state| {
-            let Some(label) = label.upgrade().filter(|_| current.get() == version) else { return false };
-            label.set_label(&markup(&text, state));
+            let Some(widget) = widget.upgrade().filter(|_| current()) else { return false };
+            show(&widget, &text, state);
             true
         });
-    }
-
-    /// Shows [markup], leaving what's selected if it does already.
-    fn set(&self, markup: &str) {
-        if self.label.label() != markup {
-            self.label.set_label(markup);
-        }
     }
 }

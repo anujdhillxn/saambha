@@ -1,6 +1,7 @@
 //! Which of the components drawn in a container are drawn on as which of those to show there instead.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::mem::{Discriminant, discriminant};
 
 use json_blocks::{Chart, Component, Direction, Item};
@@ -86,8 +87,8 @@ pub fn children(component: &Component) -> Vec<Child<'_>> {
 
 /// For each of the [new] rows of a table, the index of the one of [was] it stands for, if any: the first left with
 /// the same first cell.
-pub fn reuse_rows(was: &[Vec<json_blocks::TableCell>], new: &[Vec<json_blocks::TableCell>]) -> Vec<Option<usize>> {
-    let mut left: HashMap<Option<&json_blocks::TableCell>, VecDeque<usize>> = HashMap::new();
+pub fn reuse_rows<Cell: Eq + Hash>(was: &[Vec<Cell>], new: &[Vec<Cell>]) -> Vec<Option<usize>> {
+    let mut left: HashMap<Option<&Cell>, VecDeque<usize>> = HashMap::new();
     for (at, row) in was.iter().enumerate() {
         left.entry(row.first()).or_default().push_back(at);
     }

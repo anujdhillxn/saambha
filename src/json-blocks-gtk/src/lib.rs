@@ -12,6 +12,8 @@ pub mod markdown;
 mod node;
 mod reuse;
 mod style;
+mod table;
+mod text;
 pub mod tooltip;
 mod whole;
 

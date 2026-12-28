@@ -107,7 +107,7 @@ async fn rendered_system_prompt_fits_agy() {
     let path = cwd().unwrap().join("AGENTS.md");
     let prompt = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{did}; expected readable {path:?}: {e}"));
     assert!(prompt.len() <= 4096, "{did}; expected at most 4096 bytes in {path:?}; got {}", prompt.len());
-    for marker in ["saambha", "say", "reply", "next", "branch", "text", "choices"] {
+    for marker in ["saambha", "say", "reply", "next", "branch", "text", "choices", "markdown", "table"] {
         assert!(prompt.to_lowercase().contains(marker), "{did}; expected {marker:?} in rendered prompt; got {prompt:?}");
     }
     for variable in ["$workspace", "$skills_dir", "$app", "$repo"] {

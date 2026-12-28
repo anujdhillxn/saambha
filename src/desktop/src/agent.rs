@@ -706,6 +706,14 @@ pub mod tests {
             let skill = skill_in(file).unwrap();
             assert!(prompt.contains(&format!("\n- {skill}: ")), "{skill}");
         }
+        let pointed = prompt.lines().find_map(|line| line.strip_prefix("- ")?.strip_suffix(": read ui-components before using any.")).unwrap();
+        let mut named: Vec<_> = pointed.split(", ").chain(["text", "choices"]).collect();
+        let schema = serde_json::json!(schemars::schema_for!(reply::Document));
+        let mut kinds: Vec<_> = schema["$defs"]["Component"]["oneOf"].as_array().unwrap().iter()
+            .map(|kind| kind["properties"]["type"]["const"].as_str().unwrap()).chain(["ref"]).collect();
+        named.sort_unstable();
+        kinds.sort_unstable();
+        assert_eq!(named, kinds);
     }
 
     // SKILL-9

@@ -144,3 +144,9 @@ How the chat draws the components of a reply (see the `ui-components` built-in s
     number, before any suffix, to 3 significant digits unless there are `decimals`: `1234567` is `1.23M`.
   The sign goes before the prefix, and a number written as 0 has none: with `{"prefix": "$", "decimals": 2}`,
   `-1204.5` is `-$1,204.50` and `-0.001` is `$0.00`.
+- **COMP-22** A markdown table in a `text` component or a card's `body`, outside any list or quote, is drawn
+  as a grid as COMP-1 has it, in its place between the text before and after it. Its cells show inline markdown
+  and what references hold (COMP-8), and each column is aligned as its delimiter row says (`:--` left, `:-:`
+  centre, `--:` right), to the left by default. A row with fewer cells than the header ends in empty cells, and
+  cells beyond the header's are left out. In a live draft (CHAT-33) its rows show as they arrive. Markdown
+  anywhere else shows a table as a line of text for each row, its cells separated by `│`.

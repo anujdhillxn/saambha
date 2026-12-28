@@ -186,15 +186,15 @@ def main(pid, command, png, *columns):
                 if width >= min_width:
                     return 0
         return 2
-    assert command in ("table", "aligned")
+    assert command in ("table", "aligned", "markdown")
     root = app(int(pid))
     size = table_size(root, columns) if root else None
     if size is None:
         return 2
-    return analyse(Shot(png), *size, strict=command == "aligned")
+    return analyse(Shot(png), *size, strict=command != "table", nested=command == "markdown")
 
 
-def analyse(shot, w, h, strict=False):
+def analyse(shot, w, h, strict=False, nested=False):
     report = {"size": [w, h], "screen": [shot.w, shot.h]}
     rows = cluster(runs(shot, True, 24))
     cols = cluster(runs(shot, False, 12))
@@ -203,9 +203,11 @@ def analyse(shot, w, h, strict=False):
     # The outline: lines top and bottom about [w] long, and left and right about [h], meeting.
     outline = None
     long_rows = [r for r in rows if w - 2 * slack <= r["to"] - r["from"] + 1 <= w + slack]
+    # In a card, its top and a row divider can look like a second outline.
+    height_tolerance = 3 if nested else slack
     for top in long_rows:
         for bottom in long_rows:
-            if abs(bottom["at"] - top["at"] - h) > slack or abs(bottom["from"] - top["from"]) > 3 or abs(bottom["to"] - top["to"]) > 3:
+            if abs(bottom["at"] - top["at"] - h) > height_tolerance or abs(bottom["from"] - top["from"]) > 3 or abs(bottom["to"] - top["to"]) > 3:
                 continue
             left = [c for c in cols if abs(c["at"] - top["from"]) <= slack and c["from"] <= top["at"] + slack and c["to"] >= bottom["at"] - slack and c["to"] - c["from"] >= h - 2 * slack]
             right = [c for c in cols if abs(c["at"] - top["to"]) <= slack and c["from"] <= top["at"] + slack and c["to"] >= bottom["at"] - slack and c["to"] - c["from"] >= h - 2 * slack]
