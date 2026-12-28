@@ -321,8 +321,7 @@
 - **CHAT-37** While the pointer is over a message or its buttons, or keyboard focus is in either, a small
   bar of icon buttons shows for that message, and for no other. It's right below the message, in space the chat
   always keeps there: at the right end of the user's message, and the left end of a reply. It covers no message,
-  except that where its place is scrolled out of view, it's over its own message, at the nearest place in view.
-  The pointer can go from a message to its buttons without them going. Showing and hiding it moves nothing else.
+  and scrolls with its own, out of view too. The pointer can go from a message to its buttons without them going. Showing and hiding it moves nothing else.
   Each button has a tooltip and accessible name and works from the keyboard. Steps, times,
   live activity and a live draft have none. The chat beside an artifact (ART-15) has the same.
   - The user's message has *Copy* and *Use again*, which adds its text to the input, unsent, after any there.
