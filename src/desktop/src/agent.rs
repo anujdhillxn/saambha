@@ -192,6 +192,8 @@ pub struct Harness {
     pub name: &'static str,
     pub workspace: PathBuf,
     pub system_prompt_file: PathBuf,
+    /// The prompt when there's no such file: an agent has none, as Saambha's isn't its role.
+    pub default_prompt: Option<&'static str>,
     /// The $names the system prompt can use, and their values; $skills_dir besides, when it has skills.
     pub prompt_vars: Vec<(String, String)>,
     /// The skills it's given: an agent's has none.
@@ -208,11 +210,19 @@ pub struct Harness {
     pub locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
+/// Saambha's own prompt, for a workspace without one.
+pub const BUILTIN_SYSTEM_PROMPT: &str = include_str!("../../../agent/system-prompt.md");
+
 /// Saambha's own skills (agent/skills/), each file by its path in the folder, built into the app so it has
 /// them wherever it runs.
 const BUILTIN_SKILLS: &[(&str, &str)] = &[
+    ("artifacts/SKILL.md", include_str!("../../../agent/skills/artifacts/SKILL.md")),
+    ("background-work/SKILL.md", include_str!("../../../agent/skills/background-work/SKILL.md")),
+    ("create-skill/SKILL.md", include_str!("../../../agent/skills/create-skill/SKILL.md")),
+    ("memory/SKILL.md", include_str!("../../../agent/skills/memory/SKILL.md")),
     ("saambha-agents/SKILL.md", include_str!("../../../agent/skills/saambha-agents/SKILL.md")),
     ("saambha-agents/prs.py", include_str!("../../../agent/skills/saambha-agents/prs.py")),
+    ("ui-components/SKILL.md", include_str!("../../../agent/skills/ui-components/SKILL.md")),
 ];
 
 /// Writes the built-in skills into [dir] afresh, so one the app no longer has goes too.
@@ -288,11 +298,14 @@ impl Harness {
         outcome.unwrap_or_else(Answer::Error)
     }
 
-    /// The prompt file (read each time, so edits apply at once) with $names filled in.
+    /// The prompt file (read each time, so edits apply at once), or the default if there's none, with $names filled in.
     pub fn system_prompt(&self) -> String {
-        let template = std::fs::read_to_string(&self.system_prompt_file).unwrap_or_else(|e| {
-            log::error!("Can't read the system prompt {}: {e}", self.system_prompt_file.display());
-            String::new()
+        let template = std::fs::read_to_string(&self.system_prompt_file).unwrap_or_else(|e| match self.default_prompt {
+            Some(default) if e.kind() == std::io::ErrorKind::NotFound => default.into(),
+            _ => {
+                log::error!("Can't read the system prompt {}: {e}", self.system_prompt_file.display());
+                String::new()
+            }
         });
         let mut vars = self.prompt_vars.clone();
         if let Some(skills) = &self.skills_dir {
@@ -567,6 +580,7 @@ pub mod tests {
             name,
             workspace: fakes.workspace.clone(),
             system_prompt_file: fakes.dir.path().join("system-prompt.md"),
+            default_prompt: Some(BUILTIN_SYSTEM_PROMPT),
             prompt_vars: vec![("workspace".into(), "/workspace".into())],
             skills_dir: Some(SkillsDirs::new(fakes.dir.path().join("builtin-skills"), vec![fakes.workspace.join("skills")])),
             picks: fixed(Picks { harness: name.into(), model: model.into(), effort: effort.into() }),
@@ -586,9 +600,33 @@ pub mod tests {
         assert_eq!(base.system_prompt(), "skills in /home/me/chosen");
     }
 
+    // SKILL-8
+    #[test]
+    fn a_workspace_without_a_prompt_gets_the_built_in_one_filled_in() {
+        let fakes = Fakes::default();
+        let base = harness(&fakes, "agy", "gemini", "low");
+        assert_eq!(base.system_prompt(), "Be Saambha in /workspace.");
+
+        std::fs::remove_file(&base.system_prompt_file).unwrap();
+
+        let prompt = base.system_prompt();
+        assert!(prompt.starts_with("You are Saambha"), "{prompt}");
+        assert!(prompt.contains("You work in /workspace;"), "{prompt}");
+    }
+
+    // SKILL-8
+    #[test]
+    fn a_prompt_that_cant_be_read_isnt_replaced_by_the_built_in_one() {
+        let fakes = Fakes::default();
+        let base = harness(&fakes, "agy", "gemini", "low");
+        std::fs::write(&base.system_prompt_file, [0xff]).unwrap(); // not UTF-8
+
+        assert_eq!(base.system_prompt(), "");
+    }
+
     // SKILL-4, SKILL-6
     #[test]
-    fn the_built_in_skills_are_written_afresh_and_match_the_repos() {
+    fn the_built_in_skills_are_written_afresh_match_the_repos_and_say_when_to_use_them() {
         let dir = tempfile::tempdir().unwrap();
         let builtin = dir.path().join("skills");
         std::fs::create_dir_all(builtin.join("dropped")).unwrap();
@@ -597,9 +635,15 @@ pub mod tests {
 
         assert!(!builtin.join("dropped").exists());
         let repo = crate::settings::repo(&crate::settings::root()).join("agent/skills");
-        let mut shipped: Vec<_> = std::fs::read_dir(&repo).unwrap().map(|e| e.unwrap().file_name()).collect();
-        shipped.sort();
-        assert_eq!(SkillsDirs::new(builtin.clone(), Vec::new()).skills().into_keys().collect::<Vec<_>>(), shipped);
+        let folders = |dir: &Path| std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(folders(&builtin), folders(&repo));
+        let skills = builtin::skills::find(SkillsDirs::new(builtin.clone(), Vec::new()).skills().into_values());
+        assert_eq!(skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+                   ["artifacts", "background-work", "create-skill", "memory", "saambha-agents", "ui-components"]);
+        for skill in skills {
+            assert_eq!(skill.location, builtin.join(&skill.name).join("SKILL.md"));
+            assert!(skill.description.contains("Use "), "{}", skill.name);
+        }
         let mut files = 0;
         for skill in std::fs::read_dir(&repo).unwrap() {
             for file in std::fs::read_dir(skill.unwrap().path()).unwrap() {
@@ -642,11 +686,35 @@ pub mod tests {
         assert_eq!(substitute("in $workspace/src, skills in ${skills_dir}/x", &vars()), "in /repo/agent/src, skills in /home/me/skills/x");
     }
 
+    // SKILL-8
     #[test]
-    fn restart_in_the_system_prompt_uses_the_app_directory() {
-        let prompt = include_str!("../../../agent/system-prompt.md");
-        let rendered = substitute(prompt, &[("app".into(), "/repo/src/desktop".into())]);
-        assert!(rendered.contains("`/repo/src/desktop/target/release/saambha restart --open-conversation $SAAMBHA_CONVERSATION"));
+    fn the_system_prompt_fits_its_budget_and_points_to_every_built_in_skill() {
+        // None holds another, so each is found only where its own $name was.
+        let vars = ["workspace", "app", "repo", "skills_dir"].map(|name| (name.to_string(), format!("/{name}/{}", "p".repeat(160))));
+
+        let prompt = substitute(BUILTIN_SYSTEM_PROMPT, &vars);
+
+        assert!(BUILTIN_SYSTEM_PROMPT.len() <= 3072, "{} bytes before its paths", BUILTIN_SYSTEM_PROMPT.len());
+        assert!(prompt.len() <= 4096, "{} bytes", prompt.len());
+        for (name, path) in &vars {
+            assert!(prompt.contains(path) && !prompt.contains(&format!("${name}")), "{name}");
+        }
+        assert!(prompt.contains(&format!("; `saambha` in the skills is `{}/target/release/saambha`.\n", vars[1].1)));
+        let (_, agents) = BUILTIN_SKILLS.iter().find(|(file, _)| *file == "saambha-agents/SKILL.md").unwrap();
+        assert!(agents.contains(&format!("\nsaambha restart --open-conversation ${CONVERSATION_VAR} --prompt \"")));
+        for (file, _) in BUILTIN_SKILLS.iter().filter(|(file, _)| file.ends_with("/SKILL.md")) {
+            let skill = skill_in(file).unwrap();
+            assert!(prompt.contains(&format!("\n- {skill}: ")), "{skill}");
+        }
+    }
+
+    // SKILL-9
+    #[test]
+    fn the_memory_skill_says_where_memories_and_learnings_are_kept() {
+        let (_, memory) = BUILTIN_SKILLS.iter().find(|(file, _)| *file == "memory/SKILL.md").unwrap();
+        for file in ["~/.local/share/saambha/memories.md", "~/.local/share/saambha/learnings.txt"] {
+            assert!(memory.contains(file), "{file}");
+        }
     }
 
     #[test]

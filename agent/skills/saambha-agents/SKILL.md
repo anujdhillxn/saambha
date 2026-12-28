@@ -1,6 +1,6 @@
 ---
 name: saambha-agents
-description: Get a change to Saambha's own behaviour or code made by its agents (saambha-code, saambha-test, saambha-audit) rather than by hand, from its spec to a merged pull request. Use when the user asks to change, fix or add to Saambha, and when the code-cleanup or bug-hunt tasks run.
+description: Get a change to Saambha's own behaviour or code made by its agents (saambha-code, saambha-test, saambha-audit), from its spec to a merged pull request, fix something broken in it directly, restart it, or check its status and reset the conversation. Use when the user asks to change, fix, add to, restart or reset Saambha, when Saambha itself is broken, and when the code-cleanup or bug-hunt tasks run.
 data:
   prs: ["python3", "prs.py"]
 ---
@@ -68,6 +68,30 @@ Rules that hold throughout:
    push, open the pull request (what changed, by spec ID, and that the agents and audit passed it), and once
    CI passes, merge it (squash) and delete the branches. Then `git switch master && git pull` in the live
    checkout, rebuild and restart Saambha if it changed the app.
+
+## A direct fix
+
+If something in Saambha is fundamentally broken (a command doesn't work, an endpoint is wrong, a script has a
+bug), fix its code yourself. Your system prompt says where the repo is: read its `CLAUDE.md` first and follow
+it (clean code, conventions, branch and pull request). The app is Rust, in `src/desktop/src/` (the agent in
+`agent/`, the API in `server/`), with its tests beside it. Check the fix with `cargo test` in `src/desktop/`,
+then rebuild there with `cargo build --release` and restart.
+
+## Restarting Saambha
+
+```bash
+saambha restart --open-conversation $SAAMBHA_CONVERSATION --prompt "<what to carry on with, or check>"
+```
+
+It starts over once your reply is done, back on this conversation with the chat open, and the prompt comes to
+you as the next message. The user never sees that prompt, only your reply, so write it to the user directly, as
+if carrying on the conversation ("Back up: the buttons are the same size now."), never answering the prompt
+("Restarted as asked", "Confirming that…").
+
+## Status and reset
+
+In the repo's `src/desktop/`, `curl -s --cacert ca.pem https://127.0.0.1:8765/status` gives Saambha's status, and
+`curl -s --cacert ca.pem -X POST https://127.0.0.1:8765/reset` resets the conversation.
 
 ## The code-cleanup task
 

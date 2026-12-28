@@ -48,6 +48,7 @@ impl Codex {
                 name: self.base.name,
                 workspace: self.base.workspace.clone(),
                 system_prompt_file,
+                default_prompt: None,
                 prompt_vars: Vec::new(),
                 skills_dir: None,
                 picks: self.base.picks.clone(),
