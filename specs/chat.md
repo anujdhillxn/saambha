@@ -319,10 +319,12 @@
 ## Buttons on messages
 
 - **CHAT-37** While the pointer is over a message or its buttons, or keyboard focus is in either, a small raised
-  bar of icon buttons floats over that message, and over no other. On the user's message it lies across the top
-  edge, on a reply across the bottom edge, at the message's right end, and wholly within the conversation's
-  visible part: where that edge is scrolled out of view, it's at the nearest place in view. Showing and hiding
-  it moves nothing else. Each button has a tooltip and accessible name and works from the keyboard. Steps, times,
+  bar of icon buttons shows for that message, and for no other. On the user's message it's beside it, to its left
+  and level with its middle, covering no message; where there's no room for it there, it lies across the
+  message's top edge, at its right end. On a reply it lies across the bottom edge, at the right end. It's wholly
+  within the conversation's visible part: where its place is scrolled out of view, it's at the nearest place in
+  view. The pointer can go from a message to its buttons without them going. Showing and hiding it moves nothing
+  else. Each button has a tooltip and accessible name and works from the keyboard. Steps, times,
   live activity and a live draft have none. The chat beside an artifact (ART-15) has the same.
   - The user's message has *Copy* and *Use again*, which adds its text to the input, unsent, after any there.
   - A message that waits (CHAT-38) has *Steer*, *Edit*, *Copy* and *Remove*.
