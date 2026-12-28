@@ -305,6 +305,8 @@ async fn reply_buttons_scroll_out_with_the_end_of_a_long_reply() {
 
     // Keep the pointer fixed inside this same reply throughout. At the top its
     // last line is below the viewport, so Copy must not float over the text.
+    // GTK's padding offsets cancel when comparing the two displacements.
+    let initial=std::cell::OnceCell::new();
     for fraction in ["1","0","1"] {
         let scroll=ui(&app,&["scroll",&marker,fraction]).await;
         assert!(eventually(async || {
@@ -313,12 +315,17 @@ async fn reply_buttons_scroll_out_with_the_end_of_a_long_reply() {
             let Some(pane)=nodes.iter().find(|p|p.role=="scroll pane" && p.at[2]>0
                 && (m.at[0]..m.right()).contains(&(p.at[0]+p.at[2]/2))
                 && (m.at[1]..m.bottom()).contains(&(p.at[1]+p.at[3]/2))) else {return false;};
+            let got=buttons(&nodes);
+            let [copy]=got.as_slice() else {return false;};
+            if copy.name!="Copy" {return false;}
             if fraction=="0" {
-                m.bottom()>pane.bottom() && buttons(&nodes).iter().all(|b|b.at[1]>=pane.bottom())
-            } else {
-                below(&app,&nodes,&reply,&reply,&["Copy"],&[]).await
+                if m.bottom()<=pane.bottom() || copy.at[1]<pane.bottom() {return false;}
+            } else if !below(&app,&nodes,&reply,&reply,&["Copy"],&[]).await {
+                return false;
             }
-        }).await,"{case}; scrolled to {fraction} ({scroll}), expected Copy below the reply, out of view at the top and visible at the bottom; reply {:?}, panes and buttons {:?}",
+            let &(reply_y,copy_y)=initial.get_or_init(||(m.at[1],copy.at[1]));
+            copy.at[1]-copy_y==m.at[1]-reply_y
+        }).await,"{case}; scrolled to {fraction} ({scroll}), expected Copy to move as far as the reply, out of view at the top and visible at the bottom; initial (reply, Copy) y {:?}, reply {:?}, panes and buttons {:?}",initial.get(),
             message_box(&support::nodes(&app).await,&reply).map(|n|n.at),
             support::nodes(&app).await.iter().filter(|n|n.role=="scroll pane" || n.name=="Copy").collect::<Vec<_>>());
     }
