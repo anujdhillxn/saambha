@@ -16,7 +16,7 @@ use crate::ui::view::task_title;
 use super::drafts::Draft;
 use super::live::{self, Keeper};
 use super::message_bar::{Kind, Message};
-use super::widgets::{bubble, clear, taken};
+use super::widgets::{bubble, clear, refill, taken};
 use super::window::{Edge, Window};
 use super::{CHAT_BATCH, Component, Panel, PanelState, Scope, Server, Shown, Step, Watching};
 
@@ -436,7 +436,7 @@ impl ChatView {
     /// if none can.
     pub(super) fn show_waiting(&self, waiting: Vec<Waiting>, unsteerable: Option<&'static str>) {
         if self.waiting_on.borrow().0 != waiting {
-            clear(&self.waiting);
+            refill(&self.waiting);
             for message in &waiting {
                 let bubble = bubble("said", &message.said);
                 if !message.given {
@@ -509,7 +509,7 @@ impl ChatView {
             *self.showing.borrow_mut() = draft;
             return;
         }
-        clear(&self.draft);
+        refill(&self.draft);
         if let Some(component) = &draft {
             let inert = Host { theme: theme::blocks(), done: Box::new(|_, _| {}), choose: Box::new(|_, _, _| {}), act: Box::new(|_, _, _| {}), slot: Box::new(|_, _| {}), changed: Box::new(|_, _| {}) };
             self.draft.append(&json_blocks_gtk::draw(&component.component, &Rc::new(inert)));

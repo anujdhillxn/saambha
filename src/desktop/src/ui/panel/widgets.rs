@@ -289,3 +289,12 @@ pub(super) fn clear(container: &gtk::Box) {
         container.remove(&child);
     }
 }
+
+/// Takes everything out of [section], a part of the chat hidden while it's empty, and shows it, to be filled.
+/// GTK asks hidden widgets too whether their height depends on their width, and keeps an empty one's no when
+/// it's filled, unless it was measured since: its text would then get the height it has unwrapped.
+pub(super) fn refill(section: &gtk::Box) {
+    clear(section);
+    section.set_visible(true);
+    section.measure(gtk::Orientation::Horizontal, -1);
+}
