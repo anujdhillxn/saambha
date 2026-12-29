@@ -146,8 +146,9 @@ pub(super) fn run() -> std::process::ExitCode {
             }
         }
     }
-    let alone: [(&str, LoneCheck); 9] = [
+    let alone: [(&str, LoneCheck); 10] = [
         ("a_scrolled_column_measures_only_its_height_at_a_width", a_scrolled_column_measures_only_its_height_at_a_width),
+        ("a_long_waiting_message_stays_clear_of_the_live_steps", a_long_waiting_message_stays_clear_of_the_live_steps),
         ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
         ("a_conversation_is_branched_from_a_message", a_conversation_is_branched_from_a_message),
         ("conversations_are_searched_and_shown_by_category", conversations_are_searched_and_shown_by_category),

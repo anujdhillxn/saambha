@@ -8,7 +8,7 @@ use crate::ui::theme;
 
 use super::{Panel, Scope, Server, Shown};
 use super::listing::{Mark, working_rows};
-use super::widgets::{clear, fitted, step, watch_row, working_or_stop};
+use super::widgets::{fitted, refill, step, watch_row, working_or_stop};
 
 /// What the sidebar shows, picked on the rail left of it.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -109,7 +109,7 @@ impl super::ChatView {
         if *self.working_on.borrow() == rows {
             return;
         }
-        clear(&self.working);
+        refill(&self.working);
         for taken in &rows {
             if taken.note {
                 self.working.append(&fitted(gtk::Label::builder().label(&taken.what).xalign(0.0).hexpand(true)
@@ -127,7 +127,7 @@ impl super::ChatView {
         if *self.watching_on.borrow() == watches {
             return;
         }
-        clear(&self.watching);
+        refill(&self.watching);
         for watch in watches {
             let (server, id) = (self.server.clone(), watch.id);
             self.watching.append(&watch_row(&watch.command, move || server.services.stop_watch(id)));

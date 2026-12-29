@@ -1,5 +1,6 @@
 use gtk::glib::translate::IntoGlib;
 use saambha::runs::{Message, Run};
+use saambha::status::Waiting;
 
 use super::*;
 use super::conversations::labels_in;
@@ -448,5 +449,35 @@ pub(super) fn a_waiting_message_has_its_own_buttons(world: &World) -> Result<(),
         if !words().is_empty() {
             problems.push(format!("removed, {:?} still wait", words()));
         }
+    })
+}
+
+/// CHAT-38: a long message that starts to wait, on the stage, takes all the height it needs above the live steps.
+pub(super) fn a_long_waiting_message_stays_clear_of_the_live_steps() -> Result<(), String> {
+    let world = world();
+    world._window.set_child(None::<&gtk::Widget>);
+    let stage = gtk::Fixed::new();
+    stage.put(&world.card, 0.0, 0.0);
+    world._window.set_child(Some(&stage));
+    on_display(&world, |problems| {
+        let show = |activity: &Activity| {
+            world.panel.show(Some(activity));
+            settle(&world);
+            laid_out();
+        };
+        show(&Activity::default());
+        let working = Activity { working: world.busy.working.clone(), ..Activity::default() };
+        show(&working);
+        let paragraph = "a paragraph with enough words in it to wrap over several lines of the bubble ".repeat(3);
+        let said = [paragraph.trim(); 4].join("\n\n");
+        show(&Activity { waiting: vec![Waiting { id: 1, conversation: CONVERSATION.into(), said, given: false }], ..working });
+
+        let bubble = find(&main_widget(&world), "waiting").unwrap();
+        let steps = all(&main_widget(&world), "steps").into_iter().find(|steps| steps.is::<gtk::Box>() && steps.get_visible()).unwrap();
+        let (message, live) = (bounds(&bubble, &world.card), bounds(&steps, &world.card));
+        if message.y() + message.height() > live.y() {
+            problems.push(format!("the waiting message ({}) runs into the live steps ({})", super::widgets::show(&message), super::widgets::show(&live)));
+        }
+        walk(&main_widget(&world), &world.card, problems);
     })
 }
