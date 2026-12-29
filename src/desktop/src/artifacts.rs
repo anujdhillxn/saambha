@@ -81,7 +81,7 @@ fn check_slug(slug: &str) -> Result<(), String> {
     Err(format!("the slug {slug:?} isn't 1 to {SLUG_CHARS} lowercase letters, digits, dashes and underscores, starting with a letter or digit"))
 }
 
-/// What `saambha artifact` is asked to do.
+/// What `saambha artifacts` is asked to do.
 #[derive(Debug, PartialEq)]
 pub enum Asked {
     List,
@@ -95,7 +95,7 @@ pub enum Asked {
 }
 
 impl Asked {
-    /// What [args], after "artifact", ask for.
+    /// What [args], after "artifacts", ask for.
     pub fn new(args: &[String]) -> Result<Asked, String> {
         let (mut flags, mut rest, mut args) = (HashMap::new(), Vec::new(), args.iter());
         while let Some(arg) = args.next() {
@@ -123,7 +123,7 @@ impl Asked {
             },
             ["refresh", slug] => Asked::Refresh { slug: slug.into() },
             ["delete", slug] => Asked::Delete { slug: slug.into() },
-            _ => return Err("Usage: saambha artifact [set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>] | list | get <slug> [--version <n>] | refresh <slug> | delete <slug>]".into()),
+            _ => return Err("Usage: saambha artifacts [set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>] | list | get <slug> [--version <n>] | refresh <slug> | delete <slug>]".into()),
         };
         if let Some(flag) = flags.keys().next() {
             return Err(format!("{} takes no --{flag}", rest[0]));

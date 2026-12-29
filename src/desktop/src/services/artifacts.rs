@@ -3,9 +3,9 @@
 use serde_json::{Value, json};
 
 use super::Services;
-use crate::agents::team::started_from;
 use crate::artifact_chats::{Chats, Viewed};
 use crate::artifacts::{Artifact, Draft};
+use crate::subtasks::started_from;
 
 impl Services {
     /// Saves [draft] as its artifact's latest revision.
@@ -93,7 +93,7 @@ impl Services {
     }
 
     fn erase_with_subtasks(&self, mut conversations: Vec<String>) {
-        conversations.extend(started_from(&conversations, &self.subtask_parents()));
+        conversations.extend(started_from(&conversations, &self.subtasks.parents()));
         for conversation in conversations {
             for watch in self.status.activity().watching_in(&conversation) {
                 self.stop_watch(watch.id);
@@ -109,9 +109,8 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::*;
-    use crate::agent::harnesses::Overrides;
     use crate::services::Source;
-    use crate::services::fakes::{World, soon, world};
+    use crate::services::fakes::{World, soon, subtask, world};
 
     fn save(w: &World, slug: &str, title: &str) {
         w.services.save_artifact(&w.services.draft_artifact(slug, title, "", json!({"type": "text", "text": "x"}), json!({})).unwrap()).unwrap();
@@ -195,7 +194,7 @@ mod tests {
         w.services.run_in_shown(Some(&second), "hi", Source::Typed).await;
         w.services.run_in_shown(Some("other"), "hi", Source::Typed).await;
         w.assistant.holding.store(true, Ordering::SeqCst);
-        let subtask = w.services.subtask(&chat, "Look it up", None, &Overrides::default()).await.unwrap();
+        let subtask = subtask(&w, &chat, "Look it up", None).await;
         w.services.watch(&chat, "sleep 60", None).unwrap();
         let services: Arc<Services> = w.services.clone();
         let running = { let chat = chat.clone(); tokio::spawn(async move { services.run_in_shown(Some(&chat), "more", Source::Typed).await }) };

@@ -50,7 +50,7 @@ async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
     let gate = app.work.path().join("release");
     let cmd = format!("while [ ! -f {} ]; do sleep 0.05; done; pwd; echo watch-done-marker", gate.display());
 
-    let started = app.cli(&["watch", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], Some(&sub));
+    let started = app.cli(&["watch", "--conversation", &conversation, "--cwd", sub.to_str().unwrap(), &cmd], &[], None);
     assert!(started.status.success(), "WATCH-1: saambha watch failed: {started:?}");
 
     // DOT-1 / WATCH-2: dot shows work with 1 running while the watched command runs.

@@ -1,8 +1,8 @@
 //! Agent conversations started by a scheduled task's run (specs/tasks.md TASK-4, TASK-5): kept out of the
 //! main Conversations list, nested under their run in the task's view, and counted in the task's running
 //! state. A task is run (POST /command with "task"); the conversation its run is given (what the app hands
-//! the harness as SAAMBHA_CONVERSATION, which the fake Claude Code logs, as `saambha subtask` run from it would
-//! pass on) is the parent of agent tasks handed over POST /subtasks. Agents live in a fresh repo
+//! the harness as SAAMBHA_CONVERSATION, which the fake Claude Code logs, as `saambha command run --async --parent {parent}` run from it would
+//! pass on) is the parent of agent tasks handed over POST /command. Agents live in a fresh repo
 //! (SAAMBHA_AGENT_REPOS) and run the fake Claude Code; one whose repo holds `claude_mode` "hang" stays
 //! running. Needs a desktop session (or xvfb-run) with its accessibility bus.
 
@@ -53,10 +53,10 @@ async fn run_task(app: &App, task: &str, text: &str) -> (String, String) {
 /// Hands agent [name] a task [text] from conversation [parent]; its conversation id and what was sent. If
 /// [hands_back], waits for its hand-back branch (AGENT-3), so it has finished.
 async fn hand_task(app: &App, repo: &Path, name: &str, text: &str, parent: &str, hands_back: bool) -> (String, String) {
-    let body = json!({"agent": name, "text": text, "parent": parent});
-    let sent = format!("POST /subtasks {body}");
-    let (status, reply) = app.device(HERE).post("/subtasks", Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
+    let body = json!({"agent": name, "text": text, "async": true, "parent": parent});
+    let sent = format!("POST /command {body}");
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "test setup: sent {sent}; expected 202, got {status} {reply}");
     let conversation = reply["conversation"].as_str().unwrap_or_else(|| panic!("test setup: sent {sent}; expected a conversation id, got {reply}")).to_string();
     if hands_back {
         let branch = format!("agents/{name}/{}", &conversation[..8.min(conversation.len())]);
@@ -225,7 +225,7 @@ async fn agents_started_by_task_runs_nest_under_their_run_and_open_as_part_of_th
         "TASK-5: {when}, then clicked its back link {back:?}; expected the task's view (Run now) again; on screen: {:?}", app.on_screen().await);
 }
 
-/// TASK-4, TASK-5
+/// DOT-1, TASK-4, TASK-5
 #[tokio::test]
 async fn a_task_is_running_while_an_agent_its_run_started_is_running() {
     let name = format!("ag{}", word());
@@ -249,6 +249,8 @@ async fn a_task_is_running_while_an_agent_its_run_started_is_running() {
     let did = format!("ran task {task} ({sent}), then from its run's conversation {run} sent {handed} to an agent that doesn't answer");
     assert!(eventually(async || running(&row().await)).await,
         "TASK-4: {did}; expected the task's row in the Tasks section to show it running; it shows {:?}; {}", row().await, evidence(&app, &name, &agent));
+    assert!(eventually(async || app.descriptions().await.iter().any(|s| s.ends_with(" · 1 running"))).await,
+        "DOT-1: {did}; expected one running while agent hangs; got {:?}", app.descriptions().await);
 
     app.pick(&task).await;
     assert!(eventually(async || entry(&app, &["#1", "Running", &prompt]).await.is_some()).await,
@@ -323,10 +325,10 @@ async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
         "CHAT-19: collapsed accordion {:?}; expected nested agents hidden; t1={:?}", toggle.2, items(&app, &t1).await);
 }
 
-/// Starts a plain subtask [text] from conversation [parent] with `saambha subtask`; what was run.
+/// Starts a plain subtask [text] from conversation [parent] with `saambha command run --async --parent {parent}`; what was run.
 fn plain_subtask(app: &App, text: &str, parent: &str) -> String {
-    let out = app.cli(&["subtask", text], &[("SAAMBHA_CONVERSATION", parent)], None);
-    let ran = format!("`saambha subtask {text:?}` from conversation {parent}");
+    let out = app.cli(&["command", "run", "--async", "--parent", parent, text], &[("SAAMBHA_CONVERSATION", parent)], None);
+    let ran = format!("`saambha command run --async --parent {parent} {text:?}` from conversation {parent}");
     assert!(out.status.success(), "test setup: ran {ran}; expected it to succeed; it exited {} with stderr {:?}", out.status, String::from_utf8_lossy(&out.stderr));
     ran
 }
@@ -459,4 +461,45 @@ async fn task_subtask_pages() {
         names.reverse();
         support::pages::check(&app, "TASK-5", &names).await;
     }
+}
+
+/// TASK-6, CMD-8, CMD-9, AGENT-15
+#[tokio::test]
+async fn scheduled_agent_runs_are_fresh_and_take_direct_followups() {
+    let name = format!("ag{}", word());
+    let repo = repo(&name, false);
+    let repos = repo.path().to_string_lossy().into_owned();
+    let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
+    let task = format!("task-{}", word());
+    let a = format!("alpha {}", word());
+    let b = format!("beta {}", word());
+    let body = json!({"text":a,"agent":name,"task":task,"speak":"none"});
+    let (status,first) = app.device(HERE).post("/command",Some(body.clone())).await;
+    assert_eq!(status,StatusCode::OK,"TASK-6: POST /command {body}; expected 200, got {status} {first}");
+    let args = ["command","run","--task",&task,"--agent",&name,"--json",&b];
+    let out = app.cli(&args,&[],None);
+    let second: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    assert!(out.status.success() && first["conversation"] != second["conversation"] && first["branch"] != second["branch"],
+        "TASK-6: after {body} returned {first}, expected fresh conversation and branch for {args:?}, got {out:?}");
+    for (prompt,reply) in [(&a,&first),(&b,&second)] {
+        assert!(reply["conversation"].is_string() && reply["input"] == *prompt && reply["text"].as_str().is_some_and(|t| t.contains(prompt))
+            && reply["files"].as_array().is_some_and(|a| a.contains(&json!("claude_calls.jsonl")))
+            && reply["branch"].as_str().is_some_and(|s| support::git::has_branch(repo.path(),s)),
+            "TASK-6: {task} agent {name} sent {prompt:?}; expected agent conversation, echo and call log handed back on branch, got {reply}");
+    }
+    show_chat(&app).await;
+    open_task(&app,&task).await;
+    assert!(eventually(async || entry(&app,&["Finished",&a]).await.is_some() && entry(&app,&["Finished",&b]).await.is_some()).await,
+        "TASK-6: expected both finished runs {a:?}, {b:?} under {task}; got {:?}",app.on_screen().await);
+    let row = entry(&app,&["Finished",&a]).await.unwrap();
+    let _ = desktop(app.pid(),&["press",&row.2]).await;
+    assert!(eventually(async || {
+        let screen = app.on_screen().await;
+        screen.iter().any(|s| s.contains("You said: ") && s.contains(&a)) && screen.iter().any(|s| s.starts_with("claude · ") && !s.ends_with('▾'))
+    }).await,"TASK-6: opened {a:?}; expected reply and read-only claude model footer, got {:?}",app.on_screen().await);
+    let follow = format!("direct {}",word());
+    app.type_in_chat(&follow).await;
+    let branch = first["branch"].as_str().unwrap();
+    let log = || support::git::git_ok(repo.path(),&["show",&format!("{branch}:claude_calls.jsonl")]);
+    assert!(eventually(async || log().contains(&follow)).await,"AGENT-15: typed {follow:?} in {a:?}; expected agent call on {branch}, got {}",log());
 }

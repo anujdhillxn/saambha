@@ -155,7 +155,7 @@ async fn dependent_runs_and_latest_result() {
     screen(&app,&did,&[&format!("Picked {three}"),&result(&three,&edited)],&[]).await;
     assert!(eventually(async ||app.file("query.log").lines().count()==3).await,"{did}; expected slow refresh started, got {}",app.file("query.log"));
     app.write("query",&last);
-    cli(&app,&["artifact","refresh",&slug],&[]);
+    cli(&app,&["artifacts","refresh",&slug],&[]);
     screen(&app,&did,&[&result(&last,&edited)],&[]).await;
     fs::remove_file(app.path(&format!("hold-{slow}"))).unwrap();
     assert!(eventually(async ||app.path(&format!("finished-{slow}")).exists()).await,"{did}; expected held source {slow} to finish; log {}",app.file("query.log"));

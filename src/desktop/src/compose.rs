@@ -247,9 +247,11 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
     let harnesses = harnesses(settings, preferences.clone(), &auto_compact, &skills_dir)?;
     let database = Arc::new(Database::open(&settings.database, &settings.database_tuning())?);
     let titler = Arc::new(Titler { chat: Arc::new(OpenAiChat::new(&settings.ollama_url)) });
+    let subtasks = crate::subtasks::Subtasks::new(settings.subtasks_file.clone());
+    subtasks.adopt(&settings.agents_dir.join("tasks.json"));
     Ok(Arc::new(Services {
         team: team(settings),
-        subtasks: crate::subtasks::Subtasks::new(settings.subtasks_file.clone()),
+        subtasks,
         skills_dir: skills_dir.clone(),
         refs_dir: settings.refs_dir.clone(),
         on_done_timeout: Duration::from_secs(settings.on_done_timeout),

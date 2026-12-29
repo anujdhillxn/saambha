@@ -1,6 +1,6 @@
-//! The agents' tasks: each in a conversation of its own, started by another (its parent), in a
-//! workspace of its own. Kept in <dir>/tasks.json, so a task can be continued after a restart. Once an
-//! agent replies, what it changed is handed back as a commit on a branch of its repo.
+//! The agents' tasks: each in a conversation of its own, in a workspace of its own. Kept in
+//! <dir>/tasks.json, so a task can be continued after a restart. Once an agent replies, what it changed is
+//! handed back as a commit on a branch of its repo.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,33 +16,14 @@ use crate::agents::{Agent, find};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub agent: String,
-    /// The conversation that started it, told when it replies.
-    pub parent: String,
     pub repo: PathBuf,
     /// The repo's commit it started from.
     pub rev: String,
     pub workspace: Workspace,
 }
 
-/// The conversations of the agents' tasks started from [roots], however deep (an agent's task started by
-/// another's counts too), by [parents]: each task's conversation and the one that started it.
-pub fn started_from(roots: &[String], parents: &HashMap<String, String>) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    let mut from: Vec<&str> = roots.iter().map(String::as_str).collect();
-    while let Some(parent) = from.pop() {
-        for (conversation, _) in parents.iter().filter(|(_, p)| p.as_str() == parent) {
-            if !found.contains(conversation) {
-                found.push(conversation.clone());
-                from.push(conversation);
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
 /// What came back of a task: the branch its changes are on, and the files they touch.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HandedBack {
     pub branch: String,
     pub files: Vec<String>,
@@ -87,18 +68,24 @@ impl Team {
         agent.definition.model.clone().or_else(|| self.models.get(&agent.definition.harness).cloned()).unwrap_or_default()
     }
 
-    /// Starts [name] on a task in [conversation], for [parent]: makes its workspace from its repo's
-    /// current commit. Takes a few seconds.
-    pub fn start(&self, name: &str, parent: &str, conversation: &str) -> Result<Task, String> {
-        let agents = self.agents()?;
-        let agent = agents.iter().find(|a| a.definition.name == name).ok_or_else(|| {
-            format!("there's no agent {name:?}: there are {}", agents.iter().map(|a| a.definition.name.as_str()).collect::<Vec<_>>().join(", "))
-        })?;
+    /// The agent [name], or that there's none.
+    pub fn agent(&self, name: &str) -> Result<Agent, String> {
+        let mut agents = self.agents()?;
+        match agents.iter().position(|a| a.definition.name == name) {
+            Some(at) => Ok(agents.swap_remove(at)),
+            None => Err(format!("there's no agent {name:?}: there are {}", agents.iter().map(|a| a.definition.name.as_str()).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    /// Starts [name] on a task in [conversation]: makes its workspace from its repo's current commit. Takes a
+    /// few seconds.
+    pub fn start(&self, name: &str, conversation: &str) -> Result<Task, String> {
+        let agent = self.agent(name)?;
         let rev = git(&agent.repo, &["rev-parse", "HEAD"])?.trim().to_string();
         let definition = &agent.definition;
         let workspace = Workspace::create(&agent.repo, &rev, &self.dir.join(name).join("tasks").join(conversation), name,
                                           &definition.sees(), &definition.writes)?;
-        let task = Task { agent: name.into(), parent: parent.into(), repo: agent.repo.clone(), rev, workspace };
+        let task = Task { agent: name.into(), repo: agent.repo.clone(), rev, workspace };
         self.tasks.lock().unwrap().insert(conversation.into(), task.clone());
         self.save();
         Ok(task)
@@ -129,7 +116,7 @@ impl Team {
     /// The assistant that works on the task in [conversation].
     pub fn assistant(&self, conversation: &str) -> Result<Arc<dyn Assistant>, String> {
         let task = self.task(conversation).ok_or("it isn't an agent's task")?;
-        let agent = self.agents()?.into_iter().find(|a| a.definition.name == task.agent).ok_or(format!("the agent {} is gone", task.agent))?;
+        let agent = self.agent(&task.agent)?;
         let state = self.dir.join(&task.agent);
         let inbox = state.join("inbox").join(conversation);
         std::fs::create_dir_all(&inbox).map_err(|e| format!("can't make {}'s inbox: {e}", task.agent))?;
@@ -182,15 +169,6 @@ fn clear(repo: &Path, tree: &Path) -> Result<(), String> {
 pub mod tests {
     use super::*;
 
-    #[test]
-    fn the_tasks_started_from_conversations_include_those_their_agents_started() {
-        let parents = [("a", "run"), ("b", "a"), ("c", "chat"), ("d", "c")]
-            .map(|(task, parent)| (task.to_string(), parent.to_string())).into();
-
-        assert_eq!(started_from(&["run".into()], &parents), ["a", "b"]);
-        assert!(started_from(&["other".into()], &parents).is_empty());
-    }
-
     pub const AGENT: &str = "---\nname: saambha-code\ndescription: Codes\nharness: claude\nwrites: src\nreads: specs\n---\nYou implement.\n";
 
     pub struct World {
@@ -227,7 +205,7 @@ pub mod tests {
     #[test]
     fn a_tasks_worker_runs_what_its_agent_md_says_or_is_only_named_once_that_is_gone() {
         let w = world(no_assistant());
-        w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        w.team.start("saambha-code", "conv-1").unwrap();
         let file = w.repo.join(".saambha/agents/saambha-code/AGENT.md");
 
         assert_eq!(w.team.worker("parent"), None);
@@ -242,9 +220,9 @@ pub mod tests {
     fn a_task_gets_a_workspace_of_what_its_agent_sees_and_is_kept() {
         let w = world(no_assistant());
 
-        let task = w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        let task = w.team.start("saambha-code", "conv-1").unwrap();
 
-        assert_eq!((task.agent.as_str(), task.parent.as_str(), &task.repo), ("saambha-code", "parent", &w.repo));
+        assert_eq!((task.agent.as_str(), &task.repo), ("saambha-code", &w.repo));
         assert!(task.workspace.dir.join("src/main.rs").exists() && !task.workspace.dir.join("tests").exists());
         let again = Team::new(vec![w.repo.clone()], w.dir.path().join("agents"), no_assistant(), HashMap::new());
         assert_eq!(again.task("conv-1"), Some(task));
@@ -272,8 +250,8 @@ pub mod tests {
             seen.lock().unwrap().push((prompt.to_string(), inbox.is_dir()));
             Err("none".into())
         }));
-        w.team.start("saambha-code", "parent", "conv-1").unwrap();
-        w.team.start("saambha-code", "parent", "conv-2").unwrap();
+        w.team.start("saambha-code", "conv-1").unwrap();
+        w.team.start("saambha-code", "conv-2").unwrap();
 
         let _ = w.team.assistant("conv-1");
         let _ = w.team.assistant("conv-2");
@@ -291,13 +269,13 @@ pub mod tests {
     fn there_is_no_agent_by_another_name() {
         let w = world(no_assistant());
 
-        assert_eq!(w.team.start("coder", "parent", "conv-1").unwrap_err(), "there's no agent \"coder\": there are saambha-code");
+        assert_eq!(w.team.start("coder", "conv-1").unwrap_err(), "there's no agent \"coder\": there are saambha-code");
     }
 
     #[test]
     fn what_it_changed_comes_back_as_a_commit_on_a_branch_and_again_after_more() {
         let w = world(no_assistant());
-        let task = w.team.start("saambha-code", "parent", "conv-123456789").unwrap();
+        let task = w.team.start("saambha-code", "conv-123456789").unwrap();
         std::fs::write(task.workspace.dir.join("src/main.rs"), "fn main() { serve() }\n").unwrap();
         std::fs::write(task.workspace.dir.join("specs/api.md"), "API-1: changed\n").unwrap(); // it only reads specs
 
@@ -317,7 +295,7 @@ pub mod tests {
     #[test]
     fn nothing_changed_hands_back_nothing() {
         let w = world(no_assistant());
-        w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        w.team.start("saambha-code", "conv-1").unwrap();
 
         assert_eq!(w.team.hand_back("conv-1", "Nothing").unwrap(), None);
         assert!(!git(&w.repo, &["branch", "--list"]).unwrap().contains("agents/"));
@@ -326,7 +304,7 @@ pub mod tests {
     #[test]
     fn hand_back_gets_past_what_an_earlier_one_left_behind() {
         let w = world(no_assistant());
-        let task = w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        let task = w.team.start("saambha-code", "conv-1").unwrap();
         std::fs::write(task.workspace.dir.join("src/main.rs"), "// changed\n").unwrap();
         let left = w.dir.path().join("agents/saambha-code/hand-back/conv-1");
         std::fs::create_dir_all(&left).unwrap();
@@ -348,7 +326,7 @@ pub mod tests {
             std::fs::set_permissions(hooks.join(hook), perms).unwrap();
         }
         git(&w.repo, &["config", "core.hooksPath", ".githooks"]).unwrap();
-        let task = w.team.start("saambha-code", "parent", "conv-1").unwrap();
+        let task = w.team.start("saambha-code", "conv-1").unwrap();
         std::fs::write(task.workspace.dir.join("src/main.rs"), "// changed\n").unwrap();
 
         assert!(w.team.hand_back("conv-1", "Change").unwrap().is_some());
@@ -359,7 +337,7 @@ pub mod tests {
         let w = world(no_assistant());
         let conversations = ["conv-aaaaaaaa", "conv-bbbbbbbb", "conv-cccccccc"];
         for conversation in conversations {
-            let task = w.team.start("saambha-code", "parent", conversation).unwrap();
+            let task = w.team.start("saambha-code", conversation).unwrap();
             std::fs::write(task.workspace.dir.join("src/main.rs"), format!("// {conversation}\n")).unwrap();
         }
 

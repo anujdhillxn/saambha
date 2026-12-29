@@ -241,6 +241,11 @@ async fn unknown_path_and_invalid_command_explain_the_error() {
     let path = format!("/{}", support::word());
     let (status, reply) = local.get(&path).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "API-8: GET {path}; expected 404, got {status} {reply}");
+    for path in ["/subtasks", "/subtasks/continue"] {
+        let body = json!({"text": support::word(), "parent": support::word()});
+        let (status, reply) = local.post(path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "API-8: POST {path} {body}; expected removed route 404, got {status} {reply}");
+    }
     let body = json!({"speak": "none"});
     let (status, reply) = local.post("/command", Some(body.clone())).await;
     let detail = reply["detail"].as_str().unwrap_or_default().to_lowercase();

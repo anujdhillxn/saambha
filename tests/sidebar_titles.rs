@@ -191,9 +191,9 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
         .to_string();
     let (n_rest, n_open) = (words(16), words(16));
     for task in [&n_rest, &n_open] {
-        let body = json!({"agent": name, "text": task.join(" "), "parent": parent});
-        let (status, reply) = app.device(HERE).post("/subtasks", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::OK, "test setup: sent POST /subtasks {body}; expected 200, got {status} {reply}");
+        let body = json!({"agent": name, "text": task.join(" "), "async": true, "parent": parent});
+        let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "test setup: sent POST /command {body}; expected 202, got {status} {reply}");
     }
 
     // Two long scheduled tasks.

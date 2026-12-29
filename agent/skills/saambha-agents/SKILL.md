@@ -10,9 +10,10 @@ data:
 You write the specs with the user; the agents do the rest. saambha-code changes the code and can't see the
 black-box tests; saambha-test writes and runs them and can't see the code; saambha-audit reads everything and
 changes nothing. `saambha agents` lists them. Each works in its own copy of the repo, in the background:
-`saambha subtask --agent <name> <task>` returns at once, and its reply comes back to this conversation as a message
-("[The agent ... replied ...]"), with the branch its changes are on. `saambha continue <its conversation>
-<text>` carries a task on, with an answer or more to do.
+`saambha command run --async --parent "$SAAMBHA_CONVERSATION" --agent <name> <task>` starts a task and returns at
+once with its run id and conversation, and its reply comes back to this conversation as a message
+("[The agent ... replied ...]"), with the branch its changes are on. The same with `--conversation <its
+conversation>` instead of `--agent <name>` continues a task, with an answer or more to do.
 
 Rules that hold throughout:
 - **Keep what you send short**: a few lines. The spec IDs and what to build or check, plus anything the agent
@@ -22,12 +23,10 @@ Rules that hold throughout:
   what they check. Tell it what the spec says and what to build; pass on test failures only as saambha-test
   reports them (spec ID, sent, expected, got), never test code.
 - **Nothing is passed between the agents but through you**, as their replies come.
-- **One `continue` at a time per agent, and only once it has replied to the last.** Two overlapping runs share its copy and trip over each other (one reports "someone else is editing"). Check first: `pgrep -af "claude.*<its conversation id>" | grep -v pgrep` lists its process while it works (a bare `pgrep -f <id>` also matches your own shell).
-- **Its copy is fixed at the commit checked out when the subtask started**: spec commits made later never reach it, so quote the changed spec text in the `continue`.
-- **Don't `saambha continue` an agent that is still working**, not even to correct its task: the run goes on
-  beside the new one. Wait for its reply, or, if its work is no longer wanted, end its run (`kill` the
-  processes whose `/proc/<pid>/cwd` is its copy, `~/.local/share/saambha/agents/<agent>/tasks/<its
-  conversation>`) and start a new subtask from the committed spec.
+- **Its copy is fixed at the commit checked out when its task started**: spec commits made later never reach it, so quote the changed spec text as you continue it.
+- **Don't continue an agent that is still working** (`saambha command get <run id>` says), not even to correct
+  its task: what you send waits till its run is over. Wait for its reply, or, if its work is no longer wanted,
+  stop its run (`saambha command delete <run id>`) and start a new task from the committed spec.
 
 ## A change
 
@@ -50,13 +49,13 @@ Rules that hold throughout:
    ```
    The fakes go with the build: the tests use them over saambha-test's own copy, which can be older.
    If it changed the chat panel, run `cargo test --test ui` there too (saambha-code has no display).
-4. **The tests.** Once saambha-test has its tests and there's a build in its inbox, `saambha continue` it to
+4. **The tests.** Once saambha-test has its tests and there's a build in its inbox, continue it to
    run only the new, changed, or directly relevant tests on the build (not the full suite — CI runs the full
    black-box suite sharded across 4 runners on the PR). Hand each failure it reports as a bug to saambha-code
-   (`saambha continue`, as reported), rebuild, rerun those targeted tests; repeat until they pass. A dispute
+   (continuing its task, as reported), rebuild, rerun those targeted tests; repeat until they pass. A dispute
    or question goes to whichever of you, the spec or the user, can settle it: never let one agent settle the
    other's.
-5. **The audit.** `saambha subtask --agent saambha-audit Review the task conversations <code's> and <test's>`. Tell the
+5. **The audit.** Start saambha-audit on `Review the task conversations <code's> and <test's>`. Tell the
    user what it finds. Any **Blocking** finding (weakened or tautological tests, magic numbers or other
    CLAUDE.md violations, reaching for the tests, values made to pass, unjustified test changes) stops the
    merge: send it back to the responsible agent to fix, rebuild/retest, and re-audit before merging.
@@ -90,16 +89,15 @@ if carrying on the conversation ("Back up: the buttons are the same size now."),
 
 ## Status and reset
 
-In the repo's `src/desktop/`, `curl -s --cacert ca.pem https://127.0.0.1:8765/status` gives Saambha's status, and
-`curl -s --cacert ca.pem -X POST https://127.0.0.1:8765/reset` resets the conversation.
+`saambha status` gives Saambha's status, and `saambha reset` resets the conversation.
 
 ## The code-cleanup task
 
 It runs on its own, daily. `gh pr list --repo anujdhillxn/saambha --label cleanup --state open`: with 2 or
 more open, reply that cleanup waits on review (with links) and stop. Otherwise ask saambha-audit for one
-cleanup (`saambha subtask --agent saambha-audit Find one cleanup`); when it replies, hand its task on to the agent it
+cleanup (`Find one cleanup`); when it replies, hand its task on to the agent it
 names (from a branch `cleanup/<name>`; no spec changes, as behaviour stays the same) and follow steps 3 to 6,
-but open the pull request with the `cleanup` label, run `saambha artifact refresh pull-requests` so the
+but open the pull request with the `cleanup` label, run `saambha artifacts refresh pull-requests` so the
 board of them shows it, and leave it for Anuj to review and merge. Reply in a few lines: the link, what it
 changes, and any backward-compatibility code the audit noticed elsewhere.
 
@@ -108,12 +106,12 @@ changes, and any backward-compatibility code the audit noticed elsewhere.
 It runs on its own, daily. `gh pr list --repo anujdhillxn/saambha --label bug --state open`: with 2 or
 more open, reply that bug-hunt waits on review (with links) and stop. Otherwise ask saambha-audit to hunt
 for one concrete bug:
-`saambha subtask --agent saambha-audit Find one real bug (not a style issue, not just fixed in git log): file and lines, why it fails, spec ID. Then a short fix task for saambha-code (never mentioning tests/) and, if visible from outside, a regression-test task for saambha-test (by spec ID, never quoting code).`
+`Find one real bug (not a style issue, not just fixed in git log): file and lines, why it fails, spec ID. Then a short fix task for saambha-code (never mentioning tests/) and, if visible from outside, a regression-test task for saambha-test (by spec ID, never quoting code).`
 
 When it replies: if it found no concrete bug, reply briefly and stop. Otherwise create branch `fix/<name>` in
 `~/projects/saambha` (if the bug exposes missing spec coverage, add the invariant to `specs/` and commit
 first), hand the fix task to `saambha-code` and the regression-test task to `saambha-test` (if applicable),
 and follow steps 3 to 6 — except open the pull request with the `bug` label, run
-`saambha artifact refresh pull-requests` so the board of them shows it, and leave it for Anuj to review and
+`saambha artifacts refresh pull-requests` so the board of them shows it, and leave it for Anuj to review and
 merge (do not merge or restart Saambha). Reply in a few lines: the PR link, what the bug was and how it is
 fixed, and what test covers it.

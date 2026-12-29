@@ -63,7 +63,7 @@ fn nest(conversations: &[Summary], subtasks: &Subtasks, name: &dyn Fn(&Summary) 
     };
     let started_at = |session: &str| conversations.iter().find(|c| c.session == session).map_or(0.0, |c| c.first_at);
     conversations.iter().filter(|c| !has_listed_ancestor(&c.session)).map(|top| {
-        let mut nested: Vec<SubtaskRun> = crate::agents::team::started_from(std::slice::from_ref(&top.session), parents)
+        let mut nested: Vec<SubtaskRun> = crate::subtasks::started_from(std::slice::from_ref(&top.session), parents)
             .into_iter()
             .filter(|s| listed(s))
             .map(|session| SubtaskRun {
@@ -275,7 +275,7 @@ pub(super) fn gather(conversations: &[Summary], first: &First, page: Option<Page
         Some(task) => task_title(&task.name),
         None => crate::ui::chat::title(&summary.title, || (first.said)(&summary.session)),
     };
-    let started = |runs: &[String]| crate::agents::team::started_from(runs, &subtasks.parents);
+    let started = |runs: &[String]| crate::subtasks::started_from(runs, &subtasks.parents);
     let started_at = |session: &str| conversations.iter().find(|c| c.session == session).map_or(0.0, |c| c.first_at);
     let conversation = current.as_deref().and_then(|current| conversations.iter().find(|c| c.session == current)).zip(page)
         .map(|(summary, page)| Opened { session: summary.session.clone(), title: name(summary), first_at: summary.first_at, page });

@@ -113,7 +113,7 @@ async fn cli_and_http_share_revisions_and_order() {
     for i in [1,0,2] {
         let doc = document();
         app.write("body.json",&doc["body"].to_string());
-        cli(&app,&["artifact","set",&slugs[i],"--title",&titles[i],app.path("body.json").to_str().unwrap()],&[]);
+        cli(&app,&["artifacts","set",&slugs[i],"--title",&titles[i],app.path("body.json").to_str().unwrap()],&[]);
         let got = get(&app,&format!("/{}",slugs[i]),200).await;
         assert!(got["body"]==doc["body"] && got["data"]==json!({}) && got["subtitle"]=="" && got["updated_at"].is_number(),
             "ART-2: CLI set {} from {doc}; expected body and empty subtitle; got {got}",slugs[i]);
@@ -121,13 +121,13 @@ async fn cli_and_http_share_revisions_and_order() {
     }
     summaries.reverse();
     assert_eq!(get(&app,"",200).await,json!(summaries),"ART-2: GET list expected case-insensitive title then slug");
-    cli(&app,&["artifact","list"],&[&titles[0],&titles[1],&titles[2]]);
+    cli(&app,&["artifacts","list"],&[&titles[0],&titles[1],&titles[2]]);
     let slug = &slugs[0];
     let doc = document();
     put(&app,slug,&doc,200).await;
-    cli(&app,&["artifact","get",slug,"--version","1"],&[&titles[0]]);
-    cli(&app,&["artifact","get",slug],&[doc["title"].as_str().unwrap()]);
-    cli(&app,&["artifact","delete",slug],&[]);
+    cli(&app,&["artifacts","get",slug,"--version","1"],&[&titles[0]]);
+    cli(&app,&["artifacts","get",slug],&[doc["title"].as_str().unwrap()]);
+    cli(&app,&["artifacts","delete",slug],&[]);
     get(&app,&format!("/{slug}"),404).await;
     stored(&app,slug,&[]);
 }
@@ -186,7 +186,7 @@ async fn live_sidebar_delete_and_undo() {
     assert_eq!(old["body"],first["body"],"ART-3: Undo {slug} expected v1 {first}, got {old}");
     act(&app,&["pick",title(&second)]).await;
     screen(&app,"ART-14: reopened after Undo",&[body(&second),&message],&[]).await;
-    cli(&app,&["artifact","delete",&slug],&[]);
+    cli(&app,&["artifacts","delete",&slug],&[]);
     screen(&app,"CLI deleted open artifact",&["Send"],&[title(&second),body(&second)]).await;
     let empty = eventually(async || app.on_screen().await.iter().any(|s|s=="No artifacts")).await;
     assert!(empty && pending.iter().any(|s|s=="No artifacts"),
@@ -305,7 +305,7 @@ async fn stdin_and_default_cap() {
     app.write("data.json",&doc["data"].to_string());
     let path = app.path("data.json");
     app.write("stdin",&doc["body"].to_string());
-    let args = ["artifact","set",&slug,"--data",path.to_str().unwrap(),"--title",title(&doc),"--subtitle",doc["subtitle"].as_str().unwrap()];
+    let args = ["artifacts","set",&slug,"--data",path.to_str().unwrap(),"--title",title(&doc),"--subtitle",doc["subtitle"].as_str().unwrap()];
     let out = app.cli_command(&args,&[],None).stdin(std::fs::File::open(app.path("stdin")).unwrap()).output().unwrap();
     assert!(out.status.success(),"ART-2: {args:?} stdin {}; expected success, got {out:?}",doc["body"]);
     let got = get(&app,&format!("/{slug}"),200).await;
