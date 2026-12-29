@@ -40,24 +40,31 @@ async fn live_notes_follow_tools_and_conversations() {
     let grown = format!("{first}{more}");
     activity(&app, "second ACTIVE prose delta", &[&grown], &[]).await;
     step(&app,1,3,1,"DONE",json!({"text_delta":"."})).await;
+    let draft = word();
+    let partial = format!(r#"{{"reply":{{"type":"text","text":"{draft}"#);
+    step(&app, 1, 4, 2, "ACTIVE", json!({"text_delta":partial})).await;
+    shown(&app, &partial, &[&draft], &["Thinking"]).await;
+
     let tool = word();
     let command = json!({"tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":format!("echo {tool}")}}});
-    step(&app,1,4,2,"ACTIVE",command.clone()).await;
-    step(&app,1,5,2,"DONE",command).await;
+    step(&app,1,5,3,"ACTIVE",command.clone()).await;
+    let sent = format!("{partial} followed by ACTIVE {command}");
+    activity(&app, &sent, &[&tool], &[&draft, "Thinking"]).await;
+    step(&app,1,6,3,"DONE",command).await;
     let next = format!("Found {}", word());
-    step(&app,1,6,3,"DONE",json!({"text_delta":next})).await;
+    step(&app,1,7,4,"DONE",json!({"text_delta":next})).await;
     let live = [&*grown, &tool, &next];
     activity(&app,"prose, echo tool, then prose",&live,&[]).await;
 
     let spoken = word();
     let visible = word();
     let answer = json!({"say":spoken,"reply":{"type":"text","text":visible}});
-    step(&app,1,7,4,"DONE",json!({"text_delta":answer.to_string()})).await;
+    step(&app,1,8,5,"DONE",json!({"text_delta":answer.to_string()})).await;
     activity(&app,&answer.to_string(),&[&visible],&[&spoken]).await;
     activity(&app,"JSON draft after notes",&live,&[&spoken]).await;
-    finish(&app,1,8,&answer).await;
+    finish(&app,1,9,&answer).await;
     let response = request.await.unwrap();
-    activity(&app,"validated reply",&[&visible],&[&first,&next,"Thinking"]).await;
+    activity(&app,"validated reply",&[&visible],&[&first,&next,&draft,&tool,"Thinking"]).await;
     assert!(eventually(async || app.spoken().trim() == spoken && app.history().iter().any(|e| e["reply"] == spoken)).await,
         "CHAT-34: notes {live:?}, answer {answer}; expected only final speech and saved reply; got {:?}, {:?}, response {response:?}", app.spoken(), app.history());
 
