@@ -83,16 +83,12 @@ impl MessageBar {
 
     fn follow_pointer(self: &Rc<Self>) {
         let motion = gtk::EventControllerMotion::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-        let moved = glib::clone!(#[weak(rename_to = buttons)] self, move |_: &gtk::EventControllerMotion, x: f64, y: f64| {
+        motion.connect_enter(glib::clone!(#[weak(rename_to = buttons)] self, move |_, x, y| buttons.crossed(Some((x, y)))));
+        motion.connect_motion(glib::clone!(#[weak(rename_to = buttons)] self, move |_, x, y| {
             buttons.pointer.set(Some((x, y)));
             buttons.update();
-        });
-        motion.connect_enter(moved.clone());
-        motion.connect_motion(moved);
-        motion.connect_leave(glib::clone!(#[weak(rename_to = buttons)] self, move |_| {
-            buttons.pointer.set(None);
-            buttons.update();
         }));
+        motion.connect_leave(glib::clone!(#[weak(rename_to = buttons)] self, move |_| buttons.crossed(None)));
         self.pane.add_controller(motion);
         let press = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         press.connect_pressed(glib::clone!(#[weak(rename_to = buttons)] self, move |_, _, _, _| {
@@ -102,6 +98,13 @@ impl MessageBar {
             glib::idle_add_local_once(glib::clone!(#[weak] buttons, move || buttons.pressing.set(false)));
         }));
         self.pane.add_controller(press);
+    }
+
+    /// The pointer came in at [pointer], or left. GTK goes on up from the widget it left once this is handled, and
+    /// crashes if that's a button taken out of the bar meanwhile, so the bar follows after.
+    fn crossed(self: &Rc<Self>, pointer: Option<(f64, f64)>) {
+        self.pointer.set(pointer);
+        glib::idle_add_local_once(glib::clone!(#[weak(rename_to = buttons)] self, move || buttons.update()));
     }
 
     fn follow_focus(self: &Rc<Self>) {

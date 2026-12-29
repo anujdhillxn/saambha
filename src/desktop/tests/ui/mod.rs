@@ -73,7 +73,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 56] = [
+    let checks: [(&str, Check); 57] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -106,6 +106,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("send_stop_and_pause_are_one_size", send_stop_and_pause_are_one_size),
         ("messages_can_be_copied", messages_can_be_copied),
         ("a_messages_buttons_show_below_it", a_messages_buttons_show_below_it),
+        ("a_messages_buttons_outlast_the_pointer_leaving", a_messages_buttons_outlast_the_pointer_leaving),
         ("one_line_messages_in_a_row_have_room_for_their_buttons", one_line_messages_in_a_row_have_room_for_their_buttons),
         ("a_messages_buttons_are_reached_by_keyboard", a_messages_buttons_are_reached_by_keyboard),
         ("messages_are_copied_and_used_again", messages_are_copied_and_used_again),
