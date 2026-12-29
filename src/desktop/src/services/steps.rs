@@ -88,6 +88,8 @@ impl StepTracker {
                 move_on();
                 self.show(|status| status.set_task(&self.conversation, &format!("Running {tool}")));
                 *streaming_note = false;
+                self.stream.send_replace(String::new()); // else a redraw still due brings the draft back
+                self.show(|status| status.draft(&self.conversation, None));
                 steps.push(Step { note: false, what: tool, done: false });
             }
         }
@@ -151,6 +153,21 @@ mod tests {
         assert_eq!(tracker.taken("claude").steps, ["read", "edit"]);
         status.done("c1");
         assert!(status.activity().work_in("c1").is_none());
+    }
+
+    // CHAT-33
+    #[test]
+    fn a_tool_call_clears_the_live_draft_and_what_it_was_drawn_from() {
+        let status = Arc::new(Status::new());
+        let tracker = StepTracker::new(status.clone(), "c1");
+        tracker.on_event(Event::Delta { start: true, text: r#"{"say":"Looking"#.into() });
+        status.draft("c1", Some(json_blocks::Component::Text { text: "Looking".into() }));
+        assert!(status.activity().drafts.contains_key("c1"));
+
+        tracker.on_event(Event::ToolUse("read".into()));
+
+        assert!(status.activity().drafts.is_empty());
+        assert!(tracker.stream.borrow().is_empty());
     }
 
     #[test]
