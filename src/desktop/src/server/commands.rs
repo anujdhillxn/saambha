@@ -19,8 +19,8 @@ pub enum State {
 
 struct Entry {
     state: State,
-    /// Whether the dot and the chat show it, so the desktop's stop stops it.
-    shown: bool,
+    /// Whether it's a command on the desktop, which the desktop's stop stops.
+    desktop: bool,
     stop: Arc<Notify>,
 }
 
@@ -30,20 +30,20 @@ pub struct Commands {
 }
 
 impl Commands {
-    /// A command started, [shown] or not, that [stop] stops: its id.
-    pub fn start(&self, shown: bool, stop: Arc<Notify>) -> String {
+    /// A command started, on the [desktop] or not, that [stop] stops: its id.
+    pub fn start(&self, desktop: bool, stop: Arc<Notify>) -> String {
         let mut entries = self.entries.lock().unwrap();
         entries.0 += 1;
         let id = format!("run-{}", entries.0);
-        entries.1.insert(id.clone(), Entry { state: State::Running, shown, stop });
+        entries.1.insert(id.clone(), Entry { state: State::Running, desktop, stop });
         id
     }
 
-    /// The command [id] came to [state], unless it was cancelled first.
-    pub fn finish(&self, id: &str, state: State) {
-        if let Some(entry) = self.entries.lock().unwrap().1.get_mut(id).filter(|entry| entry.state == State::Running) {
-            entry.state = state;
-        }
+    /// The command [id] came to [state], unless it was cancelled first: whether it did.
+    pub fn finish(&self, id: &str, state: State) -> bool {
+        let mut entries = self.entries.lock().unwrap();
+        let running = entries.1.get_mut(id).filter(|entry| entry.state == State::Running);
+        running.map(|entry| entry.state = state).is_some()
     }
 
     /// Stops the command [id] if it's running: whether there's one.
@@ -57,9 +57,9 @@ impl Commands {
         true
     }
 
-    /// Stops the commands running that are shown, as the desktop's stop does.
-    pub fn cancel_shown(&self) {
-        for entry in self.entries.lock().unwrap().1.values_mut().filter(|entry| entry.shown && entry.state == State::Running) {
+    /// Stops the desktop's commands running, as its stop does.
+    pub fn cancel_desktop(&self) {
+        for entry in self.entries.lock().unwrap().1.values_mut().filter(|entry| entry.desktop && entry.state == State::Running) {
             entry.state = State::Cancelled;
             entry.stop.notify_one();
         }
@@ -87,9 +87,9 @@ mod tests {
         let (done, cancelled) = (commands.start(true, Arc::default()), commands.start(true, Arc::default()));
         assert_eq!(commands.get(&done), Some(json!({"id": done, "status": "running"})));
 
-        commands.finish(&done, State::Done(json!({"text": "Hi"})));
+        assert!(commands.finish(&done, State::Done(json!({"text": "Hi"}))));
         assert!(commands.cancel(&cancelled));
-        commands.finish(&cancelled, State::Done(json!({"text": "Late"})));
+        assert!(!commands.finish(&cancelled, State::Done(json!({"text": "Late"}))));
         assert!(commands.cancel(&done)); // already finished: left as it was
 
         assert_eq!(commands.get(&done), Some(json!({"id": done, "status": "done", "result": {"text": "Hi"}})));
@@ -99,14 +99,14 @@ mod tests {
     }
 
     #[test]
-    fn the_desktops_stop_cancels_only_the_commands_shown() {
+    fn the_desktops_stop_cancels_only_its_commands() {
         let commands = Commands::default();
-        let (shown, hidden) = (commands.start(true, Arc::default()), commands.start(false, Arc::default()));
+        let (desktop, other) = (commands.start(true, Arc::default()), commands.start(false, Arc::default()));
 
-        commands.cancel_shown();
+        commands.cancel_desktop();
 
-        assert_eq!(commands.get(&shown).unwrap()["status"], "cancelled");
-        assert_eq!(commands.get(&hidden).unwrap()["status"], "running");
+        assert_eq!(commands.get(&desktop).unwrap()["status"], "cancelled");
+        assert_eq!(commands.get(&other).unwrap()["status"], "running");
     }
 
     #[tokio::test]

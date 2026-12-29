@@ -7,42 +7,109 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::agent::McpServer;
-use crate::agent::reply::Reply;
+use crate::agent::harnesses::Overrides;
+use crate::agent::{McpServer, Options};
+use crate::runs::Outcome;
+use crate::services::{Command, Source};
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Speak {
+    #[default]
+    Desktop,
+    None,
+}
+
+fn yes() -> bool {
+    true
+}
 
 #[derive(Deserialize)]
 pub(super) struct CommandRequest {
-    pub(super) text: String,
-    /// "desktop": speak the reply here; "none": the app speaks it.
+    text: String,
+    /// Where the reply is spoken: here, or not at all.
     #[serde(default)]
-    pub(super) speak: Option<String>,
-    /// Typed, not spoken (e.g. `saambha ask`): answered in full, not made for speech.
+    speak: Speak,
+    /// Typed, not spoken (e.g. `saambha command run`): answered in full, not made for speech.
     #[serde(default)]
-    pub(super) typed: bool,
-    /// Run as this task, in its own conversation (`saambha task <name> ...`).
+    typed: bool,
+    agent: Option<String>,
+    conversation: Option<String>,
+    parent: Option<String>,
+    task: Option<String>,
+    #[serde(default = "yes")]
+    interrupt_speech: bool,
+    #[serde(default = "yes")]
+    ui: bool,
+    #[serde(default = "yes")]
+    history: bool,
     #[serde(default)]
-    pub(super) task: Option<String>,
-    pub(super) interrupt_speech: Option<bool>,
-    pub(super) ui: Option<bool>,
-    pub(super) history: Option<bool>,
-    pub(super) raw: Option<bool>,
-    #[serde(rename = "async")]
-    pub(super) background: Option<bool>,
-    pub(super) system_prompt: Option<String>,
-    pub(super) harness: Option<String>,
-    pub(super) model: Option<String>,
-    pub(super) effort: Option<String>,
+    raw: bool,
+    #[serde(default, rename = "async")]
+    pub(super) background: bool,
+    system_prompt: Option<String>,
+    harness: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
     /// Checked here, so a wrong one is a 400 like the other options' wrong values.
-    pub(super) max_turns: Option<Value>,
-    pub(super) tools: Option<Vec<String>>,
-    pub(super) mcp_servers: Option<Value>,
+    max_turns: Option<Value>,
+    tools: Option<Vec<String>>,
+    mcp_servers: Option<Value>,
 }
 
 impl CommandRequest {
-    /// Whether it sets an option for this run only.
-    pub(super) fn overrides(&self) -> bool {
-        self.system_prompt.is_some() || self.harness.is_some() || self.model.is_some() || self.effort.is_some()
-            || self.max_turns.is_some() || self.tools.is_some() || self.mcp_servers.is_some()
+    /// The command it asks for, or why what it combines can't be.
+    pub(super) fn command(self) -> Result<Command, String> {
+        let text = self.text.trim().to_string();
+        if text.is_empty() {
+            return Err("Empty command".into());
+        }
+        let overrides = [
+            ("harness", self.harness.is_some()), ("model", self.model.is_some()), ("effort", self.effort.is_some()),
+            ("system_prompt", self.system_prompt.is_some()), ("max_turns", self.max_turns.is_some()),
+            ("tools", self.tools.is_some()), ("mcp_servers", self.mcp_servers.is_some()),
+        ];
+        let raw = ("raw", self.raw);
+        let forgotten = ("history: false", !self.history);
+        let (parent, conversation) = (("parent", self.parent.is_some()), ("conversation", self.conversation.is_some()));
+        let apart = |what: &str, given: bool, others: &[(&str, bool)]| match others.iter().find(|(_, other)| given && *other) {
+            Some((other, _)) => Err(format!("{what} can't be combined with {other}")),
+            None => Ok(()),
+        };
+        apart("task", self.task.is_some(), &[forgotten, raw, ("async", self.background), parent, conversation])?;
+        apart("task", self.task.is_some(), &overrides)?;
+        apart("agent", self.agent.is_some(), &[conversation, raw])?;
+        apart("agent", self.agent.is_some(), &overrides)?;
+        apart("parent", self.parent.is_some(), &[forgotten, raw])?;
+        apart("conversation", self.conversation.is_some(), &[forgotten])?;
+        if self.parent.as_ref().is_some_and(|parent| parent.trim().is_empty()) {
+            return Err("parent is empty".into());
+        }
+        if self.parent.is_some() && !self.background {
+            return Err("parent needs async: a subtask runs in the background".into());
+        }
+        Ok(Command {
+            text,
+            speak: self.speak == Speak::Desktop,
+            source: if self.typed { Source::Typed } else { Source::Spoken },
+            interrupt_speech: self.interrupt_speech,
+            ui: self.ui,
+            history: self.history,
+            raw: self.raw,
+            agent: self.agent,
+            conversation: self.conversation,
+            parent: self.parent,
+            task: self.task,
+            overridden: overrides.iter().any(|(_, given)| *given),
+            options: Options {
+                max_turns: max_turns(self.max_turns.as_ref())?,
+                mcp_servers: mcp_servers(self.mcp_servers.as_ref())?,
+                system_prompt: self.system_prompt,
+                tools: self.tools,
+                ..Options::default()
+            },
+            overrides: Overrides { harness: self.harness, model: self.model, effort: self.effort },
+        })
     }
 }
 
@@ -56,13 +123,32 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// What a command [input] got as [reply]: only its text if [raw].
-pub(super) fn answered(input: &str, reply: &Reply, raw: bool) -> Value {
-    if raw {
-        return json!({ "input": input, "text": reply.summary });
+/// How the answer to a command reads.
+#[derive(Clone)]
+pub(super) enum Shape {
+    Reply,
+    /// Only its text.
+    Raw,
+    /// A named agent's, in its conversation.
+    Agent(String),
+}
+
+/// What a command [input] came to, or why it failed.
+pub(super) fn answered(input: &str, outcome: &Outcome, shape: Shape) -> Result<Value, String> {
+    if let Some(why) = outcome.failure() {
+        return Err(why);
     }
-    json!({ "input": input, "text": reply.summary, "details": json_blocks::saved::as_text(&reply.details),
-            "ui": json_blocks::saved::from_json(&reply.details), "next": reply.next })
+    let reply = &outcome.reply;
+    Ok(match shape {
+        Shape::Raw => json!({ "input": input, "text": reply.summary }),
+        Shape::Agent(conversation) => {
+            let handed = outcome.handed.as_ref().ok().and_then(Option::as_ref);
+            json!({ "input": input, "text": reply.summary, "conversation": conversation,
+                    "branch": handed.map(|handed| &handed.branch), "files": handed.map(|handed| handed.files.as_slice()).unwrap_or_default() })
+        }
+        Shape::Reply => json!({ "input": input, "text": reply.summary, "details": json_blocks::saved::as_text(&reply.details),
+                                "ui": json_blocks::saved::from_json(&reply.details), "next": reply.next }),
+    })
 }
 
 /// The max_turns [given], if any: a whole number, at least 1.
@@ -122,7 +208,7 @@ mod tests {
 
     use super::*;
     use crate::server::api::tests::{call, local, serve_as, soon};
-    use crate::services::fakes::world;
+    use crate::services::fakes::{picks, start, world};
 
     // CMD-1
     #[tokio::test]
@@ -173,7 +259,8 @@ mod tests {
                       json!({"mcp_servers": {"x": {"command": "a", "args": [1]}}}), json!({"mcp_servers": {"x": {"url": "https://a", "headers": {"A": 1}}}}),
                       json!({"mcp_servers": {"x y": {"command": "a"}}}),
                       json!({"task": "job-search", "history": false}), json!({"task": "job-search", "raw": true}),
-                      json!({"task": "job-search", "async": true}), json!({"task": "job-search", "model": "haiku"})] {
+                      json!({"task": "job-search", "async": true}), json!({"task": "job-search", "model": "haiku"}),
+                      json!({"task": "job-search", "parent": "p", "async": true}), json!({"task": "job-search", "conversation": "c"})] {
             let mut request = wrong.clone();
             request["text"] = json!("hi");
             assert_eq!(call(&w, Method::POST, "/command", Some(request), local()).await.0, StatusCode::BAD_REQUEST, "{wrong}");
@@ -182,6 +269,68 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(reply["detail"].as_str().unwrap().contains("max_turns"), "{reply}");
         assert!(w.assistant.asked.lock().unwrap().is_empty() && w.claude.asked.lock().unwrap().is_empty());
+    }
+
+    // CMD-5, SUBTASK-3, SUBTASK-6
+    #[tokio::test]
+    async fn agents_conversations_and_parents_are_checked_before_anything_starts() {
+        let w = world();
+        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let send = |request: Value| call(&w, Method::POST, "/command", Some(request), local());
+        let of_agent = send(json!({"text": "Look", "agent": "saambha-code"})).await.1["conversation"].clone();
+        let own = start(&w, json!({"text": "hi"})).await["conversation"].clone();
+        soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
+        let known = (w.services.team.tasks().len(), w.agent.asked.lock().unwrap().len());
+
+        let mut wrong = vec![
+            json!({"agent": "coder"}), json!({"agent": "saambha-code", "raw": true}), json!({"agent": "saambha-code", "conversation": of_agent}),
+            json!({"parent": "p"}), json!({"parent": " ", "async": true}), json!({"parent": "p", "async": true, "history": false}),
+            json!({"parent": "p", "async": true, "raw": true}), json!({"parent": "p", "async": true, "harness": "nope"}),
+            json!({"parent": "p", "async": true, "conversation": own}), json!({"parent": "p", "async": true, "conversation": of_agent}),
+            json!({"conversation": "nope"}), json!({"conversation": own, "history": false}), json!({"conversation": of_agent, "raw": true}),
+        ];
+        for (option, value) in [("harness", json!("claude")), ("model", json!("haiku")), ("effort", json!("low")), ("system_prompt", json!("x")),
+                                ("max_turns", json!(1)), ("tools", json!([])), ("mcp_servers", json!({"x": {"command": "mcp"}})), ("mcp_servers", json!({}))] {
+            wrong.push(json!({"agent": "saambha-code", (option): value}));
+            wrong.push(json!({"conversation": of_agent, (option): value}));
+        }
+        for mut request in wrong {
+            request["text"] = json!("hi");
+            let (status, reply) = send(request.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{request}");
+            assert!(!reply["detail"].as_str().unwrap().is_empty());
+        }
+        assert_eq!(send(json!({"text": "hi", "speak": "loud"})).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!((w.services.team.tasks().len(), w.agent.asked.lock().unwrap().len()), known);
+        assert!(w.services.subtasks.parents().is_empty());
+        assert_eq!(w.assistant.asked.lock().unwrap().len(), 1);
+    }
+
+    // CMD-8, CHAT-16
+    #[tokio::test]
+    async fn a_conversation_is_carried_on_with_its_own_picks_and_the_open_one_left_be() {
+        let w = world();
+        w.services.harnesses.ran_with("other", &picks("claude", "haiku", "low"));
+        w.services.history.asked("hi", false, "other");
+        w.services.resume("chat");
+        let shown = w.shown_picks();
+        let send = |request: Value| call(&w, Method::POST, "/command", Some(request), local());
+
+        let (status, reply) = send(json!({"text": "Go on", "conversation": "other"})).await;
+        assert_eq!((status, reply["text"].as_str().unwrap().starts_with("You said: "), reply.get("conversation")), (StatusCode::OK, true, None));
+        assert_eq!(send(json!({"text": "Go on", "conversation": "other", "raw": true, "harness": "builtin"})).await.0, StatusCode::OK);
+
+        assert_eq!((w.claude.ran_in.lock().unwrap().clone(), w.assistant.ran_in.lock().unwrap().clone()), (vec!["other".to_string()], vec!["other".to_string()]));
+        assert_eq!((w.services.open.shown().as_deref(), w.shown_picks()), (Some("chat"), shown));
+        assert_eq!(w.services.harnesses.picks_for("other"), picks("claude", "haiku", "low"));
+    }
+
+    // CMD-3
+    #[tokio::test]
+    async fn a_background_command_names_its_conversation_unless_its_forgotten() {
+        let w = world();
+        assert_eq!(start(&w, json!({"text": "hi"})).await["conversation"], json!(w.services.open.shown()));
+        assert_eq!(start(&w, json!({"text": "hi", "history": false})).await.get("conversation"), None);
     }
 
     // CMD-3

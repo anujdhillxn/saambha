@@ -3,56 +3,63 @@
 use std::sync::Arc;
 
 use crate::agent::Options;
-use crate::agent::reply::Reply;
+use crate::agent::reply;
+use crate::runs::Outcome;
 use super::steps::StepTracker;
-use super::{Services, unsteerable};
+use super::{How, Services, unsteerable};
 
 impl Services {
-    /// Runs [text] as the task [name], in a new conversation of its own, with the picks for
-    /// tasks, leaving the chat's active picks be: the reply, kept in the history.
-    /// [stop] stops it.
-    pub async fn run_task(self: &Arc<Self>, name: &str, text: &str, stop: Arc<tokio::sync::Notify>) -> Result<Reply, String> {
-        crate::tasks::Tasks::check(name)?;
-        let conversation = (self.new_conversation_id)();
+    /// Runs [text] as the task [name] in [conversation], new and its own, kept in the history: by the named
+    /// agent it's of, or else by Saambha with the picks for tasks, leaving the chat's active picks be.
+    pub(super) async fn run_task(self: &Arc<Self>, name: &str, conversation: &str, text: &str, how: &How) -> Outcome {
+        self.tasks.record(name, conversation);
+        if self.team.task(conversation).is_some() {
+            return self.run_in(conversation, text, how).await;
+        }
         let picks = self.harnesses.task_picks();
-        let agent = self.tasks.agent(name, &picks)?;
+        let agent = match self.tasks.agent(name, &picks) {
+            Ok(agent) => agent,
+            Err(why) => return reply::error(&why).into(),
+        };
         log::info!("TASK {name} in {conversation} with {picks:?}: {text:?}");
-        let steps = StepTracker::new(self.status.clone(), &conversation);
+        let steps = if how.ui { StepTracker::new(self.status.clone(), conversation) } else { StepTracker::unshown(conversation) };
         let asked = format!("[typed] [task {name}, run on its own: nobody is watching as it runs] {text}");
-        let exchange = self.ask_in(&conversation, text, true).await;
-        self.tasks.record(name, &conversation);
-        let run = self.runs.start_with(&conversation, false, true, stop, None);
+        let exchange = self.ask_in(conversation, text, true).await;
+        let run = self.runs.start_with(conversation, false, how.ui, how.stop.clone(), None);
         run.set_unsteerable(unsteerable(&*agent));
-        self.status.set_task(&conversation, &format!("Running task {name}"));
-        let (reply, exchange) = self.steered(&conversation, &run, Some(exchange), async {
-            let answer = self.ask(&*agent, &conversation, &asked, &Options::default(), &steps, &run).await;
-            self.checked(&*agent, &conversation, answer, &Options::default(), &steps, &run).await
+        if how.ui {
+            self.status.set_task(conversation, &format!("Running task {name}"));
+        }
+        let (reply, exchange) = self.steered(conversation, &run, Some(exchange), async {
+            let answer = self.ask(&*agent, conversation, &asked, &Options::default(), &steps, &run).await;
+            self.checked(&*agent, conversation, answer, &Options::default(), &steps, &run).await
         }).await;
         let took = steps.taken(&picks.harness);
-        let saved = self.answer_in(&conversation, exchange, reply.clone(), took).await;
-        self.harnesses.ran_with(&conversation, &picks);
-        if run.answer(&reply) {
-            self.speaker.speak(&reply.summary);
+        let saved = self.answer_in(conversation, exchange, reply.clone(), took).await;
+        self.harnesses.ran_with(conversation, &picks);
+        let outcome = Outcome::from(reply);
+        if run.answer(&outcome) {
+            self.speaker.speak(&outcome.reply.summary);
         }
         drop(run);
-        self.status.finish(&conversation, saved);
-        Ok(reply)
+        if how.ui {
+            self.status.finish(conversation, saved);
+        }
+        outcome
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use crate::agent::harnesses::Role;
     use crate::agent::preferences::Preferences;
-    use crate::services::fakes::{picks, world, world_in};
+    use crate::services::fakes::{picks, run_task, world, world_in};
 
     #[tokio::test]
     async fn a_scheduled_task_shows_as_work_while_it_runs() {
         let w = world();
 
-        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+        run_task(&w.services, "job-search", "find jobs").await;
 
         assert_eq!(w.assistant.tasks.lock().unwrap()[0].as_deref(), Some("Running task job-search"));
         assert!(w.services.status.activity().working.is_empty());
@@ -68,8 +75,8 @@ mod tests {
         w.services.resume("chat"); // the chat shows a conversation that runs elsewhere
         let chats = w.shown_picks();
 
-        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
-        w.services.run_task("job-search", "find more", Arc::default()).await.unwrap();
+        run_task(&w.services, "job-search", "find jobs").await;
+        run_task(&w.services, "job-search", "find more").await;
 
         let runs = w.services.tasks.runs("job-search");
         assert_eq!(runs.len(), 2);
@@ -90,7 +97,7 @@ mod tests {
         let own = picks("claude", "haiku", "low");
         w.services.harnesses.assign(Role::Tasks, &own.pair());
 
-        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+        run_task(&w.services, "job-search", "find jobs").await;
 
         assert_eq!(w.claude.asked.lock().unwrap().len(), 1);
         assert_eq!(w.services.harnesses.picks_for(&w.services.tasks.runs("job-search")[0]), own);
@@ -101,10 +108,10 @@ mod tests {
     #[tokio::test]
     async fn switching_the_chats_harness_does_not_affect_scheduled_task_runs() {
         let w = world();
-        w.services.run_task("job-search", "find jobs", Arc::default()).await.unwrap();
+        run_task(&w.services, "job-search", "find jobs").await;
         w.switch_harness("claude");
 
-        w.services.run_task("job-search", "find more", Arc::default()).await.unwrap();
+        run_task(&w.services, "job-search", "find more").await;
 
         assert_eq!(w.services.tasks.runs("job-search").len(), 2);
         assert_eq!(w.assistant.asked.lock().unwrap().len(), 2);

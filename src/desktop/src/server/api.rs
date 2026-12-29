@@ -17,17 +17,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::agent::harnesses::Overrides;
-use crate::agent::Options;
 use crate::server::commands::State as Run;
-use crate::services::{Command, Services, Source, VoiceError};
+use crate::services::{Services, VoiceError};
 
 type Shared = State<Arc<Services>>;
 
 mod artifacts;
 mod command;
 
-use command::{CommandRequest, StopOnDrop, answered, max_turns, mcp_servers};
+use command::{CommandRequest, Shape, StopOnDrop, answered};
 
 pub fn router(services: Arc<Services>) -> Router {
     Router::new()
@@ -41,8 +39,6 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/stop", post(stop))
         .route("/watch", post(watch))
         .route("/agents", get(agents))
-        .route("/subtasks", post(subtask))
-        .route("/subtasks/continue", post(continue_subtask))
         .route("/artifacts", get(artifacts::list))
         .route("/artifacts/{slug}", get(artifacts::get).put(artifacts::put).delete(artifacts::delete))
         .route("/artifacts/{slug}/refresh", post(artifacts::refresh))
@@ -130,66 +126,41 @@ async fn voice(State(s): Shared, mut form: Multipart) -> Result<Json<Value>, Ref
 /// A run waiting for a reply stops if its client gives up; a background run is followed by its id.
 async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRejection>)
                  -> Result<Response, Refusal> {
+    let refused = |why: String| error(StatusCode::BAD_REQUEST, &why);
+    let failed = |why: String| error(StatusCode::INTERNAL_SERVER_ERROR, &why);
     let request = body(request)?;
-    let text = request.text.trim().to_string();
-    if text.is_empty() {
-        return Err(error(StatusCode::BAD_REQUEST, "Empty command"));
-    }
-    let (raw, background) = (request.raw.unwrap_or(false), request.background.unwrap_or(false));
-    let stop = Arc::new(Notify::new());
-    if let Some(task) = request.task.clone() {
-        if request.history == Some(false) || raw || background || request.overrides() {
-            return Err(error(StatusCode::BAD_REQUEST, "A task runs in its own conversation, as its own agent: it takes no history, raw, async or per-run options"));
-        }
-        let _stopped = StopOnDrop(stop.clone());
-        let reply = tokio::spawn(async move { s.run_task(&task, &text, stop).await }).await
-            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The task failed"))?
-            .map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
-        if let Some(why) = reply.error {
-            return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &why));
-        }
-        return Ok(Json(answered(request.text.trim(), &reply, false)).into_response());
-    }
-    let command = Command {
-        speak: request.speak.as_deref().unwrap_or("desktop") == "desktop",
-        source: if request.typed { Source::Typed } else { Source::Spoken },
-        interrupt_speech: request.interrupt_speech.unwrap_or(true),
-        ui: request.ui.unwrap_or(true),
-        history: request.history.unwrap_or(true),
-        raw,
-        options: Options {
-            max_turns: max_turns(request.max_turns.as_ref()).map_err(|why| error(StatusCode::BAD_REQUEST, &why))?,
-            mcp_servers: mcp_servers(request.mcp_servers.as_ref()).map_err(|why| error(StatusCode::BAD_REQUEST, &why))?,
-            system_prompt: request.system_prompt,
-            tools: request.tools,
-            ..Options::default()
-        },
-        overrides: Overrides { harness: request.harness, model: request.model, effort: request.effort },
-        text: text.clone(),
+    let background = request.background;
+    let command = s.prepare(request.command().map_err(refused)?).await.map_err(refused)?;
+    let conversation = s.place(&command).await.map_err(failed)?;
+    let shape = match s.team.task(&conversation) {
+        Some(_) => Shape::Agent(conversation.clone()),
+        None if command.raw => Shape::Raw,
+        None => Shape::Reply,
     };
-    let command = s.prepare(command).await.map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
+    let (text, stop) = (command.text.clone(), Arc::new(Notify::new()));
     if background {
-        let id = s.commands.start(command.ui, stop.clone());
-        let started = id.clone();
+        let id = s.commands.start(command.ui && command.parent.is_none(), stop.clone());
+        let mut started = json!({ "id": id });
+        if command.history || command.agent.is_some() {
+            started["conversation"] = json!(conversation);
+        }
         tokio::spawn(async move {
-            let runner = s.clone();
-            let run = tokio::spawn(async move { runner.command(command, stop).await }).await;
-            s.commands.finish(&started, match run {
-                Ok(reply) => match reply.error {
-                    Some(why) => Run::Failed(why),
-                    None => Run::Done(answered(&text, &reply, raw)),
-                },
-                Err(why) => Run::Failed(why.to_string()),
+            let (parent, ui) = (command.parent.clone(), command.ui);
+            let (runner, runs_in) = (s.clone(), conversation.clone());
+            let run = tokio::spawn(async move { runner.command(command, &runs_in, stop).await }).await.map_err(|why| why.to_string());
+            let finished = s.commands.finish(&id, match run.as_ref().map_err(Clone::clone).and_then(|outcome| answered(&text, outcome, shape)) {
+                Ok(result) => Run::Done(result),
+                Err(why) => Run::Failed(why),
             });
+            if finished && let (Some(parent), Ok(outcome)) = (parent, run) {
+                s.tell_parent(&parent, &conversation, &outcome, ui).await;
+            }
         });
-        return Ok((StatusCode::ACCEPTED, Json(json!({ "id": id }))).into_response());
+        return Ok((StatusCode::ACCEPTED, Json(started)).into_response());
     }
     let _stopped = StopOnDrop(stop.clone());
-    let reply = tokio::spawn(async move { s.command(command, stop).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
-    if let Some(why) = reply.error {
-        return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &why));
-    }
-    Ok(Json(answered(&text, &reply, raw)).into_response())
+    let outcome = tokio::spawn(async move { s.command(command, &conversation, stop).await }).await.map_err(|_| failed("The command failed".into()))?;
+    Ok(Json(answered(&text, &outcome, shape).map_err(failed)?).into_response())
 }
 
 /// How the background command [id] is going.
@@ -225,7 +196,7 @@ async fn stop(State(s): Shared, body: Bytes) -> Result<Json<Value>, Refusal> {
     match request.id {
         Some(id) => cancel(&s, &id),
         None => {
-            s.commands.cancel_shown();
+            s.commands.cancel_desktop();
             s.stop_commands();
             Ok(Json(json!({ "ok": true })))
         }
@@ -268,46 +239,6 @@ async fn agents(State(s): Shared) -> Result<Json<Value>, Refusal> {
     Ok(Json(json!(agents.iter().map(|a| json!({
         "name": a.definition.name, "description": a.definition.description, "repo": a.repo,
     })).collect::<Vec<_>>())))
-}
-
-#[derive(Deserialize)]
-struct SubtaskRequest {
-    text: String,
-    /// The conversation it's for, told what the subtask replies.
-    parent: String,
-    agent: Option<String>,
-    harness: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-}
-
-/// [text], unless it's blank.
-fn filled<'a>(text: &'a str, what: &str) -> Result<&'a str, Refusal> {
-    if text.trim().is_empty() { Err(error(StatusCode::BAD_REQUEST, &format!("{what} is empty"))) } else { Ok(text) }
-}
-
-/// Starts a subtask (`saambha subtask [--agent <name>] ... <task>`): its conversation, once it's made.
-async fn subtask(State(s): Shared, request: Result<Json<SubtaskRequest>, JsonRejection>)
-                 -> Result<Json<Value>, Refusal> {
-    let request = body(request)?;
-    let (text, parent) = (filled(&request.text, "text")?, filled(&request.parent, "parent")?);
-    let overrides = Overrides { harness: request.harness, model: request.model, effort: request.effort };
-    let conversation = s.subtask(parent, text, request.agent.as_deref(), &overrides).await.map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
-    Ok(Json(json!({ "conversation": conversation })))
-}
-
-#[derive(Deserialize)]
-struct ContinueRequest {
-    conversation: String,
-    text: String,
-}
-
-/// Carries a subtask on (`saambha continue <conversation> <text>`).
-async fn continue_subtask(State(s): Shared, request: Result<Json<ContinueRequest>, JsonRejection>)
-                          -> Result<Json<Value>, Refusal> {
-    let request = body(request)?;
-    s.continue_subtask(&request.conversation, filled(&request.text, "text")?).map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
-    Ok(Json(json!({ "conversation": request.conversation })))
 }
 
 async fn status(State(s): Shared) -> Json<Value> {
@@ -367,7 +298,7 @@ pub mod tests {
             (Method::POST, "/command"), (Method::GET, "/command/run-1"), (Method::DELETE, "/command/run-1"),
             (Method::POST, "/reset"), (Method::GET, "/status"), (Method::POST, "/restart"),
             (Method::POST, "/stop"), (Method::POST, "/watch"), (Method::GET, "/agents"),
-            (Method::POST, "/subtasks"), (Method::POST, "/subtasks/continue"), (Method::GET, "/docs"),
+            (Method::GET, "/docs"),
             (Method::GET, "/artifacts"), (Method::GET, "/artifacts/a"), (Method::PUT, "/artifacts/a"), (Method::DELETE, "/artifacts/a"),
             (Method::GET, "/artifacts/a/versions/1"), (Method::POST, "/artifacts/a/refresh"),
         ] {
@@ -378,8 +309,6 @@ pub mod tests {
             ("/stop", json!({"id": "run-1"})),
             ("/restart", json!({"args": []})),
             ("/watch", json!({"command": "true", "conversation": "c1"})),
-            ("/subtasks", json!({"text": "Code", "parent": "p"})),
-            ("/subtasks/continue", json!({"conversation": "c1", "text": "More"})),
         ] {
             assert_eq!(call(&w, Method::POST, path, Some(body), remote()).await.0, StatusCode::FORBIDDEN, "POST {path}");
         }
@@ -389,6 +318,7 @@ pub mod tests {
             ("raw", json!(false)), ("system_prompt", json!("x")), ("harness", json!("claude")),
             ("model", json!("haiku")), ("effort", json!("off")), ("max_turns", json!(1)),
             ("tools", json!([])), ("mcp_servers", json!({})), ("async", json!(false)),
+            ("agent", json!("coder")), ("conversation", json!("c1")), ("parent", json!("p")), ("task", json!("jobs")),
         ] {
             let body = json!({"text": "hi", (option): value});
             assert_eq!(call(&w, Method::POST, "/command", Some(body), remote()).await.0, StatusCode::FORBIDDEN, "{option}");
@@ -597,58 +527,14 @@ pub mod tests {
         assert_eq!(bad.0, StatusCode::BAD_REQUEST);
     }
 
-    // SUBTASK-1, SUBTASK-3, SUBTASK-4, SUBTASK-6
     #[tokio::test]
-    async fn agents_are_listed_given_subtasks_and_carried_on() {
+    async fn agents_are_listed() {
         let w = world();
         crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
 
         let (status, listed) = call(&w, Method::GET, "/agents", None, local()).await;
+
         assert_eq!((status, &listed[0]["name"], &listed[0]["description"]), (StatusCode::OK, &json!("saambha-code"), &json!("Codes")));
-        let (status, started) = call(&w, Method::POST, "/subtasks", Some(json!({"agent": "saambha-code", "text": "Code", "parent": "p"})), local()).await;
-        assert_eq!(status, StatusCode::OK);
-        let task = started["conversation"].as_str().unwrap();
-        assert!(w.services.team.task(task).is_some());
-        let body = json!({"conversation": task, "text": "More"});
-        assert_eq!(call(&w, Method::POST, "/subtasks/continue", Some(body.clone()), remote()).await.0, StatusCode::FORBIDDEN);
-        assert_eq!(call(&w, Method::POST, "/subtasks/continue", Some(body), local()).await.0, StatusCode::OK);
-    }
-
-    // SUBTASK-2, SUBTASK-4, SUBTASK-6
-    #[tokio::test]
-    async fn plain_subtasks_start_with_their_picks_and_carry_on() {
-        let w = world();
-        let (status, started) = call(&w, Method::POST, "/subtasks", Some(json!({"text": "Look it up", "parent": "p", "harness": "claude"})), local()).await;
-        assert_eq!(status, StatusCode::OK);
-        let subtask = started["conversation"].as_str().unwrap();
-        assert_eq!(w.services.harnesses.picks_for(subtask).harness, "claude");
-        assert_eq!(w.services.subtasks.parent(subtask).as_deref(), Some("p"));
-        let (status, _) = call(&w, Method::POST, "/subtasks/continue", Some(json!({"conversation": subtask, "text": "More"})), local()).await;
-        assert_eq!(status, StatusCode::OK);
-    }
-
-    // SUBTASK-3, SUBTASK-6
-    #[tokio::test]
-    async fn subtask_mistakes_say_what_is_wrong() {
-        let w = world();
-        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
-
-        let (status, reply) = call(&w, Method::POST, "/subtasks", Some(json!({"agent": "coder", "text": "Code", "parent": "p"})), local()).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(reply["detail"].as_str().unwrap().contains("no agent \"coder\""));
-        for wrong in [json!({"agent": "saambha-code", "text": "Code", "parent": "p", "harness": "claude"}),
-                      json!({"agent": "saambha-code", "text": "Code", "parent": "p", "effort": "low"}),
-                      json!({"text": "Code", "parent": "p", "harness": "nope"}),
-                      json!({"text": "Code", "parent": "p", "model": "nope"}),
-                      json!({"text": "Code", "parent": "p", "effort": "nope"}),
-                      json!({"text": " ", "parent": "p"}),
-                      json!({"text": "Code", "parent": ""}),
-                      json!({"conversation": "none", "text": "More"})] {
-            let path = if wrong.get("conversation").is_some() { "/subtasks/continue" } else { "/subtasks" };
-            assert_eq!(call(&w, Method::POST, path, Some(wrong.clone()), local()).await.0, StatusCode::BAD_REQUEST, "{wrong}");
-        }
-        assert_eq!(call(&w, Method::POST, "/subtasks", Some(json!({"text": "Code"})), local()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(w.services.subtasks.parents().is_empty());
     }
 
     #[tokio::test]

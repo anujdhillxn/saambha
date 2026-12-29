@@ -3,9 +3,10 @@
 One-shot shell commands started in the background from a conversation (`saambha watch <command>`),
 reporting back to that conversation when they finish.
 
-- **WATCH-1** `saambha watch <command>` (run from a conversation) starts `<command>` in the background
-  in the caller's working directory and returns immediately. Outside a conversation it fails without
-  starting anything.
+- **WATCH-1** `saambha watch [--conversation <id>] [--cwd <dir>] <command>` starts `<command>` in the
+  background (defaulting conversation to `SAAMBHA_CONVERSATION` and working directory to the caller's
+  current directory) and returns immediately. Without a conversation (neither `--conversation` nor
+  `SAAMBHA_CONVERSATION`) it fails without starting anything.
 - **WATCH-2** While a watched command runs, the conversation it was started from stays usable for new
   messages, shows a row for each running watch with a three-dot working indicator and the command, and the
   dot and window header show Saambha at work with the running count including it.

@@ -4,18 +4,19 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::BoxFuture;
 use crate::agent::harnesses::{Agent, Harnesses, Models};
 use crate::agent::model::ollama::Ollama;
 use crate::agent::preferences::Preferences;
 use crate::agent::steering::Steering;
+use crate::agent::reply::Reply;
 use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Options};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
-use crate::services::Services;
+use crate::services::{How, Services, Source};
 use crate::status::{Status, Step};
 use crate::voice_input::whisper::Transcriber;
 use crate::voice_output::narrator::Speaker;
@@ -313,6 +314,27 @@ impl World {
     pub fn switch_harness(&self, name: &str) {
         self.services.harnesses.switch_harness(name, self.services.open.shown().as_deref());
     }
+}
+
+/// What POST /command answers [request], which it accepts to run in the background.
+pub async fn start(w: &World, mut request: Value) -> Value {
+    use crate::server::api::tests::{call, local};
+    request["async"] = json!(true);
+    let (status, started) = call(w, axum::http::Method::POST, "/command", Some(request), local()).await;
+    assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{started}");
+    started
+}
+
+/// Starts [text] as a subtask of [parent], by [agent] if one's given: its conversation.
+pub async fn subtask(w: &World, parent: &str, text: &str, agent: Option<&str>) -> String {
+    let started = start(w, json!({"parent": parent, "text": text, "agent": agent, "speak": "none"})).await;
+    started["conversation"].as_str().unwrap().into()
+}
+
+/// Runs [text] as the task [name], in a conversation of its own: the reply.
+pub async fn run_task(services: &Arc<Services>, name: &str, text: &str) -> Reply {
+    let conversation = (services.new_conversation_id)();
+    services.run_task(name, &conversation, text, &How::desktop(Source::Task)).await.reply
 }
 
 /// Waits for [done], a while.

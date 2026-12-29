@@ -12,7 +12,7 @@ section (CHAT-10).
   `SAAMBHA_ARTIFACT_MAX_VERSIONS` (default `50`, minimum `1`) most-recent revisions remain. All artifacts
   and retained revisions persist across restarts.
 - **ART-2** Artifacts are managed over the localhost HTTPS API (`specs/api.yaml`, under API-1 and API-2)
-  and the `saambha artifact` CLI:
+  and the `saambha artifacts` CLI:
   - `GET /artifacts` returns all artifacts ordered alphabetically by `title` (case-insensitive, tie-broken by
     `slug`), each with `slug`, `title`, `subtitle`, `version`, and `updated_at`.
   - `GET /artifacts/{slug}` returns the latest revision (`slug`, `title`, `subtitle`, `body`, `data`, `version`,
@@ -27,10 +27,10 @@ section (CHAT-10).
     unknown).
   - `POST /artifacts/{slug}/refresh` reruns the artifact's sources if it is open (ART-8) and returns
     `200 {"ok": true}`, or `404` if unknown.
-  - The CLI provides `saambha artifact set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>]`
+  - The CLI provides `saambha artifacts set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>]`
     (reading `body` JSON from `<file>` or stdin, and `data` JSON from `--data`'s file),
-    `saambha artifact refresh <slug>`, `saambha artifact list`, `saambha artifact get <slug> [--version <n>]`,
-    and `saambha artifact delete <slug>`.
+    `saambha artifacts refresh <slug>`, `saambha artifacts list`, `saambha artifacts get <slug> [--version <n>]`,
+    and `saambha artifacts delete <slug>`.
 - **ART-3** The sidebar's *Artifacts* section (CHAT-10) lists all saved artifacts alphabetically by `title`
   (case-insensitive, tie-broken by `slug`), each row showing its single-line title with right-edge fade
   (CHAT-20) and optional subtitle. With no artifacts, it reads *No artifacts*. Creating, updating, or
@@ -57,7 +57,7 @@ section (CHAT-10).
   keeps the open artifact visible at full width; switching to *Conversations*, *Tasks*, or *Settings* (or
   opening a conversation or task) returns to that view. If the currently open artifact is deleted via the
   API or CLI, the main pane returns to the conversation view cleanly.
-- **ART-6** Using an artifact never changes what is stored: only a `PUT` (or `saambha artifact set`) and
+- **ART-6** Using an artifact never changes what is stored: only a `PUT` (or `saambha artifacts set`) and
   *Restore* write to it. Ticking or unticking a check, or a card's, shows at once and runs its action, if it
   has one; submitting `choices` sends the answer to that artifact's selected conversation (ART-14), with the artifact left on screen.
   Neither changes the artifact's `body`, `version`, or `updated_at`, and reopening the artifact shows its
@@ -105,7 +105,7 @@ section (CHAT-10).
   conversation, can create additional conversations from its side chat (ART-15) or receive conversations
   moved from *Conversations* (ART-17), and remembers which conversation was last selected across artifact
   switches and restarts. Permanently deleting an artifact (via `DELETE /artifacts/{slug}`,
-  `saambha artifact delete`, or when the *Delete* toast dismisses or Saambha exits, ART-3) removes its
+  `saambha artifacts delete`, or when the *Delete* toast dismisses or Saambha exits, ART-3) removes its
   conversations too; clicking *Undo* before dismissal restores both the artifact and its conversations.
 - **ART-15** While an artifact is open, the chat's top header bar (CHAT-6) has a *Chat* toggle button
   (with tooltip and accessible name) that shows or hides a side chat pane beside the artifact, separated by
@@ -121,7 +121,7 @@ section (CHAT-10).
   in the background.
 - **ART-16** Every message sent in an artifact's conversation passes the open artifact's context (`slug`,
   `title`, and viewed `version`) to the agent so requests target that artifact without naming it. Updating
-  the artifact (`PUT /artifacts/{slug}` or `saambha artifact set`) updates the artifact beside the chat in
+  the artifact (`PUT /artifacts/{slug}` or `saambha artifacts set`) updates the artifact beside the chat in
   place (ART-5).
 - **ART-17** When at least one artifact exists, a top-level conversation's row menu in *Conversations*
   (CHAT-8) offers *Open in artifact*, which opens a submenu beside the menu on hover (and on click or

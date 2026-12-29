@@ -33,7 +33,7 @@ impl Services {
     pub(super) fn carry_on_in_branch(self: Arc<Self>, conversation: String, text: String) -> crate::BoxFuture<'static, ()> {
         Box::pin(async move {
             if let Some(to) = self.branch_off(&conversation).await {
-                self.run_in(&to, &text, false, Source::Typed, &How::desktop()).await;
+                self.run_in(&to, &text, &How::desktop(Source::Typed)).await;
             }
         })
     }
@@ -115,11 +115,11 @@ impl Services {
     }
 
     /// Erases [conversation] from Saambha's history without touching the underlying harness session,
-    /// stopping any active run in it and closing it if open. Scheduled tasks' runs, and the agents' tasks
+    /// stopping any active run in it and closing it if open. Scheduled tasks' runs, and the subtasks
     /// they started, are refused.
     pub fn delete_conversation(&self, conversation: &str) -> bool {
         let runs: Vec<String> = self.tasks.list().into_iter().flat_map(|task| task.runs).collect();
-        if runs.iter().any(|run| run == conversation) || crate::agents::team::started_from(&runs, &self.subtask_parents()).iter().any(|c| c == conversation) {
+        if runs.iter().any(|run| run == conversation) || crate::subtasks::started_from(&runs, &self.subtasks.parents()).iter().any(|c| c == conversation) {
             return false;
         }
         self.speaker.stop();

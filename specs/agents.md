@@ -1,7 +1,7 @@
-# Agents' tasks
+# Named agents
 
-What the chat shows of the subtasks main Saambha hands to its agents (`saambha subtask --agent <name> <task>`),
-and what comes back from them.
+What the chat and API show of named agents (`--agent <name>` on `POST /command` / `saambha command run`,
+standalone, as a subtask, or as a scheduled task), and what comes back from them.
 
 - **AGENT-1** While an agent works on a task, its task's conversation shows each step it takes (each tool it
   runs, as for a main conversation: what it runs, and whether it's done), and once it replies, the steps
@@ -57,3 +57,10 @@ What *Settings*'s *Agents* page (CHAT-21) shows and lets the user change.
 - **AGENT-14** Each new task or follow-up uses the setting in effect when that run starts. Changing
   the switch leaves a running task's permissions unchanged. The task conversation shows the mode used
   for each run. Both modes keep separate worktrees, task histories, inboxes and branch hand-back.
+- **AGENT-15** A named agent conversation can run standalone without a parent (CMD-8), appearing top-level
+  in **Conversations** with its agent badge, or nested under a parent conversation (CHAT-19) or scheduled
+  task run (TASK-4, TASK-5, TASK-6). Sending a follow-up message from the chat input in any open named agent
+  conversation runs that agent in its worktree with its `AGENT.md` settings, sandbox mode (AGENT-11 through
+  AGENT-14), live tool steps (AGENT-1), steering (CHAT-39), and branch hand-back (AGENT-2, AGENT-3). Direct
+  chat follow-ups never wake a parent conversation; parent delivery happens only when a request specifies
+  `parent` (SUBTASK-4).

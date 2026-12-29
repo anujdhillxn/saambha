@@ -299,10 +299,10 @@ async fn an_agents_conversation_is_titled_from_its_task() {
     let repos = repo.path().to_string_lossy().into_owned();
     let (app, name) = start(&model, &[("AGENT_REPOS", &repos)]).await;
     let task = words(4).join(" ");
-    let body = json!({"agent": "worker", "text": task, "parent": format!("p-{}", word())});
-    let sent = format!("POST /subtasks {body} (as `saambha subtask --agent worker {task:?}`)");
-    let (status, reply) = app.device(HERE).post("/subtasks", Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
+    let body = json!({"agent": "worker", "text": task, "async": true});
+    let sent = format!("POST /command {body} (as `saambha command run --async --agent worker {task:?}`)");
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "CHAT-12: sent {sent}; expected 202, got {status} {reply}");
 
     assert!(eventually(async || !model.requests().is_empty()).await,
         "CHAT-12: sent {sent}; expected the agent's conversation to ask the builtin model for a title; none came");
@@ -347,8 +347,8 @@ async fn a_plain_subtasks_conversation_is_titled_from_its_task() {
         .and_then(|c| c["conversation"].as_str().map(String::from)).unwrap_or_default();
     assert!(!parent.is_empty(), "test setup: sent {sent}; expected its run given its conversation as SAAMBHA_CONVERSATION; runs: {:?}", runs(&app));
     let task = words(4).join(" ");
-    let out = app.cli(&["subtask", &task], &[("SAAMBHA_CONVERSATION", &parent)], None);
-    let ran = format!("`saambha subtask {task:?}` from conversation {parent}");
+    let out = app.cli(&["command", "run", "--async", "--parent", &parent, &task], &[("SAAMBHA_CONVERSATION", &parent)], None);
+    let ran = format!("`saambha command run --async --parent {parent} {task:?}` from conversation {parent}");
     assert!(out.status.success(), "SUBTASK-1: ran {ran}; it failed: {}", String::from_utf8_lossy(&out.stderr));
     let asked_for = async || model.requests().iter().any(|(_, r)| r["model"] == json!(name) && asked(r).contains(&task));
     assert!(eventually(asked_for).await,
