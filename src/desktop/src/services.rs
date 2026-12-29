@@ -14,7 +14,7 @@ use crate::agent::preferences::Picks;
 use crate::agent::reply::{self, Reply};
 use crate::artifact_chats::Viewed;
 use crate::refs;
-use crate::runs::{Message, Run, Runs, Turn};
+use crate::runs::{Message, Outcome, Run, Runs, Turn};
 use crate::skill_scripts;
 use crate::status::Status;
 use crate::voice_output::narrator::Speaker;
@@ -27,9 +27,9 @@ use steps::StepTracker;
 const DRAFT_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
 
 pub struct Services {
-    /// The agents main Saambha hands tasks to, and their tasks.
+    /// The named agents, and their tasks.
     pub team: crate::agents::team::Team,
-    /// The plain subtasks main Saambha starts, by their conversations.
+    /// The subtasks, Saambha's own and the agents', by their conversations.
     pub subtasks: crate::subtasks::Subtasks,
     /// The harnesses that can run commands, and the one that runs them now.
     pub harnesses: Harnesses,
@@ -86,6 +86,15 @@ pub enum Source {
     /// Handed over by another conversation, as a subtask: answered as typed, its command shown, but not
     /// one of the user's commands.
     Subtask,
+    /// A scheduled task's: its command isn't shown.
+    Task,
+}
+
+impl Source {
+    /// Whether the user didn't send it, so the chat doesn't show it.
+    fn automatic(self) -> bool {
+        matches!(self, Source::Saambha | Source::Task)
+    }
 }
 
 /// A command as the API gives it, with how it's run (specs/command.md).
@@ -99,10 +108,20 @@ pub struct Command {
     pub interrupt_speech: bool,
     /// Whether the dot and the chat show it.
     pub ui: bool,
-    /// Whether it runs in the open conversation, kept in the history, rather than on its own and forgotten.
+    /// Whether it's kept in the history, rather than run on its own and forgotten.
     pub history: bool,
+    /// The named agent it's for, in a new conversation.
+    pub agent: Option<String>,
+    /// The conversation it carries on: unless one of these says otherwise, the open one.
+    pub conversation: Option<String>,
+    /// The conversation it's a subtask of.
+    pub parent: Option<String>,
+    /// The scheduled task it's a run of.
+    pub task: Option<String>,
     /// Whether it's answered in the model's own words, without Saambha's prompt, skills or reply format.
     pub raw: bool,
+    /// Whether it gives any per-run option, even an empty one: a named agent takes none.
+    pub overridden: bool,
     /// What it runs with instead of the conversation's picks.
     pub overrides: Overrides,
     /// Its system_prompt, max_turns, tools and mcp_servers; the rest follow from the above.
@@ -111,6 +130,9 @@ pub struct Command {
 
 /// How a run goes, besides its command.
 struct How {
+    source: Source,
+    /// Whether its reply is spoken here.
+    speak: bool,
     /// Whether the dot and the chat show it.
     ui: bool,
     /// For the harness: ephemeral unless it's kept in the history.
@@ -122,9 +144,9 @@ struct How {
 }
 
 impl How {
-    /// A command on the desktop, shown and kept, with its conversation's picks.
-    fn desktop() -> How {
-        How { ui: true, options: Options::default(), stop: Arc::default(), beside: None }
+    /// A command on the desktop from [source], shown and kept, with its conversation's picks.
+    fn desktop(source: Source) -> How {
+        How { source, speak: false, ui: true, options: Options::default(), stop: Arc::default(), beside: None }
     }
 }
 
@@ -135,43 +157,7 @@ impl Services {
     pub async fn run_command(self: &Arc<Self>, text: &str, speak: bool, source: Source) -> Reply {
         let conversation = self.open.get().unwrap_or_else(|| self.start_conversation());
         self.open.open(&conversation); // and kept open a while longer
-        self.run_in(&conversation, text, speak, source, &How::desktop()).await
-    }
-
-    /// [command] as it would run, with the options it runs with, or why it can't run.
-    pub async fn prepare(&self, mut command: Command) -> Result<Command, String> {
-        command.options.raw = command.raw;
-        command.options.ephemeral = !command.history;
-        if command.overrides.any() {
-            let conversation = if command.history { self.open.get() } else { None };
-            command.options.picks = Some(self.harnesses.overridden(conversation.as_deref(), &command.overrides).await?);
-        }
-        let picks = command.options.picks.clone().unwrap_or_else(|| match command.history.then(|| self.open.get()).flatten() {
-            Some(conversation) => self.harnesses.picks_for(&conversation),
-            None if command.history => self.harnesses.picks(None),
-            None => self.harnesses.defaults(),
-        });
-        self.harnesses.assistant(&picks).check(&command.options)?;
-        Ok(command)
-    }
-
-    /// Runs [command] (as [prepare] made it) until it's done or [stop] stops it: the reply. One kept in the
-    /// history runs in the open conversation, as run_command does; one that isn't, in one of its own,
-    /// beside any other.
-    pub async fn command(self: &Arc<Self>, command: Command, stop: Arc<tokio::sync::Notify>) -> Reply {
-        if command.interrupt_speech {
-            self.speaker.stop();
-        }
-        let conversation = match command.history {
-            true => {
-                let conversation = self.open.get().unwrap_or_else(|| self.start_conversation());
-                self.open.open(&conversation);
-                conversation
-            }
-            false => (self.new_conversation_id)(),
-        };
-        let how = How { ui: command.ui, options: command.options, stop, beside: None };
-        self.run_in(&conversation, &command.text, command.speak, command.source, &how).await
+        self.run_in(&conversation, text, &How { speak, ..How::desktop(source) }).await.reply
     }
 
     /// Runs [text], from [source], as a command in [conversation], the one the chat shows (a new one if
@@ -197,7 +183,7 @@ impl Services {
                 id
             }
         };
-        self.run_in(&conversation, text, false, source, &How { beside, ..How::desktop() }).await
+        self.run_in(&conversation, text, &How { beside, ..How::desktop(source) }).await.reply
     }
 
     /// A new conversation, running with what *New conversation* picked.
@@ -208,27 +194,32 @@ impl Services {
     }
 
     /// Runs [text] as a command in [conversation], open or not, with its own picks (unless [how] gives
-    /// others): as run_command does. One that's ephemeral leaves the history be; one not shown, the dot
-    /// and the chat.
-    async fn run_in(self: &Arc<Self>, conversation: &str, text: &str, speak: bool, source: Source, how: &How) -> Reply {
+    /// others), or by the agent whose task it's of. One that's ephemeral leaves the history be; one not
+    /// shown, the dot and the chat.
+    async fn run_in(self: &Arc<Self>, conversation: &str, text: &str, how: &How) -> Outcome {
         log::info!("INPUT: {text:?}");
         let conversation = conversation.to_string();
-        let options = &how.options;
+        let (source, options) = (how.source, &how.options);
+        let agent = self.team.task(&conversation).map(|task| task.agent);
         let about = if options.raw { String::new() } else { self.about_artifact(&conversation, how.beside.as_ref()) };
         // Commands to read are marked, so the agent answers them in full instead of as speech.
         let mut asked = match source {
             _ if options.raw => text.to_string(),
+            _ if agent.is_some() => format!("{about}{text}"), // the marks are for Saambha's own prompt
             Source::Spoken => format!("{about}{text}"),
             Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
-            Source::Typed | Source::Saambha => format!("[typed] {about}{text}"),
+            Source::Typed | Source::Saambha | Source::Task => format!("[typed] {about}{text}"),
         };
         let command = how.ui && matches!(source, Source::Spoken | Source::Typed);
-        let message = (source != Source::Saambha).then(|| Message { said: text.into(), asked: asked.clone(), speak });
+        let message = (!source.automatic()).then(|| Message { said: text.into(), asked: asked.clone(), speak: how.speak });
         let mut run = self.runs.start_with(&conversation, command, how.ui, how.stop.clone(), message);
         match run.turn().await {
             Turn::Go => {}
-            Turn::Answered(reply) => return reply,
-            Turn::TakenOut => return reply::plain(TAKEN_OUT),
+            Turn::Answered(outcome) => return *outcome,
+            Turn::TakenOut => return reply::plain(TAKEN_OUT).into(),
+        }
+        if let Some(agent) = agent {
+            return self.run_agent(&agent, &conversation, text, &asked, how, run).await;
         }
         let steps = if how.ui { StepTracker::new(self.status.clone(), &conversation) } else { StepTracker::unshown(&conversation) };
         let (picks, assistant) = match &options.picks {
@@ -248,7 +239,7 @@ impl Services {
                 let from = conversation.clone();
                 asked = self.in_history(move |history| handoff(history, &from)).await + &asked;
             }
-            let exchange = self.ask_in(&conversation, text, source == Source::Saambha).await;
+            let exchange = self.ask_in(&conversation, text, source.automatic()).await;
             run.kept();
             if !started {
                 self.title(&conversation, text);
@@ -276,7 +267,8 @@ impl Services {
         let took = steps.taken(&picks.harness);
         // Kept before the panel is told the command is done, so it shows the reply.
         let saved = self.answer_in(&conversation, exchange, reply.clone(), took).await;
-        let speak = run.answer(&reply) || speak;
+        let outcome = Outcome::from(reply.clone());
+        let speak = run.answer(&outcome) || how.speak;
         drop(run);
         if how.ui {
             self.status.finish(&conversation, saved && !options.raw);
@@ -285,9 +277,9 @@ impl Services {
             self.speaker.speak(&reply.summary);
         }
         if !reply.branch.is_empty() && !options.ephemeral {
-            tokio::spawn(self.clone().carry_on_in_branch(conversation, reply.branch.clone()));
+            tokio::spawn(self.clone().carry_on_in_branch(conversation, reply.branch));
         }
-        reply
+        outcome
     }
 
     /// [work], which comes to the reply of [run] in [conversation], and the exchange it answers: [exchange], or
@@ -463,7 +455,9 @@ fn unsteerable(agent: &dyn Assistant) -> Option<&'static str> {
     (!agent.steerable()).then_some(UNSTEERABLE)
 }
 
+mod agents;
 mod artifacts;
+mod commands;
 mod conversations;
 mod output;
 mod steps;
@@ -663,7 +657,7 @@ mod tests {
         let w = world();
         w.assistant.holding.store(true, Ordering::SeqCst);
         let services = w.services.clone();
-        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs", Arc::default()).await });
+        let task = tokio::spawn(async move { fakes::run_task(&services, "job-search", "find jobs").await });
         let services = w.services.clone();
         let command = tokio::spawn(async move { services.run_command("play music", false, Source::Typed).await });
         while w.assistant.asked.lock().unwrap().len() < 2 {
@@ -674,7 +668,7 @@ mod tests {
         assert_eq!(command.await.unwrap().summary, "Stopped.");
         w.assistant.hold.notify_waiters();
 
-        assert_eq!(task.await.unwrap().unwrap().summary, "You said: [typed] [task job-search, run on its own: nobody is watching as it runs] find jobs");
+        assert_eq!(task.await.unwrap().summary, "You said: [typed] [task job-search, run on its own: nobody is watching as it runs] find jobs");
     }
 
     #[tokio::test]
@@ -682,7 +676,7 @@ mod tests {
         let w = world();
         w.assistant.holding.store(true, Ordering::SeqCst);
         let services = w.services.clone();
-        let task = tokio::spawn(async move { services.run_task("job-search", "find jobs", Arc::default()).await });
+        let task = tokio::spawn(async move { fakes::run_task(&services, "job-search", "find jobs").await });
         while w.services.status.activity().running.is_empty() {
             tokio::task::yield_now().await;
         }
@@ -691,7 +685,7 @@ mod tests {
         w.services.stop_in("other-conversation");
         w.services.stop_in(&running);
 
-        assert_eq!(task.await.unwrap().unwrap().summary, "Stopped.");
+        assert_eq!(task.await.unwrap().summary, "Stopped.");
         assert!(w.services.status.activity().running.is_empty());
     }
 

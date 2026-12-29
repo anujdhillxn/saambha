@@ -45,7 +45,7 @@ impl Services {
             Err(why) => {
                 drop(watch);
                 let message = format!("[Background command couldn't start: `{command}`]\n\n{why}");
-                self.run_in(&conversation, &message, false, Source::Saambha, &How::desktop()).await;
+                self.run_in(&conversation, &message, &How::desktop(Source::Saambha)).await;
                 return;
             }
         };
@@ -75,7 +75,7 @@ impl Services {
             Err(why) => format!("failed ({why})"),
         };
         let message = format!("[Background command {ended}: `{command}`]\n\n{output}");
-        self.run_in(&conversation, &message, false, Source::Saambha, &How::desktop()).await;
+        self.run_in(&conversation, &message, &How::desktop(Source::Saambha)).await;
     }
 }
 

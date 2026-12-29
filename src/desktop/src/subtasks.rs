@@ -1,10 +1,8 @@
-//! Plain subtasks: conversations main Saambha starts from another (its parent) to run in the background,
-//! whose replies go back to that parent. Kept in a file, so a subtask can be continued after a restart.
-//! The agents' tasks are subtasks too, kept with their workspaces by agents::team. And the request
-//! `saambha subtask` makes to start either.
+//! Subtasks: conversations started from another (its parent) to run in the background, by Saambha or a named
+//! agent, whose replies go back to that parent. Kept in a file, so a subtask can be carried on after a restart.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::kept_map::KeptMap;
 
@@ -18,61 +16,61 @@ impl Subtasks {
         Subtasks { parents: KeptMap::new(path) }
     }
 
+    /// Takes in the parents of the subtasks in [tasks], the agents' tasks file, which kept its own until
+    /// they were all kept here: without them those subtasks couldn't be told from standalone conversations.
+    pub fn adopt(&self, tasks: &Path) {
+        let kept: HashMap<String, serde_json::Value> = std::fs::read_to_string(tasks).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        for (conversation, task) in kept {
+            if let Some(parent) = task["parent"].as_str().filter(|_| self.parent(&conversation).is_none()) {
+                self.start(&conversation, parent);
+            }
+        }
+    }
+
     /// [conversation] is a subtask of [parent].
     pub fn start(&self, conversation: &str, parent: &str) {
         self.parents.insert(conversation, parent.into());
     }
 
-    /// The parent of [conversation], if it's a plain subtask.
+    /// The parent of [conversation], if it's a subtask.
     pub fn parent(&self, conversation: &str) -> Option<String> {
         self.parents.get(conversation)
     }
 
-    /// Every plain subtask's parent, by its conversation.
+    /// Every subtask's parent, by its conversation.
     pub fn parents(&self) -> HashMap<String, String> {
         self.parents.all()
     }
 }
 
-/// The flags `saambha subtask` takes before its task, each the field of the request it sets.
-const FLAGS: [&str; 4] = ["agent", "harness", "model", "effort"];
-
-/// The request `saambha subtask [--agent <name>] [--harness <h>] [--model <m>] [--effort <e>] <task>`
-/// ([args], after "subtask") makes for [parent].
-pub fn request(args: &[String], parent: &str) -> Result<serde_json::Value, String> {
-    let mut request = serde_json::json!({ "parent": parent });
-    let mut rest = args;
-    while let Some(flag) = rest.first().and_then(|arg| arg.strip_prefix("--")) {
-        let field = FLAGS.iter().find(|f| **f == flag).ok_or_else(|| format!("there's no flag --{flag}: there are --{}", FLAGS.join(", --")))?;
-        let value = rest.get(1).ok_or_else(|| format!("--{flag} needs a value"))?;
-        request[*field] = value.as_str().into();
-        rest = &rest[2..];
+/// The conversations of the subtasks started from [roots], however deep (one started by another counts
+/// too), by [parents]: each subtask's conversation and the one that started it.
+pub fn started_from(roots: &[String], parents: &HashMap<String, String>) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut from: Vec<&str> = roots.iter().map(String::as_str).collect();
+    while let Some(parent) = from.pop() {
+        for (conversation, _) in parents.iter().filter(|(_, p)| p.as_str() == parent) {
+            if !found.contains(conversation) {
+                found.push(conversation.clone());
+                from.push(conversation);
+            }
+        }
     }
-    if rest.is_empty() {
-        return Err("say what the subtask is".into());
-    }
-    request["text"] = rest.join(" ").into();
-    Ok(request)
+    found.sort();
+    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn args(line: &str) -> Vec<String> {
-        line.split(' ').map(String::from).collect()
-    }
-
-    // SUBTASK-1
     #[test]
-    fn the_flags_before_the_task_set_its_request() {
-        assert_eq!(request(&args("--harness claude --effort low Look it up"), "p").unwrap(),
-                   serde_json::json!({"parent": "p", "harness": "claude", "effort": "low", "text": "Look it up"}));
-        assert_eq!(request(&args("--agent saambha-code Fix --model x"), "p").unwrap(),
-                   serde_json::json!({"parent": "p", "agent": "saambha-code", "text": "Fix --model x"}));
-        assert!(request(&args("--colour red Paint"), "p").is_err());
-        assert!(request(&args("--agent"), "p").is_err());
-        assert!(request(&args("--agent saambha-code"), "p").is_err());
+    fn the_subtasks_started_from_conversations_include_those_they_started() {
+        let parents = [("a", "run"), ("b", "a"), ("c", "chat"), ("d", "c")]
+            .map(|(task, parent)| (task.to_string(), parent.to_string())).into();
+
+        assert_eq!(started_from(&["run".into()], &parents), ["a", "b"]);
+        assert!(started_from(&["other".into()], &parents).is_empty());
     }
 
     #[test]
@@ -84,5 +82,19 @@ mod tests {
         assert_eq!(kept.parent("child").as_deref(), Some("parent"));
         assert_eq!(kept.parent("parent"), None);
         assert_eq!(kept.parents(), HashMap::from([("child".to_string(), "parent".to_string())]));
+    }
+
+    // SUBTASK-4, CHAT-19
+    #[test]
+    fn the_parents_an_agents_tasks_file_kept_are_taken_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = dir.path().join("tasks.json");
+        std::fs::write(&tasks, r#"{"a": {"agent": "coder", "parent": "chat"}, "b": {"agent": "coder", "parent": "old"}, "c": {"agent": "coder"}}"#).unwrap();
+        let subtasks = Subtasks::new(dir.path().join("subtasks.json"));
+        subtasks.start("b", "kept");
+
+        subtasks.adopt(&tasks);
+
+        assert_eq!(subtasks.parents(), HashMap::from([("a".to_string(), "chat".to_string()), ("b".to_string(), "kept".to_string())]));
     }
 }

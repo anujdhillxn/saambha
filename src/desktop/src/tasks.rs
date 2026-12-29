@@ -2,13 +2,15 @@
 //! Tasks section.
 //!
 //! A task <name> is a systemd user timer, saambha-task-<name>.timer, whose service runs
-//! `saambha task <name> <command>`. Its run conversations are kept in <dir>/<name>.session (one per line,
+//! `saambha command run --task <name> [--agent <agent>] <command>`. Its run conversations are kept in <dir>/<name>.session (one per line,
 //! oldest first), and it runs with an agent of its own, made for what its run picks, so it doesn't wait
 //! for the conversation open in the chat.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+use gtk::glib;
 
 use crate::agent::Assistant;
 use crate::agent::preferences::Picks;
@@ -158,6 +160,14 @@ fn unit_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|line| line.trim().strip_prefix(key)?.trim_start().strip_prefix('=')).map(str::trim)
 }
 
+/// What the command line [runs] asks Saambha as the task [name], if that's what it does.
+fn asked(runs: &str, name: &str) -> Option<String> {
+    let words: Vec<String> = glib::shell_parse_argv(runs).ok()?.iter().map(|word| word.to_string_lossy().into_owned()).collect();
+    let after = words.windows(2).position(|pair| pair == ["command", "run"])? + 2;
+    let run = crate::cli::run(&words[after..]).ok()?;
+    (run.body["task"] == name).then(|| run.body["text"].as_str().map(String::from)).flatten()
+}
+
 /// A timer's OnCalendar= for people: "*:0/10" is "Every 10 minutes", "*-*-* 13:00" "Daily at 13:00".
 pub fn schedule(calendar: &str) -> String {
     if let Some(minutes) = calendar.strip_prefix("*:0/").or_else(|| calendar.strip_prefix("*:*/")) {
@@ -198,12 +208,12 @@ impl Timers for Systemd {
     fn about(&self, name: &str) -> About {
         let read = |kind| std::fs::read_to_string(self.units.join(format!("{}{name}.{kind}", self.prefix))).unwrap_or_default();
         let (timer, service) = (read("timer"), read("service"));
-        let command = unit_value(&service, "ExecStart").unwrap_or_default();
+        let runs = unit_value(&service, "ExecStart").unwrap_or_default();
         About {
             description: unit_value(&service, "Description").unwrap_or_default().to_string(),
             schedule: unit_value(&timer, "OnCalendar").map(schedule).unwrap_or_default(),
-            // what follows `saambha task <name>`, else the whole command (e.g. a script that runs it)
-            command: command.split_once(&format!(" task {name} ")).map_or(command, |(_, asked)| asked).to_string(),
+            // what it asks Saambha, else the whole command (e.g. a script that runs it)
+            command: asked(runs, name).unwrap_or_else(|| runs.to_string()),
         }
     }
 
@@ -272,11 +282,18 @@ mod tests {
     fn a_task_is_described_by_its_units() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("t-jobs.timer"), "[Timer]\nOnCalendar=*:0/10\n").unwrap();
-        std::fs::write(dir.path().join("t-jobs.service"), "[Unit]\nDescription=Find jobs\n[Service]\nExecStart=/bin/saambha task jobs Look for jobs\n").unwrap();
+        for (runs, command) in [
+            ("/bin/saambha command run --task jobs Look for jobs", "Look for jobs"),
+            ("/bin/saambha --port 9 command run --agent=scout --task jobs -- \"Look for\" jobs", "Look for jobs"),
+            ("/bin/saambha command run --task other Look", "/bin/saambha command run --task other Look"),
+            ("/home/me/check.sh --new", "/home/me/check.sh --new"),
+        ] {
+            std::fs::write(dir.path().join("t-jobs.service"), format!("[Unit]\nDescription=Find jobs\n[Service]\nExecStart={runs}\n")).unwrap();
 
-        let about = Systemd { prefix: "t-".into(), units: dir.path().into() }.about("jobs");
+            let about = Systemd { prefix: "t-".into(), units: dir.path().into() }.about("jobs");
 
-        assert_eq!(about, About { description: "Find jobs".into(), schedule: "Every 10 minutes".into(), command: "Look for jobs".into() });
+            assert_eq!(about, About { description: "Find jobs".into(), schedule: "Every 10 minutes".into(), command: command.into() });
+        }
     }
 
     #[test]

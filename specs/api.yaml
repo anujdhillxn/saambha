@@ -39,7 +39,10 @@ paths:
                 text: { type: string, minLength: 1 }
                 speak: { enum: [desktop, none], default: desktop }
                 typed: { type: boolean, default: false, description: "Typed, not spoken: answered in full, not made for speech" }
-                task: { type: string, description: "Run as this scheduled task, each run in a new conversation" }
+                agent: { type: string, description: "Run as this named agent (specs/agents.md)" }
+                conversation: { type: string, description: "Continue an existing conversation (regular, agent, or subtask)" }
+                parent: { type: string, minLength: 1, description: "Parent conversation to nest under and wake with the reply when done; requires async=true (specs/subtasks.md)" }
+                task: { type: string, description: "Run as this scheduled task, each run in a new conversation (combinable with agent)" }
                 interrupt_speech: { type: boolean, default: true, description: "Stop desktop speech before running" }
                 ui: { type: boolean, default: true, description: "Update the desktop dot and chat panel" }
                 history: { type: boolean, default: true, description: "Use and save conversation history/session" }
@@ -76,10 +79,13 @@ paths:
                 required: [input, text]
                 properties:
                   input: { type: string, description: The command, trimmed }
-                  text: { type: string, description: The reply to say, or raw text when raw=true }
-                  details: { type: [string, "null"], description: The rest of the reply, as text (omitted when raw=true) }
-                  ui: { description: "The rest of the reply, as a component (omitted when raw=true)" }
-                  next: { type: [string, "null"], description: The command the user would most likely send next (omitted when raw=true) }
+                  text: { type: string, description: The reply to say, raw text when raw=true, or the named agent's reply }
+                  details: { type: [string, "null"], description: The rest of the reply, as text (omitted when raw=true or for a named agent) }
+                  ui: { description: "The rest of the reply, as a component (omitted when raw=true or for a named agent)" }
+                  next: { type: [string, "null"], description: The command the user would most likely send next (omitted when raw=true or for a named agent) }
+                  conversation: { type: string, description: "The conversation ID (present for a named agent run)" }
+                  branch: { type: [string, "null"], description: "Hand-back git branch for a named agent run, or null when nothing changed" }
+                  files: { type: array, items: { type: string }, description: "Changed files handed back for a named agent run (empty when nothing changed)" }
         "202":
           description: Async run started
           content:
@@ -89,6 +95,7 @@ paths:
                 required: [id]
                 properties:
                   id: { type: string }
+                  conversation: { type: string, description: "The run's conversation ID (present when the run has a conversation)" }
         "400": { description: Empty command, invalid option, incompatible combination, or unsupported option for the chosen harness }
         "500":
           description: The agent harness failed (non-zero exit, timeout, or unreachable model/MCP server)
@@ -243,48 +250,6 @@ paths:
                     name: { type: string }
                     description: { type: string }
                     repo: { type: string, description: "The repo the agent works on" }
-  /subtasks:
-    post:
-      summary: Starts a subtask in the background, in a conversation of its own (specs/subtasks.md).
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [text, parent]
-              properties:
-                text: { type: string, minLength: 1 }
-                parent: { type: string, minLength: 1, description: "The conversation its reply goes to" }
-                agent: { type: string, description: "The agent to hand it to; not with harness, model or effort" }
-                harness: { type: string }
-                model: { type: string }
-                effort: { type: string }
-      responses:
-        "200":
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Subtask" }
-        "400": { description: "Empty text or parent, an unknown agent, or picks that are invalid or combined with an agent" }
-        "422": { description: A body that isn't valid }
-  /subtasks/continue:
-    post:
-      summary: Carries a subtask on (specs/subtasks.md).
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [conversation, text]
-              properties:
-                conversation: { type: string, description: "The subtask's" }
-                text: { type: string, minLength: 1 }
-      responses:
-        "200":
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Subtask" }
-        "400": { description: Empty text or not a subtask's conversation }
-        "422": { description: A body that isn't valid }
   /artifacts:
     get:
       summary: Lists all saved artifacts ordered alphabetically by title (specs/artifacts.md, ART-2).
@@ -374,11 +339,6 @@ paths:
         "404": { description: Unknown artifact or revision }
 components:
   schemas:
-    Subtask:
-      type: object
-      required: [conversation]
-      properties:
-        conversation: { type: string, description: "The subtask's conversation" }
     ArtifactSummary:
       type: object
       required: [slug, title, subtitle, version, updated_at]

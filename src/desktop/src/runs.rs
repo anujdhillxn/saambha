@@ -8,6 +8,7 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::agent::reply::Reply;
 use crate::agent::steering::Steering;
+use crate::agents::team::HandedBack;
 use crate::status::{Status, Waiting};
 
 /// A message that starts a run, till it's in the history.
@@ -19,12 +20,33 @@ pub struct Message {
     pub speak: bool,
 }
 
+/// What a run came to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    pub reply: Reply,
+    /// What a named agent changed, if anything, or why that couldn't be handed back.
+    pub handed: Result<Option<HandedBack>, String>,
+}
+
+impl Outcome {
+    /// Why it failed, if it did.
+    pub fn failure(&self) -> Option<String> {
+        self.reply.error.clone().or_else(|| self.handed.as_ref().err().map(|why| format!("Its changes couldn't be handed back: {why}")))
+    }
+}
+
+impl From<Reply> for Outcome {
+    fn from(reply: Reply) -> Outcome {
+        Outcome { reply, handed: Ok(None) }
+    }
+}
+
 /// What a run waiting in line comes to.
 #[derive(Debug, PartialEq)]
 pub enum Turn {
     Go,
     /// The run it was given to answered it.
-    Answered(Reply),
+    Answered(Box<Outcome>),
     /// It was taken out of the line.
     TakenOut,
 }
@@ -42,7 +64,7 @@ enum Place {
 struct Entry {
     id: u64,
     conversation: String,
-    /// Whether it's the user's command on the desktop, which the hotkey's and API's stop cut off; tasks
+    /// Whether it's the user's command on the desktop, which the hotkey's and API's stop cut off; tasks, subtasks
     /// and runs that aren't shown run on.
     command: bool,
     /// Whether the dot and the chat show it.
@@ -242,12 +264,12 @@ impl Run {
         });
     }
 
-    /// Answers the messages it took with [reply]: whether one of them is to be answered aloud.
-    pub fn answer(&self, reply: &Reply) -> bool {
+    /// Answers the messages it took with [outcome]: whether one of them is to be answered aloud.
+    pub fn answer(&self, outcome: &Outcome) -> bool {
         let mut entries = self.runs.entries.lock().unwrap();
         let taken = entries.list.iter_mut().filter(|entry| entry.conversation == self.conversation && entry.place == Place::Taken);
         taken.fold(false, |speak, entry| {
-            entry.turn.take().map(|turn| turn.send(Turn::Answered(reply.clone())));
+            entry.turn.take().map(|turn| turn.send(Turn::Answered(Box::new(outcome.clone()))));
             speak || entry.message.as_ref().is_some_and(|message| message.speak)
         })
     }
@@ -357,11 +379,11 @@ mod tests {
         assert_eq!(a.steering.take().as_deref(), Some("[typed] d"));
         assert_eq!(a.given().as_deref(), Some("d"));
         a.took();
-        let reply = crate::agent::reply::plain("both");
-        a.answer(&reply);
+        let outcome = Outcome::from(crate::agent::reply::plain("both"));
+        a.answer(&outcome);
         drop(a);
 
-        assert_eq!((turn(&mut d), turn(&mut c), turn(&mut b)), (Some(Turn::Answered(reply)), Some(Turn::Go), None));
+        assert_eq!((turn(&mut d), turn(&mut c), turn(&mut b)), (Some(Turn::Answered(outcome.into())), Some(Turn::Go), None));
         drop(d);
         assert_eq!(waiting(&status), [("c".into(), true), ("b".into(), false)]);
     }

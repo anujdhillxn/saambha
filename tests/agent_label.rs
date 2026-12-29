@@ -1,6 +1,6 @@
 //! The chat footer's harness and model label on an agent's task conversation (specs/agents.md AGENT-8),
 //! from the desktop. An agent with a random name (and, for agy, a random model of the fake's) is written
-//! to a fresh repo (SAAMBHA_AGENT_REPOS) and handed a task (POST /subtasks); once it has handed back, the
+//! to a fresh repo (SAAMBHA_AGENT_REPOS) and handed a task (POST /command); once it has handed back, the
 //! app is restarted showing that task's conversation (--open-conversation) and its footer's button
 //! is read through the accessibility tree: its name, its tooltip (description) and its states, and pressed
 //! to see that no picker opens. The same is checked for a regular conversation and New conversation.
@@ -47,10 +47,10 @@ fn repo(name: &str, harness: &str, model: Option<&str>) -> (tempfile::TempDir, s
 /// (an agent that can run it), waits for its hand-back branch (AGENT-3), so it has replied.
 async fn hand_task(app: &App, repo: &Path, name: &str, hands_back: bool) -> (String, String, String) {
     let text = format!("task {} {}", word(), word());
-    let body = json!({"agent": name, "text": text, "parent": format!("p-{}", word())});
-    let sent = format!("POST /subtasks {body}");
-    let (status, reply) = app.device(HERE).post("/subtasks", Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
+    let body = json!({"agent": name, "text": text, "async": true, "parent": format!("p-{}", word())});
+    let sent = format!("POST /command {body}");
+    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "test setup: sent {sent}; expected 202, got {status} {reply}");
     let conversation = reply["conversation"].as_str().unwrap_or_else(|| panic!("test setup: sent {sent}; expected a conversation id, got {reply}")).to_string();
     if hands_back {
         let branch = format!("agents/{name}/{}", &conversation[..8.min(conversation.len())]);

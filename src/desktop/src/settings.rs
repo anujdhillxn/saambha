@@ -36,6 +36,9 @@ pub fn set_vars(overrides: Overrides, defaults: Overrides, is_set: impl Fn(&str)
     own
 }
 
+/// The commands that settings can follow, as well as go before.
+const SETTINGS_AFTER: [&str; 2] = ["settings", "listen"];
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
     /// Settings given as --name value or --name=value (e.g. --claude-model opus).
@@ -45,8 +48,7 @@ pub struct Args {
     /// --prompt: a command to run at start, typed (in the open conversation if there is one), e.g. for
     /// the agent to continue its work after a restart.
     pub prompt: String,
-    /// The other arguments. Those after a command that takes flags of its own (watch, subtask, artifact)
-    /// are all its.
+    /// The other arguments: a command, and those after it. All but SETTINGS_AFTER have flags of their own.
     pub rest: Vec<String>,
 }
 
@@ -55,7 +57,7 @@ pub fn from_args(args: &[String]) -> Result<Args, String> {
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix("--") else {
             read.rest.push(arg.clone());
-            if read.rest.len() == 1 && ["watch", "subtask", "artifact"].contains(&arg.as_str()) {
+            if !SETTINGS_AFTER.contains(&arg.as_str()) {
                 read.rest.extend(args.cloned());
                 break;
             }
@@ -235,7 +237,7 @@ settings! {
     /// The harness, model and effort picked in the chat: what new conversations start with, and what each
     /// conversation last ran with.
     preferences_file: PathBuf = |_, home: &Path| preferences_path(home),
-    /// Each plain subtask's conversation and the one that started it, told its replies.
+    /// Each subtask's conversation and the one that started it, told its replies.
     subtasks_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/subtasks.json"),
     /// Each artifact's conversations, by its slug.
     artifact_chats_file: PathBuf = |_, home: &Path| home.join(".local/share/saambha/artifact_chats.json"),
@@ -496,12 +498,10 @@ mod tests {
         assert_eq!(read(&["--effort"]), Err("--effort needs a value".into()));
         assert_eq!(read(&["--port", "8765", "watch", "gh", "pr", "checks", "--watch"]),
                    args(&[("SAAMBHA_PORT", "8765")], &["watch", "gh", "pr", "checks", "--watch"]));
-        assert_eq!(read(&["artifact", "set", "a", "--title", "A"]), args(&[], &["artifact", "set", "a", "--title", "A"]));
-        // SUBTASK-2, SUBTASK-3
-        let subtask = read(&["--port", "8765", "subtask", "--agent", "saambha-code", "--harness", "agy", "Fix", "it"]).unwrap();
-        assert_eq!(subtask.overrides, pairs(&[("SAAMBHA_PORT", "8765")]));
-        assert_eq!(crate::subtasks::request(&subtask.rest[1..], "p").unwrap(),
-                   serde_json::json!({"parent": "p", "agent": "saambha-code", "harness": "agy", "text": "Fix it"}));
+        for own in [&["artifacts", "set", "a", "--title", "A"][..], &["command", "run", "--harness", "agy", "Fix", "it"],
+                    &["restart", "--port", "9000"], &["status", "--port"]] {
+            assert_eq!(read(own), args(&[], own));
+        }
     }
 
     // CMD-7

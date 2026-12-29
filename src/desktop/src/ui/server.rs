@@ -46,7 +46,7 @@ impl Server {
             let current = beside.or_else(|| services.open.shown());
             let context = current.as_deref().and_then(|current| services.harnesses.assistant(&services.harnesses.picks_for(current)).context(current));
             let agents = services.team.tasks().into_iter().map(|(conversation, task)| (conversation, task.agent)).collect();
-            let subtasks = Subtasks { parents: services.subtask_parents(), agents };
+            let subtasks = Subtasks { parents: services.subtasks.parents(), agents };
             let worker = current.as_deref().and_then(|current| services.team.worker(current));
             let history = &services.history;
             let page = current.as_deref().map(|current| match read.filter(|read| read.session == current) {
@@ -256,9 +256,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::agent::harnesses::Overrides;
     use crate::services::Source;
-    use crate::services::fakes::{soon, world};
+    use crate::services::fakes::{soon, subtask, world};
 
     // SETUP-9
     #[tokio::test]
@@ -295,9 +294,9 @@ mod tests {
         let chat = services.chats_of_artifact("a").selected;
         services.run_in_shown(None, "mine", Source::Typed).await;
         services.run_in_shown(Some(&chat), "about it", Source::Typed).await;
-        let subtask = services.subtask(&chat, "Look it up", None, &Overrides::default()).await.unwrap();
+        let nested = subtask(&w, &chat, "Look it up", None).await;
         soon(|| w.assistant.asked.lock().unwrap().len() == 4).await;
-        assert!(services.history.has(&subtask));
+        assert!(services.history.has(&nested));
         let settings = crate::settings::Settings::new(w.dir.path(), w.dir.path(), |_| None).unwrap();
         let server = Server::new(services.clone(), Handle::current(), &settings);
         let opening = Opening { slug: "a".into(), version: None, conversation: chat.clone() };
@@ -315,7 +314,7 @@ mod tests {
         assert_eq!(listed(&beside), expected);
         let own = server.view(None, None, None).await;
         assert_eq!((own.current, own.branchable), (mine.clone(), true));
-        services.resume(&subtask);
+        services.resume(&nested);
         assert!(!server.view(None, None, None).await.branchable, "a nested subtask's");
         services.resume(mine.as_deref().unwrap());
 

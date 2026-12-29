@@ -60,6 +60,7 @@ async fn reaches(here: &support::Client, id: &str, want: &str) -> (bool, Value) 
 async fn start_async(here: &support::Client, mut body: Value) -> String {
     body["async"] = json!(true);
     let (status, reply) = here.post("/command", Some(body.clone())).await;
+    if body["history"] != false { assert!(reply["conversation"].as_str().is_some_and(|c| !c.is_empty()), "CMD-3: POST /command {body}; expected persisted conversation ID, got {reply}"); }
     assert_eq!(status, StatusCode::ACCEPTED, "CMD-3: sent POST /command {body} from this machine; expected 202 with {{\"id\"}}; got {status} {reply}");
     reply["id"].as_str().unwrap_or_else(|| panic!("CMD-3: sent POST /command {body}; expected 202 {{\"id\": \"<run_id>\"}}; got {reply}")).to_string()
 }
@@ -444,3 +445,45 @@ async fn agy_stops_at_max_turns() {
     assert!(!reply.to_string().contains(&format!("You said: {text}")), "CMD-6: sent POST /command {body} on agy, to an agent taking two turns; expected the run stopped after one turn, before its reply; got {status} {reply}; agy calls: {:?}", agy_calls(&app));
 }
 
+
+fn cli_json(app: &App, args: &[&str]) -> Value {
+    let out = app.cli(args, &[], None);
+    assert!(out.status.success(), "CMD-9: expected saambha {args:?} to succeed; got {out:?}");
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("CMD-9: expected JSON from saambha {args:?}; got {out:?}"))
+}
+
+/// CMD-3, CMD-4, CMD-9, SUBTASK-5, DOT-1
+#[tokio::test]
+async fn cli_controls_the_same_background_runs_as_https() {
+    let app = App::start("claude", &[], &[]).await;
+    let here = app.device(HERE);
+    let prompt = format!("--{}", word());
+    let reply = cli_json(&app, &["command","run","--json","--raw","--async=false","--typed=true","--ui","false",
+        "--interrupt-speech=false","--tools","","--max-turns=2","--mcp-servers","{}","--",&prompt]);
+    assert!(reply["input"] == prompt && reply["text"].as_str().is_some_and(|s| s.contains(&prompt)) && reply.get("details").is_none(),
+        "CMD-9: raw CLI run with -- {prompt}; expected raw echo, got {reply}");
+    let status = cli_json(&app, &["status"]);
+    assert!(status["ok"] == true && status["has_session"] == true, "CMD-9: status after {prompt}; expected open session, got {status}");
+    let parent = calls(&app).last().map(|c| c["conversation"].clone()).unwrap_or_default();
+    let parent = parent.as_str().unwrap_or_else(|| panic!("CMD-3: expected parent ID after {prompt}; calls {:?}", calls(&app)));
+    app.write("agent/claude_mode", "hang");
+    let child = cli_json(&app, &["command","run","--async","--json","--parent",parent,&word()]);
+    let id = child["id"].as_str().unwrap_or_else(|| panic!("CMD-9: async child of {parent}; expected run ID, got {child}"));
+    assert!(child["conversation"].is_string() && child["conversation"] != parent && eventually(async || app.descriptions().await.iter().any(|s| s.ends_with(" · 1 running"))).await,
+        "SUBTASK-5 DOT-1: expected fresh child of {parent} and one running, got {child}, {:?}", app.descriptions().await);
+    assert_eq!(cli_json(&app, &["stop"])["ok"], true, "CMD-9: stop with child {child}; expected ok");
+    let got = cli_json(&app, &["command","get",id]);
+    assert!(got["id"] == id && got["status"] == "running", "CMD-4: stop must spare child {child}; got {got}");
+    assert_eq!(cli_json(&app, &["command","delete",id])["ok"], true, "CMD-9: delete {id}; expected ok");
+    let (cancelled,last) = reaches(&here,id,"cancelled").await;
+    assert!(cancelled, "CMD-3: CLI deleted {id}; expected cancelled over HTTPS, got {last}");
+    let run = start_async(&here,json!({"text":word(),"history":false,"ui":false})).await;
+    assert_eq!(cli_json(&app,&["stop","--id",&run])["ok"],true,"CMD-9: stop --id {run}; expected ok");
+    let (cancelled,last) = reaches(&here,&run,"cancelled").await;
+    assert!(cancelled,"CMD-4: CLI stopped {run}; expected cancelled, got {last}");
+    assert_eq!(cli_json(&app,&["reset"])["ok"],true,"CMD-9: reset after {parent}; expected ok");
+    for args in [vec!["command","run","--unknown",&prompt],vec!["command","get"],vec!["command","delete",&prompt[2..]]] {
+        let out = app.cli(&args,&[],None);
+        assert!(!out.status.success() && !out.stderr.is_empty(),"CMD-9: {args:?}; expected failure with reason, got {out:?}");
+    }
+}
