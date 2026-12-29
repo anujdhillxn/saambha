@@ -280,9 +280,10 @@
   with any incomplete trailing row padded to the column count), and muted skeleton placeholders for declared
   flat-list stubs awaiting their fill (COMP-5). Images, choices, and `ref` components appear only once
   complete. When `"say"` arrives before or without `"reply"`, the draft shows `"say"` until `"reply"`
-  appears. Once the final reply passes validation, it replaces the draft; if validation fails and Saambha
-  asks the agent again, or if the run fails or stops (CHAT-5), or fails validation after retries (CHAT-25),
-  the draft clears. History and speech use only the final validated reply.
+  appears. Once the final reply passes validation, it replaces the draft; if the agent starts a tool call,
+  if validation fails and Saambha asks the agent again, or if the run fails or stops (CHAT-5), or fails
+  validation after retries (CHAT-25), the draft clears. History and speech use only the final validated
+  reply.
 - **CHAT-34** While a command runs in any harness (`agy`, `claude`, `codex`, or `builtin`), plain-text notes
   the agent emits before or between tool steps appear in the running conversation's live activity alongside
   the tool steps (CHAT-5), in the order they arrive, and switch with the conversation. A plain-text
