@@ -1,14 +1,14 @@
 use super::*;
 
-/// DOT-4
+/// DOT-4, DOT-7
 #[tokio::test]
-async fn card_opens_and_closes_whole() {
+async fn dot_snaps_and_card_opens_and_closes_whole() {
     let app = App::start("claude", &[], &[]).await;
     assert!(eventually(async || dot(&app).is_some()).await, "DOT-4: expected a dot to open the card; saw {:?}", windows(&app));
     let mut cmd = std::process::Command::new("python3");
     app.apply_display_env(&mut cmd);
     let out = cmd.arg(support("card.py")).arg(app.pid().to_string()).arg(id(&dot(&app).unwrap())).output().unwrap();
-    let frames: Vec<Vec<i64>> = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("DOT-4: could not observe opening and closing: {}", String::from_utf8_lossy(&out.stderr)));
+    let frames: Vec<Vec<i64>> = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("DOT-4, DOT-7: could not observe dot and card: {}", String::from_utf8_lossy(&out.stderr)));
     assert!(frames.len() == 1 && frames[0][4] == 255 && frames[0][6] == u32::MAX as i64,
         "DOT-4: clicked dot then Close; expected constant place, size and painted width, full alpha 255 and opacity 4294967295 from first paint through the last before disappearance; [x,y,w,h,alpha,painted width,opacity] changed as follows: {frames:?}");
 }
