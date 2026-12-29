@@ -25,3 +25,5 @@ What the dot shows of what Saambha is doing.
   beside the dot (clear of it, and no further away than the dot is wide), and the next click on the dot opens
   a closed one there. Neither that nor switching workspaces takes the keyboard from the
   window in use: the card takes it when it's opened, and when it's clicked after another window took it.
+- **DOT-7** The dot's size snaps immediately to its target with no grow or shrink transition: 1× at rest,
+  1.14× when hovered, and 0.92× when pressed.
