@@ -12,8 +12,6 @@ impl Ease {
     pub const EASE: Ease = Ease(0.25, 0.1, 0.25, 1.0);
     pub const OUT: Ease = Ease(0.0, 0.0, 0.58, 1.0);
     pub const IN_OUT: Ease = Ease(0.42, 0.0, 0.58, 1.0);
-    /// Overshoots, then settles.
-    pub const SPRING: Ease = Ease(0.3, 1.6, 0.5, 1.0);
 
     /// How far along the eased value is, [x] of the way through the time.
     pub fn at(self, x: f64) -> f64 {
@@ -81,7 +79,7 @@ mod tests {
 
     #[test]
     fn eases_start_at_nothing_and_end_at_everything() {
-        for ease in [Ease::LINEAR, Ease::EASE, Ease::OUT, Ease::IN_OUT, Ease::SPRING] {
+        for ease in [Ease::LINEAR, Ease::EASE, Ease::OUT, Ease::IN_OUT] {
             assert!(close(ease.at(0.0), 0.0) && close(ease.at(1.0), 1.0), "{ease:?}");
         }
     }
@@ -89,11 +87,6 @@ mod tests {
     #[test]
     fn linear_is_halfway_halfway_through() {
         assert!(close(Ease::LINEAR.at(0.5), 0.5));
-    }
-
-    #[test]
-    fn a_spring_overshoots() {
-        assert!((0..10).map(|i| Ease::SPRING.at(f64::from(i) / 10.0)).any(|y| y > 1.0));
     }
 
     #[test]

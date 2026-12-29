@@ -104,7 +104,7 @@ impl DotView {
     /// Whether ([x], [y]) is on the disc.
     pub fn on_disc(&self, x: f64, y: f64) -> bool {
         let (cx, cy) = (f64::from(self.area.width()) / 2.0, f64::from(self.area.height()) / 2.0);
-        (x - cx).hypot(y - cy) <= RADIUS * self.dot.borrow().scale.value(clock())
+        (x - cx).hypot(y - cy) <= RADIUS * self.dot.borrow().scale()
     }
 
     fn change(&self, change: impl FnOnce(&mut Dot, i64)) {
@@ -158,7 +158,6 @@ struct Dot {
     color_to: Rgba,
     color: Tween, // from color_from (0) to color_to (1)
     hover: Tween, // 1 hovered, for the glow and the ring
-    scale: Tween,
     opacity: Tween,
     frame: Duration,
     ticking: Option<glib::SourceId>, // the next frame's timer
@@ -176,7 +175,6 @@ impl Dot {
             color_to: color,
             color: Tween::still(1.0),
             hover: Tween::still(0.0),
-            scale: Tween::still(1.0),
             opacity: Tween::still(if away { 0.0 } else { 1.0 }),
             frame,
             ticking: None,
@@ -186,6 +184,11 @@ impl Dot {
     /// Speaking, it's a stop button while hovered.
     fn stopping(&self) -> bool {
         self.look.speaking && self.hovered
+    }
+
+    /// Its size, against its size at rest.
+    fn scale(&self) -> f64 {
+        if self.pressed { PRESSED } else if self.hovered { HOVERED } else { 1.0 }
     }
 
     /// Heads to what the look, the pointer and the button call for.
@@ -198,8 +201,6 @@ impl Dot {
             self.color.head(1.0, now, SLOW, Ease::EASE);
         }
         self.hover.head(if self.hovered { 1.0 } else { 0.0 }, now, MEDIUM, Ease::EASE);
-        let scale = if self.pressed { PRESSED } else if self.hovered { HOVERED } else { 1.0 };
-        self.scale.head(scale, now, MEDIUM, Ease::SPRING);
     }
 
     fn current_color(&self, now: i64) -> Rgba {
@@ -215,7 +216,7 @@ impl Dot {
     }
 
     fn tweening(&self, now: i64) -> bool {
-        [self.color, self.hover, self.scale, self.opacity].iter().any(|t| !t.done(now))
+        [self.color, self.hover, self.opacity].iter().any(|t| !t.done(now))
     }
 
     fn moving(&self, now: i64) -> bool {
@@ -240,7 +241,7 @@ impl Dot {
         }
         let color = self.current_color(now);
         let hover = self.hover.value(now);
-        let scale = self.scale.value(now);
+        let scale = self.scale();
         let r = RADIUS * scale;
         let seconds = (now - self.since) as f64 / 1e6;
 
@@ -422,6 +423,33 @@ mod tests {
         let step = FRAME.as_micros() as i64;
         // the hover takes MEDIUM (250 ms): frames at 100, 200 and 300 ms, when it's still
         assert_eq!(frames(&dot, now, 100), [1, 2, 3].map(|n| now + n * step));
+    }
+
+    #[test]
+    fn its_drawn_at_its_full_size_at_once_when_hovered_and_pressed() {
+        const ZOOM: f64 = 4.0;
+        let side = BOX * ZOOM as i32;
+        // the disc's radius in the first frame, along its middle row: only the disc is opaque
+        let drawn = |dot: &Dot, now: i64| {
+            let mut surface = cairo::ImageSurface::create(cairo::Format::A8, side, side).unwrap();
+            {
+                let cr = cairo::Context::new(&surface).unwrap();
+                cr.scale(ZOOM, ZOOM);
+                dot.draw(&cr, f64::from(BOX) / 2.0, f64::from(BOX) / 2.0, now);
+            }
+            let stride = surface.stride() as usize;
+            let row = side as usize / 2 * stride;
+            let opaque = surface.data().unwrap()[row..row + side as usize].iter().filter(|&&alpha| alpha >= 250).count();
+            opaque as f64 / 2.0 / ZOOM
+        };
+        let mut dot = Dot::new(look(State::Ready), false, FRAME);
+        let now = clock();
+        for (hovered, pressed, scale) in [(false, false, 1.0), (true, false, 1.14), (true, true, 0.92), (true, false, 1.14), (false, false, 1.0)] {
+            (dot.hovered, dot.pressed) = (hovered, pressed);
+            dot.retarget(now);
+            let radius = drawn(&dot, now);
+            assert!((radius - RADIUS * scale).abs() < 0.5, "hovered: {hovered}, pressed: {pressed}: {radius}");
+        }
     }
 
     #[test]
