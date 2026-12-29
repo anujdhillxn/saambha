@@ -98,8 +98,8 @@
   reply never waits on it, and the request for it is a standalone no-history request that is not part of the
   conversation or its context. Until the title comes, or if the model fails, the conversation is titled with
   its first message (whitespace collapsed). Once it comes, the sidebar and the header bar show it, and it is
-  kept across restarts. A subtask conversation (started by `saambha subtask`, plain or agent) is titled the
-  same way from the task it is given. A branched conversation keeps the title of the conversation it is
+  kept across restarts. A subtask or standalone named agent conversation is titled the
+  same way from the task or prompt it is given. A branched conversation keeps the title of the conversation it is
   branched from, and asks for none of its own. A task's conversation is titled with the task's name as words:
   its dashes as spaces, its first letter capitalised (`job-search` is *Job search*).
 - **CHAT-13** The `builtin` harness's model is the OpenAI-compatible chat completions API at
@@ -124,7 +124,7 @@
 - **CHAT-16** Every message that runs in a conversation runs with that conversation's own harness, model
   and effort (its entry in `preferences.json`, or the default picks if it has none), whichever conversation
   the chat shows: typed and spoken commands, a subtask's reply coming back to the conversation that started
-  it, a watched command finishing (WATCH-3), and `saambha continue`. Running it never changes another
+  it, a watched command finishing (WATCH-3), and follow-up commands targeting that conversation (`conversation`). Running it never changes another
   conversation's picks, nor what the chat's pickers show for the shown conversation.
 - **CHAT-17** Text typed in the chat's input and not yet sent, and pictures attached and not yet sent,
   belong to the shown conversation. Switching to another conversation shows that one's unsent text and
