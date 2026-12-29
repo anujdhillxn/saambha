@@ -26,9 +26,13 @@ fn point(world: &World, x: f32, y: f32) {
     laid_out();
 }
 
-fn leave(world: &World) {
+fn move_out(world: &World) {
     let motion: gtk::EventControllerMotion = controller(&pane(world));
     motion.emit_by_name::<()>("leave", &[]);
+}
+
+fn leave(world: &World) {
+    move_out(world);
     laid_out();
 }
 
@@ -94,6 +98,29 @@ fn on_display(world: &World, check: impl FnOnce(&mut Vec<String>)) -> Result<(),
     world._window.set_visible(false);
     world.card.set_can_target(true);
     report(problems)
+}
+
+/// CHAT-37: the buttons go once the pointer has left them, not while GTK handles it leaving: it crashes going on up
+/// from the one it left if that's out of the bar by then.
+pub(super) fn a_messages_buttons_outlast_the_pointer_leaving(world: &World) -> Result<(), String> {
+    on_display(world, |problems| {
+        let chat = find(&main_widget(world), "chat").unwrap();
+        let reply = shown_children(&chat).into_iter().rfind(|row| row.has_css_class("reply")).expect("a reply");
+        let view = chat.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().unwrap();
+        view.vadjustment().set_value(f64::from(bounds(&reply, &chat).y()));
+        laid_out();
+        point_at(world, &reply);
+        let (bar, _) = buttons(world).expect("the reply's buttons");
+        let left = bar.first_child().unwrap();
+        move_out(world);
+        if left.parent().as_ref() != Some(&bar) {
+            problems.push("the button left is taken out while the pointer leaves it".into());
+        }
+        laid_out();
+        if buttons(world).is_some() {
+            problems.push("the buttons stay with the pointer gone".into());
+        }
+    })
 }
 
 /// CHAT-37: a bar of buttons shows right below the message pointed at, at the right end of the user's and the
