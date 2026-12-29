@@ -217,18 +217,15 @@ impl Builtin {
                     args => args.clone(),
                 };
                 on_event(Event::ToolUse(super::step(name, &args)));
-                let result = match tools.iter().any(|tool| tool["function"]["name"] == name) {
-                    true if servers.has(name) => {
-                        let output = servers.call(name, &args).await;
-                        images.extend(output.images);
-                        output.text
-                    }
+                let output = match tools.iter().any(|tool| tool["function"]["name"] == name) {
+                    true if servers.has(name) => servers.call(name, &args).await,
                     true => self.tools.run(name, &args, id).await,
-                    false => format!("Error: there's no tool {name:?}"),
+                    false => format!("Error: there's no tool {name:?}").into(),
                 };
-                step.push(json!({"role": "tool", "tool_call_id": call["id"], "content": result}));
+                images.extend(output.images);
+                step.push(json!({"role": "tool", "tool_call_id": call["id"], "content": output.text}));
             }
-            // A tool's message is text only, so the images its MCP tools gave come after, as the user's.
+            // A tool's message is text only, so the images the tools gave come after, as the user's.
             if !images.is_empty() {
                 let content: Vec<Value> = [json!({"type": "text", "text": "The images the tools gave back:"})].into_iter().chain(images).collect();
                 step.push(json!({"role": "user", "content": content}));
@@ -519,6 +516,30 @@ mod tests {
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0"}},
             ]]),
         ]);
+    }
+
+    // CHAT-43
+    #[tokio::test]
+    async fn the_model_sees_an_image_it_reads_and_still_does_in_the_next_command() {
+        let fakes = Fakes::default();
+        std::fs::write(fakes.workspace.join("shot.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let chat = Arc::new(FakeChat::default());
+        chat.calls("", &[("read", json!({"path": "shot.png"})), ("bash", json!({"command": "echo hi"}))]).says("A cat");
+        let builtin = builtin(&fakes, chat.clone());
+
+        assert_eq!(ask(&builtin, "what's in shot.png?").await.0, Answer::Agent("A cat".into()));
+
+        let step = chat.last_messages()[3..].to_vec();
+        assert_eq!(step, [
+            json!({"role": "tool", "tool_call_id": "call_0", "content": "Read image file (image/png)."}),
+            json!({"role": "tool", "tool_call_id": "call_1", "content": "hi"}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "The images the tools gave back:"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+            ]}),
+        ]);
+        ask(&builtin, "what colour is it?").await;
+        assert_eq!(chat.last_messages()[3..6], step);
     }
 
     #[tokio::test]

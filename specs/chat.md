@@ -354,3 +354,12 @@
   no saved session point, a harness switched since, a point its harness has compacted away, or a session that
   can't be cut) the agent is handed the chat up to there with the next message, as when the harness
   is switched. Either way the branch opens, and can be branched again.
+
+## Built-in harness
+
+- **CHAT-43** The `builtin` harness's `read` tool reads both text files and image files (PNG, JPEG, GIF, and
+  WebP, recognised by their file headers). When `read` reads an image file, it returns a short text note as
+  the tool result (never raw binary bytes as text) and passes the image to the model as a base64 `image_url`
+  data URI content part with the image's MIME type (`image/png`, `image/jpeg`, `image/gif`, or `image/webp`)
+  so the model sees it. Its tool description states that it reads image files as well as text files, and
+  sandbox read restrictions apply to image files as to any file.

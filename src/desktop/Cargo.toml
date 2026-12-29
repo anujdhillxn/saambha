@@ -6,6 +6,7 @@ description = "Saambha: a highly optimized agentic harness for the Linux desktop
 
 [dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "tokio"] }
+base64 = "=0.23.1"  # the images the model is shown
 gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_12"] }
 gdk4-x11 = { version = "=0.11.5", features = ["xlib"] }  # the windows' hints to X11 window managers
 hyper = { version = "=1.12.0", features = ["http1", "server"] }

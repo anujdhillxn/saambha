@@ -12,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
+use super::tools::{Output, image_part};
 use crate::agent::McpServer;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -75,13 +76,6 @@ pub struct Servers {
     routes: BTreeMap<String, (usize, String)>,
 }
 
-/// What an MCP tool gave back: its text, and its images as OpenAI's image_url content parts.
-#[derive(Debug, PartialEq)]
-pub struct Output {
-    pub text: String,
-    pub images: Vec<Value>,
-}
-
 impl Servers {
     pub fn definitions(&self) -> &[Value] {
         &self.definitions
@@ -93,7 +87,7 @@ impl Servers {
 
     /// Calls [tool] with [args]: what it gave back, or why it couldn't, for the model.
     pub async fn call(&self, tool: &str, args: &Value) -> Output {
-        let error = |why: String| Output { text: format!("Error: {why}"), images: Vec::new() };
+        let error = |why: String| Output::from(format!("Error: {why}"));
         let Some((at, name)) = self.routes.get(tool) else { return error(format!("there's no tool {tool:?}")) };
         let args = if args.is_object() { args.clone() } else { json!({}) };
         match self.sessions[*at].request("tools/call", json!({"name": name, "arguments": args})).await {
@@ -109,9 +103,7 @@ fn output(result: &Value) -> Output {
     for part in result["content"].as_array().into_iter().flatten() {
         match part["type"].as_str() {
             Some("text") => text.push(part["text"].as_str().unwrap_or_default().to_string()),
-            Some("image") => images.push(json!({"type": "image_url", "image_url": {
-                "url": format!("data:{};base64,{}", part["mimeType"].as_str().unwrap_or("image/png"), part["data"].as_str().unwrap_or_default()),
-            }})),
+            Some("image") => images.push(image_part(part["mimeType"].as_str().unwrap_or("image/png"), part["data"].as_str().unwrap_or_default())),
             _ => text.push(part.to_string()),
         }
     }
