@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 /// How much of each tool result the summary is made from.
 const TOOL_RESULT_CHARS: usize = 2000;
 
+/// Roughly how many tokens a model takes an image as, however large its file: from a few hundred to
+/// about 1,500, by the model.
+const IMAGE_TOKENS: usize = 1000;
+
 const SUMMARY_PREFIX: &str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
 const SUMMARY_SUFFIX: &str = "\n</summary>";
 
@@ -33,14 +37,21 @@ const FORMAT: &str = "Use this EXACT format:
 
 Keep each section concise. Preserve exact names, numbers, file paths, commands and error messages.";
 
-/// Roughly how many tokens [value] takes: about four characters each.
-pub fn tokens(value: &Value) -> usize {
-    value.to_string().len().div_ceil(4)
+/// Roughly how many tokens [message] takes: about four characters each, and IMAGE_TOKENS for each image.
+pub fn tokens(message: &Value) -> usize {
+    let images: Vec<&str> = images(message).collect();
+    let text = message.to_string().len() - images.iter().map(|url| url.len()).sum::<usize>();
+    text.div_ceil(4) + images.len() * IMAGE_TOKENS
+}
+
+/// The data URIs of the images in [message].
+fn images(message: &Value) -> impl Iterator<Item = &str> {
+    message["content"].as_array().into_iter().flatten().filter_map(|part| part["image_url"]["url"].as_str())
 }
 
 /// Roughly how many tokens a request of [messages] and [tools] takes.
 pub fn used(messages: &[Value], tools: &[Value]) -> usize {
-    tokens(&json!(messages)) + tokens(&json!(tools))
+    messages.iter().map(tokens).sum::<usize>() + tokens(&json!(tools))
 }
 
 /// What to compact a conversation (without its system prompt) to.
@@ -53,13 +64,13 @@ pub struct Plan {
 }
 
 /// Keeps the most recent [keep_tokens] or so of [messages], from a message of the user's or the
-/// model's (never a tool's result, which needs the call before it); None if there's nothing older.
+/// model's (never a tool's result or its images, which need the call before them); None if there's nothing older.
 pub fn plan(messages: &[Value], keep_tokens: usize) -> Option<Plan> {
     let (previous, messages) = match messages.split_first() {
         Some((first, rest)) if summary_in(first).is_some() => (summary_in(first).map(String::from), rest),
         _ => (None, messages),
     };
-    let can_cut = |at: usize| messages[at]["role"] != "tool";
+    let can_cut = |at: usize| messages[at]["role"] != "tool" && !messages[at]["content"].is_array();
     let (mut kept, mut cut) = (0, 0);
     for at in (0..messages.len()).rev() {
         kept += tokens(&messages[at]);
@@ -89,6 +100,7 @@ fn transcript(messages: &[Value]) -> String {
     for message in messages {
         let content = message["content"].as_str().unwrap_or_default();
         match message["role"].as_str() {
+            Some("user") if message["content"].is_array() => parts.push(format!("[Images the tools gave back]: {}", images(message).count())),
             Some("user") if !content.is_empty() => parts.push(format!("[User]: {content}")),
             Some("assistant") => {
                 if !content.is_empty() {
@@ -145,6 +157,11 @@ mod tests {
         json!({"role": "tool", "tool_call_id": "c", "content": text})
     }
 
+    fn shown(data: &str) -> Value {
+        json!({"role": "user", "content": [{"type": "text", "text": "The images the tools gave back:"},
+               {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{data}")}}]})
+    }
+
     #[test]
     fn about_four_characters_a_token() {
         assert_eq!(tokens(&json!("x".repeat(38))), 10); // 40 with its quotes
@@ -174,6 +191,31 @@ mod tests {
         let messages = [user("a"), call("ls"), result(&"x".repeat(400))];
 
         assert_eq!(plan(&messages, 100).unwrap().keep, messages[1..]);
+    }
+
+    #[test]
+    fn an_image_counts_the_same_however_large_its_file() {
+        let small = shown("iVBORw0");
+
+        assert_eq!(tokens(&shown(&"A".repeat(1_000_000))), tokens(&small));
+        let mut without_data = small.clone();
+        without_data["content"][1]["image_url"]["url"] = json!("");
+        assert_eq!(tokens(&small), without_data.to_string().len().div_ceil(4) + IMAGE_TOKENS);
+        assert_eq!(used(&[user("hi"), small.clone()], &[]), tokens(&user("hi")) + tokens(&small) + tokens(&json!([])));
+    }
+
+    #[test]
+    fn a_tools_images_stay_with_its_call() {
+        let messages = [user("a"), call("shot"), result("a picture"), shown("iVBORw0")];
+
+        assert_eq!(plan(&messages, 100).unwrap().keep, messages[1..]);
+    }
+
+    #[test]
+    fn the_summary_is_told_of_images_without_their_data() {
+        let transcript = transcript(&[call("shot"), result("a picture"), shown("iVBORw0"), assistant("A cat.")]);
+
+        assert!(transcript.ends_with("[Tool result]: a picture\n\n[Images the tools gave back]: 1\n\n[Assistant]: A cat."), "{transcript}");
     }
 
     #[test]

@@ -124,3 +124,7 @@ path = "images.rs"
 [[test]]
 name = "artifacts"
 path = "artifacts.rs"
+
+[[test]]
+name = "builtin_read"
+path = "builtin_read.rs"

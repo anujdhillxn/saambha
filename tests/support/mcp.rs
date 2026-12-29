@@ -33,7 +33,7 @@ fn chunk(png: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
     png.extend_from_slice(&crc.to_be_bytes());
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for c in bytes.chunks(3) {

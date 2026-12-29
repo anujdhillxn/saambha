@@ -1373,6 +1373,7 @@ name = "saambha"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "futures-util",
  "gdk4-x11",
  "gtk4",

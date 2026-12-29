@@ -8,6 +8,8 @@ mod edit;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 use crate::agent::sandbox::Sandbox;
@@ -44,7 +46,8 @@ pub fn definitions() -> Vec<Value> {
     }});
     let limits = format!("{MAX_LINES} lines or {}KB (whichever is hit first)", MAX_BYTES / 1024);
     vec![
-        tool("read", &format!("Read a text file. Output is truncated to {limits}. Use offset/limit for large files."), json!({
+        tool("read", &format!("Read a text file or an image file (PNG, JPEG, GIF, WebP). An image is shown to you. Text is truncated \
+                               to {limits}. Use offset/limit for large text files."), json!({
             "path": {"type": "string", "description": "Path to the file to read (relative or absolute)"},
             "offset": {"type": "number", "description": "Line number to start reading from (1-indexed)"},
             "limit": {"type": "number", "description": "Maximum number of lines to read"},
@@ -71,6 +74,35 @@ pub fn definitions() -> Vec<Value> {
     ]
 }
 
+/// What a tool gave back: its text, and its images as OpenAI's image_url content parts.
+#[derive(Debug, PartialEq)]
+pub struct Output {
+    pub text: String,
+    pub images: Vec<Value>,
+}
+
+impl From<String> for Output {
+    fn from(text: String) -> Output {
+        Output { text, images: Vec::new() }
+    }
+}
+
+/// The image [data] (in base64) of the type [mime], as OpenAI's image_url content part.
+pub fn image_part(mime: &str, data: &str) -> Value {
+    json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{data}")}})
+}
+
+/// The MIME type of the image file [bytes] are, by its header; None if they aren't one the model can be shown.
+fn image_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
 pub struct Tools {
     workspace: PathBuf,
     home: PathBuf,
@@ -87,15 +119,15 @@ impl Tools {
     }
 
     /// Runs the tool [name] with [args], for [conversation]: what it did, or why it couldn't, for the model.
-    pub async fn run(&self, name: &str, args: &Value, conversation: &str) -> String {
+    pub async fn run(&self, name: &str, args: &Value, conversation: &str) -> Output {
         let done = match name {
             "read" => self.read(args),
-            "bash" => self.bash(args, conversation).await,
-            "edit" => self.writable(args).and_then(|path| edit::apply(&path, args["edits"].as_array())),
-            "write" => self.write(args),
+            "bash" => self.bash(args, conversation).await.map(Output::from),
+            "edit" => self.writable(args).and_then(|path| edit::apply(&path, args["edits"].as_array())).map(Output::from),
+            "write" => self.write(args).map(Output::from),
             _ => Err(format!("there's no tool {name:?}")),
         };
-        done.unwrap_or_else(|why| format!("Error: {why}"))
+        done.unwrap_or_else(|why| format!("Error: {why}").into())
     }
 
     async fn bash(&self, args: &Value, conversation: &str) -> Result<String, String> {
@@ -133,9 +165,12 @@ impl Tools {
         }
     }
 
-    fn read(&self, args: &Value) -> Result<String, String> {
+    fn read(&self, args: &Value) -> Result<Output, String> {
         let path = self.readable(args)?;
         let bytes = std::fs::read(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+        if let Some(mime) = image_type(&bytes) {
+            return Ok(Output { text: format!("Read image file ({mime})."), images: vec![image_part(mime, &BASE64_STANDARD.encode(&bytes))] });
+        }
         let text = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = text.lines().collect();
         let start = args["offset"].as_u64().map_or(0, |offset| offset.saturating_sub(1) as usize);
@@ -156,7 +191,7 @@ impl Tools {
         if end < lines.len() {
             out.push_str(&format!("\n\n[Showing lines {}-{end} of {}. Use offset={} to continue.]", start + 1, lines.len(), end + 1));
         }
-        Ok(out)
+        Ok(out.into())
     }
 
     fn write(&self, args: &Value) -> Result<String, String> {
@@ -188,14 +223,17 @@ mod tests {
         let tools = Tools::new(w.path("rw"), w.path("home"), w.path("rw"), Some(Arc::new(w.sandbox.clone())));
         let path = |name: &str| w.path(name).to_string_lossy().into_owned();
 
-        assert_eq!(tools.run("read", &json!({"path": path("ro/given")}), "c").await, "given");
-        assert!(tools.run("read", &json!({"path": path("other/file")}), "c").await.starts_with("Error: "));
-        assert!(tools.run("read", &json!({"path": "~/secret"}), "c").await.starts_with("Error: "));
-        assert!(tools.run("write", &json!({"path": path("ro/new"), "content": "x"}), "c").await.starts_with("Error: "));
-        assert!(tools.run("edit", &json!({"path": path("ro/given"), "edits": [{"oldText": "given", "newText": "taken"}]}), "c").await.starts_with("Error: "));
-        assert!(tools.run("write", &json!({"path": "made.txt", "content": "made"}), "c").await.starts_with("Successfully"));
+        assert_eq!(tools.run("read", &json!({"path": path("ro/given")}), "c").await.text, "given");
+        assert!(tools.run("read", &json!({"path": path("other/file")}), "c").await.text.starts_with("Error: "));
+        std::fs::write(w.path("other/shot.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let hidden = tools.run("read", &json!({"path": path("other/shot.png")}), "c").await;
+        assert!(hidden.text.starts_with("Error: ") && hidden.images.is_empty(), "{hidden:?}");
+        assert!(tools.run("read", &json!({"path": "~/secret"}), "c").await.text.starts_with("Error: "));
+        assert!(tools.run("write", &json!({"path": path("ro/new"), "content": "x"}), "c").await.text.starts_with("Error: "));
+        assert!(tools.run("edit", &json!({"path": path("ro/given"), "edits": [{"oldText": "given", "newText": "taken"}]}), "c").await.text.starts_with("Error: "));
+        assert!(tools.run("write", &json!({"path": "made.txt", "content": "made"}), "c").await.text.starts_with("Successfully"));
         assert_eq!(std::fs::read_to_string(w.path("rw/made.txt")).unwrap(), "made");
-        let seen = tools.run("bash", &json!({"command": format!("cat {} {} 2>&1; echo done", path("other/file"), path("home/secret"))}), "c").await;
+        let seen = tools.run("bash", &json!({"command": format!("cat {} {} 2>&1; echo done", path("other/file"), path("home/secret"))}), "c").await.text;
         assert_eq!(seen.matches("No such file").count(), 2, "{seen}");
     }
 
@@ -219,7 +257,7 @@ mod tests {
     async fn bash_runs_in_the_workspace() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(tools(&dir).run("bash", &json!({"command": "pwd"}), "c").await, dir.path().join("workspace").display().to_string());
+        assert_eq!(tools(&dir).run("bash", &json!({"command": "pwd"}), "c").await.text, dir.path().join("workspace").display().to_string());
     }
 
     #[tokio::test]
@@ -228,7 +266,7 @@ mod tests {
         let keep = dir.path().join("keep");
         std::fs::create_dir(&keep).unwrap();
 
-        let out = tools(&dir).run("bash", &json!({"command": format!("rm -rf {}", keep.display())}), "c").await;
+        let out = tools(&dir).run("bash", &json!({"command": format!("rm -rf {}", keep.display())}), "c").await.text;
 
         assert_eq!(out, "Error: rm -rf is not allowed");
         assert!(keep.exists());
@@ -242,9 +280,9 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("home")).unwrap();
         std::fs::write(dir.path().join("home/todo.txt"), "milk").unwrap();
 
-        assert_eq!(tools.run("read", &json!({"path": "notes.txt"}), "c").await, "one\ntwo");
-        assert_eq!(tools.run("read", &json!({"path": "~/todo.txt"}), "c").await, "milk");
-        assert!(tools.run("read", &json!({"path": "/nowhere"}), "c").await.starts_with("Error: can't read /nowhere"));
+        assert_eq!(tools.run("read", &json!({"path": "notes.txt"}), "c").await.text, "one\ntwo");
+        assert_eq!(tools.run("read", &json!({"path": "~/todo.txt"}), "c").await.text, "milk");
+        assert!(tools.run("read", &json!({"path": "/nowhere"}), "c").await.text.starts_with("Error: can't read /nowhere"));
     }
 
     #[tokio::test]
@@ -253,9 +291,35 @@ mod tests {
         let tools = tools(&dir);
         std::fs::write(dir.path().join("workspace/n.txt"), "1\n2\n3\n4\n5\n").unwrap();
 
-        assert_eq!(tools.run("read", &json!({"path": "n.txt", "limit": 2}), "c").await, "1\n2\n\n[Showing lines 1-2 of 5. Use offset=3 to continue.]");
-        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 4}), "c").await, "4\n5");
-        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 9}), "c").await, "Error: offset 9 is past the end of the file (5 lines)");
+        assert_eq!(tools.run("read", &json!({"path": "n.txt", "limit": 2}), "c").await.text, "1\n2\n\n[Showing lines 1-2 of 5. Use offset=3 to continue.]");
+        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 4}), "c").await.text, "4\n5");
+        assert_eq!(tools.run("read", &json!({"path": "n.txt", "offset": 9}), "c").await.text, "Error: offset 9 is past the end of the file (5 lines)");
+    }
+
+    // CHAT-43
+    #[tokio::test]
+    async fn read_tells_an_image_from_text_by_its_header_whatever_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = tools(&dir);
+        let image = |mime: &str, data: &str| Output {
+            text: format!("Read image file ({mime})."),
+            images: vec![json!({"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{data}")}})],
+        };
+        let text = |text: &str| Output { text: text.into(), images: Vec::new() };
+        for (name, bytes, expected) in [
+            ("shot.txt", &b"\x89PNG\r\n\x1a\n"[..], image("image/png", "iVBORw0KGgo=")),
+            ("shot.txt", b"\xff\xd8\xff\xe0", image("image/jpeg", "/9j/4A==")),
+            ("shot.txt", b"GIF87a", image("image/gif", "R0lGODdh")),
+            ("shot.txt", b"GIF89a", image("image/gif", "R0lGODlh")),
+            ("shot.txt", b"RIFF\x04\0\0\0WEBP", image("image/webp", "UklGRgQAAABXRUJQ")),
+            ("shot.png", b"not a png", text("not a png")),
+            ("shot.png", b"RIFF1234WAVE", text("RIFF1234WAVE")),
+            ("shot.png", b"GIF", text("GIF")),
+        ] {
+            std::fs::write(dir.path().join("workspace").join(name), bytes).unwrap();
+
+            assert_eq!(tools.run("read", &json!({"path": name}), "c").await, expected);
+        }
     }
 
     #[tokio::test]
@@ -264,7 +328,7 @@ mod tests {
         let tools = tools(&dir);
         std::fs::write(dir.path().join("workspace/f"), "Be kind.").unwrap();
 
-        let out = tools.run("edit", &json!({"path": "f", "edits": [{"oldText": "kind", "newText": "nice"}]}), "c").await;
+        let out = tools.run("edit", &json!({"path": "f", "edits": [{"oldText": "kind", "newText": "nice"}]}), "c").await.text;
 
         assert_eq!(out, format!("Successfully replaced 1 block(s) in {}.", dir.path().join("workspace/f").display()));
         assert_eq!(std::fs::read_to_string(dir.path().join("workspace/f")).unwrap(), "Be nice.");
@@ -274,7 +338,7 @@ mod tests {
     async fn write_makes_the_file_and_its_folders() {
         let dir = tempfile::tempdir().unwrap();
 
-        let out = tools(&dir).run("write", &json!({"path": "skills/new/SKILL.md", "content": "hi"}), "c").await;
+        let out = tools(&dir).run("write", &json!({"path": "skills/new/SKILL.md", "content": "hi"}), "c").await.text;
 
         let file = dir.path().join("workspace/skills/new/SKILL.md");
         assert_eq!(out, format!("Successfully wrote to {}", file.display()));
@@ -285,9 +349,9 @@ mod tests {
     async fn missing_arguments_and_unknown_tools_are_errors() {
         let dir = tempfile::tempdir().unwrap();
 
-        assert_eq!(tools(&dir).run("bash", &json!({}), "c").await, "Error: command is missing");
-        assert_eq!(tools(&dir).run("edit", &json!({"path": "f"}), "c").await, "Error: no edits");
-        assert_eq!(tools(&dir).run("browse", &json!({}), "c").await, "Error: there's no tool \"browse\"");
+        assert_eq!(tools(&dir).run("bash", &json!({}), "c").await.text, "Error: command is missing");
+        assert_eq!(tools(&dir).run("edit", &json!({"path": "f"}), "c").await.text, "Error: no edits");
+        assert_eq!(tools(&dir).run("browse", &json!({}), "c").await.text, "Error: there's no tool \"browse\"");
     }
 
     #[test]
