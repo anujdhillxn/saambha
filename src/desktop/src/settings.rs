@@ -227,7 +227,6 @@ macro_rules! settings {
             /// The defaults, for files under [root] and [home], overridden by any SAAMBHA_<NAME> that
             /// [var] has. A value that doesn't parse is an error naming it.
             pub fn new(root: &Path, home: &Path, var: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
-                let var = |key: &str| var(key).or_else(|| if key == "SAAMBHA_DATABASE" { var("SAAMBHA_HISTORY_DATABASE") } else { None });
                 $(
                     let $name: $kind = {
                         let key = concat!("SAAMBHA_", stringify!($name)).to_uppercase();
@@ -264,7 +263,7 @@ macro_rules! settings {
 
             /// Whether [var] is a setting's SAAMBHA_<NAME>.
             fn has(var: &str) -> bool {
-                [$(concat!("SAAMBHA_", stringify!($name)),)* "SAAMBHA_HISTORY_DATABASE"].iter().any(|name| name.eq_ignore_ascii_case(var))
+                [$(concat!("SAAMBHA_", stringify!($name)),)*].iter().any(|name| name.eq_ignore_ascii_case(var))
             }
 
             /// Every setting, by its name.
@@ -315,7 +314,6 @@ settings! {
     /// Seconds without use before the next command starts a new conversation.
     conversation_ttl: u64 = |_, _| 3600,
     /// Every command and reply, shown in the chat panel, and the artifacts: Saambha's SQLite database.
-    /// SAAMBHA_HISTORY_DATABASE gives it too, where SAAMBHA_DATABASE doesn't.
     database: PathBuf = |_, home: &Path| home.join(".local/share/saambha/saambha.sqlite3"),
     /// The most recent revisions kept of each artifact, at least 1.
     artifact_max_versions: u64 = |_, _| 50,
@@ -517,12 +515,10 @@ mod tests {
 
     // HIST-1
     #[test]
-    fn the_database_is_in_the_data_folder_unless_given_by_either_name() {
+    fn the_database_is_in_the_data_folder_unless_given() {
         let database = |vars: &[(&str, &str)]| settings(vars).unwrap().database;
-        let (named, legacy) = (("SAAMBHA_DATABASE", "/tmp/test/saambha.sqlite3"), ("SAAMBHA_HISTORY_DATABASE", "/tmp/test/chats.sqlite3"));
         assert_eq!(database(&[]), PathBuf::from("/home/me/.local/share/saambha/saambha.sqlite3"));
-        assert_eq!(database(&[legacy]), PathBuf::from(legacy.1));
-        assert_eq!(database(&[legacy, named]), PathBuf::from(named.1));
+        assert_eq!(database(&[("SAAMBHA_DATABASE", "/tmp/test/saambha.sqlite3")]), PathBuf::from("/tmp/test/saambha.sqlite3"));
     }
 
     #[test]
@@ -689,7 +685,7 @@ mod tests {
     fn a_command_that_settings_can_follow_still_takes_its_own_flag() {
         let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
         assert_eq!(read(&["settings", "--json", "--port", "1"]).map(|read| (read.rest, read.overrides)), Ok((vec!["settings".into(), "--json".into()], pairs(&[("SAAMBHA_PORT", "1")]))));
-        assert_eq!(check(&pairs(&[("SAAMBHA_PORT", "1"), ("SAAMBHA_HISTORY_DATABASE", "/a")])), Ok(()));
+        assert_eq!(check(&pairs(&[("SAAMBHA_PORT", "1"), ("SAAMBHA_DATABASE", "/a")])), Ok(()));
         assert_eq!(check(&pairs(&[("SAAMBHA_NO_SUCH", "1")])), Err("There's no setting --no-such".into()));
     }
 

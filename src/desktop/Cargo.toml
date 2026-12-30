@@ -27,7 +27,7 @@ rustls-platform-verifier = "=0.7.1"  # MCP servers' HTTPS, checked against the s
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] } # the history finds an exchange by its time
 shlex = "=2.0.1"  # the command lines in tasks' units
-tempfile = "=3.27.0"  # the hotkey's recordings, for whisper to read
+tempfile = "=3.27.0"  # files made whole before they take their place, and the hotkey's recordings, for whisper to read
 tokio = { version = "=1.53.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower = { version = "=0.5.3", features = ["util"] }
