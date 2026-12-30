@@ -221,6 +221,7 @@ impl Preferences {
         self.kept.lock().unwrap().auto_compact
     }
 
+    #[cfg(feature = "ui")]
     pub(crate) fn set_advanced(&self, key: &str, value: serde_json::Value) -> std::io::Result<()> {
         let mut kept = self.kept.lock().unwrap();
         let mut next = read(&self.path)?;

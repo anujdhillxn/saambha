@@ -31,6 +31,6 @@ Agentic harness for the Linux desktop, driven by voice or chat. The repo has thr
 ```bash
 cd src/json-blocks && cargo test && cargo clippy --all-targets
 cd src/json-blocks-gtk && cargo test && cargo clippy --all-targets
-cd src/desktop && cargo test && cargo clippy --all-targets && cargo build --release
+cd src/desktop && cargo test && cargo clippy --all-targets && cargo test --no-default-features && cargo clippy --no-default-features --all-targets && cargo build --release
 cd tests && cargo clippy --all-targets && cargo test && cargo test --test cost -- --ignored
 ```

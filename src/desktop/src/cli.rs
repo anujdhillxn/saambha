@@ -8,9 +8,9 @@ use std::process::{Command, Stdio};
 use serde_json::{Value, json};
 
 use crate::artifacts::Asked;
-use gtk::glib;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-pub const USAGE: &str = "Usage: saambha [--setting-name value ...] [settings | listen | command <run | get | delete> ... | status | \
+pub const USAGE: &str = "Usage: saambha [--setting-name value ...] [server | settings | listen | command <run | get | delete> ... | status | \
 stop [--id <id>] | reset | restart [--setting-name value ...] | watch [--conversation <id>] [--cwd <dir>] <command> | agents | \
 artifacts <list | get | set | refresh | delete> ...]";
 
@@ -65,8 +65,10 @@ pub fn request(args: &[String], from: &Caller) -> Result<Request, String> {
     })
 }
 
+const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+
 fn command(id: &str) -> String {
-    format!("command/{}", glib::Uri::escape_string(id, None, false))
+    format!("command/{}", utf8_percent_encode(id, ESCAPED))
 }
 
 pub struct Run {

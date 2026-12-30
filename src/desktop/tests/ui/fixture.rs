@@ -85,7 +85,7 @@ pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
-    let services = compose::services(&settings).unwrap();
+    let services = compose::services(&settings, false).unwrap();
     let server = Server::new(services.clone(), runtime.handle().clone(), &settings);
 
     static FIRST_RUN: std::sync::Once = std::sync::Once::new();
@@ -93,7 +93,7 @@ pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
         let mut setup_settings = settings.clone();
         setup_settings.claude_bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes/setup-cli").to_string_lossy().into_owned();
         setup_settings.skills_dir = vec![dir.path().join("new-skills")];
-        let setup = Server::new(compose::services(&setup_settings).unwrap(), runtime.handle().clone(), &setup_settings);
+        let setup = Server::new(compose::services(&setup_settings, false).unwrap(), runtime.handle().clone(), &setup_settings);
         check_first_run(&setup, dir.path());
         check_release(&server, dir.path());
     });
@@ -290,7 +290,7 @@ pub(super) fn switching_during_read() {
     })).collect::<Vec<_>>();
     seed_history(&settings.database, &exchanges);
     let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
-    let server = Server::new(compose::services(&settings).unwrap(), runtime.handle().clone(), &settings);
+    let server = Server::new(compose::services(&settings, false).unwrap(), runtime.handle().clone(), &settings);
     let panel = Panel::new(server.clone(), Rc::default(), Saved::new(dir.path().join("listing")), || {}, || {}, || {}, || {});
     let card = panel.widget().upcast_ref();
     server.resume("first");

@@ -6,7 +6,6 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use gtk::glib;
 use log::{LevelFilter, Log, Metadata, Record};
 
 /// A log file that's rotated before it grows past [max_bytes]: to file.1, file.1 to file.2, and so on,
@@ -61,9 +60,14 @@ impl Logger {
 
 /// e.g. "2026-11-13 16:23:17,581"
 fn now() -> String {
-    glib::DateTime::now_local()
-        .map(|t| format!("{},{:03}", t.format("%Y-%m-%d %H:%M:%S").map(String::from).unwrap_or_default(), t.microsecond() / 1000))
-        .unwrap_or_default()
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a time after 1970");
+    // SAFETY: localtime_r reads the time and fills in the struct it's given.
+    let t = unsafe {
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&(since.as_secs() as libc::time_t), &mut t);
+        t
+    };
+    format!("{}-{:02}-{:02} {:02}:{:02}:{:02},{:03}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, since.subsec_millis())
 }
 
 impl Log for Logger {

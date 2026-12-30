@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gtk::glib;
 use tokio::net::TcpListener;
 
 use crate::artifacts::Artifacts;
@@ -85,7 +84,7 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
         "builtin" => Ok(Arc::new(Builtin {
             base: base("builtin"),
             chat: Arc::new(OpenAiChat::new(&settings.ollama_url)),
-            tools: Tools::new(settings.workspace.clone(), glib::home_dir(), std::env::temp_dir(), None),
+            tools: Tools::new(settings.workspace.clone(), crate::settings::home(), std::env::temp_dir(), None),
             mcp: Mcp { http: crate::http::client().build().expect("an HTTP client"), workspace: settings.workspace.clone() },
             session_dir: settings.builtin_session_dir.clone(),
             new_session_id: Box::new(sessions::uuid),
@@ -115,12 +114,12 @@ pub fn harness(settings: &Settings, name: &str, picks: Picked, auto_compact: &Ar
 
 /// The user's own Codex folder, with their login.
 fn user_codex() -> PathBuf {
-    glib::home_dir().join(".codex")
+    crate::settings::home().join(".codex")
 }
 
 /// The agents of Saambha's repo and settings.agent_repos, working as settings say.
 fn team(settings: &Settings) -> crate::agents::team::Team {
-    let home = glib::home_dir();
+    let home = crate::settings::home();
     let mut repos = vec![crate::settings::repo(&crate::settings::root())];
     repos.extend(settings.agent_repos.split(',').map(str::trim).filter(|r| !r.is_empty())
         .map(|r| r.strip_prefix("~/").map_or_else(|| PathBuf::from(r), |rest| home.join(rest))));
@@ -136,8 +135,8 @@ fn agent_assistant(settings: &Settings, agent: &crate::agents::Agent, workspace:
                    -> Result<Arc<dyn Assistant>, String> {
     use crate::agents::sandbox::{Places, claude_config, codex_home, credentials, sandbox};
     let definition = &agent.definition;
-    let home = glib::home_dir();
-    let runtime_dir = glib::user_runtime_dir();
+    let home = crate::settings::home();
+    let runtime_dir = crate::settings::runtime_dir();
     let sandbox = sandbox(definition, workspace, state, &Places { home: home.clone(), runtime_dir })?;
     let task = workspace.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let prompt_file = state.join("prompts").join(format!("{task}.md"));
@@ -238,7 +237,8 @@ fn model_warden(settings: &Settings, services: &Arc<Services>) -> Option<Arc<Mod
     )))
 }
 
-pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
+/// The services, [headless] or for the desktop: a restart keeps to which.
+pub fn services(settings: &Settings, headless: bool) -> Result<Arc<Services>, String> {
     let status = Arc::new(Status::new());
     let speaking = status.clone();
     let preferences = Arc::new(Preferences::new(settings.preferences_file.clone()));
@@ -261,11 +261,11 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
         tasks: crate::tasks::Tasks::new(settings.tasks_dir.clone(), {
             let (settings, auto_compact) = (settings.clone(), auto_compact.clone());
             Box::new(move |picks| harness(&settings, &picks.harness, fixed(picks.clone()), &auto_compact, &skills_dir))
-        }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: glib::home_dir().join(".config/systemd/user") })),
+        }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: crate::settings::home().join(".config/systemd/user") })),
         runs: crate::runs::Runs::new(status.clone()),
         commands: Default::default(),
         watches: crate::watches::Watches::new(status.clone()),
-        restart: Box::new(|args| {
+        restart: Box::new(move |args| {
             use std::os::unix::process::CommandExt;
             // Once rebuilt, this program's file is a new one: /proc/self/exe names the old, " (deleted)".
             let exe = std::env::current_exe().expect("this program's path");
@@ -274,7 +274,7 @@ pub fn services(settings: &Settings) -> Result<Arc<Services>, String> {
             for var in crate::settings::OWN_VARS.get().into_iter().flatten() {
                 command.env_remove(var);
             }
-            log::error!("Can't restart: {}", command.args(&args).exec());
+            log::error!("Can't restart: {}", command.args(crate::settings::restart_args(args, headless)).exec());
         }),
         preferences: preferences.clone(),
         speaker: Arc::new(Narrator::new(preferences, &settings.piper_bin, &settings.piper_voice, &settings.aplay_bin, move |on| speaking.set_speaking(on))),
@@ -406,7 +406,7 @@ mod tests {
         let (missing, agy, codex) = (dir.path().join("missing").to_string_lossy().into_owned(), crate::agent::tests::fake("agy"), crate::agent::tests::fake("codex"));
         let names = |overrides: &[(&str, &str)]| {
             let settings = settings(&dir, &[[("CLAUDE_BIN", missing.as_str())].as_slice(), overrides].concat());
-            services(&settings).unwrap().harnesses.names()
+            services(&settings, true).unwrap().harnesses.names()
         };
 
         assert_eq!(names(&[("HARNESS", "builtin"), ("AGY_BIN", &missing), ("CODEX_BIN", &missing)]), ["builtin"]);
@@ -415,13 +415,13 @@ mod tests {
         assert_eq!(names(&[("HARNESS", "builtin"), ("AGY_BIN", &missing), ("CODEX_BIN", &codex)]), ["builtin", "codex"]);
         assert_eq!(names(&[("HARNESS", "codex"), ("AGY_BIN", &missing), ("CODEX_BIN", &missing)]), ["builtin", "codex"]);
         let settings = settings(&dir, &[("HARNESS", "builtin"), ("CLAUDE_BIN", &missing), ("AGY_BIN", &missing), ("CODEX_BIN", &missing)]);
-        assert_eq!(services(&settings).unwrap().harnesses.all(), ["builtin", "agy", "claude", "codex"]);
+        assert_eq!(services(&settings, true).unwrap().harnesses.all(), ["builtin", "agy", "claude", "codex"]);
     }
 
     #[test]
     fn offering_every_harness_sets_none_of_them_up() {
         let dir = tempfile::tempdir().unwrap();
-        services(&settings(&dir, &[("HARNESS", "builtin")])).unwrap();
+        services(&settings(&dir, &[("HARNESS", "builtin")]), true).unwrap();
 
         for path in ["agy", "agy-settings.json", ".claude"] {
             assert!(std::fs::symlink_metadata(dir.path().join(path)).is_err(), "{path}");
@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn startup_conversation_is_ready_for_the_first_command_before_serving() {
         let dir = tempfile::tempdir().unwrap();
-        let services = services(&settings(&dir, &[])).unwrap();
+        let services = services(&settings(&dir, &[]), true).unwrap();
         services.resume("c1");
 
         assert_eq!(services.open.get().as_deref(), Some("c1"));
@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn the_model_warden_is_for_the_builtin_harness() {
         let dir = tempfile::tempdir().unwrap();
-        let services = services(&settings(&dir, &[("HARNESS", "claude")])).unwrap();
+        let services = services(&settings(&dir, &[("HARNESS", "claude")]), true).unwrap();
 
         assert!(model_warden(&settings(&dir, &[]), &services).is_some());
     }

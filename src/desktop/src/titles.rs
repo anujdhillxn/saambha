@@ -37,6 +37,16 @@ impl Titler {
     }
 }
 
+/// A conversation's name in the list: the [title] the model gave it, else what the user started it
+/// with, [first_said] (read only when there's no title).
+#[cfg(any(feature = "ui", test))]
+pub fn shown(title: &str, first_said: impl FnOnce() -> Option<String>) -> String {
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    first_said().map(|said| said.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
 #[cfg(test)]
 pub mod tests {
     use std::sync::Mutex;
@@ -113,5 +123,15 @@ pub mod tests {
         assert!(chat.asked.lock().unwrap().is_empty());
         *claude.error.lock().unwrap() = Some("rate limited".into());
         assert_eq!(title().await, Err("rate limited".into()));
+    }
+
+    #[test]
+    fn a_conversation_is_named_by_what_it_started_with() {
+        assert_eq!(shown("", || Some("play\n  some   music".into())), "play some music");
+    }
+
+    #[test]
+    fn a_conversation_is_named_by_its_title_once_it_has_one() {
+        assert_eq!(shown("Turning it up", || unreachable!("the first exchange isn't read")), "Turning it up");
     }
 }

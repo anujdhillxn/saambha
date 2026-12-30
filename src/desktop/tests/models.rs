@@ -21,14 +21,13 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gtk::glib;
 use saambha::agent::Assistant;
 use saambha::agent::sessions;
 use saambha::compose;
 use saambha::agent::Answer;
 use json_blocks::saved::as_text;
 use saambha::agent::reply::{self as replies, plain};
-use saambha::settings::Settings;
+use saambha::settings::{self, Settings};
 use serde_json::Value;
 
 /// Words: about 15 seconds spoken.
@@ -144,19 +143,25 @@ fn sound_output_words() -> Option<Vec<String>> {
     Some(words)
 }
 
+fn date(format: &str) -> String {
+    let out = Command::new("date").env("LC_ALL", "C").arg(format).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().into()
+}
+
 type Task = for<'a> fn(&'a mut Agent) -> saambha::BoxFuture<'a, Outcome>;
 
 fn tasks() -> Vec<(&'static str, Task)> {
     vec![
         ("time", |a| Box::pin(async move {
-            let now = glib::DateTime::now_local().unwrap();
+            let now = date("+%H:%M");
+            let (hour, minute) = now.split_once(':').unwrap();
             let reply = a.ask("What time is it?").await;
-            let expected = i64::from(now.hour() % 12 * 60 + now.minute());
+            let expected = hour.parse::<i64>().unwrap() % 12 * 60 + minute.parse::<i64>().unwrap();
             check(minutes_said(&reply).iter().any(|m| (m - expected).abs().min(720 - (m - expected).abs()) <= 2), &reply)
         })),
         ("weekday", |a| Box::pin(async move {
             let reply = a.ask("What day of the week is it today?").await.to_lowercase();
-            let today = glib::DateTime::now_local().unwrap().format("%A").unwrap().to_lowercase();
+            let today = date("+%A").to_lowercase();
             let days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
             check(days.iter().filter(|d| reply.contains(*d)).collect::<Vec<_>>() == [&today.as_str()], &reply)
         })),
@@ -165,7 +170,7 @@ fn tasks() -> Vec<(&'static str, Task)> {
             // SAFETY: statvfs fills in the struct it's given.
             let free = unsafe {
                 let mut stat: libc::statvfs = std::mem::zeroed();
-                let home = std::ffi::CString::new(glib::home_dir().to_string_lossy().as_bytes()).unwrap();
+                let home = std::ffi::CString::new(settings::home().to_string_lossy().as_bytes()).unwrap();
                 libc::statvfs(home.as_ptr(), &mut stat);
                 stat.f_bavail as f64 * stat.f_frsize as f64
             };
@@ -262,9 +267,9 @@ fn bench_workspace(dir: &Path) -> PathBuf {
     workspace
 }
 
-// A separate process gives GLib and all the harnesses the same home from startup.
+// A separate process gives Saambha and all the harnesses the same home from startup.
 fn trial(harness: &str, task: &str) {
-    let home = glib::home_dir();
+    let home = settings::home();
     let mut settings = Settings::new(&app(), &home, |name| std::env::var(name).ok()).unwrap();
     settings.harness = harness.into();
     settings.workspace = bench_workspace(&home);
@@ -317,13 +322,13 @@ fn main() {
         return;
     }
     if let Some(home) = std::env::var_os("SAAMBHA_TRIAL_HOME") {
-        assert_eq!(Path::new(&home), glib::home_dir());
+        assert_eq!(Path::new(&home), settings::home());
         let [_, _, harness, task] = args.as_slice() else { panic!("invalid trial arguments") };
         trial(harness, task);
         return;
     }
     let runs: usize = option("--runs").map_or(3, |n| n.parse().unwrap());
-    let mut user = Settings::load(&app(), &glib::home_dir(), |name| std::env::var(name).ok()).unwrap();
+    let mut user = Settings::load(&app(), &settings::home(), |name| std::env::var(name).ok()).unwrap();
     use saambha::agent::preferences::{AutoCompact, Pair, Preferences};
     let preferences = Arc::new(Preferences::new(user.preferences_file.clone()));
     user.auto_compact = AutoCompact::new(preferences, user.auto_compact).get(&Pair { harness: user.harness.clone(), model: String::new() });
@@ -333,8 +338,8 @@ fn main() {
     };
     let only = option("--only");
     let launch = |harness: &str, model: &str, task: &str| {
-        let home = isolation::trial_home(&glib::home_dir());
-        let status = isolation::worker(home.path(), &glib::home_dir(), harness, &user)
+        let home = isolation::trial_home(&settings::home());
+        let status = isolation::worker(home.path(), &settings::home(), harness, &user)
             .env(format!("SAAMBHA_{harness}_MODEL").to_uppercase(), model)
             .env("SAAMBHA_TRIAL_HOME", home.path()).args(["--run", harness, task]).status().unwrap();
         assert!(status.success());
