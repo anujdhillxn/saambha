@@ -22,16 +22,29 @@ async fn only_clients_trusting_our_ca_on_localhost_can_connect() {
     assert_eq!(app.device(LAN).get("/status").await.0, StatusCode::FORBIDDEN);
 }
 
-/// API-3
+/// API-3, API-4, ANDROID-1, ANDROID-2 (desktop endpoint only; see android.md)
 #[tokio::test]
-async fn a_command_with_speak_none_replies_without_speaking() {
+async fn phone_and_watch_commands_return_replies_with_only_watch_speech_on_desktop() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
         let local = app.device(HERE);
 
-        let (status, reply) = local.post("/commands", Some(json!({"text": "what time is it", "speak": "none"}))).await;
-        assert_eq!((status, &reply["text"]), (StatusCode::OK, &json!("You said: what time is it")), "{harness}");
-        assert_eq!(app.spoken(), "");
+        let spec = "ANDROID-1, ANDROID-2, API-3, API-4";
+        for (device, speak) in [("phone", "none"), ("watch", "desktop")] {
+            let text = format!("repeat {}", support::word());
+            let body = json!({"text": text, "speak": speak, "typed": false});
+            let sent = format!("{spec}: {harness} {device} POST /commands {body}");
+            let (status, reply) = local.post("/commands", Some(body)).await;
+            let expected = format!("You said: {text}");
+            assert!(status == StatusCode::OK && reply["text"] == expected,
+                "{sent}: expected 200 with text {expected:?}, got {status} {reply}");
+            if speak == "none" {
+                assert_eq!(app.spoken(), "", "{sent}: expected desktop silence");
+            } else {
+                assert!(eventually(async || app.spoken() == expected).await,
+                    "{sent}: expected only {expected:?} spoken on desktop, got {:?}", app.spoken());
+            }
+        }
     }
 }
 
