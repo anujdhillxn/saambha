@@ -52,9 +52,9 @@ async fn concurrent_tasks_of_one_agent_each_hand_back_their_branch() {
     let local = app.device(HERE);
 
     let (r1, r2, r3) = tokio::join!(
-        local.post("/command", Some(json!({"agent": "worker", "text": "task-one", "async": true, "parent": "p1"}))),
-        local.post("/command", Some(json!({"agent": "worker", "text": "task-two", "async": true, "parent": "p2"}))),
-        local.post("/command", Some(json!({"agent": "worker", "text": "task-three", "async": true, "parent": "p3"}))),
+        local.post("/commands", Some(json!({"agent": "worker", "text": "task-one", "async": true, "parent": "p1"}))),
+        local.post("/commands", Some(json!({"agent": "worker", "text": "task-two", "async": true, "parent": "p2"}))),
+        local.post("/commands", Some(json!({"agent": "worker", "text": "task-three", "async": true, "parent": "p3"}))),
     );
     let tasks: Vec<(String, &str)> = [(r1, "task-one"), (r2, "task-two"), (r3, "task-three")]
         .into_iter()
@@ -98,7 +98,7 @@ async fn hand_back_ignores_failing_commit_hooks() {
     let local = app.device(HERE);
 
     let (status, body) = local
-        .post("/command", Some(json!({"agent": "worker", "text": "with-hooks", "async": true, "parent": "p1"})))
+        .post("/commands", Some(json!({"agent": "worker", "text": "with-hooks", "async": true, "parent": "p1"})))
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "AGENT-3: starting task failed: {body}");
     let conv = body["conversation"].as_str().unwrap();
@@ -198,12 +198,12 @@ async fn each_task_gets_its_own_inbox_named_in_its_prompt() {
     let nonce = format!("{:x}", std::process::id() ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
     let (t1, t2) = (format!("inbox-one-{nonce}"), format!("inbox-two-{nonce}"));
     let (r1, r2) = tokio::join!(
-        local.post("/command", Some(json!({"agent": "worker", "text": t1, "async": true, "parent": "p1"}))),
-        local.post("/command", Some(json!({"agent": "worker", "text": t2, "async": true, "parent": "p2"}))),
+        local.post("/commands", Some(json!({"agent": "worker", "text": t1, "async": true, "parent": "p1"}))),
+        local.post("/commands", Some(json!({"agent": "worker", "text": t2, "async": true, "parent": "p2"}))),
     );
     let mut convs = Vec::new();
     for ((status, body), text) in [(r1, &t1), (r2, &t2)] {
-        assert_eq!(status, StatusCode::ACCEPTED, "AGENT-10: POST /command for worker with {text:?} failed: {body}");
+        assert_eq!(status, StatusCode::ACCEPTED, "AGENT-10: POST /commands for worker with {text:?} failed: {body}");
         convs.push(body["conversation"].as_str().unwrap().to_string());
     }
 

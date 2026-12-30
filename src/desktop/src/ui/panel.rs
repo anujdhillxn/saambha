@@ -14,7 +14,8 @@ use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::Server;
-use crate::ui::view::{NEW_CONVERSATION, Opening, TaskRun, View, task_title};
+use crate::listings::{NEW_CONVERSATION, TaskRun, task_title};
+use crate::ui::view::{Opening, View};
 use crate::artifact_chats::Viewed;
 use crate::ui::theme;
 use settings::SettingsSection;
@@ -402,6 +403,10 @@ impl Panel {
         let prev = self.activity.borrow().clone();
         let prev_current = self.composer.current();
         self.apply_status(status);
+        if prev.changes != status.changes {
+            self.follow_selected_chat();
+            self.composer.refresh_choices();
+        }
         let current = self.current();
         self.composer.shows(current.clone());
         self.show_activity(current.as_deref(), false);
@@ -464,7 +469,9 @@ impl Panel {
     fn act_on(self: &Rc<Self>, act: Act, message: &Message) {
         let runs = &self.server.services.runs;
         match (act, &message.kind) {
-            (Act::Steer, Kind::Waiting(id, _)) => runs.steer(*id),
+            (Act::Steer, Kind::Waiting(id, _)) => {
+                let _ = runs.steer(*id); // offered only where it can be; one run meanwhile shows as it is
+            }
             (Act::Edit, Kind::Waiting(id, _)) => if let Some(said) = runs.take_out(*id) {
                 self.composer.edit(drafts::Draft::of(&said));
             },
@@ -563,6 +570,7 @@ fn needs_view_refresh(prev: &Activity, next: &Activity, prev_current: Option<&st
         || prev.watching != next.watching
         || prev.titled != next.titled
         || prev.artifacts != next.artifacts
+        || prev.changes != next.changes
     {
         return true;
     }
@@ -640,6 +648,11 @@ mod tests {
         let mut saved = base.clone();
         saved.artifacts = 1;
         assert!(needs_view_refresh(&base, &saved, Some("c1"), Some("c1")));
+
+        // Something kept is changed, by the API say: refresh.
+        let mut changed = base.clone();
+        changed.changes = 1;
+        assert!(needs_view_refresh(&base, &changed, Some("c1"), Some("c1")));
 
         // Open conversation switches: refresh.
         assert!(needs_view_refresh(&base, &base, Some("c1"), Some("bg")));

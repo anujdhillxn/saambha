@@ -34,8 +34,8 @@ async fn start(model: &Model, extra: &[(&str, &str)]) -> (App, String) {
 /// Sends [text] as a command from this machine, as the hotkey does; what was sent, for messages.
 async fn command(app: &App, text: &str, spec: &str) -> String {
     let body = json!({"text": text, "speak": "none"});
-    let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "{spec}: sent {sent}; expected 200, got {status} {reply}");
     sent
 }
@@ -300,8 +300,8 @@ async fn an_agents_conversation_is_titled_from_its_task() {
     let (app, name) = start(&model, &[("AGENT_REPOS", &repos)]).await;
     let task = words(4).join(" ");
     let body = json!({"agent": "worker", "text": task, "async": true});
-    let sent = format!("POST /command {body} (as `saambha command run --async --agent worker {task:?}`)");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body} (as `saambha commands run --async --agent worker {task:?}`)");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::ACCEPTED, "CHAT-12: sent {sent}; expected 202, got {status} {reply}");
 
     assert!(eventually(async || !model.requests().is_empty()).await,
@@ -323,8 +323,8 @@ async fn a_tasks_conversation_is_titled_with_the_tasks_name_as_words() {
     let task = words(3).join("-");
     let named = format!("{}{}", task[..1].to_uppercase(), task[1..].replace('-', " ")); // its name as words
     let body = json!({"text": words(3).join(" "), "speak": "none", "task": task});
-    let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "CHAT-12: sent {sent}; expected 200, got {status} {reply}");
     app.click_dot().await;
     app.click("Tasks").await;
@@ -347,8 +347,8 @@ async fn a_plain_subtasks_conversation_is_titled_from_its_task() {
         .and_then(|c| c["conversation"].as_str().map(String::from)).unwrap_or_default();
     assert!(!parent.is_empty(), "test setup: sent {sent}; expected its run given its conversation as SAAMBHA_CONVERSATION; runs: {:?}", runs(&app));
     let task = words(4).join(" ");
-    let out = app.cli(&["command", "run", "--async", "--parent", &parent, &task], &[("SAAMBHA_CONVERSATION", &parent)], None);
-    let ran = format!("`saambha command run --async --parent {parent} {task:?}` from conversation {parent}");
+    let out = app.cli(&["commands", "run", "--async", "--parent", &parent, &task], &[("SAAMBHA_CONVERSATION", &parent)], None);
+    let ran = format!("`saambha commands run --async --parent {parent} {task:?}` from conversation {parent}");
     assert!(out.status.success(), "SUBTASK-1: ran {ran}; it failed: {}", String::from_utf8_lossy(&out.stderr));
     let asked_for = async || model.requests().iter().any(|(_, r)| r["model"] == json!(name) && asked(r).contains(&task));
     assert!(eventually(asked_for).await,

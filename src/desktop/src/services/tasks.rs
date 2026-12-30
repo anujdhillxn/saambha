@@ -87,7 +87,7 @@ mod tests {
         for run in &runs {
             assert_eq!(kept.conversation(run), Some(picks("claude", "haiku", "low")));
         }
-        assert!(!w.services.delete_conversation(&runs[0]));
+        assert_eq!(w.services.delete_conversation(&runs[0]), Err(crate::services::Undeletable::OfTask));
     }
 
     // TASK-2

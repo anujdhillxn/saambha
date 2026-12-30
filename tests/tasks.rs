@@ -1,6 +1,6 @@
 //! Scheduled tasks (specs/tasks.md): each run starts a new conversation with the selected harness,
 //! model and effort, and is linked from the task's view while staying out of the main Conversations list.
-//! Runs are `POST /command` with "task" from this machine; which harness ran is told by which fake CLI
+//! Runs are `POST /commands` with "task" from this machine; which harness ran is told by which fake CLI
 //! logged the run, and its model and effort by `--model`/`--effort`. Needs a desktop session (or xvfb-run)
 //! with its accessibility bus.
 
@@ -54,8 +54,8 @@ fn arg(call: &Value, flag: &str) -> Option<String> {
 /// Runs [text] as scheduled task [task]; what was sent, for messages.
 async fn run_task(app: &App, task: &str, text: &str) -> String {
     let body = json!({"text": text, "speak": "none", "task": task});
-    let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "TASK-1: sent {sent}; expected 200, got {status} {reply}");
     sent
 }

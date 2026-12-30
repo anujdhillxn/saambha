@@ -2,7 +2,7 @@
 
 use gtk::pango;
 
-use crate::ui::view::SideChat;
+use crate::listings::SideChat;
 
 use super::*;
 use super::widgets::{bar, fitted, icon_button};

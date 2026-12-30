@@ -3,7 +3,8 @@
 //!     saambha            runs it
 //!     saambha server     runs it without the dot and chat panel, needing no display, as a build without
 //!                        the ui feature always does
-//!     saambha settings   prints the settings as shell variables, for scripts/install.sh
+//!     saambha settings   prints the settings as shell variables, for scripts/install.sh (--json: the running
+//!                        Saambha's, as JSON)
 //!     saambha listen     starts recording, or stops and sends it: what the voice shortcut runs
 //!     saambha <command>  asks the running Saambha over the API (see cli.rs)
 
@@ -14,8 +15,10 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 
+use saambha::agent::preferences::Preferences;
 use saambha::cli::{self, Caller, Client};
 use saambha::compose;
+use saambha::listen::Recording;
 use saambha::logs::{self, Logger};
 use saambha::services::{Services, Source};
 use saambha::settings::{self, Args, Settings};
@@ -40,6 +43,7 @@ fn main() -> ExitCode {
     let environment = if args.is_empty() { saambha::ui::RENDERER_ENV.map(|(k, v)| (k.into(), v.into())).into() } else { Vec::new() };
     #[cfg(not(feature = "ui"))]
     let environment = Vec::new();
+    let given = overrides.clone();
     let own = settings::set_vars(overrides, environment, |name| std::env::var_os(name).is_some(), |name, value| {
         // SAFETY: no other threads yet.
         unsafe { std::env::set_var(name, value) };
@@ -51,29 +55,31 @@ fn main() -> ExitCode {
     });
     let ca = settings.cert_file.parent().unwrap_or(&root).join("ca.pem");
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // A command's settings are checked, as a flag of its own mistyped would pass for one.
+    if words.first().is_some_and(|command| ["settings", "listen"].contains(command)) && let Err(why) = settings::check(&given) {
+        eprintln!("{why}");
+        std::process::exit(2);
+    }
+    let client = Client { ca, port: settings.port };
     match words[..] {
         #[cfg(feature = "ui")]
         [] => desktop::run(Start { settings, open_conversation, prompt }),
         #[cfg(not(feature = "ui"))]
         [] => serve(Start { settings, open_conversation, prompt }),
         [settings::SERVER] => serve(Start { settings, open_conversation, prompt }),
-        ["settings", ..] => {
-            let mut settings = settings;
-            let saved = saambha::agent::preferences::Preferences::new(settings.preferences_file.clone());
-            settings.harness = saved.harness().unwrap_or(settings.harness);
-            settings.effort = saved.effort().unwrap_or(settings.effort);
-            settings.builtin_model = saved.model("builtin").unwrap_or(settings.builtin_model);
-            settings.claude_model = saved.model("claude").unwrap_or(settings.claude_model);
-            settings.agy_model = saved.model("agy").unwrap_or(settings.agy_model);
-            settings.codex_model = saved.model("codex").unwrap_or(settings.codex_model);
-            print!("{}", settings.shell());
+        ["settings"] => {
+            let saved = Preferences::new(settings.preferences_file.clone());
+            print!("{}", settings.with_picks(&saved).shell());
             ExitCode::SUCCESS
         }
-        ["listen", ..] => {
-            let voice = saambha::agent::preferences::Preferences::new(settings.preferences_file.clone()).voice();
-            if let Err(why) = saambha::listen::Recording::in_dir(&settings::runtime_dir()).toggle(&ca, settings.port, &voice) {
+        ["listen"] | ["listen", "--json"] => {
+            let voice = Preferences::new(settings.preferences_file.clone()).voice();
+            let answer = Recording::in_dir(&settings::runtime_dir()).toggle(&client, &voice).unwrap_or_else(|why| {
                 eprintln!("{why}");
                 std::process::exit(1);
+            });
+            if words.len() > 1 {
+                println!("{}", cli::raw(&answer));
             }
             ExitCode::SUCCESS
         }
@@ -83,7 +89,7 @@ fn main() -> ExitCode {
                 eprintln!("{why}");
                 std::process::exit(2);
             });
-            let reply = Client { ca, port: settings.port }.send(&request).unwrap_or_else(|why| {
+            let reply = client.send(&request).unwrap_or_else(|why| {
                 eprintln!("{why}");
                 std::process::exit(1);
             });

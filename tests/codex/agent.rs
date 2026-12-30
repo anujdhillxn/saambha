@@ -30,9 +30,9 @@ async fn an_agent_on_codex_runs_in_its_own_codex_home_and_hands_back_its_branch(
         let marker = word();
         let text = format!("task {} run:{marker}", word());
         let request = json!({"agent": name, "text": text, "async": true, "parent": format!("p-{}", word())});
-        let sent = format!("POST /command {request} (agent {name}: harness codex, {}, credentials codex; SAAMBHA_CODEX_MODEL={default})",
+        let sent = format!("POST /commands {request} (agent {name}: harness codex, {}, credentials codex; SAAMBHA_CODEX_MODEL={default})",
             if *name == named { format!("model {model}") } else { "no model".into() });
-        let (status, reply) = app.device(HERE).post("/command", Some(request)).await;
+        let (status, reply) = app.device(HERE).post("/commands", Some(request)).await;
         assert_eq!(status, StatusCode::ACCEPTED, "AGENT-9: sent {sent}; expected 202, got {status} {reply}");
         let conversation = reply["conversation"].as_str().unwrap_or_else(|| panic!("AGENT-9: sent {sent}; expected a conversation id, got {reply}")).to_string();
         let branch = format!("agents/{name}/{}", &conversation[..8.min(conversation.len())]);

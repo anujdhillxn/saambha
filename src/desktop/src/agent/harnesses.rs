@@ -49,7 +49,8 @@ impl Overrides {
 }
 
 /// What a harness's model can be picked for, each held by one model at most.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Role { NewChats, Titles, Tasks }
 
 impl Role {
@@ -113,6 +114,11 @@ impl Harnesses {
     pub fn defaults(&self) -> Picks {
         let harness = self.default_harness();
         self.starting(Pair { model: self.default_model(&harness), harness })
+    }
+
+    /// [pair] at the effort settings name, as an agent runs.
+    pub fn configured(&self, pair: Pair) -> Picks {
+        self.fit(Picks { harness: pair.harness, model: pair.model, effort: self.effort.clone() })
     }
 
     /// What scheduled tasks run with: the model picked for them, else what new conversations do.
@@ -199,17 +205,47 @@ impl Harnesses {
     /// [overrides] changes them, a harness given without a model running its default model. An error
     /// names an override it can't run.
     pub async fn overridden(&self, conversation: Option<&str>, overrides: &Overrides) -> Result<Picks, String> {
-        let mut picks = conversation.map_or_else(|| self.defaults(), |conversation| self.picks_for(conversation));
+        self.change(conversation.map_or_else(|| self.defaults(), |conversation| self.picks_for(conversation)), overrides).await
+    }
+
+    /// Has [conversation], the one the chat shows if [shown], or the one the next message starts (None) run with its
+    /// picks as [overrides] changes them, as overridden says, at the effort set for a model it's switched to
+    /// unless one is given: what it runs with then.
+    pub async fn repick(&self, conversation: Option<&str>, shown: bool, overrides: &Overrides) -> Result<Picks, String> {
+        let before = self.picks(conversation);
+        let mut picks = self.change(before.clone(), overrides).await?;
+        if overrides.effort.is_none() && picks.pair() != before.pair() && let Some(effort) = self.own_effort(&picks.pair()) {
+            picks.effort = effort;
+        }
+        self.keep(conversation, &picks);
+        if shown {
+            self.shows(&picks);
+        }
+        Ok(picks)
+    }
+
+    /// Whether [pair] is a harness and one of its models: why not, if it isn't.
+    pub async fn check(&self, pair: &Pair) -> Result<(), String> {
+        let agent = self.get(&pair.harness).ok_or_else(|| self.no_harness(&pair.harness))?;
+        if pair.model != self.default_model(agent.name) && !self.models_of(agent).await.contains(&pair.model) {
+            return Err(format!("{} has no model {:?}", agent.name, pair.model));
+        }
+        Ok(())
+    }
+
+    fn no_harness(&self, name: &str) -> String {
+        format!("there's no harness {name:?}: there are {}", self.names().join(", "))
+    }
+
+    async fn change(&self, mut picks: Picks, overrides: &Overrides) -> Result<Picks, String> {
         if let Some(harness) = &overrides.harness {
-            let agent = self.get(harness).ok_or_else(|| format!("there's no harness {harness:?}: there are {}", self.names().join(", ")))?;
+            let agent = self.get(harness).ok_or_else(|| self.no_harness(harness))?;
             picks.harness = agent.name.into();
             picks.model = String::new();
         }
         let agent = self.agent(&picks.harness);
         if let Some(model) = &overrides.model {
-            if !self.models_of(agent).await.contains(model) {
-                return Err(format!("{} has no model {model:?}", agent.name));
-            }
+            self.check(&Pair { harness: agent.name.into(), model: model.clone() }).await?;
             picks.model = model.clone();
         }
         if let Some(effort) = &overrides.effort {
@@ -301,11 +337,15 @@ impl Harnesses {
 
     /// The [shown] conversation (or *New conversation*, [None]) runs with [picks] from now on.
     pub fn pick(&self, shown: Option<&str>, picks: Picks) {
-        match shown {
-            Some(conversation) => self.preferences.ran(conversation, &picks),
+        self.keep(shown, &picks);
+        self.shows(&picks);
+    }
+
+    fn keep(&self, conversation: Option<&str>, picks: &Picks) {
+        match conversation {
+            Some(conversation) => self.preferences.ran(conversation, picks),
             None => *self.new.lock().unwrap() = picks.clone(),
         }
-        self.shows(&picks);
     }
 
     /// The chat shows a conversation that runs with [picks]: a local model switched from is stale.

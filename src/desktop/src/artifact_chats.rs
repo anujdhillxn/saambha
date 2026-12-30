@@ -1,7 +1,7 @@
 //! Each artifact's conversations (specs/artifacts.md, ART-14, ART-17), by its slug. Kept in a file, so they're
 //! carried on after a restart.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -60,11 +60,6 @@ impl ArtifactChats {
         self.0.all()
     }
 
-    /// All the artifacts' conversations.
-    pub fn owned(&self) -> HashSet<String> {
-        self.0.all().into_values().flat_map(|chats| chats.owned).collect()
-    }
-
     pub fn select(&self, slug: &str, conversation: &str) {
         self.0.change(slug, |chats| chats.selected = conversation.into());
     }
@@ -73,6 +68,21 @@ impl ArtifactChats {
         self.0.change(slug, |chats| {
             chats.owned.push(conversation.into());
             chats.selected = conversation.into();
+        });
+    }
+
+    /// Takes [conversation] from its artifact, if it's one's, as it's deleted: one left with none gets a new one,
+    /// whose id is what [make] makes.
+    pub fn forget(&self, conversation: &str, make: impl FnOnce() -> String) {
+        let Some(slug) = self.owner(conversation) else { return };
+        self.0.change(&slug, |chats| {
+            chats.owned.retain(|owned| owned != conversation);
+            if chats.owned.is_empty() {
+                chats.owned.push(make());
+            }
+            if chats.selected == conversation {
+                chats.selected = chats.owned[chats.owned.len() - 1].clone();
+            }
         });
     }
 
@@ -99,7 +109,20 @@ mod tests {
 
         assert_eq!(chats.of("a", || unreachable!()), Chats { owned: vec!["a1".into(), "a2".into()], selected: "a1".into() });
         assert_eq!((chats.owner("a2").as_deref(), chats.owner("mine")), (Some("a"), None));
-        assert_eq!(chats.owned(), HashSet::from(["a1".to_string(), "a2".into()]));
         assert!(chats.has("a", "a2") && !chats.has("a", "mine") && !chats.has("b", "a1"));
+    }
+
+    // API-13, ART-14
+    #[test]
+    fn a_deleted_conversation_leaves_its_artifact_with_another() {
+        let chats = ArtifactChats::new(tempfile::tempdir().unwrap().path().join("chats.json"));
+        chats.of("a", || "a1".into());
+        chats.add("a", "a2");
+
+        chats.forget("mine", || unreachable!());
+        chats.forget("a2", || unreachable!());
+        assert_eq!(chats.of("a", || unreachable!()), Chats { owned: vec!["a1".into()], selected: "a1".into() });
+        chats.forget("a1", || "a3".into());
+        assert_eq!(chats.of("a", || unreachable!()), Chats { owned: vec!["a3".into()], selected: "a3".into() });
     }
 }

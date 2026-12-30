@@ -1,5 +1,5 @@
 //! The `image` reply component (specs/components.md COMP-2..COMP-4): accepted and validated over HTTPS
-//! (`POST /command`, with a fake Claude that always gives the same reply), and drawn in the chat, checked
+//! (`POST /commands`, with a fake Claude that always gives the same reply), and drawn in the chat, checked
 //! through the accessibility tree: the image's accessible name and description, its size, and what a click
 //! on it opens (a fake default viewer and browser, which log what they were given).
 
@@ -45,7 +45,7 @@ async fn with_reply(dir: &Path, reply: &Value) -> App {
 /// Sends a command and returns the reply's status and body.
 async fn command(app: &App) -> (reqwest::StatusCode, Value) {
     let body = json!({"text": format!("show me {}", word()), "speak": "none"});
-    app.device(HERE).post("/command", Some(body)).await
+    app.device(HERE).post("/commands", Some(body)).await
 }
 
 /// COMP-2
@@ -70,7 +70,7 @@ async fn image_is_a_valid_component_at_top_level_and_nested() {
         app.write("agent/image_reply", &reply.to_string());
         let (status, body) = command(&app).await;
         assert!(status.is_success() && body["text"] == say.as_str(),
-            "COMP-2: the agent replied {reply} ({what}); expected a valid reply, POST /command answering 200 with text {say:?}; got {status} {body}");
+            "COMP-2: the agent replied {reply} ({what}); expected a valid reply, POST /commands answering 200 with text {say:?}; got {status} {body}");
         let calls = app.file("agent/image_calls.jsonl").lines().count();
         assert!(body.get("ui").is_some_and(|u| u.to_string().contains("\"image\"")),
             "COMP-2: the agent replied {reply} ({what}); expected the reply's ui to hold the image component; got {body} after {calls} agent runs");

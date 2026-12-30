@@ -1,6 +1,5 @@
 //! Single-turn checks never submit a command to the desktop or add to chat history.
 
-use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
@@ -8,46 +7,10 @@ use tokio::process::Command;
 
 use crate::agent::builtin::chat::{Chat, OpenAiChat};
 use crate::agent::preferences::Picks;
+use crate::agent::readiness::binary;
 use crate::settings::Settings;
 
 pub(super) const PROMPT: &str = "Reply with just the word Ready.";
-
-fn binary<'a>(s: &'a Settings, name: &str) -> Option<&'a str> {
-    match name {
-        "codex" => Some(&s.codex_bin),
-        "claude" => Some(&s.claude_bin),
-        "agy" => Some(&s.agy_bin),
-        _ => None,
-    }
-}
-
-async fn login(s: &Settings, name: &str, interactive: bool) -> Option<i32> {
-    let mut cmd = Command::new(binary(s, name)?);
-    // agy's login can depend on the folder.
-    if name == "agy" && s.agy_workspace.is_dir() { cmd.current_dir(&s.agy_workspace); }
-    let args: &[&str] = match (name, interactive) {
-        ("claude", true) => &["auth", "login"],
-        ("claude", false) => &["auth", "status"],
-        (_, true) => &["login"],
-        ("agy", false) => &["login", "--status"],
-        (_, false) => &["login", "status"],
-    };
-    if interactive { cmd.env("BROWSER", "google-chrome"); }
-    let job = cmd.args(args).kill_on_drop(true).output();
-    tokio::time::timeout(Duration::from_secs(s.agent_timeout), job).await.ok()?.ok()?.status.code()
-}
-
-pub(in crate::ui) async fn signed_in(s: &Settings, name: &str) -> Option<bool> {
-    match login(s, name, false).await { Some(0) => Some(true), Some(1) => Some(false), _ => None }
-}
-
-pub(in crate::ui) async fn sign_in(s: &Settings, name: &str) -> Result<(), String> {
-    if binary(s, name).is_none() { return Err("Local models do not require sign-in.".into()); }
-    match login(s, name, true).await {
-        Some(0) => Ok(()),
-        _ => Err("Sign-in didn’t finish. Retry or test an existing login.".into()),
-    }
-}
 
 pub(super) async fn check(s: &Settings, p: &Picks) -> Result<(), String> {
     let result = tokio::time::timeout(Duration::from_secs(s.agent_timeout), reply(s, p)).await
@@ -96,13 +59,10 @@ async fn reply(s: &Settings, p: &Picks) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub(in crate::ui) fn installed(s: &Settings, name: &str) -> bool {
-    binary(s, name).is_none_or(|bin| Path::new(bin).is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::readiness::{sign_in, signed_in};
 
     #[tokio::test]
     async fn hosted_checks_use_provider_login_and_a_fresh_restricted_turn() {
@@ -120,15 +80,5 @@ mod tests {
         }
         assert_eq!(signed_in(&s, "builtin").await, None);
         assert!(sign_in(&s, "builtin").await.is_err());
-    }
-
-    #[tokio::test]
-    async fn agys_login_is_checked_where_it_runs() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = crate::agent::tests::fake("agy");
-        let s = Settings::new(dir.path(), dir.path(), |key| (key == "SAAMBHA_AGY_BIN").then(|| bin.clone())).unwrap();
-        std::fs::create_dir_all(&s.agy_workspace).unwrap();
-        std::fs::write(s.agy_workspace.join("agy_mode"), "no-auth").unwrap();
-        assert_eq!(signed_in(&s, "agy").await, Some(false));
     }
 }

@@ -4,7 +4,7 @@ use std::ops::Range;
 use crate::artifact_chats::Chats;
 use crate::status::{Activity, Step, Work};
 use crate::ui::icon::{self, Strokes};
-use crate::ui::view::{Kind, Listing, TaskListing};
+use crate::listings::{Kind, Listing, TaskListing};
 
 use super::paginator::subtask_page;
 
@@ -146,7 +146,7 @@ impl Category {
         match self {
             Category::Conversations => conversation.kind == Kind::Own,
             Category::Tasks => conversation.kind == Kind::TaskRun,
-            Category::Artifacts => conversation.kind == Kind::Artifact && chats.values().any(|chats| chats.owns(&conversation.session)),
+            Category::Artifacts => conversation.artifact.as_ref().is_some_and(|slug| chats.contains_key(slug)),
         }
     }
 }
@@ -186,7 +186,7 @@ pub(super) fn page_rows(top: &[(&Listing, bool)], shown: Range<usize>, expanded:
             session: l.session.clone(),
             title: l.title.clone(),
             agent: l.agent.clone(),
-            when: when(l.time),
+            when: when(l.last_at),
             mark: Mark::of(activity, Some(&l.session), activity.running.contains(&l.session)),
             pinned,
             kind: l.kind,
@@ -233,7 +233,7 @@ pub(super) fn working_rows(work: Option<&Work>, drafting: bool) -> Vec<Step> {
 mod tests {
     use super::*;
     use crate::status::Watching;
-    use crate::ui::view::SubtaskRun;
+    use crate::listings::SubtaskRun;
 
     fn news(subtasks: &[&str]) -> TaskListing {
         let task = crate::tasks::Task { name: "news".into(), on: Some(true), runs: vec!["news-1".into()], running: false, about: Default::default() };
@@ -319,7 +319,7 @@ mod tests {
     }
 
     fn listing(session: &str, time: f64, subtasks: Vec<SubtaskRun>) -> Listing {
-        Listing { session: session.into(), kind: Kind::Own, title: session.into(), time, agent: None, subtasks }
+        Listing { session: session.into(), kind: Kind::Own, title: session.into(), first_at: time, last_at: time, first_answered: true, agent: None, task: None, artifact: None, subtasks }
     }
 
     /// The rows of the page [shown] of [listings], in short.
@@ -367,8 +367,8 @@ mod tests {
             Listing { subtasks: vec![subtask], ..of("mine", Kind::Own, "Été plans") },
             of("run", Kind::TaskRun, "Job search"),
             of("other", Kind::Own, "Budget"),
-            of("owned", Kind::Artifact, "Chart hours"),
-            of("deleted", Kind::Artifact, "Of an artifact being deleted"),
+            Listing { artifact: Some("a".into()), ..of("owned", Kind::Artifact, "Chart hours") },
+            Listing { artifact: Some("b".into()), ..of("deleted", Kind::Artifact, "Of an artifact being deleted") },
         ];
         let chats = HashMap::from([("a".to_string(), Chats { owned: vec!["owned".into()], selected: "owned".into() })]);
         let shown = |categories: &[Category], query: &str| sought(&conversations, &chats, categories, query).iter().map(|c| c.session.as_str()).collect::<Vec<_>>();

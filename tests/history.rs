@@ -116,10 +116,10 @@ async fn a_fresh_profile_makes_its_database_at_the_default_path_and_keeps_change
     }
     assert_eq!(read_history(&db), Vec::<Value>::new(), "HIST-1: {what}; expected an empty history");
     let typed = format!("{} {}", word(), word());
-    let (status, reply) = app.device(HERE).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
-    assert_eq!(status, StatusCode::OK, "sent POST /command {typed:?}; expected 200; got {status} {reply}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
+    assert_eq!(status, StatusCode::OK, "sent POST /commands {typed:?}; expected 200; got {status} {reply}");
     let kept = async || { let h = read_history(&db); h.len() == 1 && h[0]["said"] == json!(typed) };
-    assert!(eventually(kept).await, "HIST-1: {what}, then sent POST /command {typed:?}; expected it as the database's one exchange (said {typed:?}); it holds {:#?}", read_history(&db));
+    assert!(eventually(kept).await, "HIST-1: {what}, then sent POST /commands {typed:?}; expected it as the database's one exchange (said {typed:?}); it holds {:#?}", read_history(&db));
     let before = read_history(&db);
     let app = app.restart(&[("HISTORY_DATABASE", "")]).await;
     assert_eq!(read_history(&db), before, "HIST-1: {what}, sent {typed:?}, then restarted; expected the same history, nothing lost or duplicated");
@@ -165,8 +165,8 @@ async fn a_seeded_database_is_shown_and_kept_across_restarts() {
     check_kept("HIST-1", &what, &seeded, &app.history());
 
     let typed = format!("{} {}", word(), word());
-    let (status, reply) = app.device(HERE).post("/command", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
-    assert_eq!(status, StatusCode::OK, "sent POST /command {typed:?}; expected 200; got {status} {reply}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(json!({"text": typed, "speak": "none", "typed": true}))).await;
+    assert_eq!(status, StatusCode::OK, "sent POST /commands {typed:?}; expected 200; got {status} {reply}");
     assert!(eventually(async || app.history().len() == seeded.len() + 1).await,
         "HIST-1: {what}, then sent {typed:?}; expected {} exchanges in the database; got {:#?}", seeded.len() + 1, app.history());
     let before = app.history();
@@ -182,13 +182,13 @@ async fn a_seeded_database_is_shown_and_kept_across_restarts() {
 async fn steps_and_usage() -> (Value, Value) {
     let app = start(prepare_work(&[]), &[], "a fresh profile").await;
     let command = json!({"text": format!("{} {}", word(), word()), "speak": "none", "typed": true});
-    let (status, reply) = app.device(HERE).post("/command", Some(command.clone())).await;
-    assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {command}; got {status} {reply}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(command.clone())).await;
+    assert_eq!(status, StatusCode::OK, "test setup: sent POST /commands {command}; got {status} {reply}");
     let made = async || app.history().first().is_some_and(|e| e["reply"].is_string());
-    assert!(eventually(made).await, "HIST-1: sent POST /command {command}; expected it kept, answered, in the database; it holds {:#?}", app.history());
+    assert!(eventually(made).await, "HIST-1: sent POST /commands {command}; expected it kept, answered, in the database; it holds {:#?}", app.history());
     let e = app.history().remove(0);
     let text = e.to_string();
-    assert!(text.contains("spotify") && text.contains("3000"), "HIST-1: sent POST /command {command}, the fake agent taking a Skill (spotify) step and reporting 3000 cache-read tokens; expected its steps and usage kept in the database (steps_json, usage_json); it holds {e}");
+    assert!(text.contains("spotify") && text.contains("3000"), "HIST-1: sent POST /commands {command}, the fake agent taking a Skill (spotify) step and reporting 3000 cache-read tokens; expected its steps and usage kept in the database (steps_json, usage_json); it holds {e}");
     (e["steps"].clone(), e["usage"].clone())
 }
 

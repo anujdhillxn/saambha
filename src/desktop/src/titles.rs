@@ -39,7 +39,6 @@ impl Titler {
 
 /// A conversation's name in the list: the [title] the model gave it, else what the user started it
 /// with, [first_said] (read only when there's no title).
-#[cfg(any(feature = "ui", test))]
 pub fn shown(title: &str, first_said: impl FnOnce() -> Option<String>) -> String {
     if !title.is_empty() {
         return title.to_string();

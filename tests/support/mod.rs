@@ -32,7 +32,7 @@ fn repo() -> PathBuf {
 }
 
 /// The build under test: SAAMBHA_BIN, or the release build.
-fn binary() -> PathBuf {
+pub fn binary() -> PathBuf {
     let path = std::env::var_os("SAAMBHA_BIN").map(PathBuf::from).unwrap_or_else(|| repo().join("src/desktop/target/release/saambha"));
     assert!(path.is_file(), "no {}: `cargo build --release` in src/desktop/, or set SAAMBHA_BIN", path.display());
     path
@@ -179,7 +179,7 @@ impl App {
     /// accessibility bus instead of the API.
     pub async fn start_setup(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)]) -> App {
         let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
-        match App::launch(work, harness, extra, Some(lease), true, &[]).await {
+        match App::launch(work, harness, extra, Some(lease), true, false, &[]).await {
             Ok(app) => app,
             Err(failed) => panic!("its setup window never came up on the accessibility bus: {:?}, {}", failed.exited, failed.report),
         }
@@ -188,7 +188,7 @@ impl App {
     /// Unlike the settings shorthand, pass extra through as environment even for OPEN_CONVERSATION.
     pub async fn start_with_args(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], args: &[&str]) -> Result<App, StartFailure> {
         let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
-        App::launch(work, harness, extra, Some(lease), false, args).await
+        App::launch(work, harness, extra, Some(lease), false, false, args).await
     }
 
     async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> App {
@@ -215,11 +215,11 @@ impl App {
                 env.push((name, value));
             }
         }
-        App::launch(work, harness, &env, lease, false, &args).await
+        App::launch(work, harness, &env, lease, false, false, &args).await
     }
 
     pub async fn server(history: &[Value], extra: &[(&str, &str)], args: &[&str]) -> App {
-        App::launch(prepare_work(history), "claude", extra, None, false, args).await
+        App::launch(prepare_work(history), "claude", extra, None, false, true, args).await
             .unwrap_or_else(|e| panic!("SRV-1: {args:?} without display expected HTTPS /status 200; exit {:?}, {}", e.exited, e.report))
     }
 
@@ -228,7 +228,7 @@ impl App {
     }
 
     /// Starts it, then waits for its API to answer, or with [on_desktop], for something of it on the accessibility bus.
-    async fn launch(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>, on_desktop: bool, args: &[&str]) -> Result<App, StartFailure> {
+    async fn launch(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>, on_desktop: bool, headless: bool, args: &[&str]) -> Result<App, StartFailure> {
         let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
         let port = free_port();
@@ -256,7 +256,7 @@ impl App {
         ];
         let mut command = Command::new(binary());
         command.args(args);
-        if lease.is_none() && args.contains(&"server") {
+        if headless {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("XDG_RUNTIME_DIR");
         }
         // A test's own stand-ins for system commands come first.

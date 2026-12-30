@@ -2,13 +2,15 @@
 //! Tasks section.
 //!
 //! A task <name> is a systemd user timer, saambha-task-<name>.timer, whose service runs
-//! `saambha command run --task <name> [--agent <agent>] <command>`. Its run conversations are kept in <dir>/<name>.session (one per line,
+//! `saambha commands run --task <name> [--agent <agent>] <command>`. Its run conversations are kept in <dir>/<name>.session (one per line,
 //! oldest first), and it runs with an agent of its own, made for what its run picks, so it doesn't wait
 //! for the conversation open in the chat.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
 
 use crate::agent::Assistant;
 use crate::agent::preferences::Picks;
@@ -30,7 +32,7 @@ pub trait Timers: Send + Sync {
 }
 
 /// A task's description, schedule (e.g. "Every 10 minutes") and command, as its timer has them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct About {
     pub description: String,
     pub schedule: String,
@@ -38,7 +40,7 @@ pub struct About {
 }
 
 /// A task, for the list.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Task {
     pub name: String,
     /// Whether its timer is on; None if it has none (it was only run by hand).
@@ -161,7 +163,7 @@ fn unit_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// What the command line [runs] asks Saambha as the task [name], if that's what it does.
 fn asked(runs: &str, name: &str) -> Option<String> {
     let words = shlex::split(runs)?;
-    let after = words.windows(2).position(|pair| pair == ["command", "run"])? + 2;
+    let after = words.windows(2).position(|pair| pair == ["commands", "run"])? + 2;
     let run = crate::cli::run(&words[after..]).ok()?;
     (run.body["task"] == name).then(|| run.body["text"].as_str().map(String::from)).flatten()
 }
@@ -281,9 +283,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("t-jobs.timer"), "[Timer]\nOnCalendar=*:0/10\n").unwrap();
         for (runs, command) in [
-            ("/bin/saambha command run --task jobs Look for jobs", "Look for jobs"),
-            ("/bin/saambha --port 9 command run --agent=scout --task jobs -- \"Look for\" jobs", "Look for jobs"),
-            ("/bin/saambha command run --task other Look", "/bin/saambha command run --task other Look"),
+            ("/bin/saambha commands run --task jobs Look for jobs", "Look for jobs"),
+            ("/bin/saambha --port 9 commands run --agent=scout --task jobs -- \"Look for\" jobs", "Look for jobs"),
+            ("/bin/saambha commands run --task other Look", "/bin/saambha commands run --task other Look"),
             ("/home/me/check.sh --new", "/home/me/check.sh --new"),
         ] {
             std::fs::write(dir.path().join("t-jobs.service"), format!("[Unit]\nDescription=Find jobs\n[Service]\nExecStart={runs}\n")).unwrap();

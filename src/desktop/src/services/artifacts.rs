@@ -27,11 +27,9 @@ impl Services {
         known
     }
 
-    /// Saves an artifact's revision again as its latest.
-    pub fn restore_artifact(&self, slug: &str, version: i64) {
-        if self.artifacts.restore(slug, version) {
-            self.status.artifacts_changed();
-        }
+    /// Saves an artifact's revision again as its latest: the artifact then, if the revision is kept.
+    pub fn restore_artifact(&self, slug: &str, version: i64) -> Result<Option<Artifact>, String> {
+        self.artifacts.restore(slug, version).inspect(|restored| if restored.is_some() { self.status.artifacts_changed() })
     }
 
     /// The conversations of the artifact [slug], one from the first time they're asked for.

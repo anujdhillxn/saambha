@@ -27,6 +27,7 @@ use steps::StepTracker;
 const DRAFT_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
 
 pub struct Services {
+    pub settings: Arc<crate::settings::Settings>,
     /// The named agents, and their tasks.
     pub team: crate::agents::team::Team,
     /// The subtasks, Saambha's own and the agents', by their conversations.
@@ -41,6 +42,7 @@ pub struct Services {
     /// A new conversation's id.
     pub new_conversation_id: Box<dyn Fn() -> String + Send + Sync>,
     pub history: ChatHistory,
+    pub replies: replies::Replies,
     pub artifacts: crate::artifacts::Artifacts,
     pub artifact_chats: crate::artifact_chats::ArtifactChats,
     /// Titles each conversation from its first message.
@@ -116,6 +118,8 @@ pub struct Command {
     pub conversation: Option<String>,
     /// The conversation it's a subtask of.
     pub parent: Option<String>,
+    /// The artifact it's sent beside, if it is.
+    pub beside: Option<Viewed>,
     /// The scheduled task it's a run of.
     pub task: Option<String>,
     /// Whether it's answered in the model's own words, without Saambha's prompt, skills or reply format.
@@ -207,7 +211,7 @@ impl Services {
             _ if options.raw => text.to_string(),
             _ if agent.is_some() => format!("{about}{text}"), // the marks are for Saambha's own prompt
             Source::Spoken => format!("{about}{text}"),
-            Source::Subtask => format!("[typed] [subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
+            Source::Subtask => format!("[typed] {about}[subtask, run in the background: your reply goes back to the conversation that started it] {text}"),
             Source::Typed | Source::Saambha | Source::Task => format!("[typed] {about}{text}"),
         };
         let command = how.ui && matches!(source, Source::Spoken | Source::Typed);
@@ -387,7 +391,16 @@ impl Services {
 
     /// What the file at [path], a live ref's, holds now.
     pub fn read_ref(&self, path: &str) -> Result<json_blocks::Slot, String> {
-        refs::read(path, &refs::folders(&self.skills_dir.all(), &self.refs_dir), &self.reply_rules())
+        refs::read(path, &self.ref_folders(), &self.reply_rules())
+    }
+
+    /// The file at [path], if it's one a live ref can point to.
+    pub fn find_ref(&self, path: &str) -> Result<std::path::PathBuf, String> {
+        refs::find(path, &self.ref_folders())
+    }
+
+    fn ref_folders(&self) -> Vec<std::path::PathBuf> {
+        refs::folders(&self.skills_dir.all(), &self.refs_dir)
     }
 
     /// The actions of the skills as they are now.
@@ -460,12 +473,14 @@ mod artifacts;
 mod commands;
 mod conversations;
 mod output;
+mod replies;
 mod steps;
 mod subtasks;
 mod tasks;
 mod voice;
 mod watches;
 
+pub use conversations::Undeletable;
 pub use voice::VoiceError;
 
 #[cfg(test)]
@@ -744,7 +759,7 @@ mod tests {
         at_work(&w, 1).await;
         let (second, third) = (send(&w, "c1", "b").await, send(&w, "c1", "c").await);
 
-        w.services.runs.steer(waiting(&w, "c"));
+        w.services.runs.steer(waiting(&w, "c")).unwrap();
         w.assistant.hold.notify_one();
 
         let reply = first.await.unwrap();
@@ -770,7 +785,7 @@ mod tests {
         at_work(&w, 1).await;
         let (second, third) = (send(&w, "c1", "b").await, send(&w, "c1", "c").await);
 
-        w.services.runs.steer(waiting(&w, "c"));
+        w.services.runs.steer(waiting(&w, "c")).unwrap();
         for n in 1..=3 {
             at_work(&w, n).await;
             w.assistant.hold.notify_one();
@@ -792,6 +807,10 @@ mod tests {
         at_work(&w, 1).await;
 
         assert_eq!(w.services.status.activity().unsteerable["c1"], UNSTEERABLE);
+        let second = send(&w, "c1", "b").await;
+        assert_eq!(w.services.runs.steer(waiting(&w, "b")), Err(crate::runs::Unsteered::Refused(UNSTEERABLE)));
+        w.services.runs.take_out(waiting(&w, "b"));
+        second.await.unwrap();
         w.assistant.hold.notify_one();
         first.await.unwrap();
         assert!(w.services.status.activity().unsteerable.is_empty());
@@ -806,7 +825,7 @@ mod tests {
         at_work(&w, 1).await;
         let second = send(&w, "c1", "b").await;
 
-        assert!(w.services.delete_conversation("c1"));
+        assert_eq!(w.services.delete_conversation("c1"), Ok(()));
 
         first.await.unwrap();
         assert_eq!(second.await.unwrap().summary, TAKEN_OUT);

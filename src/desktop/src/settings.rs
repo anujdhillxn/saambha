@@ -4,6 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
+use serde_json::Value as Json;
+
+use crate::agent::preferences::Preferences;
+
 /// The app's folder (src/desktop/): its certificates, approved devices and log live here.
 pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -50,6 +54,9 @@ pub const SERVER: &str = "server";
 /// The commands that settings can follow, as well as go before.
 const SETTINGS_AFTER: [&str; 3] = [SERVER, "settings", "listen"];
 
+/// The commands' own flag (`saambha settings --json`), which takes no value.
+const JSON: &str = "json";
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
     /// Settings given as --name value or --name=value (e.g. --claude-model opus).
@@ -74,6 +81,10 @@ pub fn from_args(args: &[String]) -> Result<Args, String> {
             }
             continue;
         };
+        if flag == JSON && !read.rest.is_empty() {
+            read.rest.push(arg.clone());
+            continue;
+        }
         let (name, value) = match flag.split_once('=') {
             Some((name, value)) => (name, value.to_string()),
             None => (flag, args.next().ok_or_else(|| format!("--{flag} needs a value"))?.clone()),
@@ -99,6 +110,9 @@ pub(crate) fn restart_args(mut args: Vec<String>, headless: bool) -> Vec<String>
 trait Value: Sized {
     fn parse(raw: &str, home: &Path) -> Option<Self>;
     fn show(&self) -> String;
+    fn json(&self) -> Json {
+        self.show().into()
+    }
 }
 
 impl Value for String {
@@ -132,6 +146,10 @@ pub fn show_paths(paths: &[PathBuf]) -> String {
 
 /// Paths, colon-separated.
 impl Value for Vec<PathBuf> {
+    fn json(&self) -> Json {
+        self.iter().map(Value::show).collect()
+    }
+
     fn show(&self) -> String {
         show_paths(self)
     }
@@ -150,6 +168,10 @@ macro_rules! numbers {
 
             fn show(&self) -> String {
                 self.to_string()
+            }
+
+            fn json(&self) -> Json {
+                (*self).into()
             }
         }
     )*};
@@ -200,6 +222,16 @@ macro_rules! settings {
                         other => other.to_string(),
                     })
                 }))
+            }
+
+            /// Whether [var] is a setting's SAAMBHA_<NAME>.
+            fn has(var: &str) -> bool {
+                [$(concat!("SAAMBHA_", stringify!($name)),)* "SAAMBHA_HISTORY_DATABASE"].iter().any(|name| name.eq_ignore_ascii_case(var))
+            }
+
+            /// Every setting, by its name.
+            pub fn json(&self) -> Json {
+                Json::Object([$((stringify!($name).to_string(), Value::json(&self.$name)),)*].into_iter().collect())
             }
 
             /// Every setting as a shell variable (NAME='value'), for scripts/install.sh.
@@ -353,7 +385,28 @@ pub const HISTORY_PAGE: usize = 30;
 /// what's in view are let go, and read again if scrolled back to.
 pub const HISTORY_KEPT_PAGES: usize = 3;
 
+/// That each of [overrides] is a setting's.
+pub fn check(overrides: &Overrides) -> Result<(), String> {
+    match overrides.iter().find(|(name, _)| !Settings::has(name)) {
+        Some((name, _)) => Err(format!("There's no setting --{}", name.trim_start_matches("SAAMBHA_").to_lowercase().replace('_', "-"))),
+        None => Ok(()),
+    }
+}
+
 impl Settings {
+    /// These, with what's picked in the chat and kept in [preferences] in place of what it's picked instead of.
+    pub fn with_picks(mut self, preferences: &Preferences) -> Settings {
+        let pick = |setting: &mut String, picked: Option<String>| if let Some(picked) = picked { *setting = picked };
+        pick(&mut self.harness, preferences.harness());
+        pick(&mut self.effort, preferences.effort());
+        pick(&mut self.builtin_model, preferences.model("builtin"));
+        pick(&mut self.claude_model, preferences.model("claude"));
+        pick(&mut self.agy_model, preferences.model("agy"));
+        pick(&mut self.codex_model, preferences.model("codex"));
+        self.auto_compact = preferences.auto_compact().unwrap_or(self.auto_compact);
+        self
+    }
+
     /// How Saambha's database is used.
     pub fn database_tuning(&self) -> crate::database::Tuning {
         crate::database::Tuning { busy: std::time::Duration::from_millis(self.history_busy_ms), cache_kib: self.history_cache_kib }
@@ -557,5 +610,28 @@ mod tests {
         });
         assert_eq!(read(&["--prompt", "hi"]), Args { prompt: "hi".into(), ..Args::default() });
         assert_eq!(read(&["--open-conversation", "c1"]), Args { open_conversation: "c1".into(), ..Args::default() });
+    }
+
+    // CMD-9
+    #[test]
+    fn a_command_that_settings_can_follow_still_takes_its_own_flag() {
+        let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        assert_eq!(read(&["settings", "--json", "--port", "1"]).map(|read| (read.rest, read.overrides)), Ok((vec!["settings".into(), "--json".into()], pairs(&[("SAAMBHA_PORT", "1")]))));
+        assert_eq!(check(&pairs(&[("SAAMBHA_PORT", "1"), ("SAAMBHA_HISTORY_DATABASE", "/a")])), Ok(()));
+        assert_eq!(check(&pairs(&[("SAAMBHA_NO_SUCH", "1")])), Err("There's no setting --no-such".into()));
+    }
+
+    // API-16
+    #[test]
+    fn the_settings_as_json_keep_their_kinds_with_what_was_picked_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let preferences = std::sync::Arc::new(Preferences::new(dir.path().join("preferences.json")));
+        preferences.set_default(&crate::agent::preferences::Pair { harness: "agy".into(), model: "gemini".into() });
+        crate::agent::preferences::AutoCompact::new(preferences.clone(), 0.75).set_global(0.5);
+
+        let json = settings(&[("SAAMBHA_SKILLS_DIR", "/a:/b")]).unwrap().with_picks(&preferences).json();
+
+        assert_eq!((&json["port"], &json["skills_dir"], &json["refs_dir"]), (&serde_json::json!(8765), &serde_json::json!(["/a", "/b"]), &serde_json::json!("/home/me/.local/share/saambha/out")));
+        assert_eq!((&json["harness"], &json["agy_model"], &json["auto_compact"]), (&serde_json::json!("agy"), &serde_json::json!("gemini"), &serde_json::json!(0.5)));
     }
 }

@@ -57,14 +57,19 @@ fn resolve(value: &mut Value, folders: &[PathBuf], rules: &Rules) -> Result<(), 
     Ok(())
 }
 
-/// The slot of a live ref to the file at [path], as it is now: it holds one component, with no refs itself.
-pub fn read(path: &str, folders: &[PathBuf], rules: &Rules) -> Result<Slot, String> {
+/// The file at [path], if it's one in [folders].
+pub fn find(path: &str, folders: &[PathBuf]) -> Result<PathBuf, String> {
     let file = std::fs::canonicalize(path).ok().filter(|file| file.is_file()
         && folders.iter().filter_map(|place| std::fs::canonicalize(place).ok()).any(|place| file.starts_with(place)));
-    let Some(file) = file else {
+    file.ok_or_else(|| {
         let places = folders.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" or ");
-        return Err(format!("a ref's path {path} isn't a file in {places}"));
-    };
+        format!("a ref's path {path} isn't a file in {places}")
+    })
+}
+
+/// The slot of a live ref to the file at [path], as it is now: it holds one component, with no refs itself.
+pub fn read(path: &str, folders: &[PathBuf], rules: &Rules) -> Result<Slot, String> {
+    let file = find(path, folders)?;
     let wrong = |e: &dyn std::fmt::Display| format!("a ref's file {path} isn't a valid component: {e}");
     // Before it's read, so a change meanwhile shows as one.
     let modified = modified(path).unwrap_or_default();

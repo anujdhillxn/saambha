@@ -1,4 +1,4 @@
-//! A text command's request (POST /command): its options, and what it answers.
+//! A text command's request (POST /commands): its options, and what it answers.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 
 use crate::agent::harnesses::Overrides;
 use crate::agent::{McpServer, Options};
+use crate::artifact_chats::Viewed;
 use crate::runs::Outcome;
 use crate::services::{Command, Source};
 
@@ -30,13 +31,14 @@ pub(super) struct CommandRequest {
     /// Where the reply is spoken: here, or not at all.
     #[serde(default)]
     speak: Speak,
-    /// Typed, not spoken (e.g. `saambha command run`): answered in full, not made for speech.
+    /// Typed, not spoken (e.g. `saambha commands run`): answered in full, not made for speech.
     #[serde(default)]
     typed: bool,
     agent: Option<String>,
     conversation: Option<String>,
     parent: Option<String>,
     task: Option<String>,
+    artifact: Option<ArtifactRequest>,
     #[serde(default = "yes")]
     interrupt_speech: bool,
     #[serde(default = "yes")]
@@ -57,6 +59,25 @@ pub(super) struct CommandRequest {
     mcp_servers: Option<Value>,
 }
 
+/// The artifact open as the command is sent.
+#[derive(Deserialize)]
+struct ArtifactRequest {
+    slug: String,
+    /// Checked here, as max_turns is.
+    version: Option<Value>,
+}
+
+impl ArtifactRequest {
+    fn viewed(self) -> Result<Viewed, String> {
+        if self.slug.trim().is_empty() {
+            return Err("artifact.slug is empty".into());
+        }
+        let version = self.version.map(|version| version.as_i64().filter(|&version| version >= 1)
+            .ok_or_else(|| format!("artifact.version must be a whole number of at least 1, not {version}"))).transpose()?;
+        Ok(Viewed { slug: self.slug, version })
+    }
+}
+
 impl CommandRequest {
     /// The command it asks for, or why what it combines can't be.
     pub(super) fn command(self) -> Result<Command, String> {
@@ -71,17 +92,18 @@ impl CommandRequest {
         ];
         let raw = ("raw", self.raw);
         let forgotten = ("history: false", !self.history);
-        let (parent, conversation) = (("parent", self.parent.is_some()), ("conversation", self.conversation.is_some()));
+        let (parent, conversation, artifact) = (("parent", self.parent.is_some()), ("conversation", self.conversation.is_some()), ("artifact", self.artifact.is_some()));
         let apart = |what: &str, given: bool, others: &[(&str, bool)]| match others.iter().find(|(_, other)| given && *other) {
             Some((other, _)) => Err(format!("{what} can't be combined with {other}")),
             None => Ok(()),
         };
-        apart("task", self.task.is_some(), &[forgotten, raw, ("async", self.background), parent, conversation])?;
+        apart("task", self.task.is_some(), &[forgotten, raw, ("async", self.background), parent, conversation, artifact])?;
         apart("task", self.task.is_some(), &overrides)?;
         apart("agent", self.agent.is_some(), &[conversation, raw])?;
         apart("agent", self.agent.is_some(), &overrides)?;
         apart("parent", self.parent.is_some(), &[forgotten, raw])?;
         apart("conversation", self.conversation.is_some(), &[forgotten])?;
+        apart("artifact", self.artifact.is_some(), &[raw])?;
         if self.parent.as_ref().is_some_and(|parent| parent.trim().is_empty()) {
             return Err("parent is empty".into());
         }
@@ -99,6 +121,7 @@ impl CommandRequest {
             agent: self.agent,
             conversation: self.conversation,
             parent: self.parent,
+            beside: self.artifact.map(ArtifactRequest::viewed).transpose()?,
             task: self.task,
             overridden: overrides.iter().any(|(_, given)| *given),
             options: Options {
@@ -216,7 +239,7 @@ mod tests {
         let w = world();
 
         let request = json!({"text": " hi ", "raw": true, "history": false, "ui": false, "interrupt_speech": false, "speak": "none"});
-        let reply = call(&w, Method::POST, "/command", Some(request), local()).await;
+        let reply = call(&w, Method::POST, "/commands", Some(request), local()).await;
 
         assert_eq!(reply, (StatusCode::OK, json!({"input": "hi", "text": r#"{"say":"You said: hi"}"#})));
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["hi"]); // not marked for Saambha's prompt
@@ -236,7 +259,7 @@ mod tests {
         let request = json!({"text": "hi", "history": false, "harness": "claude", "system_prompt": "Be terse.", "max_turns": 3,
                              "tools": [], "mcp_servers": {"files": {"command": "mcp-files", "args": ["--ro"]}, "web": {"url": "https://mcp.example/x", "headers": {"A": "b"}}}});
 
-        assert_eq!(call(&w, Method::POST, "/command", Some(request), local()).await.0, StatusCode::OK);
+        assert_eq!(call(&w, Method::POST, "/commands", Some(request), local()).await.0, StatusCode::OK);
 
         let options = w.claude.options.lock().unwrap()[0].clone();
         assert_eq!(options.picks.map(|p| (p.harness, p.model)), Some(("claude".to_string(), "haiku".to_string())));
@@ -263,9 +286,9 @@ mod tests {
                       json!({"task": "job-search", "parent": "p", "async": true}), json!({"task": "job-search", "conversation": "c"})] {
             let mut request = wrong.clone();
             request["text"] = json!("hi");
-            assert_eq!(call(&w, Method::POST, "/command", Some(request), local()).await.0, StatusCode::BAD_REQUEST, "{wrong}");
+            assert_eq!(call(&w, Method::POST, "/commands", Some(request), local()).await.0, StatusCode::BAD_REQUEST, "{wrong}");
         }
-        let (status, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "harness": "claude", "max_turns": 2})), local()).await;
+        let (status, reply) = call(&w, Method::POST, "/commands", Some(json!({"text": "hi", "harness": "claude", "max_turns": 2})), local()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(reply["detail"].as_str().unwrap().contains("max_turns"), "{reply}");
         assert!(w.assistant.asked.lock().unwrap().is_empty() && w.claude.asked.lock().unwrap().is_empty());
@@ -276,7 +299,7 @@ mod tests {
     async fn agents_conversations_and_parents_are_checked_before_anything_starts() {
         let w = world();
         crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
-        let send = |request: Value| call(&w, Method::POST, "/command", Some(request), local());
+        let send = |request: Value| call(&w, Method::POST, "/commands", Some(request), local());
         let of_agent = send(json!({"text": "Look", "agent": "saambha-code"})).await.1["conversation"].clone();
         let own = start(&w, json!({"text": "hi"})).await["conversation"].clone();
         soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
@@ -306,6 +329,29 @@ mod tests {
         assert_eq!(w.assistant.asked.lock().unwrap().len(), 1);
     }
 
+    // CMD-1, CMD-5, ART-16
+    #[tokio::test]
+    async fn a_command_can_be_about_an_artifact_at_a_version() {
+        let w = world();
+        call(&w, Method::PUT, "/artifacts/board", Some(json!({"title": "Board", "body": {"type": "text", "text": "x"}})), local()).await;
+        let send = |request: Value| call(&w, Method::POST, "/commands", Some(request), local());
+
+        for artifact in [json!({"slug": "board"}), json!({"slug": "board", "version": 1})] {
+            assert_eq!(send(json!({"text": "Tidy it", "artifact": artifact})).await.0, StatusCode::OK);
+        }
+        for asked in w.assistant.asked.lock().unwrap().iter() {
+            assert!(asked.contains("[open artifact ") && asked.contains("\"board\"") && asked.ends_with("Tidy it"), "{asked}");
+        }
+
+        for wrong in [json!({"artifact": {"slug": " "}}), json!({"artifact": {"slug": "board", "version": 0}}), json!({"artifact": {"slug": "board"}, "raw": true}),
+                      json!({"artifact": {"slug": "board"}, "task": "jobs"})] {
+            let mut request = wrong.clone();
+            request["text"] = json!("hi");
+            assert_eq!(send(request).await.0, StatusCode::BAD_REQUEST, "{wrong}");
+        }
+        assert_eq!(w.assistant.asked.lock().unwrap().len(), 2);
+    }
+
     // CMD-8, CHAT-16
     #[tokio::test]
     async fn a_conversation_is_carried_on_with_its_own_picks_and_the_open_one_left_be() {
@@ -314,7 +360,7 @@ mod tests {
         w.services.history.asked("hi", false, "other");
         w.services.resume("chat");
         let shown = w.shown_picks();
-        let send = |request: Value| call(&w, Method::POST, "/command", Some(request), local());
+        let send = |request: Value| call(&w, Method::POST, "/commands", Some(request), local());
 
         let (status, reply) = send(json!({"text": "Go on", "conversation": "other"})).await;
         assert_eq!((status, reply["text"].as_str().unwrap().starts_with("You said: "), reply.get("conversation")), (StatusCode::OK, true, None));
@@ -341,7 +387,7 @@ mod tests {
         let address = serve_as(&w, local()).await;
         let mut tcp = tokio::net::TcpStream::connect(address).await.unwrap();
         let body = json!({"text": "hi", "speak": "none"}).to_string();
-        let request = format!("POST /command HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let request = format!("POST /commands HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         tokio::io::AsyncWriteExt::write_all(&mut tcp, request.as_bytes()).await.unwrap();
         soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
 

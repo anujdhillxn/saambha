@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use super::{Picks, Scope, Wizard, column, label, note, probe, row, theme};
+use super::{Picks, Scope, Wizard, column, label, note, probe, readiness, row, theme};
 
 const PROVIDERS: [(&str, &str, &str); 4] = [
     ("codex", "Codex CLI", "OpenAI account · Prompts go to OpenAI. Charges may apply."),
@@ -14,12 +14,12 @@ const PROVIDERS: [(&str, &str, &str); 4] = [
 
 /// What a harness's card says of its installation.
 fn badge_text(s: &crate::settings::Settings, name: &str) -> &'static str {
-    if probe::installed(s, name) { "Installed" } else { "Not installed" }
+    if readiness::installed(s, name) { "Installed" } else { "Not installed" }
 }
 
 /// The command that installs [name], while it's a hosted harness that isn't installed.
 fn install_command(s: &crate::settings::Settings, name: &str) -> Option<String> {
-    super::install::command(s, name).filter(|_| !probe::installed(s, name))
+    super::install::command(s, name).filter(|_| !readiness::installed(s, name))
 }
 
 pub(super) fn title(name: &str) -> &str {
@@ -59,7 +59,7 @@ impl Wizard {
             return self.options(scope, name, details);
         };
         let installed = glib::clone!(#[weak(rename_to = wizard)] self, #[weak] details, #[weak] badge, #[strong] scope, move || {
-            if !probe::installed(&wizard.server.settings, name) { return; }
+            if !readiness::installed(&wizard.server.settings, name) { return; }
             while let Some(child) = details.first_child() { details.remove(&child); }
             wizard.details(&scope, name, &details, &badge);
         });
@@ -150,7 +150,7 @@ impl Wizard {
                     actions.set_sensitive(false);
                     let s = wizard.server.settings.clone();
                     let job = wizard.server.runtime.spawn(async move {
-                        if sign_in { probe::sign_in(&s, name).await } else { probe::check(&s, &p).await }
+                        if sign_in { readiness::sign_in(&s, name).await } else { probe::check(&s, &p).await }
                     });
                     let weak = Rc::downgrade(&wizard);
                     let target = button.downgrade();

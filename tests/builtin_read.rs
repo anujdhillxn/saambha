@@ -6,8 +6,8 @@ use support::{App, HERE, word, mcp::base64, model::{Answer, Model, Step}};
 async fn ask(app: &App, model: &Model) -> Vec<Value> {
     let from = model.requests().len();
     let body = json!({"text":word(), "raw":true, "history":false,"tools":["read"]});
-    let (status, reply)=app.device(HERE).post("/command", Some(body.clone())).await;
-    assert_eq!(status, 200, "CHAT-43: POST /command {body} on builtin expected 200, got {status} {reply}");
+    let (status, reply)=app.device(HERE).post("/commands", Some(body.clone())).await;
+    assert_eq!(status, 200, "CHAT-43: POST /commands {body} on builtin expected 200, got {status} {reply}");
     model.requests().into_iter().skip(from).map(|(_, b)| b).collect()
 }
 

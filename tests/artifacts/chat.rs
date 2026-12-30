@@ -270,8 +270,8 @@ async fn conversation_filter_union_search_and_open() {
     let task_reply=word();
     app.write("agent/claude_reply",&json!({"say":word(),"reply":{"type":"text","text":task_reply}}).to_string());
     let request=json!({"text":word(),"task":name,"speak":"none"});
-    let result=app.device(HERE).post("/command",Some(request.clone())).await;
-    assert_eq!(result.0,200,"CHAT-35: POST /command {request} expected task run; got {result:?}");
+    let result=app.device(HERE).post("/commands",Some(request.clone())).await;
+    assert_eq!(result.0,200,"CHAT-35: POST /commands {request} expected task run; got {result:?}");
     let app=app.restart(&[("OPEN_CONVERSATION",&session)]).await;
     let all=[ordinary,&owned,&task,&regular];
     rows(&app,"default",&[ordinary,&regular],&[&owned,&task]).await;

@@ -2,7 +2,7 @@
 //! (--open-conversation), which opening uses, then lets the hour (SAAMBHA_CONVERSATION_TTL, set to a few
 //! seconds) go by unused, or, once, sends well within it (a long TTL); a message is then
 //! typed into the chat's text field through the accessibility tree and sent with Send, or sent as a spoken
-//! command (POST /command, not typed) from this machine. Which conversation it went to is read from the
+//! command (POST /commands, not typed) from this machine. Which conversation it went to is read from the
 //! fake Claude Code's runs (resuming its session, or given its chat so far, carries one on); what the chat shows, from the screen.
 //! CHAT-2: which conversation the chat keeps showing as it is hidden (its Close button) and shown again
 //! (clicking the dot), and with a conversation picked by clicking it in the Conversations list, told by the conversation's earlier reply, which shows only in the conversation itself.
@@ -116,8 +116,8 @@ async fn a_spoken_command_after_an_hour_unused_starts_a_new_conversation_and_the
     let (app, session, earlier) = showing_an_old_conversation().await;
     let local_client = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
-    let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
-    let (status, reply) = local_client.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
+    let sent = format!("POST /commands {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
+    let (status, reply) = local_client.post("/commands", Some(json!({"text": spoken, "speak": "none"}))).await;
     assert_eq!(status, StatusCode::OK, "CHAT-1: sent {sent}; expected 200, got {status} {reply}");
 
     let calls = runs(&app);
@@ -143,8 +143,8 @@ async fn a_spoken_command_within_the_hour_goes_to_the_conversation_last_used() {
     // Opening counts as use even before the chat is drawn. Wait only for the API.
     let local_client = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
-    let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
-    let (status, reply) = local_client.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
+    let sent = format!("POST /commands {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
+    let (status, reply) = local_client.post("/commands", Some(json!({"text": spoken, "speak": "none"}))).await;
     assert_eq!(status, StatusCode::OK, "CHAT-1: sent {sent}; expected 200, got {status} {reply}");
 
     let calls = runs(&app);
@@ -262,8 +262,8 @@ async fn the_chat_keeps_the_conversation_a_spoken_command_starts() {
     let (app, session, earlier) = showing_an_old_conversation().await;
     let local_client = app.device(HERE);
     let spoken = format!("{} {}", word(), word());
-    let sent = format!("POST /command {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
-    let (status, reply) = local_client.post("/command", Some(json!({"text": spoken, "speak": "none"}))).await;
+    let sent = format!("POST /commands {{\"text\": {spoken:?}, \"speak\": \"none\"}}");
+    let (status, reply) = local_client.post("/commands", Some(json!({"text": spoken, "speak": "none"}))).await;
     assert_eq!(status, StatusCode::OK, "CHAT-2: sent {sent}; expected 200, got {status} {reply}");
     let new_one = async || {
         let shown = app.on_screen().await;
@@ -447,8 +447,8 @@ async fn a_watch_finishing_in_a_conversation_not_shown_runs_with_its_own_picks()
     let claude_before = runs(&app).len();
 
     let marker = format!("watched-{}", word());
-    let started = app.cli(&["watch", &format!("echo {marker}")], &[("SAAMBHA_CONVERSATION", &session)], None);
-    assert!(started.status.success(), "test setup: `saambha watch` in {session} failed: {started:?}");
+    let started = app.cli(&["watches", "start", &format!("echo {marker}")], &[("SAAMBHA_CONVERSATION", &session)], None);
+    assert!(started.status.success(), "test setup: `saambha watches start` in {session} failed: {started:?}");
 
     let woke = async || agy_runs(&app).iter().any(|r| r["input"].as_str().unwrap_or_default().contains(&marker));
     assert!(eventually(woke).await,
@@ -824,8 +824,8 @@ async fn startup_environment_does_not_open_or_prompt() {
     let prompt = word();
     let (app, what) = startup_app(&history, &[], &[("OPEN_CONVERSATION", &session), ("PROMPT", &prompt)]).await;
     let probe = word();
-    let (status, reply) = app.device(HERE).post("/command", Some(json!({"text":probe,"speak":"none"}))).await;
-    assert_eq!(status, reqwest::StatusCode::OK, "{what}; expected POST /command {probe:?} to succeed; got {status} {reply}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(json!({"text":probe,"speak":"none"}))).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{what}; expected POST /commands {probe:?} to succeed; got {status} {reply}");
     let shown = app.on_screen().await;
     let calls = runs(&app);
     assert!(!shown.contains(&earlier) && !calls.iter().any(|c| carries_on(c, &session, &earlier)),

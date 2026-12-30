@@ -1,7 +1,6 @@
 //! The artifacts (specs/artifacts.md): components kept under a slug, apart from any conversation, each with
 //! its latest revisions, in Saambha's database (database/artifacts.sql, database/artifact_data.sql).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use json_blocks::{ProviderRegistry, Rules, read_with_data};
@@ -81,60 +80,6 @@ fn check_slug(slug: &str) -> Result<(), String> {
     Err(format!("the slug {slug:?} isn't 1 to {SLUG_CHARS} lowercase letters, digits, dashes and underscores, starting with a letter or digit"))
 }
 
-/// What `saambha artifacts` is asked to do.
-#[derive(Debug, PartialEq)]
-pub enum Asked {
-    List,
-    /// [version]'s revision, or the latest.
-    Get { slug: String, version: Option<i64> },
-    /// The body is in [file], or on the input, and its data, if any, in the file [data].
-    Set { slug: String, title: String, subtitle: String, data: Option<String>, file: Option<String> },
-    /// Runs its sources again.
-    Refresh { slug: String },
-    Delete { slug: String },
-}
-
-impl Asked {
-    /// What [args], after "artifacts", ask for.
-    pub fn new(args: &[String]) -> Result<Asked, String> {
-        let (mut flags, mut rest, mut args) = (HashMap::new(), Vec::new(), args.iter());
-        while let Some(arg) = args.next() {
-            match arg.strip_prefix("--") {
-                Some(flag) => {
-                    let (name, value) = match flag.split_once('=') {
-                        Some((name, value)) => (name, value),
-                        None => (flag, args.next().ok_or_else(|| format!("--{flag} needs a value"))?.as_str()),
-                    };
-                    flags.insert(name, value);
-                }
-                None => rest.push(arg.as_str()),
-            }
-        }
-        let asked = match rest[..] {
-            ["list"] => Asked::List,
-            ["get", slug] => Asked::Get {
-                slug: slug.into(),
-                version: flags.remove("version").map(|n| n.parse().map_err(|_| format!("{n:?} isn't a version"))).transpose()?,
-            },
-            ["set", slug] | ["set", slug, _] => Asked::Set {
-                slug: slug.into(), title: flags.remove("title").ok_or("say what its title is, with --title")?.into(),
-                subtitle: flags.remove("subtitle").unwrap_or_default().into(),
-                data: flags.remove("data").map(String::from), file: rest.get(2).map(|file| file.to_string()),
-            },
-            ["refresh", slug] => Asked::Refresh { slug: slug.into() },
-            ["delete", slug] => Asked::Delete { slug: slug.into() },
-            _ => return Err("Usage: saambha artifacts [set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>] | list | get <slug> [--version <n>] | refresh <slug> | delete <slug>]".into()),
-        };
-        if let Some(flag) = flags.keys().next() {
-            return Err(format!("{} takes no --{flag}", rest[0]));
-        }
-        if let Asked::Get { slug, .. } | Asked::Set { slug, .. } | Asked::Refresh { slug } | Asked::Delete { slug } = &asked {
-            check_slug(slug)?;
-        }
-        Ok(asked)
-    }
-}
-
 pub struct Artifacts {
     db: Arc<Database>,
     /// The most revisions kept of each.
@@ -179,19 +124,16 @@ impl Artifacts {
         }).map_err(|e| format!("Can't save the artifact {slug}: {e}"))?.ok_or_else(|| format!("The artifact {slug} wasn't kept"))
     }
 
-    /// Saves the revision [version] of the artifact [slug] again as its latest: whether it was there.
-    pub fn restore(&self, slug: &str, version: i64) -> bool {
+    /// Saves the revision [version] of the artifact [slug] again as its latest: the artifact then, if it was there.
+    pub fn restore(&self, slug: &str, version: i64) -> Result<Option<Artifact>, String> {
         self.db.write(|tx| {
             let kept: Option<(String, String, String, String)> = tx.query_row(
                 "SELECT title, subtitle, body_json, data_json FROM artifact_versions WHERE slug = ?1 AND version = ?2",
                 params![slug, version], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?;
-            let Some((title, subtitle, body, data)) = kept else { return Ok(false) };
+            let Some((title, subtitle, body, data)) = kept else { return Ok(None) };
             self.add(tx, slug, &title, &subtitle, &body, &data)?;
-            Ok(true)
-        }).unwrap_or_else(|e| {
-            log::error!("Can't restore version {version} of the artifact {slug}: {e}");
-            false
-        })
+            latest(tx, slug)
+        }).map_err(|e| format!("Can't restore version {version} of the artifact {slug}: {e}"))
     }
 
     /// Adds a revision of the artifact [slug], and lets the oldest beyond those kept go.
@@ -286,25 +228,6 @@ mod tests {
         assert!(draft("a", "T", json!({"type": "fields", "fields": {"type": "ref"}})).is_ok(), "a field's name is only data");
     }
 
-    // ART-2
-    #[test]
-    fn the_cli_asks_for_what_its_arguments_say() {
-        let asked = |line: &str| Asked::new(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
-        let set = |title: &str, subtitle: &str, file: Option<&str>| Ok(Asked::Set { slug: "a".into(), title: title.into(), subtitle: subtitle.into(), data: None, file: file.map(String::from) });
-        assert_eq!(asked("set a --title T"), set("T", "", None));
-        assert_eq!(asked("set --title=T a --subtitle S b.json"), set("T", "S", Some("b.json")));
-        assert_eq!(asked("list"), Ok(Asked::List));
-        assert_eq!(asked("get a"), Ok(Asked::Get { slug: "a".into(), version: None }));
-        assert_eq!(asked("get a --version 3"), Ok(Asked::Get { slug: "a".into(), version: Some(3) }));
-        assert_eq!(asked("set a --title T --data d.json b.json"),
-                   Ok(Asked::Set { slug: "a".into(), title: "T".into(), subtitle: String::new(), data: Some("d.json".into()), file: Some("b.json".into()) }));
-        assert_eq!(asked("refresh a"), Ok(Asked::Refresh { slug: "a".into() }));
-        assert_eq!(asked("delete a"), Ok(Asked::Delete { slug: "a".into() }));
-        for wrong in ["", "set", "set a", "set a --title", "set a b c --title T", "list a", "list --title T", "get", "get a --version x", "get ../b", "delete", "refresh", "refresh A", "rename a"] {
-            assert!(asked(wrong).is_err(), "{wrong}");
-        }
-    }
-
     // ART-1
     #[test]
     fn each_save_is_the_next_version_and_only_the_latest_are_kept() {
@@ -357,11 +280,11 @@ mod tests {
         kept.save(&Draft::new("a", "First", "", text("$a.length"), data.clone(), &rules, &ProviderRegistry::default()).unwrap()).unwrap();
         save(&kept, "a", "Second", "two");
 
-        assert!(kept.restore("a", 1));
+        assert_eq!(kept.restore("a", 1).unwrap(), kept.get("a"));
 
         let latest = kept.get("a").unwrap();
         assert_eq!((latest.title.as_str(), latest.body, latest.data, latest.versions), ("First", text("$a.length"), data, vec![3, 2]));
-        assert!(!kept.restore("a", 1), "it's gone");
+        assert_eq!(kept.restore("a", 1), Ok(None), "it's gone");
     }
 
     // ART-2, ART-3

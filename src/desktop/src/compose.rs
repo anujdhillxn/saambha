@@ -250,6 +250,7 @@ pub fn services(settings: &Settings, headless: bool) -> Result<Arc<Services>, St
     let subtasks = crate::subtasks::Subtasks::new(settings.subtasks_file.clone());
     subtasks.adopt(&settings.agents_dir.join("tasks.json"));
     Ok(Arc::new(Services {
+        settings: Arc::new(settings.clone()),
         team: team(settings),
         subtasks,
         skills_dir: skills_dir.clone(),
@@ -281,6 +282,7 @@ pub fn services(settings: &Settings, headless: bool) -> Result<Arc<Services>, St
         status,
         open: OpenConversation::new(settings.conversation_file.clone(), settings.conversation_ttl as f64, now),
         new_conversation_id: Box::new(sessions::uuid),
+        replies: Default::default(),
         history: ChatHistory::new(database.clone(), now),
         artifacts: Artifacts::new(database, settings.artifact_max_versions, now),
         artifact_chats: crate::artifact_chats::ArtifactChats::new(settings.artifact_chats_file.clone()),

@@ -101,10 +101,10 @@ async fn measure(extra: &[(&str, &str)], history: &[Value], working: usize) -> U
             }
             sent.push(command.to_string());
             let local_client = app.device(HERE);
-            runs.push(tokio::spawn(async move { local_client.post("/command", Some(command)).await }));
+            runs.push(tokio::spawn(async move { local_client.post("/commands", Some(command)).await }));
         }
         assert!(eventually(async || app.agent_calls().len() >= working).await,
-            "COST-3/COST-4: sent POST /command from this machine {working} time(s) to start that many conversations working at once ({sent:?}); expected the agent run {working} time(s), it was run {} time(s)", app.agent_calls().len());
+            "COST-3/COST-4: sent POST /commands from this machine {working} time(s) to start that many conversations working at once ({sent:?}); expected the agent run {working} time(s), it was run {} time(s)", app.agent_calls().len());
     }
     sleep(SETTLE).await;
     let used = samples(pid, false).await;

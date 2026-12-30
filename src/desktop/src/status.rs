@@ -3,6 +3,7 @@
 use tokio::sync::watch;
 use std::sync::{Arc, OnceLock};
 use json_blocks::Component;
+use serde::Serialize;
 
 /// All snapshots of one stream share its outcome, even if the watch receiver
 /// skips the last update or an explicit clear before done.
@@ -28,7 +29,7 @@ pub enum State {
 }
 
 /// A step the agent takes, e.g. "bash: pactl list sinks"; done once it moves on.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Step {
     pub note: bool,
     pub what: String,
@@ -36,7 +37,7 @@ pub struct Step {
 }
 
 /// What the agent is doing on a command, in its conversation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Work {
     pub conversation: String,
     /// e.g. "Running skill spotify".
@@ -45,8 +46,8 @@ pub struct Work {
     pub steps: Vec<Step>,
 }
 
-/// A background command being watched for a conversation (`saambha watch <command>`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A background command being watched for a conversation (`saambha watches start <command>`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Watching {
     pub id: u64,
     pub conversation: String,
@@ -54,7 +55,7 @@ pub struct Watching {
 }
 
 /// A message sent in a conversation, until its run starts or takes it and the history has it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Waiting {
     pub id: u64,
     pub conversation: String,
@@ -86,6 +87,8 @@ pub struct Activity {
     pub artifacts: u64,
     /// How many times each artifact's sources have been asked for again, by its slug.
     pub refreshed: std::collections::HashMap<String, u64>,
+    /// How many times the API has changed something else the chat shows (what's open, picked or deleted, say).
+    pub changes: u64,
     /// A new failure should show one toast even if activity changes again before the panel draws.
     pub branch_failures: u64,
 }
@@ -252,6 +255,11 @@ impl Status {
         self.activity.send_modify(|a| *a.refreshed.entry(slug.into()).or_default() += 1);
     }
 
+    /// The API has changed something the chat shows that nothing else here tells of.
+    pub fn changed(&self) {
+        self.activity.send_modify(|a| a.changes += 1);
+    }
+
     pub fn branch_failed(&self) {
         self.activity.send_modify(|a| a.branch_failures += 1);
     }
@@ -307,6 +315,7 @@ mod tests {
             artifacts: 0,
             refreshed: Default::default(),
             branch_failures: 0,
+            changes: 0,
         };
 
         assert_eq!(busy.look(), (State::Working, "Running skill spotify".into()));

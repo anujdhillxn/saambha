@@ -36,6 +36,7 @@ mod tests {
     use serde_json::json;
 
     use crate::agent::preferences::Preferences;
+    use crate::services::Undeletable;
     use crate::services::fakes::{picks, run_task, soon, start, subtask, world};
 
     #[tokio::test]
@@ -70,9 +71,9 @@ mod tests {
 
         let kept = |session: &str| w.services.history.has(session);
         soon(|| kept(&task) && kept(&own)).await;
-        assert!(!w.services.delete_conversation(&task));
+        assert_eq!(w.services.delete_conversation(&task), Err(Undeletable::OfTask));
         assert!(kept(&task));
-        assert!(w.services.delete_conversation(&own));
+        assert_eq!(w.services.delete_conversation(&own), Ok(()));
     }
 
     // TASK-4, TASK-5
@@ -128,7 +129,7 @@ mod tests {
 
         let kept = |session: &str| w.services.history.has(session);
         soon(|| kept(&subtask)).await;
-        assert!(!w.services.delete_conversation(&subtask));
+        assert_eq!(w.services.delete_conversation(&subtask), Err(Undeletable::OfTask));
     }
 
     // SUBTASK-4

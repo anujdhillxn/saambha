@@ -23,9 +23,10 @@ impl Services {
         Ok(id)
     }
 
-    /// Stops only the watched command [id], killing its process group without waking its conversation.
-    pub fn stop_watch(&self, id: u64) {
-        self.watches.stop(id);
+    /// Stops only the watched command [id], killing its process group without waking its conversation: whether
+    /// there's one.
+    pub fn stop_watch(&self, id: u64) -> bool {
+        self.watches.stop(id)
     }
 
     async fn run_watch(self: Arc<Self>, watch: Watch, conversation: String, command: String, cwd: Option<std::path::PathBuf>) {
@@ -58,7 +59,7 @@ impl Services {
             child.wait().await
         };
         let status = tokio::select! {
-            status = finished => status,
+            biased; // one stopped as it ends wakes nothing
             () = watch.stop.notified() => {
                 log::info!("WATCH {} stopped by the user", watch.id);
                 if let Some(pid) = child.id() {
@@ -67,6 +68,7 @@ impl Services {
                 let _ = child.wait().await;
                 return;
             }
+            status = finished => status,
         };
         let output = tail.into_inner().unwrap().finish();
         drop(watch);
@@ -169,7 +171,7 @@ mod tests {
         assert_eq!(unsafe { libc::kill(child_pid, 0) }, 0);
 
         // Stopping the watch kills both the shell and its child without waking the conversation.
-        w.services.stop_watch(id);
+        assert!(w.services.stop_watch(id));
         while !w.services.status.activity().watching.is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -194,7 +196,7 @@ mod tests {
         assert!(running(pids[1]));
         assert_eq!(w.services.status.activity().watching.len(), 1);
 
-        w.services.stop_watch(id);
+        assert!(w.services.stop_watch(id));
         soon(|| w.services.status.activity().watching.is_empty()).await;
         soon(|| !running(pids[1])).await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

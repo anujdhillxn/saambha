@@ -36,7 +36,7 @@ async fn a_run_shows_on_the_dot(kind: &str, body: Value) {
     let task = body.get("task").is_some();
     let app = App::start("claude", &[], &[]).await;
     let device = app.device(HERE);
-    let sent = format!("POST /command {body}");
+    let sent = format!("POST /commands {body}");
 
     assert!(eventually(async || dot(&app).await.as_deref() == Some("Ready")).await,
         "DOT-2: before any run, expected the dot's description to be exactly \"Ready\"; its status line is {:?}, descriptions on screen: {:?}",
@@ -45,7 +45,7 @@ async fn a_run_shows_on_the_dot(kind: &str, body: Value) {
     app.write("agent/claude_mode", "hang");
     let asker = app.device(HERE);
     let asked = body.clone();
-    let asking = tokio::spawn(async move { asker.post("/command", Some(asked)).await });
+    let asking = tokio::spawn(async move { asker.post("/commands", Some(asked)).await });
     assert!(eventually(async || !app.agent_calls().is_empty()).await, "DOT-1: sent {sent}; the agent was never run");
 
     let busy = |line: &Option<String>| line.as_deref().is_some_and(|l| l != "Ready" && running_count(l) == Some(1));

@@ -1,34 +1,30 @@
 //! Saambha's server, in this process: what the dot and its panel show of it and ask of it. Commands
 //! run on the server's runtime; the UI's main loop awaits them.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 
-use json_blocks::{Local, Providing, Slot, saved};
+use json_blocks::{Local, Providing, Slot};
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
+use crate::agent::readiness;
 use crate::agents::Agent;
 use crate::artifact_chats::Viewed;
 use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE};
 use crate::history::Page;
-use crate::refs::Reply;
 use crate::services::Services;
-use crate::ui::setup::probe;
-use crate::ui::view::{ArtifactPage, First, Kind, Opening, SideChat, Span, Subtasks, View, gather};
+use crate::ui::view::{ArtifactPage, Opening, Span, View, gather};
 
 #[derive(Clone)]
 pub struct Server {
     pub(super) services: Arc<Services>,
     pub(super) runtime: Handle,
     pub(super) settings: Arc<crate::settings::Settings>,
-    /// Those drawn or being kept, by their exchanges.
-    replies: Arc<Mutex<HashMap<i64, Weak<Reply>>>>,
 }
 
 impl Server {
     pub fn new(services: Arc<Services>, runtime: Handle, settings: &crate::settings::Settings) -> Server {
-        Server { services, runtime, settings: Arc::new(settings.clone()), replies: Arc::default() }
+        Server { services, runtime, settings: Arc::new(settings.clone()) }
     }
 
     /// What the panel shows, gathered on the server's runtime so the main loop goes on drawing: the
@@ -44,9 +40,7 @@ impl Server {
                 .and_then(|artifact| Some((ArtifactPage::of(&services.artifacts, &artifact)?, artifact.conversation)));
             let (artifact, beside) = artifact.unzip();
             let current = beside.or_else(|| services.open.shown());
-            let context = current.as_deref().and_then(|current| services.harnesses.assistant(&services.harnesses.picks_for(current)).context(current));
-            let agents = services.team.tasks().into_iter().map(|(conversation, task)| (conversation, task.agent)).collect();
-            let subtasks = Subtasks { parents: services.subtasks.parents(), agents };
+            let context = current.as_deref().and_then(|current| services.context(current));
             let worker = current.as_deref().and_then(|current| services.team.worker(current));
             let history = &services.history;
             let page = current.as_deref().map(|current| match read.filter(|read| read.session == current) {
@@ -54,15 +48,10 @@ impl Server {
                 Some(read) => history.forwards(current, read.from, read.to, (kept + 1) * size),
                 None => history.page(current, None, size),
             }).filter(|page| !page.entries.is_empty());
-            let first = First { said: &|session| history.first_said(session), reply: &|session| history.first_reply(session) };
-            let mut view = gather(&history.summaries(), &first, page, services.tasks.list(), &subtasks, current, viewing.as_deref(), context, worker);
-            let beside = artifact.as_ref().map(|page| SideChat::list(&services.chats_of_artifact(&page.slug), &view.listings)).unwrap_or_default();
-            let owned = chats.owned();
-            for listing in view.listings.iter_mut().filter(|listing| owned.contains(&listing.session)) {
-                listing.kind = Kind::Artifact;
-            }
-            let branchable = view.listings.iter().any(|listing| listing.kind == Kind::Own && Some(&listing.session) == view.current.as_ref());
-            View { branchable, artifacts: services.artifacts.list(), artifact, chats: beside, artifact_chats: chats.all(), ..view }
+            let overview = services.overview();
+            let view = gather(&overview, page, current, viewing.as_deref(), context, worker);
+            let beside = artifact.as_ref().map(|page| overview.side_chats(&services.chats_of_artifact(&page.slug))).unwrap_or_default();
+            View { artifacts: services.artifacts.list(), artifact, chats: beside, ..view }
         }).await.expect("gathering what the panel shows")
     }
 
@@ -92,30 +81,6 @@ impl Server {
         }
     }
 
-    /// The reply [exchange], the same for as long as anything holds it, however often it's drawn.
-    pub fn reply(&self, exchange: i64) -> Arc<Reply> {
-        let mut replies = self.replies.lock().unwrap();
-        if let Some(reply) = replies.get(&exchange).and_then(Weak::upgrade) {
-            return reply;
-        }
-        replies.retain(|_, reply| reply.strong_count() > 0);
-        let reply = Arc::default();
-        replies.insert(exchange, Arc::downgrade(&reply));
-        reply
-    }
-
-    /// Ticks the check (or card with one) at [path] in the reply [exchange] in [session] [done], in the history: the
-    /// reply's details now.
-    pub fn set_done(&self, session: &str, exchange: i64, path: &[usize], done: bool) -> Option<String> {
-        change(&self.services, session, exchange, &self.reply(exchange), |details| Some((saved::set_done(details, path, done)?, ()))).map(|(now, ())| now)
-    }
-
-    /// Answers the choices at [path] in the reply [exchange] in [session] with [chosen], in the history:
-    /// the reply's details now, and the answer to send as the user's command.
-    pub fn choose(&self, session: &str, exchange: i64, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
-        change(&self.services, session, exchange, &self.reply(exchange), |details| saved::choose(details, path, chosen))
-    }
-
     /// Runs the action [name] with what it's [given], in the background, whether or not what it prints, or why it
     /// failed, is awaited.
     pub fn act(&self, name: &str, given: serde_json::Value) -> impl Future<Output = Result<String, String>> + use<> {
@@ -142,11 +107,11 @@ impl Server {
     /// Keeps what's unsaved of the reply [exchange] in [session] in the history, once any such write under way
     /// is done: the reply's details as last kept, by this or any later write.
     pub async fn keep(&self, session: &str, exchange: i64) -> Option<String> {
-        let reply = self.reply(exchange);
+        let reply = self.services.replies.get(exchange);
         let _one = reply.keeping.lock().await;
         if reply.has_unsaved() {
-            let (services, session, reply) = (self.services.clone(), session.to_string(), reply.clone());
-            self.runtime.spawn_blocking(move || change(&services, &session, exchange, &reply, |_| None::<(String, ())>)).await.expect("keeping a reply");
+            let (services, session) = (self.services.clone(), session.to_string());
+            self.runtime.spawn_blocking(move || services.keep_unsaved(&session, exchange)).await.expect("keeping a reply");
         }
         reply.details()
     }
@@ -209,12 +174,8 @@ impl Server {
 
     /// What [harness] lacks to run a command, if it isn't installed or signed in.
     pub async fn unready(&self, harness: &str) -> Option<String> {
-        if !probe::installed(&self.settings, harness) {
-            return Some(format!("{harness} isn’t installed."));
-        }
         let (settings, name) = (self.settings.clone(), harness.to_string());
-        let signed_in = self.runtime.spawn(async move { probe::signed_in(&settings, &name).await }).await.ok()?;
-        (signed_in == Some(false)).then(|| format!("{harness} isn’t signed in."))
+        self.runtime.spawn(async move { readiness::unready(&settings, &name).await }).await.ok()?
     }
 
     pub fn resume(&self, conversation: &str) {
@@ -234,55 +195,14 @@ impl Server {
     }
 }
 
-/// Changes the details of [reply], the exchange [exchange] in [session], in the history, with what's unsaved of
-/// it put in first, which is kept even if [change] changes nothing: what [change] gives.
-fn change<T>(services: &Services, session: &str, exchange: i64, reply: &Reply, change: impl FnOnce(&str) -> Option<(String, T)>) -> Option<(String, T)> {
-    let (mut changed, mut written) = (None, None);
-    let kept = services.history.change_details(session, exchange, |details| {
-        let (write, refilled) = reply.write(details);
-        changed = change(refilled.as_deref().unwrap_or(details));
-        let now = changed.as_ref().map(|(details, _)| details.clone()).or(refilled);
-        written = now.clone().map(|now| (write, now));
-        now
-    });
-    if kept && let Some((write, details)) = written {
-        reply.kept(write, details);
-    }
-    changed
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::listings::Kind;
     use crate::services::Source;
     use crate::services::fakes::{soon, subtask, world};
-
-    // SETUP-9
-    #[tokio::test]
-    async fn a_harness_missing_or_signed_out_is_told_apart_from_one_ready() {
-        let w = world();
-        let agy = crate::agent::tests::fake("agy");
-        let settings = crate::settings::Settings::new(w.dir.path(), w.dir.path(), |key| match key {
-            "SAAMBHA_CLAUDE_BIN" => Some("/no/such/claude".into()),
-            "SAAMBHA_CODEX_BIN" => Some(crate::agent::tests::fake("setup-cli")),
-            "SAAMBHA_AGY_BIN" => Some(agy.clone()),
-            _ => None,
-        }).unwrap();
-        std::fs::create_dir_all(&settings.agy_workspace).unwrap();
-        std::fs::write(settings.agy_workspace.join("agy_mode"), "no-auth").unwrap();
-        let server = Server::new(w.services.clone(), Handle::current(), &settings);
-
-        assert_eq!(server.unready("claude").await.as_deref(), Some("claude isn’t installed."));
-        assert_eq!(server.unready("agy").await.as_deref(), Some("agy isn’t signed in."));
-        assert_eq!(server.unready("codex").await, None);
-        assert_eq!(server.unready("builtin").await, None);
-
-        assert!(server.send_command(None, None, "hi", Source::Typed).await);
-        *w.assistant.error.lock().unwrap() = Some("Not logged in".into());
-        assert!(!server.send_command(None, Some("conv-1"), "hi", Source::Typed).await);
-    }
 
     // ART-14, ART-15
     #[tokio::test]

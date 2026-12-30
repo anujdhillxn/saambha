@@ -4,7 +4,7 @@ use gtk::prelude::*;
 use serde_json::Value;
 
 use super::{Component, Page, Scope, Server, entry, group, label};
-use crate::agent::preferences::advanced;
+use crate::agent::preferences::{advanced, advanced_value};
 
 pub(super) struct Advanced {
     pub(super) server: Server,
@@ -36,7 +36,8 @@ impl Component for Advanced {
                 let preferences = server.services.preferences.clone();
                 let row = group(body);
                 let entry = entry(&row, title, &text, move |text| {
-                    preferences.set_advanced(key, parse(key, text)?).map_err(|e| format!("Couldn’t save changes. {e}"))?;
+                    let given = if key == "agent_timeout" { text.parse::<u64>().map_or(Value::Null, Value::from) } else { text.into() };
+                    preferences.set_advanced(key, advanced_value(key, &given)?).map_err(|e| format!("Couldn’t save changes. {e}"))?;
                     Ok("Saved. Restart to apply.")
                 });
                 entry.add_css_class(&key.replace('_', "-"));
@@ -46,37 +47,5 @@ impl Component for Advanced {
                 scope.defer(move || entry.emit_activate());
             }
         })
-    }
-}
-
-fn parse(key: &str, text: &str) -> Result<Value, String> {
-    match key {
-        "agent_timeout" => text.parse::<u64>().ok().filter(|n| *n > 0)
-            .map(Value::from).ok_or_else(|| "Enter a whole number greater than zero.".into()),
-        "skills_dir" => {
-            let paths: Vec<&str> = text.split(':').collect();
-            if paths.iter().any(|path| !path.starts_with('/') && !path.starts_with("~/")) {
-                return Err("Enter absolute paths or paths starting with ~/, separated by colons.".into());
-            }
-            Ok(match paths[..] {
-                [path] => Value::from(path),
-                _ => Value::from(paths),
-            })
-        }
-        _ => Ok(Value::from(text)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // SKILL-1
-    #[test]
-    fn skills_folders_are_colon_separated_paths() {
-        assert_eq!(parse("skills_dir", "~/skills"), Ok(Value::from("~/skills")));
-        assert_eq!(parse("skills_dir", "~/skills:/opt/shared"), Ok(serde_json::json!(["~/skills", "/opt/shared"])));
-        assert!(parse("skills_dir", "~/skills:relative").is_err());
-        assert!(parse("skills_dir", "~/skills:").is_err());
     }
 }

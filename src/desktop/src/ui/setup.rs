@@ -13,6 +13,7 @@ use gtk::glib;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::preferences::Picks;
+use crate::agent::readiness;
 use crate::shortcut::{self, Desktop};
 use crate::ui::{component::{Component, Place, Scope}, saved::Saved, server::Server, theme};
 
@@ -175,7 +176,7 @@ impl Wizard {
             page: Page::Welcome, picks: Vec::new(), default: server.services.harnesses.defaults().harness,
             ready: Vec::new(), login: None, shortcut: None, skills: server.settings.skills_dir.last().cloned().unwrap_or_default(),
         });
-        draft.ready.retain(|p| draft.picks.contains(p) && probe::installed(&server.settings, &p.harness)
+        draft.ready.retain(|p| draft.picks.contains(p) && readiness::installed(&server.settings, &p.harness)
             && server.services.harnesses.get(&p.harness).is_some());
         if !matches!(draft.page, Page::Welcome | Page::Ai) && draft.validated().is_none() {
             draft.page = Page::Ai;

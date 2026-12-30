@@ -1,4 +1,4 @@
-//! Background commands being watched (`saambha watch <command>`), each stopped on its own without
+//! Background commands being watched (`saambha watches start <command>`), each stopped on its own without
 //! affecting chat runs.
 
 use std::sync::{Arc, Mutex};
@@ -50,11 +50,14 @@ impl Watches {
         Watch { watches: self.clone(), id, stop }
     }
 
-    /// Stops only the watched command [id].
-    pub fn stop(&self, id: u64) {
-        if let Some(entry) = self.entries.lock().unwrap().1.iter().find(|entry| entry.id == id) {
-            entry.stop.notify_one();
-        }
+    /// Stops only the watched command [id]: whether there's one.
+    pub fn stop(&self, id: u64) -> bool {
+        let mut entries = self.entries.lock().unwrap();
+        let Some(at) = entries.1.iter().position(|entry| entry.id == id) else { return false };
+        entries.1.remove(at).stop.notify_one();
+        drop(entries);
+        self.publish();
+        true
     }
 
     fn publish(&self) {
@@ -105,10 +108,11 @@ mod tests {
         let (a, b) = (watches.start("c1", "sleep 10"), watches.start("c1", "sleep 20"));
         let stopped = |w: &Watch| futures_util::FutureExt::now_or_never(w.stop.notified()).is_some();
 
-        watches.stop(a.id);
+        assert!(watches.stop(a.id));
         assert!(stopped(&a) && !stopped(&b));
+        assert!(!watches.stop(a.id), "it's gone already");
 
-        watches.stop(b.id);
+        assert!(watches.stop(b.id));
         assert!(stopped(&b));
     }
 }

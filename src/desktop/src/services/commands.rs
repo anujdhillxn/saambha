@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::artifact_chats::Viewed;
 use crate::runs::Outcome;
 use crate::tasks::Tasks;
 use super::{Command, How, Services, Source};
@@ -16,6 +17,13 @@ impl Services {
         }
         if let Some(agent) = &command.agent {
             self.team.agent(agent)?;
+        }
+        if let Some(Viewed { slug, version }) = command.beside.clone() {
+            let me = self.clone();
+            let kept = move || version.map_or_else(|| me.artifacts.get(&slug).is_some(), |version| me.artifacts.revision(&slug, version).is_some());
+            if !tokio::task::spawn_blocking(kept).await.map_err(|e| e.to_string())? {
+                return Err("there's no such artifact, or version of it".into());
+            }
         }
         if command.task.is_some() || command.agent.is_some() {
             return Ok(command);
@@ -51,8 +59,9 @@ impl Services {
     /// Whether [conversation] is one a command can carry on: one in the history, or handed out before its
     /// first command got there.
     async fn has_conversation(self: &Arc<Self>, conversation: &str) -> bool {
-        self.team.task(conversation).is_some() || self.subtasks.parent(conversation).is_some()
-            || self.open.shown().as_deref() == Some(conversation) || self.started(conversation).await
+        let (me, id) = (self.clone(), conversation.to_string());
+        self.subtasks.parent(conversation).is_some() || self.open.shown().as_deref() == Some(conversation)
+            || tokio::task::spawn_blocking(move || me.knows(&id)).await.expect("the history doesn't panic")
     }
 
     /// The conversation [command] (as [prepare] made it) runs in: the one it carries on, the open one, or a
@@ -81,7 +90,7 @@ impl Services {
 
     /// Runs [command] in [conversation] (as [place] made it) until it's done or [stop] stops it.
     pub async fn command(self: &Arc<Self>, command: Command, conversation: &str, stop: Arc<tokio::sync::Notify>) -> Outcome {
-        let mut how = How { source: command.source, speak: command.speak, ui: command.ui, options: command.options, stop, beside: None };
+        let mut how = How { source: command.source, speak: command.speak, ui: command.ui, options: command.options, stop, beside: command.beside };
         if let Some(task) = &command.task {
             // On its own, it neither speaks nor cuts speech off.
             return self.run_task(task, conversation, &command.text, &How { source: Source::Task, speak: false, ..how }).await;

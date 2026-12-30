@@ -31,7 +31,7 @@ async fn live_notes_follow_tools_and_conversations() {
     let app = streaming(&titles.url).await;
     let said = word();
     let here = app.device(HERE);
-    let request = tokio::spawn(async move { here.post("/command", Some(json!({"text":said}))).await });
+    let request = tokio::spawn(async move { here.post("/commands", Some(json!({"text":said}))).await });
     let first = format!("Checking {}", word());
     delta(&app, 1, 1, &first).await;
     activity(&app, "first ACTIVE prose delta", &[&first], &[]).await;

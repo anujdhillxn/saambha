@@ -128,3 +128,7 @@ path = "artifacts.rs"
 [[test]]
 name = "builtin_read"
 path = "builtin_read.rs"
+
+[[test]]
+name = "api"
+path = "api.rs"
