@@ -349,7 +349,7 @@ paths:
       summary: Server-Sent Events stream of live GET /status snapshots (API-18).
       responses:
         "200":
-          description: "SSE stream emitting event: status with the GET /status JSON payload on connect and on each change."
+          description: "SSE stream emitting event: status with the GET /status JSON payload on connect and when status changes (coalescing rapid bursts to the latest snapshot)."
           content:
             text/event-stream:
               schema: { type: string }
