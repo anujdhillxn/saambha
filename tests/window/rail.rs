@@ -186,8 +186,8 @@ async fn rail_works(app: &App, where_: &str, task: &str) {
 /// Runs scheduled task [task]; what was sent, for messages.
 async fn run_task(app: &App, task: &str) -> String {
     let body = json!({"text": format!("{} {}", word(), word()), "speak": "none", "task": task});
-    let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, reqwest::StatusCode::OK, "CHAT-10: ran a scheduled task, {sent}; expected 200, got {status} {reply}");
     sent
 }

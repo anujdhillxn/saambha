@@ -11,6 +11,7 @@ ui = ["dep:gdk4-x11", "dep:gtk", "dep:json-blocks-gtk"]  # the dot and chat pane
 [dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "tokio"] }
 base64 = "=0.23.1"  # the images the model is shown
+futures-util = "=0.3.34"  # harnesses asked at once
 gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_12"], optional = true }
 gdk4-x11 = { version = "=0.11.5", features = ["xlib"], optional = true }  # the windows' hints to X11 window managers
 hyper = { version = "=1.12.0", features = ["http1", "server"] }
@@ -35,7 +36,6 @@ schemars = "=1.2.3"
 yaml-rust2 = { version = "=0.13.2", default-features = false }  # the actions and data providers in skills' frontmatter
 
 [dev-dependencies]
-futures-util = "=0.3.34"
 tokio = { version = "=1.53.1", features = ["test-util"] }
 
 [[test]]

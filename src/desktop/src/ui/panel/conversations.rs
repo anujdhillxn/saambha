@@ -5,7 +5,7 @@ use gtk::pango;
 
 use crate::artifact_chats::Chats;
 use crate::artifacts::Listed;
-use crate::ui::view::{Kind, Listing};
+use crate::listings::{Kind, Listing};
 
 use super::*;
 use super::faded::Faded;
@@ -95,7 +95,9 @@ impl Conversations {
     pub(super) fn commit(&self, session: &str) {
         self.restore(session);
         self.unpin(session);
-        self.ui.server.services.delete_conversation(session);
+        if let Err(why) = self.ui.server.services.delete_conversation(session) {
+            log::warn!("{session} isn't deleted: {why:?}");
+        }
     }
 
     pub(super) fn unpin(&self, session: &str) {

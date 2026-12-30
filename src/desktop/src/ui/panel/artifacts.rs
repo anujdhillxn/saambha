@@ -20,6 +20,14 @@ impl Panel {
         self.show(None);
     }
 
+    /// Shows beside the artifact open the conversation selected for it, which the API can change.
+    pub(super) fn follow_selected_chat(&self) {
+        if let Some(open) = self.state.artifact.borrow_mut().as_mut()
+            && let Some(chats) = self.server.services.artifact_chats.all().remove(&open.slug) {
+            open.conversation = chats.selected;
+        }
+    }
+
     fn opened(&self) -> Option<(String, String)> {
         self.state.artifact.borrow().as_ref().map(|open| (open.slug.clone(), open.conversation.clone()))
     }
@@ -55,7 +63,9 @@ impl Panel {
     pub(super) fn restore_version(self: &Rc<Self>) {
         let open = self.state.artifact.borrow().clone();
         let Some((slug, version)) = open.and_then(|open| Some((open.slug, open.version?))) else { return };
-        self.server.services.restore_artifact(&slug, version);
+        if let Err(why) = self.server.services.restore_artifact(&slug, version) {
+            log::error!("{why}");
+        }
         self.pick_version(None);
     }
 

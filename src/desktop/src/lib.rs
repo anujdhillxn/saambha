@@ -16,6 +16,7 @@ pub mod history;
 pub mod http;
 pub mod kept_map;
 pub mod listen;
+pub mod listings;
 pub mod logs;
 pub mod open_conversation;
 pub mod refs;

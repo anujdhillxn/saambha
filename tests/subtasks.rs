@@ -1,8 +1,8 @@
 //! Subtasks, from the outside (specs/subtasks.md SUBTASK-1 to SUBTASK-6; specs/chat.md CHAT-8, CHAT-16, CHAT-19).
-//! A parent conversation is started with POST /command from this machine; the conversation it runs in is
+//! A parent conversation is started with POST /commands from this machine; the conversation it runs in is
 //! what the app hands the harness as SAAMBHA_CONVERSATION, which the fake CLIs log with each run (their
-//! args, working directory and input), as `saambha command run --async --parent <id>` run from it would pass on. Subtasks are started
-//! with the `saambha` binary itself (SAAMBHA_CONVERSATION set to the parent) or POST /command. Which harness
+//! args, working directory and input), as `saambha commands run --async --parent <id>` run from it would pass on. Subtasks are started
+//! with the `saambha` binary itself (SAAMBHA_CONVERSATION set to the parent) or POST /commands. Which harness
 //! ran a subtask is told by which fake logged the run, its model and effort by `--model`/`--effort`. Agents
 //! live in a fresh repo (SAAMBHA_AGENT_REPOS). Needs a desktop session (or xvfb-run) with its accessibility bus.
 
@@ -97,8 +97,8 @@ fn run_with(app: &App, harness: &str, text: &str, not: &str) -> Option<Value> {
 async fn parent(app: &App) -> (String, String) {
     let text = format!("parent {} {}", word(), word());
     let body = json!({"text": text, "speak": "none"});
-    let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "test setup: sent {sent}; expected 200, got {status} {reply}");
     let call = runs(app, app.harness).into_iter().rev().find(|c| input(c).contains(&text))
         .unwrap_or_else(|| panic!("test setup: sent {sent}; expected the fake {} run with it", app.harness));
@@ -107,9 +107,9 @@ async fn parent(app: &App) -> (String, String) {
     (conversation, text)
 }
 
-/// Runs `saambha command run --async --parent <id> [args] <task>` from conversation [from] (none: outside a conversation).
+/// Runs `saambha commands run --async --parent <id> [args] <task>` from conversation [from] (none: outside a conversation).
 fn subtask(app: &App, from: Option<&str>, args: &[&str], task: &str) -> (Output, String) {
-    let mut all = vec!["command", "run", "--async", "--parent", from.unwrap_or("")];
+    let mut all = vec!["commands", "run", "--async", "--parent", from.unwrap_or("")];
     all.extend_from_slice(args);
     all.push(task);
     let env: Vec<(&str, &str)> = from.map(|p| vec![("SAAMBHA_CONVERSATION", p)]).unwrap_or_default();
@@ -341,11 +341,11 @@ async fn an_agent_combined_with_harness_model_or_effort_is_rejected() {
         let (out, ran) = subtask(&app, Some(&parent), &["--agent", &name, &format!("--{flag}"), value], &task);
         assert!(!out.status.success(), "SUBTASK-3: ran {ran}; expected it rejected (non-zero exit); it succeeded printing {:?}", String::from_utf8_lossy(&out.stdout));
         let body = json!({"agent": name, "text": task, "async": true, "parent": parent, flag: value});
-        let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-3, SUBTASK-6: sent POST /command {body}; expected 400, got {status} {reply}");
+        let (status, reply) = app.device(HERE).post("/commands", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-3, SUBTASK-6: sent POST /commands {body}; expected 400, got {status} {reply}");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!exported(&app).contains(&task),
-            "SUBTASK-3: ran {ran} and sent POST /command {body}, both rejected; expected nothing started; the history holds it: {}", exported(&app));
+            "SUBTASK-3: ran {ran} and sent POST /commands {body}, both rejected; expected nothing started; the history holds it: {}", exported(&app));
     }
 }
 
@@ -362,15 +362,15 @@ async fn subtask_requests_are_validated_and_only_accepted_from_this_machine() {
     let text = || format!("check {} {}", word(), word());
     let (model, _) = agy_models();
 
-    for (path, body) in [("/command", json!({"text": text(), "async": true, "parent": parent})), ("/command", json!({"async": true, "parent": parent, "conversation": parent, "text": text()}))] {
+    for (path, body) in [("/commands", json!({"text": text(), "async": true, "parent": parent})), ("/commands", json!({"async": true, "parent": parent, "conversation": parent, "text": text()}))] {
         let (status, reply) = app.device(STRANGER).post(path, Some(body.clone())).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "SUBTASK-6: sent POST {path} {body} from a remote device; expected 403, got {status} {reply}");
     }
 
     let bad = |status: StatusCode| status == StatusCode::BAD_REQUEST || status == StatusCode::UNPROCESSABLE_ENTITY;
     for body in [json!({"async": true, "parent": parent}), json!({"text": "", "async": true, "parent": parent}), json!({"text": text(), "async": true, "parent": ""})] {
-        let (status, reply) = local.post("/command", Some(body.clone())).await;
-        assert!(bad(status), "SUBTASK-6: sent POST /command {body} from this machine; expected 400 or 422 (text and parent required, non-empty), got {status} {reply}");
+        let (status, reply) = local.post("/commands", Some(body.clone())).await;
+        assert!(bad(status), "SUBTASK-6: sent POST /commands {body} from this machine; expected 400 or 422 (text and parent required, non-empty), got {status} {reply}");
     }
     for (why, body) in [
         ("missing async", json!({"text": text(), "parent": parent})),
@@ -382,33 +382,33 @@ async fn subtask_requests_are_validated_and_only_accepted_from_this_machine() {
         ("an invalid effort", json!({"text": text(), "async": true, "parent": parent, "effort": format!("effort{}", word())})),
         ("a model agy doesn't offer", json!({"text": text(), "async": true, "parent": parent, "harness": "agy", "model": format!("model-{}", word())})),
     ] {
-        let (status, reply) = local.post("/command", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-6: sent POST /command {body} ({why}) from this machine; expected 400, got {status} {reply}");
+        let (status, reply) = local.post("/commands", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "SUBTASK-6: sent POST /commands {body} ({why}) from this machine; expected 400, got {status} {reply}");
     }
 
     for body in [json!({"text": text(), "async": true, "parent": parent}), json!({"text": text(), "async": true, "parent": parent, "harness": "agy", "model": model}), json!({"text": text(), "async": true, "parent": parent, "agent": name})] {
-        let (status, reply) = local.post("/command", Some(body.clone())).await;
+        let (status, reply) = local.post("/commands", Some(body.clone())).await;
         assert!(status == StatusCode::ACCEPTED && reply["conversation"].as_str().is_some_and(|c| !c.is_empty()) && reply["id"].as_str().is_some_and(|id| !id.is_empty()),
-            "SUBTASK-6: sent POST /command {body} from this machine; expected 202 with run id and {{\"conversation\": \"<id>\"}}, got {status} {reply}");
+            "SUBTASK-6: sent POST /commands {body} from this machine; expected 202 with run id and {{\"conversation\": \"<id>\"}}, got {status} {reply}");
         if body["agent"].is_null() {
             let child = reply["conversation"].as_str().unwrap().to_string();
             let wrong = json!({"async":true,"parent":word(),"conversation":child,"text":text()});
-            let (code,got) = local.post("/command",Some(wrong.clone())).await;
-            assert_eq!(code,StatusCode::BAD_REQUEST,"SUBTASK-6: POST /command {wrong}; expected 400 for wrong parent (actual {parent}), got {code} {got}");
+            let (code,got) = local.post("/commands",Some(wrong.clone())).await;
+            assert_eq!(code,StatusCode::BAD_REQUEST,"SUBTASK-6: POST /commands {wrong}; expected 400 for wrong parent (actual {parent}), got {code} {got}");
             let continued = json!({"async": true, "parent": parent, "conversation": child, "text": text()});
-            let (status, reply) = local.post("/command", Some(continued.clone())).await;
-            assert!(status == StatusCode::ACCEPTED && reply["conversation"] == child && reply["id"].is_string(), "SUBTASK-6: started subtask {child} with POST /command {body}, then sent POST /command {continued}; expected it accepted, got {status} {reply}");
+            let (status, reply) = local.post("/commands", Some(continued.clone())).await;
+            assert!(status == StatusCode::ACCEPTED && reply["conversation"] == child && reply["id"].is_string(), "SUBTASK-6: started subtask {child} with POST /commands {body}, then sent POST /commands {continued}; expected it accepted, got {status} {reply}");
             let empty = json!({"async": true, "parent": parent, "conversation": child, "text": ""});
-            let (status, reply) = local.post("/command", Some(empty.clone())).await;
-            assert!(bad(status), "SUBTASK-6: sent POST /command {empty} (subtask {child}); expected 400 or 422 (text non-empty), got {status} {reply}");
+            let (status, reply) = local.post("/commands", Some(empty.clone())).await;
+            assert!(bad(status), "SUBTASK-6: sent POST /commands {empty} (subtask {child}); expected 400 or 422 (text non-empty), got {status} {reply}");
         }
     }
     for (why, body) in [
         ("an unknown conversation", json!({"async": true, "parent": parent, "conversation": format!("c-{}", word()), "text": text()})),
         ("a conversation that is no subtask", json!({"async": true, "parent": parent, "conversation": parent, "text": text()})),
     ] {
-        let (status, reply) = local.post("/command", Some(body.clone())).await;
-        assert!(bad(status), "SUBTASK-6: sent POST /command {body} ({why}) from this machine; expected 400 or 422, got {status} {reply}");
+        let (status, reply) = local.post("/commands", Some(body.clone())).await;
+        assert!(bad(status), "SUBTASK-6: sent POST /commands {body} ({why}) from this machine; expected 400 or 422, got {status} {reply}");
     }
 }
 
@@ -436,8 +436,8 @@ async fn continuing_a_plain_or_agent_subtask_delivers_its_reply_to_the_parent() 
     for (kind, child, started) in [("plain", &plain, &ran), ("agent", &agent, &ran_agent)] {
         let before = runs(&app, "claude").len();
         let follow = format!("follow {} {}", word(), word());
-        let out = app.cli(&["command", "run", "--async", "--parent", &parent, "--conversation", child, &follow], &[("SAAMBHA_CONVERSATION", &parent)], None);
-        let did = format!("ran {started}, then `saambha command run --async --parent {parent} --conversation {child} {follow:?}` from {parent}");
+        let out = app.cli(&["commands", "run", "--async", "--parent", &parent, "--conversation", child, &follow], &[("SAAMBHA_CONVERSATION", &parent)], None);
+        let did = format!("ran {started}, then `saambha commands run --async --parent {parent} --conversation {child} {follow:?}` from {parent}");
         assert!(out.status.success(), "SUBTASK-4: {did}; expected it accepted for a {kind} subtask; it exited {} with stderr {:?}", out.status, String::from_utf8_lossy(&out.stderr));
         assert!(eventually(async || woken(&app, "claude", &parent, &follow, before)).await,
             "SUBTASK-4: {did}; expected the {kind} subtask's reply (\"You said: …{follow}…\") delivered to parent {parent}, waking it; claude runs since: {:?}", &runs(&app, "claude")[before.min(runs(&app, "claude").len())..]);
@@ -660,7 +660,7 @@ async fn conversation_subtask_pages() {
     }
 }
 
-/// CMD-1, CMD-3, CMD-5, CMD-8, CMD-9, CHAT-12, CHAT-16, AGENT-15
+/// API-16, CMD-1, CMD-3, CMD-5, CMD-8, CMD-9, CHAT-12, CHAT-16, AGENT-15
 #[tokio::test]
 async fn standalone_agent_is_top_level_and_resumes_its_branch() {
     let name = format!("ag{}", word());
@@ -669,11 +669,21 @@ async fn standalone_agent_is_top_level_and_resumes_its_branch() {
     let app = App::start("claude", &[("AGENT_REPOS", &repos)], &[]).await;
     let (active_id, _) = parent(&app).await;
     let here = app.device(HERE);
+    let (code, agents) = here.get("/agents").await;
+    let agent = agents.as_array().into_iter().flatten().find(|a| a["name"] == name)
+        .unwrap_or_else(|| panic!("API-16: GET /agents expected {name}, got {code} {agents}"));
+    for key in ["description","repo","harness","model","network","limits","time_secs","tools","credentials","writes","reads"] {
+        assert!(code == StatusCode::OK && agent.get(key).is_some(),
+            "API-16: GET /agents expected 200 with {key} for {name}, got {code} {agents}");
+    }
+    let out = app.cli(&["agents","--json"], &[], None);
+    assert!(out.status.success() && serde_json::from_slice::<Value>(&out.stdout).ok().as_ref() == Some(&agents),
+        "CMD-9: agents --json expected {agents}, got {out:?}");
     let prompt = format!("review {} {}", word(), word());
     let body = json!({"agent":name,"text":format!("  {prompt}  "),"ui":false,"speak":"none"});
-    let (status, first) = here.post("/command", Some(body.clone())).await;
+    let (status, first) = here.post("/commands", Some(body.clone())).await;
     let id = first["conversation"].as_str().unwrap_or_default();
-    assert!(status == StatusCode::OK && !id.is_empty() && id != active_id, "CMD-8: POST /command {body}; expected fresh agent conversation, got {status} {first}");
+    assert!(status == StatusCode::OK && !id.is_empty() && id != active_id, "CMD-8: POST /commands {body}; expected fresh agent conversation, got {status} {first}");
     let branch = first["branch"].as_str().unwrap_or_default();
     let check = |reply: &Value, text: &str| {
         assert!(reply["input"] == text && reply["text"].as_str().is_some_and(|s| s.contains(text))
@@ -684,11 +694,11 @@ async fn standalone_agent_is_top_level_and_resumes_its_branch() {
     };
     check(&first,&prompt);
     let follow = format!("follow {}",word());
-    let out = app.cli(&["command","run","--conversation",id,"--json","--async","--ui=false",&follow],&[],None);
-    assert!(out.status.success() && cli_child(&out,"command run --conversation") == id,
+    let out = app.cli(&["commands","run","--conversation",id,"--json","--async","--ui=false",&follow],&[],None);
+    assert!(out.status.success() && cli_child(&out,"commands run --conversation") == id,
         "CMD-9: async continuation {id} {follow:?}; expected same conversation, got {out:?}");
     let started: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let path = format!("/command/{}",started["id"].as_str().unwrap_or_default());
+    let path = format!("/commands/{}",started["id"].as_str().unwrap_or_default());
     assert!(eventually(async || here.get(&path).await.1["status"] == "done").await,
         "CMD-3: continued {id} with {follow}; expected done, GET {path} got {:?}",here.get(&path).await);
     check(&here.get(&path).await.1["result"],&follow);
@@ -696,10 +706,10 @@ async fn standalone_agent_is_top_level_and_resumes_its_branch() {
     assert!(log.contains(&prompt) && log.contains(&follow),"CMD-8: expected both {prompt:?} and {follow:?} in {branch}, got {log}");
     let private = format!("private {}",word());
     let body = json!({"agent":name,"text":private,"history":false,"ui":false,"speak":"none"});
-    let (status,got) = here.post("/command",Some(body.clone())).await;
+    let (status,got) = here.post("/commands",Some(body.clone())).await;
     assert!(status == StatusCode::OK && got["conversation"].is_string() && got["conversation"] != id && got["branch"].is_string()
         && got["branch"] != branch && !exported(&app).contains(&private),
-        "CMD-8: POST /command {body}; expected fresh branch but no history, got {status} {got}, history {}",exported(&app));
+        "CMD-8: POST /commands {body}; expected fresh branch but no history, got {status} {got}, history {}",exported(&app));
     let (still_active,_) = parent(&app).await;
     assert_eq!(still_active,active_id,"CHAT-16: after targeting {id} next ordinary turn must stay in {active_id}");
     show_chat(&app).await;
@@ -708,16 +718,16 @@ async fn standalone_agent_is_top_level_and_resumes_its_branch() {
         "CHAT-12 AGENT-15: expected standalone {prompt:?} with badge {name} but not {private:?} in Conversations; got {:?}",app.on_screen().await);
 
     let mixed = json!({"agent":name,"conversation":id,"text":word()});
-    let (code,got) = here.post("/command",Some(mixed.clone())).await;
-    assert_eq!(code,StatusCode::BAD_REQUEST,"CMD-5: POST /command {mixed}; expected 400, got {code} {got}");
+    let (code,got) = here.post("/commands",Some(mixed.clone())).await;
+    assert_eq!(code,StatusCode::BAD_REQUEST,"CMD-5: POST /commands {mixed}; expected 400, got {code} {got}");
     for target in [json!({"agent":name}),json!({"conversation":id})] {
         for (key,value) in [("raw",json!(true)),("system_prompt",json!(word())),("max_turns",json!(1)),("tools",json!([])),
             ("mcp_servers",json!({})),("harness",json!("claude")),("effort",json!("medium"))] {
             let mut invalid = target.clone();
             invalid[key] = value;
             invalid["text"] = json!(word());
-            let (code,got) = here.post("/command",Some(invalid.clone())).await;
-            assert_eq!(code,StatusCode::BAD_REQUEST,"CMD-5: POST /command {invalid}; expected 400, got {code} {got}");
+            let (code,got) = here.post("/commands",Some(invalid.clone())).await;
+            assert_eq!(code,StatusCode::BAD_REQUEST,"CMD-5: POST /commands {invalid}; expected 400, got {code} {got}");
         }
     }
 }
@@ -728,22 +738,22 @@ async fn targeting_an_older_conversation_does_not_switch_the_active_one() {
     let app = App::start("claude", &[], &[]).await;
     let (old,_) = parent(&app).await;
     let here = app.device(HERE);
-    let reset = here.post("/reset",None).await;
+    let reset = here.delete("/open").await;
     assert_eq!(reset.0,StatusCode::OK,"CHAT-16 setup: expected reset after {old}, got {reset:?}");
     let (current,_) = parent(&app).await;
     assert_ne!(old,current,"API-5: reset should start a new conversation after {old}");
     for mut body in [json!({"conversation":word()}),json!({"conversation":old,"history":false}),
         json!({"conversation":old,"task":word()}),json!({"agent":word()})] {
         body["text"] = json!(word());
-        let (code,reply) = here.post("/command",Some(body.clone())).await;
-        assert_eq!(code,StatusCode::BAD_REQUEST,"CMD-5: POST /command {body}; expected 400, got {code} {reply}");
+        let (code,reply) = here.post("/commands",Some(body.clone())).await;
+        assert_eq!(code,StatusCode::BAD_REQUEST,"CMD-5: POST /commands {body}; expected 400, got {code} {reply}");
     }
     let text = word();
     let body = json!({"conversation":old,"text":text,"raw":true,"system_prompt":word(),"speak":"none"});
-    let (code,reply) = here.post("/command",Some(body.clone())).await;
+    let (code,reply) = here.post("/commands",Some(body.clone())).await;
     assert!(code == StatusCode::OK && reply["input"] == text && reply.get("details").is_none()
         && runs(&app,"claude").iter().any(|c| c["conversation"] == old && input(c).contains(&text)),
-        "CMD-8: POST /command {body}; expected raw turn in {old}; got {code} {reply}, calls {:?}",runs(&app,"claude"));
+        "CMD-8: POST /commands {body}; expected raw turn in {old}; got {code} {reply}, calls {:?}",runs(&app,"claude"));
     let (after,_) = parent(&app).await;
-    assert_eq!(after,current,"CHAT-16: POST /command {body} must leave {current} active, got {after}");
+    assert_eq!(after,current,"CHAT-16: POST /commands {body} must leave {current} active, got {after}");
 }

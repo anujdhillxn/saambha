@@ -31,7 +31,8 @@ impl ProviderRegistry {
         self.0.insert(name, (mode, provider));
     }
 
-    pub(crate) fn mode(&self, name: &str) -> Option<Mode> {
+    /// How the data provider [name] gives its data, if there's one.
+    pub fn mode(&self, name: &str) -> Option<Mode> {
         self.0.get(name).map(|(mode, _)| *mode)
     }
 

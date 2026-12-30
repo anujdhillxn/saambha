@@ -77,7 +77,7 @@ async fn reopen_at_latest_includes_new_messages() {
     ask(&app, &["scroll", "Answer", "1"]).await;
     close(&app).await;
     let marker = word();
-    let started = app.cli(&["watch", &format!("echo {marker}")], &[("SAAMBHA_CONVERSATION", &session)], None);
+    let started = app.cli(&["watches", "start", &format!("echo {marker}")], &[("SAAMBHA_CONVERSATION", &session)], None);
     assert!(started.status.success(), "DOT-5: expected watch in {session} to start, got {started:?}");
     assert!(eventually(async || app.history().iter().any(|call| call.to_string().contains(&marker))).await,
         "DOT-5: expected watch output {marker} delivered to {session}, saw {:?}", app.agent_calls());

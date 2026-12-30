@@ -69,19 +69,19 @@ pub(super) struct Keeper {
 
 impl Keeper {
     pub fn new(server: Server, session: &str, exchange: i64, changed: impl Fn(String) + 'static) -> Rc<Keeper> {
-        let reply = server.reply(exchange);
+        let reply = server.services.replies.get(exchange);
         Rc::new(Keeper { server, session: session.into(), exchange, reply, keeping: Cell::new(false), more: Cell::new(false), changed: Box::new(changed) })
     }
 
     pub fn set_done(&self, path: &[usize], done: bool) {
-        if let Some(details) = self.server.set_done(&self.session, self.exchange, path, done) {
+        if let Some(details) = self.server.services.set_done(&self.session, self.exchange, path, done) {
             (self.changed)(details);
         }
     }
 
     /// The answer to send as the user's command, if [chosen] is one to the choices at [path].
     pub fn choose(&self, path: &[usize], chosen: &[String]) -> Option<String> {
-        let (details, answer) = self.server.choose(&self.session, self.exchange, path, chosen)?;
+        let (details, answer) = self.server.services.choose(&self.session, self.exchange, path, chosen)?;
         (self.changed)(details);
         Some(answer)
     }

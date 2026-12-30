@@ -1,8 +1,8 @@
 //! Agent conversations started by a scheduled task's run (specs/tasks.md TASK-4, TASK-5): kept out of the
 //! main Conversations list, nested under their run in the task's view, and counted in the task's running
-//! state. A task is run (POST /command with "task"); the conversation its run is given (what the app hands
-//! the harness as SAAMBHA_CONVERSATION, which the fake Claude Code logs, as `saambha command run --async --parent {parent}` run from it would
-//! pass on) is the parent of agent tasks handed over POST /command. Agents live in a fresh repo
+//! state. A task is run (POST /commands with "task"); the conversation its run is given (what the app hands
+//! the harness as SAAMBHA_CONVERSATION, which the fake Claude Code logs, as `saambha commands run --async --parent {parent}` run from it would
+//! pass on) is the parent of agent tasks handed over POST /commands. Agents live in a fresh repo
 //! (SAAMBHA_AGENT_REPOS) and run the fake Claude Code; one whose repo holds `claude_mode` "hang" stays
 //! running. Needs a desktop session (or xvfb-run) with its accessibility bus.
 
@@ -39,8 +39,8 @@ fn repo(name: &str, hang: bool) -> tempfile::TempDir {
 /// agents it starts), and what was sent.
 async fn run_task(app: &App, task: &str, text: &str) -> (String, String) {
     let body = json!({"text": text, "speak": "none", "task": task});
-    let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "TASK-1: sent {sent}; expected 200, got {status} {reply}");
     let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let call = calls.iter().rev().find(|c| c["input"].as_str().is_some_and(|i| i.contains(text)))
@@ -54,8 +54,8 @@ async fn run_task(app: &App, task: &str, text: &str) -> (String, String) {
 /// [hands_back], waits for its hand-back branch (AGENT-3), so it has finished.
 async fn hand_task(app: &App, repo: &Path, name: &str, text: &str, parent: &str, hands_back: bool) -> (String, String) {
     let body = json!({"agent": name, "text": text, "async": true, "parent": parent});
-    let sent = format!("POST /command {body}");
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let sent = format!("POST /commands {body}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::ACCEPTED, "test setup: sent {sent}; expected 202, got {status} {reply}");
     let conversation = reply["conversation"].as_str().unwrap_or_else(|| panic!("test setup: sent {sent}; expected a conversation id, got {reply}")).to_string();
     if hands_back {
@@ -273,7 +273,7 @@ async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
 
     let parent_prompt = format!("parent {}", word());
     let body = json!({"text": parent_prompt, "speak": "none"});
-    let (status, reply) = app.device(HERE).post("/command", Some(body)).await;
+    let (status, reply) = app.device(HERE).post("/commands", Some(body)).await;
     assert_eq!(status, StatusCode::OK, "CHAT-19 setup: expected 200, got {status} {reply}");
     let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let parent = calls.iter().rev()
@@ -325,10 +325,10 @@ async fn agents_started_by_a_conversation_collapse_in_sidebar_accordion() {
         "CHAT-19: collapsed accordion {:?}; expected nested agents hidden; t1={:?}", toggle.2, items(&app, &t1).await);
 }
 
-/// Starts a plain subtask [text] from conversation [parent] with `saambha command run --async --parent {parent}`; what was run.
+/// Starts a plain subtask [text] from conversation [parent] with `saambha commands run --async --parent {parent}`; what was run.
 fn plain_subtask(app: &App, text: &str, parent: &str) -> String {
-    let out = app.cli(&["command", "run", "--async", "--parent", parent, text], &[("SAAMBHA_CONVERSATION", parent)], None);
-    let ran = format!("`saambha command run --async --parent {parent} {text:?}` from conversation {parent}");
+    let out = app.cli(&["commands", "run", "--async", "--parent", parent, text], &[("SAAMBHA_CONVERSATION", parent)], None);
+    let ran = format!("`saambha commands run --async --parent {parent} {text:?}` from conversation {parent}");
     assert!(out.status.success(), "test setup: ran {ran}; expected it to succeed; it exited {} with stderr {:?}", out.status, String::from_utf8_lossy(&out.stderr));
     ran
 }
@@ -474,9 +474,9 @@ async fn scheduled_agent_runs_are_fresh_and_take_direct_followups() {
     let a = format!("alpha {}", word());
     let b = format!("beta {}", word());
     let body = json!({"text":a,"agent":name,"task":task,"speak":"none"});
-    let (status,first) = app.device(HERE).post("/command",Some(body.clone())).await;
-    assert_eq!(status,StatusCode::OK,"TASK-6: POST /command {body}; expected 200, got {status} {first}");
-    let args = ["command","run","--task",&task,"--agent",&name,"--json",&b];
+    let (status,first) = app.device(HERE).post("/commands",Some(body.clone())).await;
+    assert_eq!(status,StatusCode::OK,"TASK-6: POST /commands {body}; expected 200, got {status} {first}");
+    let args = ["commands","run","--task",&task,"--agent",&name,"--json",&b];
     let out = app.cli(&args,&[],None);
     let second: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     assert!(out.status.success() && first["conversation"] != second["conversation"] && first["branch"] != second["branch"],

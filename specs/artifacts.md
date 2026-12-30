@@ -24,13 +24,19 @@ section (CHAT-10).
     and returns `200` with the saved artifact (`slug`, `title`, `subtitle`, `body`, `data`, `version`, `updated_at`,
     `versions`).
   - `DELETE /artifacts/{slug}` removes the artifact and all its revisions (`200 {"ok": true}`, or `404` if
-    unknown).
+    unknown). With optional `?version=<n>`, returns `409` without deleting if the latest version differs
+    from `<n>` (API-14).
   - `POST /artifacts/{slug}/refresh` reruns the artifact's sources if it is open (ART-8) and returns
     `200 {"ok": true}`, or `404` if unknown.
+  - `POST /artifacts/{slug}/versions/{version}/restore` restores that retained revision as a new latest
+    version and returns the updated artifact (`404` if unknown, API-14).
+  - `GET /artifacts/{slug}/chats`, `POST /artifacts/{slug}/chats`, and `PUT /artifacts/{slug}/chats/selected`
+    manage the artifact's side conversations (API-14).
   - The CLI provides `saambha artifacts set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>]`
     (reading `body` JSON from `<file>` or stdin, and `data` JSON from `--data`'s file),
     `saambha artifacts refresh <slug>`, `saambha artifacts list`, `saambha artifacts get <slug> [--version <n>]`,
-    and `saambha artifacts delete <slug>`.
+    `saambha artifacts delete <slug> [--version <n>]`, `saambha artifacts restore <slug> <version>`, and
+    `saambha artifacts chats <slug> [new | select <id> | attach <id>]`.
 - **ART-3** The sidebar's *Artifacts* section (CHAT-10) lists all saved artifacts alphabetically by `title`
   (case-insensitive, tie-broken by `slug`), each row showing its single-line title with right-edge fade
   (CHAT-20) and optional subtitle. With no artifacts, it reads *No artifacts*. Creating, updating, or

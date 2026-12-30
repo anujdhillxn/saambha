@@ -272,7 +272,13 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         ], "builtin", "off", preferences.clone()).unwrap();
     let titler = Arc::new(crate::titles::Titler { chat: titles.clone() });
     let db = crate::database::tests::database(dir.path());
+    let settings = crate::settings::Settings::new(dir.path(), dir.path(), |key| match key {
+        "SAAMBHA_CLAUDE_BIN" => Some(crate::agent::tests::fake("setup-cli")),
+        "SAAMBHA_CODEX_BIN" | "SAAMBHA_AGY_BIN" => Some("/no/such/harness".into()),
+        _ => None,
+    }).unwrap();
     let services = Arc::new(Services {
+        settings: Arc::new(settings),
         team,
         subtasks: crate::subtasks::Subtasks::new(dir.path().join("subtasks.json")),
         skills_dir: crate::agent::SkillsDirs::new(dir.path().join("builtin-skills"), vec![dir.path().join("skills")]),
@@ -286,6 +292,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         status,
         open: OpenConversation::new(dir.path().join("conversation"), 3600.0, clock.clone()),
         new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
+        replies: Default::default(),
         history: ChatHistory::new(db.clone(), clock.clone()),
         artifacts: crate::artifacts::Artifacts::new(db, 50, clock.clone()),
         artifact_chats: crate::artifact_chats::ArtifactChats::new(dir.path().join("artifact_chats.json")),
@@ -316,11 +323,11 @@ impl World {
     }
 }
 
-/// What POST /command answers [request], which it accepts to run in the background.
+/// What POST /commands answers [request], which it accepts to run in the background.
 pub async fn start(w: &World, mut request: Value) -> Value {
     use crate::server::api::tests::{call, local};
     request["async"] = json!(true);
-    let (status, started) = call(w, axum::http::Method::POST, "/command", Some(request), local()).await;
+    let (status, started) = call(w, axum::http::Method::POST, "/commands", Some(request), local()).await;
     assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{started}");
     started
 }

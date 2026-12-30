@@ -182,26 +182,26 @@ async fn long_titles_stay_on_one_line_and_fade_out_at_rest_hovered_and_selected_
     // The open conversation, which a command carries on, hands the agent two long subtasks.
     let parent_prompt = words(3).join(" ");
     let body = json!({"text": parent_prompt, "speak": "none"});
-    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
-    assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {body}; expected 200, got {status} {reply}");
+    let (status, reply) = app.device(HERE).post("/commands", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "test setup: sent POST /commands {body}; expected 200, got {status} {reply}");
     let calls: Vec<Value> = app.file("agent/claude_calls.jsonl").lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let parent = calls.iter().rev().find(|c| c["input"].as_str().is_some_and(|i| i.contains(&parent_prompt)))
         .and_then(|c| c["conversation"].as_str())
-        .unwrap_or_else(|| panic!("test setup: sent POST /command {body}; expected its run given its conversation as SAAMBHA_CONVERSATION; runs: {calls:?}"))
+        .unwrap_or_else(|| panic!("test setup: sent POST /commands {body}; expected its run given its conversation as SAAMBHA_CONVERSATION; runs: {calls:?}"))
         .to_string();
     let (n_rest, n_open) = (words(16), words(16));
     for task in [&n_rest, &n_open] {
         let body = json!({"agent": name, "text": task.join(" "), "async": true, "parent": parent});
-        let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::ACCEPTED, "test setup: sent POST /command {body}; expected 202, got {status} {reply}");
+        let (status, reply) = app.device(HERE).post("/commands", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "test setup: sent POST /commands {body}; expected 202, got {status} {reply}");
     }
 
     // Two long scheduled tasks.
     let (t_rest, t_open) = (words(16).join("-"), words(16).join("-"));
     for task in [&t_rest, &t_open] {
         let body = json!({"text": words(3).join(" "), "speak": "none", "task": task});
-        let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::OK, "test setup: sent POST /command {body}; expected 200, got {status} {reply}");
+        let (status, reply) = app.device(HERE).post("/commands", Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "test setup: sent POST /commands {body}; expected 200, got {status} {reply}");
     }
 
     // Conversations: as they rest, hovered, and the open one selected (nothing clicked yet).

@@ -124,10 +124,16 @@ impl Team {
         (self.make)(&agent, &task.workspace.dir, &prompt, &state)
     }
 
-    /// Hands back what the task in [conversation] changed so far, as one commit saying [message] on
+    /// Forgets the task in [conversation], as that's deleted; its workspace stays.
+    pub fn forget(&self, conversation: &str) {
+        if self.tasks.lock().unwrap().remove(conversation).is_some() {
+            self.save();
+        }
+    }
+
+    /// Hands back what [task], in [conversation], changed so far, as one commit saying [message] on
     /// agents/<agent>/<task>, made afresh from where it started: None if it changed nothing.
-    pub fn hand_back(&self, conversation: &str, message: &str) -> Result<Option<HandedBack>, String> {
-        let task = self.task(conversation).ok_or("it isn't an agent's task")?;
+    pub fn hand_back(&self, task: &Task, conversation: &str, message: &str) -> Result<Option<HandedBack>, String> {
         let branch = format!("agents/{}/{}", task.agent, conversation.chars().take(8).collect::<String>());
         let tree = self.dir.join(&task.agent).join("hand-back").join(conversation);
         let repo = &task.repo;
@@ -198,6 +204,10 @@ pub mod tests {
         }
     }
 
+    fn hand_back(w: &World, conversation: &str, message: &str) -> Result<Option<HandedBack>, String> {
+        w.team.hand_back(&w.team.task(conversation).unwrap(), conversation, message)
+    }
+
     fn no_assistant() -> MakeAssistant {
         Box::new(|_, _, _, _| Err("none".into()))
     }
@@ -227,6 +237,8 @@ pub mod tests {
         let again = Team::new(vec![w.repo.clone()], w.dir.path().join("agents"), no_assistant(), HashMap::new());
         assert_eq!(again.task("conv-1"), Some(task));
         assert_eq!(again.task("conv-2"), None);
+        again.forget("conv-1");
+        assert_eq!(Team::new(vec![w.repo.clone()], w.dir.path().join("agents"), no_assistant(), HashMap::new()).tasks(), HashMap::new());
     }
 
     // AGENT-7
@@ -279,7 +291,7 @@ pub mod tests {
         std::fs::write(task.workspace.dir.join("src/main.rs"), "fn main() { serve() }\n").unwrap();
         std::fs::write(task.workspace.dir.join("specs/api.md"), "API-1: changed\n").unwrap(); // it only reads specs
 
-        let handed = w.team.hand_back("conv-123456789", "Serve").unwrap().unwrap();
+        let handed = hand_back(&w, "conv-123456789", "Serve").unwrap().unwrap();
 
         assert_eq!(handed, HandedBack { branch: "agents/saambha-code/conv-123".into(), files: vec!["src/main.rs".into()] });
         assert_eq!(git(&w.repo, &["show", "agents/saambha-code/conv-123:src/main.rs"]).unwrap(), "fn main() { serve() }\n");
@@ -287,7 +299,7 @@ pub mod tests {
         assert_eq!(git(&w.repo, &["status", "--porcelain"]).unwrap(), ""); // the checkout is left as it was
 
         std::fs::write(task.workspace.dir.join("src/new.rs"), "// more\n").unwrap();
-        let again = w.team.hand_back("conv-123456789", "Serve, and more").unwrap().unwrap();
+        let again = hand_back(&w, "conv-123456789", "Serve, and more").unwrap().unwrap();
         assert_eq!(again.files, ["src/main.rs", "src/new.rs"]);
         assert_eq!(git(&w.repo, &["rev-list", "--count", "agents/saambha-code/conv-123"]).unwrap().trim(), "2"); // one commit on where it started
     }
@@ -297,7 +309,7 @@ pub mod tests {
         let w = world(no_assistant());
         w.team.start("saambha-code", "conv-1").unwrap();
 
-        assert_eq!(w.team.hand_back("conv-1", "Nothing").unwrap(), None);
+        assert_eq!(hand_back(&w, "conv-1", "Nothing").unwrap(), None);
         assert!(!git(&w.repo, &["branch", "--list"]).unwrap().contains("agents/"));
     }
 
@@ -310,7 +322,7 @@ pub mod tests {
         std::fs::create_dir_all(&left).unwrap();
         std::fs::write(left.join("stray"), "").unwrap(); // a folder, not a working tree
 
-        assert_eq!(w.team.hand_back("conv-1", "Change").unwrap().unwrap().files, ["src/main.rs"]);
+        assert_eq!(hand_back(&w, "conv-1", "Change").unwrap().unwrap().files, ["src/main.rs"]);
         assert!(!left.exists());
     }
 
@@ -329,7 +341,7 @@ pub mod tests {
         let task = w.team.start("saambha-code", "conv-1").unwrap();
         std::fs::write(task.workspace.dir.join("src/main.rs"), "// changed\n").unwrap();
 
-        assert!(w.team.hand_back("conv-1", "Change").unwrap().is_some());
+        assert!(hand_back(&w, "conv-1", "Change").unwrap().is_some());
     }
 
     #[test]
@@ -342,7 +354,7 @@ pub mod tests {
         }
 
         std::thread::scope(|scope| {
-            let handing: Vec<_> = conversations.iter().map(|c| scope.spawn(|| w.team.hand_back(c, "Change"))).collect();
+            let handing: Vec<_> = conversations.iter().map(|c| scope.spawn(|| hand_back(&w, c, "Change"))).collect();
             for handed in handing {
                 assert_eq!(handed.join().unwrap().unwrap().unwrap().files, ["src/main.rs"]);
             }

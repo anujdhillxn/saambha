@@ -65,7 +65,7 @@ impl Commands {
         }
     }
 
-    /// The command [id] as GET /command/{id} shows it, if there's one.
+    /// The command [id] as GET /commands/{id} shows it, if there's one.
     pub fn get(&self, id: &str) -> Option<Value> {
         let entries = self.entries.lock().unwrap();
         Some(match &entries.1.get(id)?.state {

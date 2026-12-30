@@ -2,7 +2,7 @@ use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::ui::view::TaskListing;
+use crate::listings::TaskListing;
 
 use super::*;
 use super::faded::Faded;

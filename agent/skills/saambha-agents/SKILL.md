@@ -1,6 +1,6 @@
 ---
 name: saambha-agents
-description: Get a change to Saambha's own behaviour or code made by its agents (saambha-code, saambha-test, saambha-audit), from its spec to a merged pull request, fix something broken in it directly, restart it, or check its status and reset the conversation. Use when the user asks to change, fix, add to, restart or reset Saambha, when Saambha itself is broken, and when the code-cleanup or bug-hunt tasks run.
+description: Get a change to Saambha's own behaviour or code made by its agents (saambha-code, saambha-test, saambha-audit), from its spec to a merged pull request, fix something broken in it directly, restart it, or check its status and start a new conversation. Use when the user asks to change, fix, add to, restart or reset Saambha, when Saambha itself is broken, and when the code-cleanup or bug-hunt tasks run.
 data:
   prs: ["python3", "prs.py"]
 ---
@@ -10,7 +10,7 @@ data:
 You write the specs with the user; the agents do the rest. saambha-code changes the code and can't see the
 black-box tests; saambha-test writes and runs them and can't see the code; saambha-audit reads everything and
 changes nothing. `saambha agents` lists them. Each works in its own copy of the repo, in the background:
-`saambha command run --async --parent "$SAAMBHA_CONVERSATION" --agent <name> <task>` starts a task and returns at
+`saambha commands run --async --parent "$SAAMBHA_CONVERSATION" --agent <name> <task>` starts a task and returns at
 once with its run id and conversation, and its reply comes back to this conversation as a message
 ("[The agent ... replied ...]"), with the branch its changes are on. The same with `--conversation <its
 conversation>` instead of `--agent <name>` continues a task, with an answer or more to do.
@@ -24,9 +24,9 @@ Rules that hold throughout:
   reports them (spec ID, sent, expected, got), never test code.
 - **Nothing is passed between the agents but through you**, as their replies come.
 - **Its copy is fixed at the commit checked out when its task started**: spec commits made later never reach it, so quote the changed spec text as you continue it.
-- **Don't continue an agent that is still working** (`saambha command get <run id>` says), not even to correct
+- **Don't continue an agent that is still working** (`saambha commands get <run id>` says), not even to correct
   its task: what you send waits till its run is over. Wait for its reply, or, if its work is no longer wanted,
-  stop its run (`saambha command delete <run id>`) and start a new task from the committed spec.
+  stop its run (`saambha commands delete <run id>`) and start a new task from the committed spec.
 
 ## A change
 
@@ -87,9 +87,11 @@ you as the next message. The user never sees that prompt, only your reply, so wr
 if carrying on the conversation ("Back up: the buttons are the same size now."), never answering the prompt
 ("Restarted as asked", "Confirming that…").
 
-## Status and reset
+## Status and a new conversation
 
-`saambha status` gives Saambha's status, and `saambha reset` resets the conversation.
+`saambha status` gives Saambha's status, and `saambha close` has the next command start a new conversation.
+`saambha conversations`, `saambha tasks`, `saambha harnesses` and `saambha preferences`, each run alone, say how to do what the
+chat does with those.
 
 ## The code-cleanup task
 

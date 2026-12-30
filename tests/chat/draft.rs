@@ -117,7 +117,7 @@ async fn draft_clears_on_retry_and_only_final_answer_is_saved_and_spoken(app: &A
     let said = word();
     let here = app.device(HERE);
     let body = json!({"text":said});
-    let request = tokio::spawn(async move { here.post("/command", Some(body)).await });
+    let request = tokio::spawn(async move { here.post("/commands", Some(body)).await });
     let rejected = word();
     let chunk = format!(r#"{{"say":"{rejected}"#);
     delta(app, run, 1, &chunk).await;

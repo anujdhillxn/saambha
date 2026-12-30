@@ -41,6 +41,15 @@ impl From<Reply> for Outcome {
     }
 }
 
+/// Why a message wasn't given to the run going on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unsteered {
+    /// No such message waits.
+    Unknown,
+    /// The run can't be given one: why.
+    Refused(&'static str),
+}
+
 /// What a run waiting in line comes to.
 #[derive(Debug, PartialEq)]
 pub enum Turn {
@@ -172,7 +181,7 @@ impl Runs {
     /// Takes the message [id] out of the line, unless it no longer waits: what was said.
     pub fn take_out(&self, id: u64) -> Option<String> {
         self.change(|entries| {
-            let at = entries.list.iter().position(|entry| entry.id == id && entry.place == Place::Waiting)?;
+            let at = entries.list.iter().position(|entry| entry.id == id && entry.place == Place::Waiting && entry.message.is_some())?;
             let mut entry = entries.list.remove(at);
             entry.turn.take().map(|turn| turn.send(Turn::TakenOut));
             entry.message.map(|message| message.said)
@@ -192,19 +201,25 @@ impl Runs {
 
     /// Gives the waiting message [id] to the run going on in its conversation, if that can be given one. It's
     /// first in line behind those given before it, for when the run is over before it takes it.
-    pub fn steer(&self, id: u64) {
+    pub fn steer(&self, id: u64) -> Result<(), Unsteered> {
         self.change(|entries| {
-            let Some(at) = entries.list.iter().position(|entry| entry.id == id && entry.place == Place::Waiting) else { return };
-            let conversation = entries.list[at].conversation.clone();
-            let Some(message) = &entries.list[at].message else { return };
-            let asked = message.asked.clone();
-            let Some(going) = entries.going(&conversation).filter(|going| going.unsteerable.is_none()) else { return };
+            let at = entries.list.iter().position(|entry| entry.id == id && matches!(entry.place, Place::Waiting | Place::Given)).ok_or(Unsteered::Unknown)?;
+            let Entry { conversation, message, place, .. } = &entries.list[at];
+            let (conversation, asked) = (conversation.clone(), message.as_ref().ok_or(Unsteered::Unknown)?.asked.clone());
+            if *place == Place::Given {
+                return Ok(());
+            }
+            let going = entries.going(&conversation).ok_or(Unsteered::Unknown)?;
+            if let Some(why) = going.unsteerable {
+                return Err(Unsteered::Refused(why));
+            }
             going.steering.give(&asked);
             let mut entry = entries.list.remove(at);
             entry.place = Place::Given;
             let first = entries.list.iter().position(|entry| entry.conversation == conversation && entry.place == Place::Waiting);
             entries.list.insert(first.unwrap_or(entries.list.len()), entry);
-        });
+            Ok(())
+        })
     }
 
     /// Makes [change], and shows what's running and waiting from it.
@@ -372,8 +387,8 @@ mod tests {
         turn(&mut a);
         let ids: Vec<u64> = status.activity().waiting.iter().map(|waiting| waiting.id).collect();
 
-        runs.steer(ids[2]);
-        runs.steer(ids[1]);
+        assert_eq!((runs.steer(ids[2]), runs.steer(ids[1])), (Ok(()), Ok(())));
+        assert_eq!((runs.steer(ids[1]), runs.steer(99)), (Ok(()), Err(Unsteered::Unknown)), "given already, and never there");
         assert_eq!(waiting(&status), [("d".into(), true), ("c".into(), true), ("b".into(), false)]);
         assert_eq!(runs.take_out(ids[2]), None); // it no longer waits
         assert_eq!(a.steering.take().as_deref(), Some("[typed] d"));
@@ -396,7 +411,7 @@ mod tests {
         a.set_unsteerable(Some("no"));
         assert_eq!(status.activity().unsteerable["c1"], "no");
 
-        runs.steer(status.activity().waiting[0].id);
+        assert!(matches!(runs.steer(status.activity().waiting[0].id), Err(Unsteered::Refused("no"))));
 
         assert_eq!(waiting(&status), [("b".into(), false)]);
         a.set_unsteerable(None);

@@ -17,7 +17,7 @@ Inputs, buttons, checks, choices and skill actions work as in a reply, but a bod
 
 Each has conversations of its own, and any the user links to it, in a chat beside it: a message sent there starts with `[open artifact {"slug": ..., "title": ..., "version": ...}]`, the artifact and version the user is looking at, so "this", "it" or a change asked for without saying to what means that artifact. Read that version with `artifacts get`, then set the same slug again to change it.
 
-`saambha artifacts list` lists them, `artifacts get <slug> [--version <n>]` prints one as JSON with its body, and `artifacts delete <slug>` deletes it with all its versions (only when the user asks).
+`saambha artifacts list` lists them, `artifacts get <slug> [--version <n>]` prints one as JSON with its body, and `artifacts delete <slug> [--version <n>]` deletes it with all its versions (only when the user asks), unless it's been saved since version <n>. `artifacts restore <slug> <version>` saves an earlier version again as the latest. `artifacts chats <slug>` lists its conversations, and followed by `new`, `select <id>` or `attach <id>` has the chat beside it show a new one, one of its own, or one of the user's that it moves there.
 
 ## Data
 

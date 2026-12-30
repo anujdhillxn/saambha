@@ -10,6 +10,7 @@ pub mod harnesses;
 pub mod model;
 pub mod preferences;
 pub mod process;
+pub mod readiness;
 pub mod reply;
 pub mod sandbox;
 pub mod sessions;
@@ -73,7 +74,7 @@ impl std::ops::AddAssign for Usage {
 pub type EventHandler<'a> = &'a (dyn Fn(Event) + Send + Sync);
 
 /// How much of the model's context a conversation fills, in tokens.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct Context {
     pub used: usize,
     pub window: usize,

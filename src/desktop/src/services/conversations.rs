@@ -2,13 +2,23 @@
 
 use std::sync::Arc;
 
-use crate::agent::preferences::Picks;
+use crate::agent::Context;
+use crate::agent::preferences::{Pair, Picks};
 use crate::history::ChatHistory;
+use crate::listings::{First, Overview, Subtasks};
 use crate::runs::Turn;
 use super::{COMPACTING, How, Services, Source};
 
 /// Of a conversation carried on in another harness, the most of its chat the new one is given.
 const HANDOFF_CHARS: usize = 24_000;
+
+/// Why a conversation can't be deleted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Undeletable {
+    /// It's a scheduled task's run, or a subtask of one.
+    OfTask,
+    Unknown,
+}
 
 impl Services {
     /// Asks for a title for [conversation] from [request], its first message, in the background, and
@@ -56,14 +66,14 @@ impl Services {
 
     /// Opens a new conversation with the exchanges of [from] before the exchange [before], which its harness knows
     /// from a cut copy of its session, or else is handed with the next message. With none before it, that's
-    /// *New conversation*, to run with what [from] does.
-    pub async fn branch_before(self: &Arc<Self>, from: &str, before: i64) {
+    /// *New conversation* (None), to run with what [from] does.
+    pub async fn branch_before(self: &Arc<Self>, from: &str, before: i64) -> Option<String> {
         let picks = self.harnesses.picks_for(from);
         let conversation = from.to_string();
         let Some(point) = self.in_history(move |history| history.point_before(&conversation, before)).await else {
             self.new_conversation();
             self.harnesses.pick(None, picks);
-            return;
+            return None;
         };
         let to = (self.new_conversation_id)();
         if let Some(point) = point.filter(|point| point.harness == picks.harness)
@@ -71,6 +81,7 @@ impl Services {
             log::info!("The harness can't cut the conversation {from} there ({why}): it's handed the chat instead");
         }
         self.open_branch(from, &to, Some(before), &picks).await;
+        Some(to)
     }
 
     /// Opens [to], whose session is there if it has one, with the history of [from], up to [before] if it's given.
@@ -117,25 +128,63 @@ impl Services {
     /// Erases [conversation] from Saambha's history without touching the underlying harness session,
     /// stopping any active run in it and closing it if open. Scheduled tasks' runs, and the subtasks
     /// they started, are refused.
-    pub fn delete_conversation(&self, conversation: &str) -> bool {
+    pub fn delete_conversation(&self, conversation: &str) -> Result<(), Undeletable> {
         let runs: Vec<String> = self.tasks.list().into_iter().flat_map(|task| task.runs).collect();
         if runs.iter().any(|run| run == conversation) || crate::subtasks::started_from(&runs, &self.subtasks.parents()).iter().any(|c| c == conversation) {
-            return false;
+            return Err(Undeletable::OfTask);
+        }
+        if !self.knows(conversation) {
+            return Err(Undeletable::Unknown);
         }
         self.speaker.stop();
-        self.erase(conversation)
+        self.artifact_chats.forget(conversation, &self.new_conversation_id);
+        self.erase(conversation);
+        Ok(())
     }
 
-    /// Erases [conversation], whatever it's of, stopping what runs in it and closing it if it's open: whether it had
-    /// anything in the history.
-    pub(super) fn erase(&self, conversation: &str) -> bool {
+    /// Erases [conversation], whatever it's of, stopping what runs in it and closing it if it's open.
+    pub(super) fn erase(&self, conversation: &str) {
         self.runs.clear(conversation);
         self.runs.stop_all_in(conversation);
-        let removed = self.history.delete(conversation);
+        self.history.delete(conversation);
+        self.team.forget(conversation);
         if self.open.shown().as_deref() == Some(conversation) {
             self.new_conversation();
         }
-        removed
+    }
+
+    /// Whether there's a conversation [conversation]: in the history, or an agent's task or an artifact's
+    /// that nothing was said in yet.
+    pub fn knows(&self, conversation: &str) -> bool {
+        self.history.has(conversation) || self.team.task(conversation).is_some() || self.artifact_chats.owner(conversation).is_some()
+    }
+
+    /// Every conversation and scheduled task, as they are now.
+    pub fn overview(&self) -> Overview<'_> {
+        let history = &self.history;
+        Overview {
+            conversations: history.summaries(),
+            first: First { said: Box::new(|session| history.first_said(session)), reply: Box::new(|session| history.first_reply(session)) },
+            tasks: self.tasks.list(),
+            subtasks: Subtasks {
+                parents: self.subtasks.parents(),
+                agents: self.team.tasks().into_iter().map(|(conversation, task)| (conversation, task.agent)).collect(),
+            },
+            chats: self.artifact_chats.all(),
+        }
+    }
+
+    /// How much of its model's context [conversation] fills, where its harness knows.
+    pub fn context(&self, conversation: &str) -> Option<Context> {
+        self.harnesses.assistant(&self.harnesses.picks_for(conversation)).context(conversation)
+    }
+
+    /// What [conversation] runs with: an agent's, what its AGENT.md says.
+    pub fn picks_of(&self, conversation: &str) -> Picks {
+        match self.team.worker(conversation).and_then(|worker| worker.runs) {
+            Some((harness, model)) => self.harnesses.configured(Pair { harness, model }),
+            None => self.harnesses.picks_for(conversation),
+        }
     }
 }
 

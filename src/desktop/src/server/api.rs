@@ -7,16 +7,16 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::rejection::JsonRejection;
-use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Multipart, Path as Id, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, patch, post, put};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
+use crate::runs::Unsteered;
 use crate::server::commands::State as Run;
 use crate::services::{Services, VoiceError};
 
@@ -24,29 +24,74 @@ type Shared = State<Arc<Services>>;
 
 mod artifacts;
 mod command;
+mod conversations;
+mod harnesses;
+mod request;
+mod skills;
+mod tasks;
 
 use command::{CommandRequest, Shape, StopOnDrop, answered};
+use request::body;
 
 pub fn router(services: Arc<Services>) -> Router {
     Router::new()
         .route("/listen", post(listen).delete(stop_listening))
         .route("/voice", post(voice))
-        .route("/command", post(command))
-        .route("/command/{id}", get(command_status).delete(cancel_command))
-        .route("/reset", post(reset))
+        .route("/commands", post(command))
+        .route("/commands/{id}", get(command_status).delete(cancel_command))
         .route("/status", get(status))
+        .route("/open", put(open).delete(close))
         .route("/restart", post(restart))
         .route("/stop", post(stop))
-        .route("/watch", post(watch))
-        .route("/agents", get(agents))
+        .route("/waiting/{id}/steer", post(steer))
+        .route("/waiting/{id}", delete(take_out))
+        .route("/speech", patch(pause_speech).delete(stop_speech))
+        .route("/conversations", get(conversations::list))
+        .route("/conversations/{id}", get(conversations::get).delete(conversations::delete))
+        .route("/conversations/{id}/stop", post(conversations::stop))
+        .route("/conversations/{id}/branch", post(conversations::branch))
+        .route("/conversations/{id}/compact", post(conversations::compact))
+        .route("/conversations/{id}/picks", get(conversations::picks).patch(conversations::pick))
+        .route("/conversations/{id}/exchanges", get(conversations::exchanges))
+        .route("/conversations/{id}/exchanges/{exchange}/check", post(conversations::check))
+        .route("/conversations/{id}/exchanges/{exchange}/choose", post(conversations::choose))
+        .route("/picks", patch(conversations::pick_new))
+        .route("/watches", get(tasks::watches).post(tasks::watch))
+        .route("/watches/{id}", delete(tasks::unwatch))
+        .route("/tasks", get(tasks::list))
+        .route("/tasks/{name}", get(tasks::get).patch(tasks::set))
+        .route("/tasks/{name}/run", post(tasks::run))
+        .route("/agents", get(harnesses::agents))
+        .route("/harnesses", get(harnesses::list))
+        .route("/harnesses/{name}/models", get(harnesses::models))
+        .route("/harnesses/{name}/models/{model}", patch(harnesses::set_model))
+        .route("/settings", get(harnesses::settings))
+        .route("/preferences", get(harnesses::preferences).patch(harnesses::set_preferences))
+        .route("/actions/{name}", post(skills::act))
+        .route("/providers/{name}", post(skills::provide))
+        .route("/refs", get(skills::read_ref))
+        .route("/logs", get(skills::logs))
         .route("/artifacts", get(artifacts::list))
         .route("/artifacts/{slug}", get(artifacts::get).put(artifacts::put).delete(artifacts::delete))
         .route("/artifacts/{slug}/refresh", post(artifacts::refresh))
         .route("/artifacts/{slug}/versions/{version}", get(artifacts::revision))
+        .route("/artifacts/{slug}/versions/{version}/restore", post(artifacts::restore))
+        .route("/artifacts/{slug}/chats", get(artifacts::chats).post(artifacts::add_chat))
+        .route("/artifacts/{slug}/chats/selected", put(artifacts::select_chat))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "Not Found") })
+        .method_not_allowed_fallback(|| async { error(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed") })
         .layer(middleware::from_fn(require_local))
         .layer(middleware::from_fn(log_request))
         .with_state(services)
+}
+
+/// What [work] comes to, off the runtime's one thread, as it reads and writes files.
+async fn blocking<T: Send + 'static>(services: Arc<Services>, work: impl FnOnce(&Services) -> T + Send + 'static) -> Result<T, Refusal> {
+    tokio::task::spawn_blocking(move || work(&services)).await.map_err(|e| failed(&e.to_string()))
+}
+
+fn ok() -> Json<Value> {
+    Json(json!({ "ok": true }))
 }
 
 /// A request turned away: its status, and why.
@@ -60,6 +105,10 @@ impl IntoResponse for Refusal {
 
 fn error(status: StatusCode, detail: &str) -> Refusal {
     Refusal(status, detail.into())
+}
+
+fn failed(why: &str) -> Refusal {
+    error(StatusCode::INTERNAL_SERVER_ERROR, why)
 }
 
 /// Where a request comes from, as https::serve_connection says; IPv4 as IPv4, not mapped into IPv6.
@@ -85,21 +134,16 @@ async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
-/// A JSON body, or 422 saying what's wrong with it.
-fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Refusal> {
-    body.map(|Json(body)| body).map_err(|e| error(StatusCode::UNPROCESSABLE_ENTITY, &e.body_text()))
-}
-
 /// The hotkey started recording: cut off the narration and show that it's listening.
 async fn listen(State(s): Shared) -> Json<Value> {
     s.listen(true);
-    Json(json!({ "ok": true }))
+    ok()
 }
 
 /// The hotkey stopped recording without anything to send.
 async fn stop_listening(State(s): Shared) -> Json<Value> {
     s.listen(false);
-    Json(json!({ "ok": true }))
+    ok()
 }
 
 // Commands run in a task of their own, so that what the dot shows of one is tidied up however it ends.
@@ -115,7 +159,7 @@ async fn voice(State(s): Shared, mut form: Multipart) -> Result<Json<Value>, Ref
         }
     }
     let (audio, suffix) = audio.ok_or_else(|| error(StatusCode::UNPROCESSABLE_ENTITY, "No audio file"))?;
-    let heard = tokio::spawn(async move { s.voice(&audio, &suffix).await }).await.map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "The command failed"))?;
+    let heard = tokio::spawn(async move { s.voice(&audio, &suffix).await }).await.map_err(|_| failed("The command failed"))?;
     match heard {
         Ok((text, reply)) => Ok(Json(json!({ "input": text, "text": reply.summary }))),
         Err(VoiceError::Unreadable) => Err(error(StatusCode::BAD_REQUEST, "Could not read the recording")),
@@ -127,11 +171,10 @@ async fn voice(State(s): Shared, mut form: Multipart) -> Result<Json<Value>, Ref
 async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRejection>)
                  -> Result<Response, Refusal> {
     let refused = |why: String| error(StatusCode::BAD_REQUEST, &why);
-    let failed = |why: String| error(StatusCode::INTERNAL_SERVER_ERROR, &why);
     let request = body(request)?;
     let background = request.background;
     let command = s.prepare(request.command().map_err(refused)?).await.map_err(refused)?;
-    let conversation = s.place(&command).await.map_err(failed)?;
+    let conversation = s.place(&command).await.map_err(|why| failed(&why))?;
     let shape = match s.team.task(&conversation) {
         Some(_) => Shape::Agent(conversation.clone()),
         None if command.raw => Shape::Raw,
@@ -159,8 +202,8 @@ async fn command(State(s): Shared, request: Result<Json<CommandRequest>, JsonRej
         return Ok((StatusCode::ACCEPTED, Json(started)).into_response());
     }
     let _stopped = StopOnDrop(stop.clone());
-    let outcome = tokio::spawn(async move { s.command(command, &conversation, stop).await }).await.map_err(|_| failed("The command failed".into()))?;
-    Ok(Json(answered(&text, &outcome, shape).map_err(failed)?).into_response())
+    let outcome = tokio::spawn(async move { s.command(command, &conversation, stop).await }).await.map_err(|_| failed("The command failed"))?;
+    Ok(Json(answered(&text, &outcome, shape).map_err(|why| failed(&why))?).into_response())
 }
 
 /// How the background command [id] is going.
@@ -170,37 +213,71 @@ async fn command_status(State(s): Shared, Id(id): Id<String>) -> Result<Json<Val
 
 /// Stops the background command [id].
 async fn cancel_command(State(s): Shared, Id(id): Id<String>) -> Result<Json<Value>, Refusal> {
-    cancel(&s, &id)
+    if s.commands.cancel(&id) { Ok(ok()) } else { Err(error(StatusCode::NOT_FOUND, "No such run")) }
 }
 
-fn cancel(s: &Services, id: &str) -> Result<Json<Value>, Refusal> {
-    if s.commands.cancel(id) { Ok(Json(json!({ "ok": true }))) } else { Err(error(StatusCode::NOT_FOUND, "No such run")) }
+#[derive(Deserialize)]
+struct OpenRequest {
+    conversation: String,
 }
 
-async fn reset(State(s): Shared) -> Json<Value> {
-    s.new_conversation();
-    Json(json!({ "ok": true, "message": "Session reset" }))
-}
-
-#[derive(Default, Deserialize)]
-struct StopRequest {
-    id: Option<String>,
-}
-
-/// Cancels the desktop's commands running (e.g. `saambha stop`), and any speech; or, given its id, only
-/// that background command. The body is optional.
-async fn stop(State(s): Shared, body: Bytes) -> Result<Json<Value>, Refusal> {
-    let request: StopRequest = if body.trim_ascii().is_empty() { StopRequest::default() } else {
-        serde_json::from_slice(&body).map_err(|e| error(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string()))?
-    };
-    match request.id {
-        Some(id) => cancel(&s, &id),
-        None => {
-            s.commands.cancel_desktop();
-            s.stop_commands();
-            Ok(Json(json!({ "ok": true })))
-        }
+/// Has the next command carry on a conversation, which the chat shows.
+async fn open(State(s): Shared, request: Result<Json<OpenRequest>, JsonRejection>) -> Result<Json<Value>, Refusal> {
+    let conversation = body(request)?.conversation;
+    if conversation.trim().is_empty() {
+        return Err(error(StatusCode::BAD_REQUEST, "conversation is empty"));
     }
+    s.resume(conversation.trim());
+    s.status.changed();
+    Ok(ok())
+}
+
+/// Has the next command start a new conversation.
+async fn close(State(s): Shared) -> Json<Value> {
+    s.new_conversation();
+    s.status.changed();
+    ok()
+}
+
+/// Cancels the desktop's commands running (`saambha stop`), and any speech.
+async fn stop(State(s): Shared) -> Json<Value> {
+    s.commands.cancel_desktop();
+    s.stop_commands();
+    ok()
+}
+
+fn not_waiting() -> Refusal {
+    error(StatusCode::NOT_FOUND, "No such message waiting")
+}
+
+/// Gives a waiting message to the run going on in its conversation.
+async fn steer(State(s): Shared, Id(id): Id<String>) -> Result<Json<Value>, Refusal> {
+    match id.parse().map_err(|_| Unsteered::Unknown).and_then(|id| s.runs.steer(id)) {
+        Ok(()) => Ok(ok()),
+        Err(Unsteered::Unknown) => Err(not_waiting()),
+        Err(Unsteered::Refused(why)) => Err(error(StatusCode::CONFLICT, why)),
+    }
+}
+
+/// Takes a waiting message out before it runs.
+async fn take_out(State(s): Shared, Id(id): Id<String>) -> Result<Json<Value>, Refusal> {
+    let said = id.parse().ok().and_then(|id| s.runs.take_out(id)).ok_or_else(not_waiting)?;
+    Ok(Json(json!({ "ok": true, "said": said })))
+}
+
+#[derive(Deserialize)]
+struct SpeechPatch {
+    paused: bool,
+}
+
+async fn pause_speech(State(s): Shared, patch: Result<Json<SpeechPatch>, JsonRejection>) -> Result<Json<Value>, Refusal> {
+    s.speaker.pause(body(patch)?.paused);
+    Ok(ok())
+}
+
+async fn stop_speech(State(s): Shared) -> Json<Value> {
+    s.speaker.stop();
+    ok()
 }
 
 #[derive(Deserialize)]
@@ -216,33 +293,16 @@ async fn restart(State(s): Shared, request: Result<Json<RestartRequest>, JsonRej
     Ok(Json(json!({ "ok": true, "message": "Restarting once idle" })))
 }
 
-#[derive(Deserialize)]
-struct WatchRequest {
-    command: String,
-    conversation: String,
-    #[serde(default)]
-    cwd: Option<std::path::PathBuf>,
-}
-
-/// Runs a shell command in the background and wakes its conversation when it finishes (`saambha watch`).
-async fn watch(State(s): Shared, request: Result<Json<WatchRequest>, JsonRejection>)
-               -> Result<Json<Value>, Refusal> {
-    let request = body(request)?;
-    let id = s.watch(&request.conversation, &request.command, request.cwd)
-        .map_err(|why| error(StatusCode::BAD_REQUEST, &why))?;
-    Ok(Json(json!({ "ok": true, "id": id })))
-}
-
-/// The agents tasks can be handed to (`saambha agents`).
-async fn agents(State(s): Shared) -> Result<Json<Value>, Refusal> {
-    let agents = s.team.agents().map_err(|why| error(StatusCode::INTERNAL_SERVER_ERROR, &why))?;
-    Ok(Json(json!(agents.iter().map(|a| json!({
-        "name": a.definition.name, "description": a.definition.description, "repo": a.repo,
-    })).collect::<Vec<_>>())))
-}
-
+/// What goes on now, what's open, and what a new conversation would run with.
 async fn status(State(s): Shared) -> Json<Value> {
-    Json(json!({ "ok": true, "has_session": s.open.get().is_some() }))
+    let a = s.status.activity();
+    let drafts: Map<String, Value> = a.drafts.iter().map(|(id, draft)| (id.clone(), json!({ "component": *draft.component, "saved": draft.saved() }))).collect();
+    Json(json!({
+        "ok": true, "open": s.open.shown(), "new_picks": s.harnesses.picks(None), "listening": a.listening, "speaking": a.speaking,
+        "model_cold": a.model_cold, "working": a.working, "drafts": drafts, "running": a.running, "waiting": a.waiting,
+        "unsteerable": a.unsteerable, "watching": a.watching, "titled": a.titled, "artifacts": a.artifacts, "refreshed": a.refreshed,
+        "branch_failures": a.branch_failures,
+    }))
 }
 
 #[cfg(test)]
@@ -275,6 +335,19 @@ pub mod tests {
         respond(router(w.services.clone()).oneshot(request).await.unwrap()).await
     }
 
+    pub async fn send(w: &World, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+        call(w, method, path, Some(body), local()).await
+    }
+
+    pub async fn read(w: &World, path: &str) -> (StatusCode, Value) {
+        call(w, Method::GET, path, None, local()).await
+    }
+
+    /// [method] [path] with no body.
+    pub async fn ask(w: &World, method: Method, path: &str) -> (StatusCode, Value) {
+        call(w, method, path, None, local()).await
+    }
+
     async fn respond(response: Response) -> (StatusCode, Value) {
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -295,20 +368,29 @@ pub mod tests {
         let w = world();
         for (method, path) in [
             (Method::POST, "/listen"), (Method::DELETE, "/listen"), (Method::POST, "/voice"),
-            (Method::POST, "/command"), (Method::GET, "/command/run-1"), (Method::DELETE, "/command/run-1"),
-            (Method::POST, "/reset"), (Method::GET, "/status"), (Method::POST, "/restart"),
-            (Method::POST, "/stop"), (Method::POST, "/watch"), (Method::GET, "/agents"),
-            (Method::GET, "/docs"),
+            (Method::POST, "/commands"), (Method::GET, "/commands/run-1"), (Method::DELETE, "/commands/run-1"),
+            (Method::GET, "/status"), (Method::PUT, "/open"), (Method::DELETE, "/open"), (Method::POST, "/restart"), (Method::POST, "/stop"),
+            (Method::POST, "/waiting/1/steer"), (Method::DELETE, "/waiting/1"), (Method::PATCH, "/speech"), (Method::DELETE, "/speech"),
+            (Method::GET, "/conversations"), (Method::GET, "/conversations/c1"), (Method::DELETE, "/conversations/c1"),
+            (Method::POST, "/conversations/c1/stop"), (Method::POST, "/conversations/c1/branch"), (Method::POST, "/conversations/c1/compact"),
+            (Method::GET, "/conversations/c1/picks"), (Method::PATCH, "/conversations/c1/picks"), (Method::GET, "/conversations/c1/exchanges"),
+            (Method::POST, "/conversations/c1/exchanges/1/check"), (Method::POST, "/conversations/c1/exchanges/1/choose"), (Method::PATCH, "/picks"),
+            (Method::GET, "/watches"), (Method::POST, "/watches"), (Method::DELETE, "/watches/1"),
+            (Method::GET, "/tasks"), (Method::GET, "/tasks/a"), (Method::PATCH, "/tasks/a"), (Method::POST, "/tasks/a/run"),
+            (Method::GET, "/agents"), (Method::GET, "/harnesses"), (Method::GET, "/harnesses/claude/models"), (Method::PATCH, "/harnesses/claude/models/haiku"),
+            (Method::GET, "/settings"), (Method::GET, "/preferences"), (Method::PATCH, "/preferences"),
+            (Method::POST, "/actions/a.b"), (Method::POST, "/providers/a.b"), (Method::GET, "/refs?path=/a"), (Method::GET, "/logs"),
             (Method::GET, "/artifacts"), (Method::GET, "/artifacts/a"), (Method::PUT, "/artifacts/a"), (Method::DELETE, "/artifacts/a"),
-            (Method::GET, "/artifacts/a/versions/1"), (Method::POST, "/artifacts/a/refresh"),
+            (Method::GET, "/artifacts/a/versions/1"), (Method::POST, "/artifacts/a/versions/1/restore"), (Method::POST, "/artifacts/a/refresh"),
+            (Method::GET, "/artifacts/a/chats"), (Method::POST, "/artifacts/a/chats"), (Method::PUT, "/artifacts/a/chats/selected"),
+            (Method::GET, "/docs"),
         ] {
             assert_eq!(call(&w, method.clone(), path, None, remote()).await.0, StatusCode::FORBIDDEN, "{method} {path}");
         }
 
         for (path, body) in [
-            ("/stop", json!({"id": "run-1"})),
             ("/restart", json!({"args": []})),
-            ("/watch", json!({"command": "true", "conversation": "c1"})),
+            ("/watches", json!({"command": "true", "conversation": "c1"})),
         ] {
             assert_eq!(call(&w, Method::POST, path, Some(body), remote()).await.0, StatusCode::FORBIDDEN, "POST {path}");
         }
@@ -321,7 +403,7 @@ pub mod tests {
             ("agent", json!("coder")), ("conversation", json!("c1")), ("parent", json!("p")), ("task", json!("jobs")),
         ] {
             let body = json!({"text": "hi", (option): value});
-            assert_eq!(call(&w, Method::POST, "/command", Some(body), remote()).await.0, StatusCode::FORBIDDEN, "{option}");
+            assert_eq!(call(&w, Method::POST, "/commands", Some(body), remote()).await.0, StatusCode::FORBIDDEN, "{option}");
         }
         assert!(w.assistant.asked.lock().unwrap().is_empty() && w.claude.asked.lock().unwrap().is_empty());
     }
@@ -338,7 +420,7 @@ pub mod tests {
     async fn a_typed_command_is_marked_for_the_agent() {
         let w = world();
 
-        call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none", "typed": true})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "hi", "speak": "none", "typed": true})), local()).await;
 
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] hi"]);
     }
@@ -347,7 +429,7 @@ pub mod tests {
     async fn a_command_replies_and_speaks_on_the_desktop() {
         let w = world();
 
-        let reply = call(&w, Method::POST, "/command", Some(json!({"text": "  play music  "})), local()).await;
+        let reply = call(&w, Method::POST, "/commands", Some(json!({"text": "  play music  "})), local()).await;
 
         assert_eq!(reply, (StatusCode::OK, json!({"input": "play music", "text": "You said: play music", "details": "", "ui": null, "next": ""})));
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["play music"]);
@@ -363,7 +445,7 @@ pub mod tests {
         let w = world();
         *w.assistant.reply.lock().unwrap() = Some(json!({"say": "Merge keeps both.", "next": "Show me an example", "reply": {"type": "text", "text": "The long version."}}).to_string());
 
-        let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "merge or rebase"})), local()).await;
+        let (_, reply) = call(&w, Method::POST, "/commands", Some(json!({"text": "merge or rebase"})), local()).await;
 
         assert_eq!(reply["text"], "Merge keeps both.");
         assert_eq!(reply["details"], "The long version.");
@@ -379,11 +461,11 @@ pub mod tests {
         let w = world();
         *w.assistant.context.lock().unwrap() = Some(Context { used: 700, window: 1000 });
 
-        call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "hi"})), local()).await;
         assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 0); // under three quarters
 
         *w.assistant.context.lock().unwrap() = Some(Context { used: 800, window: 1000 });
-        call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "hi"})), local()).await;
         assert_eq!(w.assistant.compacted.load(Ordering::SeqCst), 1);
     }
 
@@ -392,7 +474,7 @@ pub mod tests {
         let w = world();
         *w.assistant.reply.lock().unwrap() = Some(r#"{"say":"Playing.","reply":{"type":"text","text":"Playing."}},"next":"Stop","branch":""}"#.into());
 
-        let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "hi"})), local()).await;
+        let (_, reply) = call(&w, Method::POST, "/commands", Some(json!({"text": "hi"})), local()).await;
 
         let asked = w.assistant.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 3); // the command, then twice told what's wrong
@@ -409,7 +491,7 @@ pub mod tests {
     async fn speak_none_returns_the_reply_without_speaking_it() {
         let w = world();
 
-        let (_, reply) = call(&w, Method::POST, "/command", Some(json!({"text": "play music", "speak": "none"})), local()).await;
+        let (_, reply) = call(&w, Method::POST, "/commands", Some(json!({"text": "play music", "speak": "none"})), local()).await;
 
         assert_eq!(reply["text"], "You said: play music");
         assert!(w.speaker.spoken.lock().unwrap().is_empty());
@@ -419,7 +501,7 @@ pub mod tests {
     async fn the_dot_shows_what_the_agent_is_doing_until_its_done() {
         let w = world();
 
-        call(&w, Method::POST, "/command", Some(json!({"text": "play music"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "play music"})), local()).await;
 
         assert_eq!(*w.assistant.tasks.lock().unwrap(), [Some("Thinking".into()), Some("Running skill spotify".into())]);
         assert!(w.services.status.activity().working.is_empty());
@@ -429,7 +511,7 @@ pub mod tests {
     async fn the_panel_shows_each_step_until_its_done_then_the_history_keeps_them() {
         let w = world();
 
-        call(&w, Method::POST, "/command", Some(json!({"text": "play music"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "play music"})), local()).await;
 
         let step = |done| Step { note: false, what: "skill spotify".into(), done };
         assert_eq!(*w.assistant.steps.lock().unwrap(), [vec![step(false)], vec![step(true), Step { note: true, what: "You said: play music".into(), done: true }]]);
@@ -441,9 +523,9 @@ pub mod tests {
     async fn an_empty_or_malformed_command_is_turned_away() {
         let w = world();
 
-        assert_eq!(call(&w, Method::POST, "/command", Some(json!({"text": "   "})), local()).await.0, StatusCode::BAD_REQUEST);
-        assert_eq!(call(&w, Method::POST, "/command", Some(json!({})), local()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(call(&w, Method::POST, "/command", None, local()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(call(&w, Method::POST, "/commands", Some(json!({"text": "   "})), local()).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&w, Method::POST, "/commands", Some(json!({})), local()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(call(&w, Method::POST, "/commands", None, local()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(w.assistant.asked.lock().unwrap().is_empty());
     }
 
@@ -517,46 +599,104 @@ pub mod tests {
     async fn a_task_runs_with_its_own_agent_and_is_kept() {
         let w = world();
 
-        let reply = call(&w, Method::POST, "/command", Some(json!({"text": "find jobs", "task": "job-search"})), local()).await;
+        let reply = call(&w, Method::POST, "/commands", Some(json!({"text": "find jobs", "task": "job-search"})), local()).await;
         assert_eq!(reply.0, StatusCode::OK);
         assert!(w.assistant.asked.lock().unwrap()[0].ends_with("] find jobs"), "{:?}", w.assistant.asked.lock().unwrap());
         assert!(w.speaker.spoken.lock().unwrap().is_empty());
         assert!(w.services.history.entries().iter().any(|e| e.said == "find jobs" && e.automatic));
 
-        let bad = call(&w, Method::POST, "/command", Some(json!({"text": "x", "task": "../etc"})), local()).await;
+        let bad = call(&w, Method::POST, "/commands", Some(json!({"text": "x", "task": "../etc"})), local()).await;
         assert_eq!(bad.0, StatusCode::BAD_REQUEST);
     }
 
+    // API-5, API-11
     #[tokio::test]
-    async fn agents_are_listed() {
+    async fn the_open_conversation_is_set_and_closed() {
         let w = world();
-        crate::agents::team::tests::make_repo(&w.dir.path().join("saambha"));
+        let hi = || send(&w, Method::POST, "/commands", json!({"text": "hi", "speak": "none"}));
+        let open = async || read(&w, "/status").await.1["open"].clone();
+        assert_eq!(open().await, Value::Null);
+        hi().await;
+        assert_eq!(open().await, "conv-1");
 
-        let (status, listed) = call(&w, Method::GET, "/agents", None, local()).await;
+        assert_eq!(call(&w, Method::DELETE, "/open", None, local()).await, (StatusCode::OK, json!({"ok": true})));
+        assert_eq!(open().await, Value::Null);
+        hi().await;
+        assert_eq!(send(&w, Method::PUT, "/open", json!({"conversation": "conv-1"})).await, (StatusCode::OK, json!({"ok": true})));
+        assert_eq!(open().await, "conv-1");
+        hi().await;
 
-        assert_eq!((status, &listed[0]["name"], &listed[0]["description"]), (StatusCode::OK, &json!("saambha-code"), &json!("Codes")));
+        assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-2", "conv-1"]);
+        assert_eq!(send(&w, Method::PUT, "/open", json!({"conversation": " "})).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(send(&w, Method::PUT, "/open", json!({})).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(open().await, "conv-1");
     }
 
+    // API-11
     #[tokio::test]
-    async fn status_and_reset() {
+    async fn the_status_of_an_idle_saambha_has_every_field() {
         let w = world();
-        w.now.store(1_000_000, Ordering::SeqCst);
-        call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none"})), local()).await;
-        assert_eq!(call(&w, Method::GET, "/status", None, local()).await.1["has_session"], true);
-        w.now.store(1_000_005, Ordering::SeqCst);
+        assert_eq!(read(&w, "/status").await, (StatusCode::OK, json!({
+            "ok": true, "open": null, "new_picks": {"harness": "builtin", "model": "gemma4:e4b", "effort": "off"}, "listening": false, "speaking": false,
+            "model_cold": null, "working": [], "drafts": {}, "running": [], "waiting": [], "unsteerable": {}, "watching": [], "titled": 0,
+            "artifacts": 0, "refreshed": {}, "branch_failures": 0,
+        })));
+    }
 
-        call(&w, Method::POST, "/reset", None, local()).await;
+    // API-11, API-12
+    #[tokio::test]
+    async fn a_message_waiting_is_steered_with_or_taken_out() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        crate::services::fakes::start(&w, json!({"text": "one"})).await;
+        soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
+        crate::services::fakes::start(&w, json!({"text": "two"})).await;
+        crate::services::fakes::start(&w, json!({"text": "three"})).await;
+        soon(|| w.services.status.activity().waiting.len() == 2).await;
 
-        assert_eq!(call(&w, Method::GET, "/status", None, local()).await.1["has_session"], false);
+        let status = read(&w, "/status").await.1;
+        assert_eq!((&status["running"], &status["working"][0]["conversation"]), (&json!(["conv-1"]), &json!("conv-1")));
+        let waiting = |at: usize| status["waiting"][at].clone();
+        assert_eq!((waiting(0)["conversation"].clone(), waiting(0)["said"].clone(), waiting(0)["given"].clone()), (json!("conv-1"), json!("two"), json!(false)));
+        assert_eq!(call(&w, Method::DELETE, &format!("/waiting/{}", waiting(1)["id"]), None, local()).await, (StatusCode::OK, json!({"ok": true, "said": "three"})));
+        let steer = format!("/waiting/{}/steer", waiting(0)["id"]);
+        assert_eq!(call(&w, Method::POST, &steer, None, local()).await, (StatusCode::OK, json!({"ok": true})));
+        assert_eq!(read(&w, "/status").await.1["waiting"][0]["given"], true);
+        for id in ["99", "x"] {
+            assert_eq!(call(&w, Method::DELETE, &format!("/waiting/{id}"), None, local()).await.0, StatusCode::NOT_FOUND);
+            assert_eq!(call(&w, Method::POST, &format!("/waiting/{id}/steer"), None, local()).await.0, StatusCode::NOT_FOUND);
+        }
+
+        w.assistant.hold.notify_waiters();
+        soon(|| w.services.history.entries().iter().all(|entry| !entry.reply.is_empty() || entry.said == "one")).await;
+        assert!(!w.assistant.asked.lock().unwrap().iter().any(|asked| asked.contains("three")));
+    }
+
+    // API-12
+    #[tokio::test]
+    async fn speech_is_paused_resumed_and_stopped_leaving_the_runs() {
+        let w = world();
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        crate::services::fakes::start(&w, json!({"text": "hi", "interrupt_speech": false})).await;
+        soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
+
+        for paused in [true, false] {
+            assert_eq!(send(&w, Method::PATCH, "/speech", json!({"paused": paused})).await, (StatusCode::OK, json!({"ok": true})));
+        }
+        assert_eq!(call(&w, Method::DELETE, "/speech", None, local()).await, (StatusCode::OK, json!({"ok": true})));
+
+        assert_eq!((w.speaker.paused.lock().unwrap().clone(), w.speaker.stops.load(Ordering::SeqCst)), (vec![true, false], 1));
+        assert_eq!(w.assistant.dropped.load(Ordering::SeqCst), 0);
+        assert_eq!(send(&w, Method::PATCH, "/speech", json!({"paused": "no"})).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
     async fn an_earlier_conversation_is_carried_on() {
         let w = world();
-        call(&w, Method::POST, "/command", Some(json!({"text": "hi", "speak": "none"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "hi", "speak": "none"})), local()).await;
 
         w.services.resume("earlier");
-        call(&w, Method::POST, "/command", Some(json!({"text": "again", "speak": "none"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "again", "speak": "none"})), local()).await;
 
         assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "earlier"]);
     }
@@ -564,11 +704,11 @@ pub mod tests {
     #[tokio::test]
     async fn a_conversation_switched_to_another_harness_carries_on_there_with_its_chat() {
         let w = world();
-        call(&w, Method::POST, "/command", Some(json!({"text": "play Starboy", "speak": "none"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "play Starboy", "speak": "none"})), local()).await;
 
         w.switch_harness("claude");
-        call(&w, Method::POST, "/command", Some(json!({"text": "louder", "speak": "none"})), local()).await;
-        call(&w, Method::POST, "/command", Some(json!({"text": "thanks", "speak": "none"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "louder", "speak": "none"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "thanks", "speak": "none"})), local()).await;
 
         let asked = w.claude.asked.lock().unwrap().clone();
         assert!(asked[0].contains("User: play Starboy\nYou: You said: play Starboy\n"), "{asked:?}");
@@ -588,15 +728,15 @@ pub mod tests {
     async fn watch_validates_inputs() {
         let w = world();
 
-        let (status, _) = call(&w, Method::POST, "/watch",
+        let (status, _) = call(&w, Method::POST, "/watches",
                                Some(json!({"command": "   ", "conversation": "c1"})), local()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
-        let (status, _) = call(&w, Method::POST, "/watch",
+        let (status, _) = call(&w, Method::POST, "/watches",
                                Some(json!({"command": "true", "conversation": ""})), local()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
-        let (status, body) = call(&w, Method::POST, "/watch",
+        let (status, body) = call(&w, Method::POST, "/watches",
                                   Some(json!({"command": "echo hi", "conversation": "c1"})), local()).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["ok"], true);
@@ -625,9 +765,9 @@ pub mod tests {
     #[tokio::test]
     async fn a_run_kept_in_the_history_but_not_shown_carries_on_the_conversation() {
         let w = world();
-        call(&w, Method::POST, "/command", Some(json!({"text": "first", "speak": "none"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "first", "speak": "none"})), local()).await;
 
-        call(&w, Method::POST, "/command", Some(json!({"text": "second", "ui": false, "speak": "none"})), local()).await;
+        call(&w, Method::POST, "/commands", Some(json!({"text": "second", "ui": false, "speak": "none"})), local()).await;
 
         assert_eq!(*w.assistant.ran_in.lock().unwrap(), ["conv-1", "conv-1"]);
         assert_eq!(w.services.history.entries().len(), 2);
@@ -643,7 +783,7 @@ pub mod tests {
         let address = serve_as(&w, local()).await;
         let send = |text: &str| {
             let body = json!({"text": text, "history": false, "speak": "none"});
-            tokio::spawn(async move { http(address, "POST", "/command", Some(body)).await })
+            tokio::spawn(async move { http(address, "POST", "/commands", Some(body)).await })
         };
 
         let (first, second) = (send("one"), send("two"));
@@ -661,10 +801,10 @@ pub mod tests {
         let w = world();
         w.assistant.holding.store(true, Ordering::SeqCst);
 
-        let (status, started) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "async": true, "raw": true, "history": false})), local()).await;
+        let (status, started) = call(&w, Method::POST, "/commands", Some(json!({"text": "hi", "async": true, "raw": true, "history": false})), local()).await;
         assert_eq!(status, StatusCode::ACCEPTED);
         let id = started["id"].as_str().unwrap().to_string();
-        let path = format!("/command/{id}");
+        let path = format!("/commands/{id}");
         soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
         assert_eq!(call(&w, Method::GET, &path, None, local()).await, (StatusCode::OK, json!({"id": id, "status": "running"})));
 
@@ -674,8 +814,8 @@ pub mod tests {
         assert_eq!(call(&w, Method::GET, &path, None, local()).await.1, json!({"id": id, "status": "done", "result": result}));
         assert_eq!(call(&w, Method::DELETE, &path, None, local()).await, (StatusCode::OK, json!({"ok": true})));
         assert_eq!(call(&w, Method::GET, &path, None, local()).await.1["status"], "done");
-        assert_eq!(call(&w, Method::GET, "/command/nope", None, local()).await.0, StatusCode::NOT_FOUND);
-        assert_eq!(call(&w, Method::DELETE, "/command/nope", None, local()).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&w, Method::GET, "/commands/nope", None, local()).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&w, Method::DELETE, "/commands/nope", None, local()).await.0, StatusCode::NOT_FOUND);
     }
 
     // CMD-3
@@ -683,8 +823,8 @@ pub mod tests {
     async fn cancelling_an_async_command_stops_its_run_at_once() {
         let w = world();
         w.assistant.holding.store(true, Ordering::SeqCst);
-        let (_, started) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "async": true, "ui": false})), local()).await;
-        let path = format!("/command/{}", started["id"].as_str().unwrap());
+        let (_, started) = call(&w, Method::POST, "/commands", Some(json!({"text": "hi", "async": true, "ui": false})), local()).await;
+        let path = format!("/commands/{}", started["id"].as_str().unwrap());
         soon(|| !w.assistant.asked.lock().unwrap().is_empty()).await;
 
         assert_eq!(call(&w, Method::DELETE, &path, None, local()).await, (StatusCode::OK, json!({"ok": true})));
@@ -696,24 +836,18 @@ pub mod tests {
 
     // CMD-4
     #[tokio::test]
-    async fn stop_stops_the_desktops_commands_and_given_an_id_only_that_run() {
+    async fn stop_stops_the_desktops_commands_only() {
         let w = world();
         w.assistant.holding.store(true, Ordering::SeqCst);
-        let start = |body: Value| call(&w, Method::POST, "/command", Some(body), local());
+        let start = |body: Value| call(&w, Method::POST, "/commands", Some(body), local());
         let hidden = start(json!({"text": "hidden", "async": true, "ui": false, "history": false})).await.1["id"].as_str().unwrap().to_string();
-        let other = start(json!({"text": "other", "async": true, "ui": false, "history": false})).await.1["id"].as_str().unwrap().to_string();
         let shown = start(json!({"text": "shown", "async": true, "speak": "none"})).await.1["id"].as_str().unwrap().to_string();
-        soon(|| w.assistant.asked.lock().unwrap().len() == 3).await;
+        soon(|| w.assistant.asked.lock().unwrap().len() == 2).await;
 
         assert_eq!(call(&w, Method::POST, "/stop", None, local()).await, (StatusCode::OK, json!({"ok": true})));
         soon(|| w.assistant.dropped.load(Ordering::SeqCst) == 1).await;
         until(|| async { state(&w, &shown).await == "cancelled" }).await;
-        assert_eq!((state(&w, &hidden).await, state(&w, &other).await), (json!("running"), json!("running")));
-
-        assert_eq!(call(&w, Method::POST, "/stop", Some(json!({"id": hidden})), local()).await, (StatusCode::OK, json!({"ok": true})));
-        soon(|| w.assistant.dropped.load(Ordering::SeqCst) == 2).await;
-        assert_eq!((state(&w, &hidden).await, state(&w, &other).await), (json!("cancelled"), json!("running")));
-        assert_eq!(call(&w, Method::POST, "/stop", Some(json!({"id": "nope"})), local()).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(state(&w, &hidden).await, "running");
     }
 
     #[tokio::test]
@@ -721,13 +855,13 @@ pub mod tests {
         let w = world();
         *w.assistant.error.lock().unwrap() = Some("claude exited with code 1".into());
         assert_eq!(
-            call(&w, Method::POST, "/command", Some(json!({"text": "hi", "raw": true, "history": false, "ui": false, "speak": "none"})), local()).await,
+            call(&w, Method::POST, "/commands", Some(json!({"text": "hi", "raw": true, "history": false, "ui": false, "speak": "none"})), local()).await,
             (StatusCode::INTERNAL_SERVER_ERROR, json!({"detail": "claude exited with code 1"}))
         );
-        let (status, started) = call(&w, Method::POST, "/command", Some(json!({"text": "hi", "async": true, "raw": true, "history": false, "ui": false, "speak": "none"})), local()).await;
+        let (status, started) = call(&w, Method::POST, "/commands", Some(json!({"text": "hi", "async": true, "raw": true, "history": false, "ui": false, "speak": "none"})), local()).await;
         assert_eq!(status, StatusCode::ACCEPTED);
         let id = started["id"].as_str().unwrap();
-        let path = format!("/command/{id}");
+        let path = format!("/commands/{id}");
         until(|| async { call(&w, Method::GET, &path, None, local()).await.1["status"] == "failed" }).await;
         assert_eq!(
             call(&w, Method::GET, &path, None, local()).await,
@@ -737,7 +871,7 @@ pub mod tests {
 
     /// How the background command [id] is going.
     async fn state(w: &World, id: &str) -> Value {
-        call(w, Method::GET, &format!("/command/{id}"), None, local()).await.1["status"].clone()
+        call(w, Method::GET, &format!("/commands/{id}"), None, local()).await.1["status"].clone()
     }
 
     /// Sends [method] [path] with [body] to the API at [address]: the status and the body.

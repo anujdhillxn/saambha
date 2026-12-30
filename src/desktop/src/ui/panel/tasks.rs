@@ -10,7 +10,7 @@ use gtk::{glib, pango};
 
 use crate::agents::team::Worker;
 use crate::ui::chat;
-use crate::ui::view::{SubtaskRun, TaskRun};
+use crate::listings::{SubtaskRun, TaskRun};
 use crate::ui::theme;
 
 use super::paginator::{Paginator, on_resize, subtask_page};

@@ -13,6 +13,7 @@ use gtk::prelude::*;
 
 use crate::agent::harnesses::Role;
 use crate::agent::preferences::{AutoCompact, Pair};
+use crate::agent::readiness;
 use crate::ui::component::{Component, Place, Scope, while_mapped};
 use crate::ui::column::Column;
 use crate::ui::panel::widgets::{clear, effort_slider, fitted, harness_segments, model_list};
@@ -180,7 +181,7 @@ struct Inspector {
 impl Inspector {
     /// Finds out whether [name] is installed and signed in.
     fn find_out(self: &Rc<Self>, name: &'static str) {
-        let readiness = if !setup::probe::installed(&self.server.settings, name) { Readiness::Missing }
+        let readiness = if !readiness::installed(&self.server.settings, name) { Readiness::Missing }
             else if name == "builtin" { Readiness::Ready }
             else { Readiness::Checking };
         self.readiness.borrow_mut().insert(name, readiness);
@@ -274,8 +275,8 @@ impl Inspector {
         }
         let settings = self.server.settings.clone();
         let job = self.server.runtime.spawn(async move {
-            if sign_in && setup::probe::sign_in(&settings, name).await.is_err() { return Some(false) }
-            setup::probe::signed_in(&settings, name).await
+            if sign_in && readiness::sign_in(&settings, name).await.is_err() { return Some(false) }
+            readiness::signed_in(&settings, name).await
         });
         let this = self.clone();
         self.scope.spawn(async move {

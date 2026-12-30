@@ -29,7 +29,7 @@ async fn a_command_with_speak_none_replies_without_speaking() {
         let app = App::start(harness, &[], &[]).await;
         let local = app.device(HERE);
 
-        let (status, reply) = local.post("/command", Some(json!({"text": "what time is it", "speak": "none"}))).await;
+        let (status, reply) = local.post("/commands", Some(json!({"text": "what time is it", "speak": "none"}))).await;
         assert_eq!((status, &reply["text"]), (StatusCode::OK, &json!("You said: what time is it")), "{harness}");
         assert_eq!(app.spoken(), "");
     }
@@ -44,10 +44,10 @@ async fn the_reply_is_spoken_on_the_desktop_and_a_new_command_cuts_it_off() {
         app.click_dot().await;
         app.write("voice/speech_seconds", "30");
 
-        local.post("/command", Some(json!({"text": "tell me a long story"}))).await;
+        local.post("/commands", Some(json!({"text": "tell me a long story"}))).await;
         assert!(eventually(async || app.spoken() == "You said: tell me a long story").await, "{harness}");
         let speaking = app.piper();
-        local.post("/command", Some(json!({"text": "stop", "speak": "none"}))).await;
+        local.post("/commands", Some(json!({"text": "stop", "speak": "none"}))).await;
 
         assert!(eventually(async || !running(speaking)).await, "{harness}");
         assert!(eventually(async || {
@@ -79,7 +79,7 @@ done
     app.click_dot().await;
     let text = support::word();
     let reply = format!("You said: {text}");
-    app.device(HERE).post("/command", Some(json!({"text": text}))).await;
+    app.device(HERE).post("/commands", Some(json!({"text": text}))).await;
     let pause = "Pause the reply";
     let resume = "Carry on with the reply";
     let shows = async |names: &[&str]| {
@@ -113,15 +113,15 @@ done
 
 /// API-5
 #[tokio::test]
-async fn a_follow_up_continues_the_conversation_and_reset_starts_a_new_one() {
+async fn a_follow_up_continues_the_conversation_and_close_starts_a_new_one() {
     for harness in HARNESSES {
         let app = App::start(harness, &[], &[]).await;
         let local = app.device(HERE);
 
-        local.post("/command", Some(json!({"text": "first", "speak": "none"}))).await;
-        local.post("/command", Some(json!({"text": "second", "speak": "none"}))).await;
-        local.post("/reset", None).await;
-        local.post("/command", Some(json!({"text": "third", "speak": "none"}))).await;
+        local.post("/commands", Some(json!({"text": "first", "speak": "none"}))).await;
+        local.post("/commands", Some(json!({"text": "second", "speak": "none"}))).await;
+        local.delete("/open").await;
+        local.post("/commands", Some(json!({"text": "third", "speak": "none"}))).await;
 
         let [first, second, third] = app.agent_calls().try_into().unwrap();
         assert_eq!(resumed(&first), None, "{harness}");
@@ -175,7 +175,7 @@ async fn a_command_of_hundreds_of_kilobytes_reaches_the_agent_whole() {
         let text = random_words(300_000);
 
         let (status, reply) = local
-            .post("/command", Some(json!({"text": text, "speak": "none"})))
+            .post("/commands", Some(json!({"text": text, "speak": "none"})))
             .await;
         let answer = reply["text"].as_str().unwrap_or_default();
         if status != StatusCode::OK || answer != format!("You said: {text}") {
@@ -241,13 +241,13 @@ async fn unknown_path_and_invalid_command_explain_the_error() {
     let path = format!("/{}", support::word());
     let (status, reply) = local.get(&path).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "API-8: GET {path}; expected 404, got {status} {reply}");
-    for path in ["/subtasks", "/subtasks/continue"] {
+    for path in ["/command", "/watch", "/reset", "/subtasks", "/subtasks/continue"] {
         let body = json!({"text": support::word(), "parent": support::word()});
         let (status, reply) = local.post(path, Some(body.clone())).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "API-8: POST {path} {body}; expected removed route 404, got {status} {reply}");
     }
     let body = json!({"speak": "none"});
-    let (status, reply) = local.post("/command", Some(body.clone())).await;
+    let (status, reply) = local.post("/commands", Some(body.clone())).await;
     let detail = reply["detail"].as_str().unwrap_or_default().to_lowercase();
     // Ignore punctuation and filler words in e.g. “missing field `text`” or “text is required”.
     let words: Vec<_> = detail.split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -255,7 +255,7 @@ async fn unknown_path_and_invalid_command_explain_the_error() {
     let missing_text = words.windows(2).any(|pair| matches!(pair,
         ["missing" | "required", "text"] | ["text", "missing" | "required"]));
     assert!(status == StatusCode::UNPROCESSABLE_ENTITY && missing_text,
-        "API-8: POST /command {body}; expected 422 with detail explaining missing text, got {status} {reply}");
+        "API-8: POST /commands {body}; expected 422 with detail explaining missing text, got {status} {reply}");
 }
 
 /// API-9

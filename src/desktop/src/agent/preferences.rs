@@ -111,6 +111,30 @@ pub(crate) fn advanced(path: &Path) -> Result<serde_json::Map<String, serde_json
     Ok(values)
 }
 
+/// What's kept of [given] for the advanced setting [key], one of those that can be changed as Saambha runs, or why
+/// it can't be.
+pub fn advanced_value(key: &str, given: &serde_json::Value) -> Result<serde_json::Value, String> {
+    match key {
+        "agent_timeout" => given.as_u64().filter(|seconds| *seconds > 0).map(Into::into).ok_or_else(|| "Enter a whole number greater than zero.".into()),
+        "skills_dir" => {
+            let paths = match given {
+                serde_json::Value::Array(paths) => paths.iter().map(serde_json::Value::as_str).collect::<Option<Vec<_>>>().map(|paths| paths.join(":")),
+                given => given.as_str().map(String::from),
+            };
+            let paths = paths.unwrap_or_default();
+            let paths: Vec<&str> = paths.split(':').collect();
+            if paths.iter().any(|path| !path.starts_with('/') && !path.starts_with("~/")) {
+                return Err("Enter absolute paths or paths starting with ~/, separated by colons.".into());
+            }
+            Ok(match paths[..] {
+                [path] => path.into(),
+                _ => paths.into(),
+            })
+        }
+        _ => Err(format!("There's no advanced setting {key} to change.")),
+    }
+}
+
 impl Preferences {
     /// Those kept at [path]: none if there's no file there yet.
     pub fn new(path: PathBuf) -> Preferences {
@@ -217,12 +241,17 @@ impl Preferences {
         });
     }
 
-    fn auto_compact(&self) -> Option<f64> {
+    pub fn auto_compact(&self) -> Option<f64> {
         self.kept.lock().unwrap().auto_compact
     }
 
-    #[cfg(feature = "ui")]
-    pub(crate) fn set_advanced(&self, key: &str, value: serde_json::Value) -> std::io::Result<()> {
+    /// The advanced settings, as they're saved now.
+    pub fn advanced(&self) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        advanced(&self.path)
+    }
+
+    /// Keeps [value], as [advanced_value] made it, for the advanced setting [key].
+    pub fn set_advanced(&self, key: &str, value: serde_json::Value) -> std::io::Result<()> {
         let mut kept = self.kept.lock().unwrap();
         let mut next = read(&self.path)?;
         next.advanced.insert(key.into(), value);
@@ -281,14 +310,23 @@ impl AutoCompact {
         Self::clamp(self.preferences.properties(pair).auto_compact.or(self.preferences.auto_compact()).unwrap_or(self.default))
     }
 
+    /// The share for models without one of their own, as it was picked.
+    pub fn global(&self) -> f64 {
+        self.preferences.auto_compact().unwrap_or(self.default)
+    }
+
+    /// Keeps [share] for all models without one of their own.
+    pub fn set_global(&self, share: f64) {
+        self.preferences.change(|kept| kept.auto_compact = Some(share));
+    }
+
     /// Keeps [share], brought into [RANGE], picked in a conversation running [pair]: for that model if it has a
     /// share of its own, else for all without one.
     pub fn set(&self, pair: &Pair, share: f64) {
-        let share = Some(Self::clamp(share));
         if self.preferences.properties(pair).auto_compact.is_some() {
-            self.preferences.update_properties(pair, |properties| properties.auto_compact = share);
+            self.preferences.update_properties(pair, |properties| properties.auto_compact = Some(Self::clamp(share)));
         } else {
-            self.preferences.change(|kept| kept.auto_compact = share);
+            self.set_global(Self::clamp(share));
         }
     }
 
@@ -440,5 +478,20 @@ mod tests {
 
         preferences.update_properties(&own, |properties| properties.auto_compact = None);
         assert_eq!(auto_compact.get(&own), 0.3);
+    }
+
+    // SKILL-1, API-16
+    #[test]
+    fn advanced_settings_are_checked_before_theyre_kept() {
+        use serde_json::json;
+        assert_eq!(advanced_value("skills_dir", &json!("~/skills")), Ok(json!("~/skills")));
+        for paths in [json!("~/skills:/opt/shared"), json!(["~/skills", "/opt/shared"])] {
+            assert_eq!(advanced_value("skills_dir", &paths), Ok(json!(["~/skills", "/opt/shared"])));
+        }
+        assert_eq!(advanced_value("agent_timeout", &json!(60)), Ok(json!(60)));
+        for (key, wrong) in [("skills_dir", json!("~/skills:relative")), ("skills_dir", json!("~/skills:")), ("skills_dir", json!([])), ("skills_dir", json!([1])),
+                             ("skills_dir", json!(null)), ("agent_timeout", json!(0)), ("agent_timeout", json!("60")), ("agent_timeout", json!(1.5)), ("port", json!(1))] {
+            assert!(advanced_value(key, &wrong).is_err(), "{key} {wrong}");
+        }
     }
 }

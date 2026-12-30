@@ -4,6 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde_json::Value;
+
+use crate::cli::{Client, Request, raw};
+
 /// Where the recording in progress is, and its recorder's process id.
 pub struct Recording {
     pub audio: PathBuf,
@@ -16,15 +20,9 @@ impl Recording {
         Recording { audio: dir.join("saambha-listen.wav"), pid_file: dir.join("saambha-listen.pid") }
     }
 
-    /// Starts recording, or stops it and sends it, to the Saambha at [port], trusting [ca].
-    pub fn toggle(&self, ca: &Path, port: u16, voice: &crate::agent::preferences::Voice) -> Result<(), String> {
-        let server = |method: &str, path: &str, form: Option<String>| {
-            let mut curl = Command::new("curl");
-            curl.args(["-sS", "-o", "/dev/null", "--max-time", if form.is_some() { "130" } else { "2" }, "--cacert"]).arg(ca)
-                .args(["-X", method]);
-            if let Some(form) = form { curl.args(["-F", &form]); }
-            curl.arg(format!("https://127.0.0.1:{port}/{path}")).status().is_ok_and(|s| s.success())
-        };
+    /// Starts recording, or stops it and sends it, to the Saambha [client] reaches: its answer.
+    pub fn toggle(&self, client: &Client, voice: &crate::agent::preferences::Voice) -> Result<Value, String> {
+        let listen = |method| client.send(&Request { method, path: "listen".into(), body: None, shown: raw });
         let mute = |on: bool| { let _ = Command::new("wpctl").args(["set-mute", "@DEFAULT_AUDIO_SINK@", if on { "1" } else { "0" }]).status(); };
         if let Ok(pid) = std::fs::read_to_string(&self.pid_file) {
             let _ = std::fs::remove_file(&self.pid_file);
@@ -33,17 +31,15 @@ impl Recording {
             mute(false);
             let said = std::fs::metadata(&self.audio).is_ok_and(|m| m.len() > 44);
             let sent = if said && !voice.disabled {
-                server("POST", "voice", Some(format!("audio=@{};type=audio/wav", self.audio.display())))
+                client.send_voice(&self.audio)
             } else {
-                server("DELETE", "listen", None)
+                listen("DELETE")
             };
             let _ = std::fs::remove_file(&self.audio);
-            return if sent { Ok(()) } else { Err("Couldn't reach Saambha: is it running?".into()) };
+            return sent;
         }
         if voice.disabled { return Err("Voice is off in Settings.".into()); }
-        if !server("POST", "listen", None) {
-            return Err("Couldn't reach Saambha: is it running?".into());
-        }
+        let answer = listen("POST")?;
         mute(true);
         let pipewire = which("pw-record");
         let recorder = recorder(pipewire);
@@ -56,7 +52,7 @@ impl Recording {
         let child = command.arg(&self.audio)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         match child {
-            Ok(child) => std::fs::write(&self.pid_file, child.id().to_string()).map_err(|e| e.to_string()),
+            Ok(child) => std::fs::write(&self.pid_file, child.id().to_string()).map(|()| answer).map_err(|e| e.to_string()),
             Err(why) => { mute(false); Err(format!("Couldn't record: {why}")) }
         }
     }

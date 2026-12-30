@@ -12,7 +12,7 @@ use crate::ui::chat::{self, Row};
 use crate::ui::column::Column;
 use crate::ui::theme;
 
-use crate::ui::view::task_title;
+use crate::listings::task_title;
 use super::drafts::Draft;
 use super::live::{self, Keeper};
 use super::message_bar::{Kind, Message};

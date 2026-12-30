@@ -1,4 +1,4 @@
-//! Background watches (specs/watch.md): `saambha watch <command>`, per-watch Stop, and `/watch`.
+//! Background watches (specs/watch.md): `saambha watches start <command>`, per-watch Stop, and `/watches`.
 //! Needs a desktop session (or xvfb-run) with its accessibility bus.
 
 mod support;
@@ -35,12 +35,12 @@ async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
     let app = App::start("claude", &[], &[]).await;
     let here = app.device(HERE);
 
-    // Outside a conversation, `saambha watch` fails without starting anything.
-    let outside = app.cli(&["watch", "echo nope"], &[], None);
+    // Outside a conversation, `saambha watches start` fails without starting anything.
+    let outside = app.cli(&["watches", "start", "echo nope"], &[], None);
     assert!(!outside.status.success(), "WATCH-1: expected failure outside a conversation");
 
     // Start a conversation so we have a real conversation id in history.
-    let (status, _) = here.post("/command", Some(json!({"text": "hello", "speak": "none", "typed": true}))).await;
+    let (status, _) = here.post("/commands", Some(json!({"text": "hello", "speak": "none", "typed": true}))).await;
     assert_eq!(status, StatusCode::OK);
     let conversation = last_session(&app);
     assert!(!conversation.is_empty());
@@ -50,15 +50,15 @@ async fn watch_runs_in_caller_cwd_keeps_chat_usable_and_wakes_on_exit() {
     let gate = app.work.path().join("release");
     let cmd = format!("while [ ! -f {} ]; do sleep 0.05; done; pwd; echo watch-done-marker", gate.display());
 
-    let started = app.cli(&["watch", "--conversation", &conversation, "--cwd", sub.to_str().unwrap(), &cmd], &[], None);
-    assert!(started.status.success(), "WATCH-1: saambha watch failed: {started:?}");
+    let started = app.cli(&["watches", "start", "--conversation", &conversation, "--cwd", sub.to_str().unwrap(), &cmd], &[], None);
+    assert!(started.status.success(), "WATCH-1: saambha watches start failed: {started:?}");
 
     // DOT-1 / WATCH-2: dot shows work with 1 running while the watched command runs.
     assert!(eventually(async || dot(&app).await.as_deref().is_some_and(|l| running_count(l) == Some(1))).await,
         "WATCH-2, DOT-1: expected dot to show 1 running, got {:?}", dot(&app).await);
 
     // WATCH-2: the conversation stays usable for new messages while the watch runs.
-    let (status, _) = here.post("/command", Some(json!({"text": "still chatting", "speak": "none", "typed": true}))).await;
+    let (status, _) = here.post("/commands", Some(json!({"text": "still chatting", "speak": "none", "typed": true}))).await;
     assert_eq!(status, StatusCode::OK);
 
     // Release the watched command and verify it wakes the conversation with exit status, cwd, and output.
@@ -84,17 +84,18 @@ async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local
     let lan = app.device(LAN);
     let here = app.device(HERE);
 
-    // WATCH-5: /watch is local-only and rejects empty command/conversation.
-    let (status, _) = lan.post("/watch", Some(json!({"command": "true", "conversation": "c1"}))).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "WATCH-5: /watch must be local-only");
-    let (status, _) = here.post("/watch", Some(json!({"command": "  ", "conversation": "c1"}))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "WATCH-5: empty command must be 400");
-    let (status, _) = here.post("/watch", Some(json!({"command": "true", "conversation": ""}))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "WATCH-5: empty conversation must be 400");
+    // WATCH-5: /watches is local-only and rejects empty command/conversation.
+    let (status, _) = lan.post("/watches", Some(json!({"command": "true", "conversation": "c1"}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "WATCH-5: /watches must be local-only");
+    for body in [json!({"command":"  ","conversation":"c1"}), json!({"command":"true","conversation":""}), json!({"command":"true"})] {
+        let (status, reply) = here.post("/watches", Some(body.clone())).await;
+        assert!(matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY),
+            "WATCH-5: POST /watches {body} expected 400/422, got {status} {reply}");
+    }
 
     // Open the chat panel so we can see and click the watch's stop button.
     app.click_dot().await;
-    let (status, _) = here.post("/command", Some(json!({"text": "open chat", "speak": "none", "typed": true}))).await;
+    let (status, _) = here.post("/commands", Some(json!({"text": "open chat", "speak": "none", "typed": true}))).await;
     assert_eq!(status, StatusCode::OK);
     let conversation = last_session(&app);
     if !app.on_screen().await.iter().any(|s| s == "Close") {
@@ -107,7 +108,7 @@ async fn main_stop_leaves_watch_running_per_watch_stop_kills_it_and_api_is_local
         let cmd = format!("sleep 60 & echo $$ $! > '{}'; {tail}", file.display());
         let entries = history(&app).len();
         let calls = app.agent_calls().len();
-        let started = app.cli(&["watch", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
+        let started = app.cli(&["watches", "start", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
         assert!(started.status.success(), "WATCH-4: watch {cmd:?} failed: {started:?}");
         let pids = || std::fs::read_to_string(&file).unwrap_or_default();
         let pair = || {
@@ -188,7 +189,7 @@ fn end_hung_agent(app: &App) -> usize {
 /// checks its sidebar entry shows the same, stays a working indicator under the pointer, and ignores clicks.
 async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
     let app = App::start("claude", &[], &[]).await;
-    let sent = format!("POST /command {body}");
+    let sent = format!("POST /commands {body}");
     app.click_dot().await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s == "New conversation")).await,
         "test setup: clicked the dot; expected the chat open (a New conversation button); on screen: {:?}", app.on_screen().await);
@@ -197,7 +198,7 @@ async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
     app.write("agent/claude_mode", "hang");
     let asked = body.clone();
     let asker = app.device(HERE);
-    let asking = tokio::spawn(async move { asker.post("/command", Some(asked)).await });
+    let asking = tokio::spawn(async move { asker.post("/commands", Some(asked)).await });
     assert!(eventually(async || !app.agent_calls().is_empty()).await, "test setup: sent {sent}; the agent was never run");
     let conversation = last_run_conversation(&app);
     assert!(!conversation.is_empty(), "test setup: sent {sent}; the agent's run had no SAAMBHA_CONVERSATION");
@@ -223,15 +224,15 @@ async fn a_watch_spins_in_the_sidebar(kind: &str, body: Value) {
     let pid_file = app.work.path().join(format!("watched-{}.pid", word()));
     let cmd = format!("echo $$ > {}; while [ ! -f {} ]; do sleep 0.05; done", pid_file.display(), gate.display());
     let calls = app.agent_calls().len();
-    let started = app.cli(&["watch", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
-    assert!(started.status.success(), "WATCH-1: saambha watch {cmd:?} in conversation {conversation} failed: {started:?}");
+    let started = app.cli(&["watches", "start", &cmd], &[("SAAMBHA_CONVERSATION", &conversation)], None);
+    assert!(started.status.success(), "WATCH-1: saambha watches start {cmd:?} in conversation {conversation} failed: {started:?}");
     // The working indicator is what the run's mark shows besides its text ("Running", say) and its Stop button, which a
     // watch's must not be (WATCH-6): so only what has no name.
     let indicator: Vec<String> = indicator.into_iter().filter(|l| l.split('\t').nth(1).is_some_and(str::is_empty)).collect();
     assert!(!indicator.is_empty(),
         "WATCH-6: sent {sent} ({kind}); during its run its sidebar entry showed nothing but text and a Stop button beyond what it shows once the run is over: no working indicator apart from those");
     assert!(eventually(async || { let now = listed(&app).await; beyond(&indicator, &now).is_empty() && !beyond(&now, &idle).is_empty() }).await,
-        "WATCH-6: ran saambha watch {cmd:?} in the conversation of {sent} ({kind}), which has no run going on and isn't the one shown; expected its sidebar entry to show the working indicator a run going on shows there, not counting its text and Stop button ({indicator:?}), beyond what the entries show with nothing going on ({idle:?}); the sidebar's entries show {:?}", listed(&app).await);
+        "WATCH-6: ran saambha watches start {cmd:?} in the conversation of {sent} ({kind}), which has no run going on and isn't the one shown; expected its sidebar entry to show the working indicator a run going on shows there, not counting its text and Stop button ({indicator:?}), beyond what the entries show with nothing going on ({idle:?}); the sidebar's entries show {:?}", listed(&app).await);
     assert!(eventually(async || pid_file.exists()).await, "WATCH-1: watched command {cmd:?} never started");
     let watched: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
 

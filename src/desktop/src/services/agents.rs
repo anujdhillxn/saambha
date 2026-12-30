@@ -13,6 +13,8 @@ impl Services {
     /// it changed, handed back.
     pub(super) async fn run_agent(self: &Arc<Self>, name: &str, conversation: &str, text: &str, asked: &str, how: &How, run: Run) -> Outcome {
         log::info!("AGENT {name} in {conversation}: {text:?}");
+        // Held as the conversation can be deleted, with its task, while it runs.
+        let Some(task) = self.team.task(conversation) else { return reply::error("the conversation was deleted").into() };
         let exchange = if how.options.ephemeral { None } else { Some(self.agent_asked(conversation, text, how.source).await) };
         run.kept();
         let steps = if how.ui {
@@ -42,7 +44,7 @@ impl Services {
         }
         let summary: String = text.lines().next().unwrap_or_default().chars().take(72).collect();
         let (me, from, message) = (self.clone(), conversation.to_string(), format!("{name}: {summary}"));
-        let handed = tokio::task::spawn_blocking(move || me.team.hand_back(&from, &message)).await.unwrap_or_else(|why| Err(why.to_string()));
+        let handed = tokio::task::spawn_blocking(move || me.team.hand_back(&task, &from, &message)).await.unwrap_or_else(|why| Err(why.to_string()));
         let outcome = Outcome { reply, handed };
         let speak = run.answer(&outcome) || how.speak;
         drop(run);
@@ -91,7 +93,7 @@ mod tests {
         let typed = tokio::spawn(async move { services.run_in_shown(Some(&conversation), "but not friends", Source::Typed).await });
         soon(|| !w.services.status.activity().waiting.is_empty()).await;
 
-        w.services.runs.steer(w.services.status.activity().waiting[0].id);
+        w.services.runs.steer(w.services.status.activity().waiting[0].id).unwrap();
         w.agent.hold.notify_one();
 
         let reply = typed.await.unwrap().summary;
@@ -162,7 +164,7 @@ mod tests {
 
     /// Sends [request] to run while it waits: the status and the answer.
     async fn send(w: &World, request: Value) -> (StatusCode, Value) {
-        call(w, Method::POST, "/command", Some(request), local()).await
+        call(w, Method::POST, "/commands", Some(request), local()).await
     }
 
     /// Has saambha-code change src/main.rs in [conversation]'s workspace.
@@ -246,7 +248,7 @@ mod tests {
         assert_eq!((status, &reply["files"], w.services.tasks.runs("job-search")), (StatusCode::OK, &json!([]), vec![conversation.to_string()]));
         assert!(w.services.history.entries()[0].automatic);
         assert!(w.assistant.asked.lock().unwrap().is_empty() && w.titles.asked.lock().unwrap().is_empty());
-        assert!(!w.services.delete_conversation(conversation));
+        assert_eq!(w.services.delete_conversation(conversation), Err(crate::services::Undeletable::OfTask));
     }
 
     // CMD-3, CMD-8

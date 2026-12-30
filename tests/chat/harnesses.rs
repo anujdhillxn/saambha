@@ -104,7 +104,7 @@ done
     }
     let app=App::start_with_files(work,harness,&env).await;
     let here=app.device(HERE);
-    let request=tokio::spawn(async move {here.post("/command",Some(json!({"text":word()}))).await});
+    let request=tokio::spawn(async move {here.post("/commands",Some(json!({"text":word()}))).await});
     let note=format!("Checking {}",word());
     let more=format!(" for {}",word());
     let grown=format!("{note}{more}");

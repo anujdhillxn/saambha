@@ -304,7 +304,7 @@ pub(super) fn a_missing_harness_links_to_its_settings(world: &World) -> Result<(
     }
     let started = world.services.open.shown().unwrap();
     shown_children(&find(&world.card, "rail").unwrap())[0].clone().downcast::<gtk::Button>().unwrap().emit_clicked();
-    world.services.delete_conversation(&started);
+    world.services.delete_conversation(&started).unwrap();
     world.services.resume(&open);
     shown();
     show_listing(world, listed);

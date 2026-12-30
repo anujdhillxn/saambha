@@ -1,4 +1,4 @@
-//! The `builtin` harness's `mcp_servers` (specs/command.md, CMD-6, CMD-2), from the outside: POST /command
+//! The `builtin` harness's `mcp_servers` (specs/command.md, CMD-6, CMD-2), from the outside: POST /commands
 //! over HTTPS from this machine, with the stand-in model (support/model.rs) at SAAMBHA_OLLAMA_URL and
 //! stand-in MCP servers (support/mcp.rs): one over HTTP, one over stdio (support/mcp). Tools, their
 //! results and the images in them are fresh each run; what the model is offered and sent is read from
@@ -25,8 +25,8 @@ async fn run(app: &App, model: &Model, mut body: Value) -> Value {
     body["text"] = json!(format!("please {}", word()));
     body["raw"] = json!(true);
     body["history"] = json!(false);
-    let (status, reply) = app.device(HERE).post("/command", Some(body.clone())).await;
-    assert_eq!(status, StatusCode::OK, "CMD-6: sent POST /command {body} from this machine on builtin, which supports mcp_servers; expected 200; got {status} {reply}; the model was asked {:?}; {}", model.requests(), app.report());
+    let (status, reply) = app.device(HERE).post("/commands", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "CMD-6: sent POST /commands {body} from this machine on builtin, which supports mcp_servers; expected 200; got {status} {reply}; the model was asked {:?}; {}", model.requests(), app.report());
     reply
 }
 
@@ -59,8 +59,8 @@ async fn the_servers_tools_are_offered_alongside_the_allowed_built_in_tools() {
     let offers = offered(&model, 0);
     let with = offers.iter().find(|t| t.iter().any(|n| n.contains(&remote)));
     assert!(with.is_some_and(|t| t.iter().any(|n| !n.contains(&remote))),
-        "CMD-6: sent POST /command with mcp_servers {servers} (no tools option) on builtin, the server offering tool {remote:?}; expected a model request offering {remote:?} alongside the built-in tools; the model was offered {offers:?}; the server got {:?}", server.messages());
-    assert_eq!(reply["text"].as_str(), Some(said.as_str()), "CMD-6: sent POST /command with raw and mcp_servers {servers} on builtin, whose model says {said:?}; expected that as text; got {reply}");
+        "CMD-6: sent POST /commands with mcp_servers {servers} (no tools option) on builtin, the server offering tool {remote:?}; expected a model request offering {remote:?} alongside the built-in tools; the model was offered {offers:?}; the server got {:?}", server.messages());
+    assert_eq!(reply["text"].as_str(), Some(said.as_str()), "CMD-6: sent POST /commands with raw and mcp_servers {servers} on builtin, whose model says {said:?}; expected that as text; got {reply}");
 
     let from = model.requests().len();
     let servers = json!({word(): {"url": server.url}, word(): stdio(&log, &local, &word(), &png(&word()))});
@@ -68,7 +68,7 @@ async fn the_servers_tools_are_offered_alongside_the_allowed_built_in_tools() {
     let offers = offered(&model, from);
     let right = |t: &Vec<String>| t.iter().any(|n| n.contains(&remote)) && t.iter().any(|n| n.contains(&local)) && t.iter().all(|n| n.contains(&remote) || n.contains(&local));
     assert!(!offers.is_empty() && offers.iter().all(right),
-        "CMD-6, CMD-2: sent POST /command with tools: [] and mcp_servers {servers} on builtin, offering tools {remote:?} (HTTP) and {local:?} (stdio); expected every model request to offer both and no built-in tool; the model was offered {offers:?}; the stdio server got {:?}",
+        "CMD-6, CMD-2: sent POST /commands with tools: [] and mcp_servers {servers} on builtin, offering tools {remote:?} (HTTP) and {local:?} (stdio); expected every model request to offer both and no built-in tool; the model was offered {offers:?}; the stdio server got {:?}",
         std::fs::read_to_string(&log).unwrap_or_default());
 }
 
@@ -97,7 +97,7 @@ async fn the_servers_tools_are_called_and_their_text_and_images_reach_the_model(
     let app = start(&model).await;
     let servers = json!({word(): {"url": server.url, "headers": {"X-Fresh": token}}, word(): stdio(&log, &local, &local_say, &local_image)});
     let reply = run(&app, &model, json!({"mcp_servers": servers})).await;
-    let given = format!("sent POST /command with mcp_servers {servers} on builtin");
+    let given = format!("sent POST /commands with mcp_servers {servers} on builtin");
 
     let messages = server.messages();
     let call = messages.iter().find(|(_, m)| m["method"] == "tools/call");

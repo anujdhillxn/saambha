@@ -29,26 +29,27 @@ A `--no-default-features` binary links no GTK, GLib, or X11 libraries. Both `saa
 
 ## Subcommands
 
-All API subcommands talk to `https://127.0.0.1:<port>` (default `8765`, overridable via `--port` before the subcommand or `SAAMBHA_PORT`) using the local CA certificate (`ca.pem`).
+All API subcommands talk to `https://127.0.0.1:<port>` (default `8765`, overridable via `--port` before the subcommand or `SAAMBHA_PORT`) using the local CA certificate (`ca.pem`). Every API subcommand accepts `--json` to print the raw JSON response.
 
-### `saambha command`
+### `saambha commands`
 
-Run, inspect, or cancel commands:
+Run, inspect, or cancel commands (`/commands*`):
 
 ```bash
-saambha command run [flags] [--] <text>
-saambha command get <id>
-saambha command delete <id>
+saambha commands run [flags] [--] <text>
+saambha commands get <id>
+saambha commands delete <id>
 ```
 
-`command run` defaults to `typed=true` and `speak=none`. Flags map 1-to-1 to [`POST /command`](api.md#post-command):
+`commands run` defaults to `typed=true` and `speak=none`. Flags map 1-to-1 to [`POST /commands`](api.md#post-commands):
 
 | Flag | Description |
 |---|---|
 | `--agent <name>` | Run as a named repo agent (`saambha agents`) in its own worktree |
-| `--conversation <id>` | Continue an existing conversation (regular, agent, or subtask) |
+| `--conversation <id>` | Continue an existing conversation (regular, agent, subtask, or artifact chat) |
 | `--parent <id>` | Run as a subtask under `<id>` and report back when done (requires `--async`) |
 | `--task <name>` | Run as a scheduled task (combinable with `--agent`) |
+| `--artifact <slug>[:<version>]` | Pass open-artifact context alongside the command |
 | `--async [true\|false]` | Run in the background; prints run ID (and conversation ID) immediately |
 | `--raw [true\|false]` | Skip desktop system prompt, skills, and JSON reply validation |
 | `--history <true\|false>` | Persist conversation history/session (default `true`; `false` runs ephemerally) |
@@ -67,50 +68,82 @@ saambha command delete <id>
 
 Use `--` to stop flag parsing if `<text>` starts with `--`.
 
-### `saambha status` / `stop` / `reset` / `restart`
+### State, lifecycle, waiting queue & audio
 
 ```bash
-saambha status                          # GET /status
-saambha stop [--id <run-id>]            # POST /stop (desktop runs + speech, or one run by ID)
-saambha reset                           # POST /reset (next command starts a new conversation)
+saambha status                          # GET /status (live runtime snapshot)
+saambha open <id>                       # PUT /open (resume conversation)
+saambha close                           # DELETE /open (next command starts a new conversation)
+saambha stop                            # POST /stop (active desktop runs + speech)
 saambha restart [--<setting> <val> ...] # POST /restart (restarts once idle; supports --open-conversation, --prompt)
+saambha waiting steer <id>              # POST /waiting/{id}/steer
+saambha waiting delete <id>             # DELETE /waiting/{id}
+saambha listen                          # Toggle voice recording (/listen and /voice)
+saambha speech pause|resume|stop        # PATCH /speech or DELETE /speech
 ```
 
-### `saambha watch`
-
-Run a shell command in the background and wake a conversation with its exit status and output when it finishes:
+### `saambha conversations` & `saambha picks`
 
 ```bash
-saambha watch [--conversation <id>] [--cwd <dir>] <command>
+saambha conversations list
+saambha conversations get <id>
+saambha conversations delete <id>
+saambha conversations stop <id>
+saambha conversations branch <id> [--before <exchange>]
+saambha conversations compact <id>
+saambha conversations picks <id> [--harness <h>] [--model <m>] [--effort <e>]
+saambha conversations exchanges <id> [--before <n> | --after <n> | --from <n> [--to <n>]] [--limit <n>]
+saambha conversations check <id> <exchange> --path <csv> --done <true|false>
+saambha conversations choose <id> <exchange> --path <csv> <choice> ...
+saambha picks [--harness <h>] [--model <m>] [--effort <e>]
 ```
 
-Defaults `--conversation` to `$SAAMBHA_CONVERSATION` and `--cwd` to the caller's working directory.
-
-### `saambha agents`
-
-List configured named agents (`GET /agents`):
+### `saambha watches` & `saambha tasks`
 
 ```bash
-saambha agents
+saambha watches list
+saambha watches start [--conversation <id>] [--cwd <dir>] <command>
+saambha watches delete <id>
+
+saambha tasks list
+saambha tasks get <name>
+saambha tasks set <name> --on <true|false>
+saambha tasks run <name>
 ```
+
+`watches start` defaults `--conversation` to `$SAAMBHA_CONVERSATION` and `--cwd` to the caller's working directory.
 
 ### `saambha artifacts`
-
-Manage persistent component boards and documents (`GET`/`PUT`/`POST`/`DELETE /artifacts*`):
 
 ```bash
 saambha artifacts list
 saambha artifacts get <slug> [--version <n>]
 saambha artifacts set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<body-file>]
 saambha artifacts refresh <slug>
-saambha artifacts delete <slug>
+saambha artifacts delete <slug> [--version <n>]
+saambha artifacts restore <slug> <version>
+saambha artifacts chats <slug> [new | select <id> | attach <id>]
 ```
 
 When `<body-file>` is omitted, `set` reads the body JSON from stdin.
 
-### `saambha listen` & `saambha settings`
+### `saambha harnesses`, `agents`, `settings` & `preferences`
 
 ```bash
-saambha listen     # Toggle voice recording (starts recording, or stops and sends to POST /voice)
-saambha settings   # Print resolved settings as shell variables
+saambha harnesses list [--probe]
+saambha harnesses models <name> [--all]
+saambha harnesses set-model <name> <model> [--effort <e|none>] [--auto-compact <f|none>] [--hidden <true|false>]
+saambha agents
+saambha settings [--json]
+saambha preferences get
+saambha preferences set [--auto-compact <f>] [--role-new-chats <harness:model>] [--role-titles <harness:model|none>] [--role-tasks <harness:model|none>] [--voice-disabled <true|false>] [--microphone <name>] [--speaker <name>] [--voice-model <path|none>] [--skills-dir <colon-paths>] [--agent-timeout <secs>]
+```
+
+### `saambha actions`, `providers`, `refs` & `logs`
+
+```bash
+saambha actions run <name> [<json|@file>]
+saambha providers run <name> [<json|@file>]
+saambha refs get <path>
+saambha logs [--offset <n>]
 ```
