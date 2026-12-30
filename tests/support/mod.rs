@@ -188,7 +188,7 @@ impl App {
     /// Unlike the settings shorthand, pass extra through as environment even for OPEN_CONVERSATION.
     pub async fn start_with_args(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], args: &[&str]) -> Result<App, StartFailure> {
         let lease = tokio::task::spawn_blocking(display::acquire).await.unwrap();
-        App::launch(work, harness, extra, Some(lease), false, false, args).await
+        App::launch(work, harness, extra, Some(lease), args.contains(&"--connect"), false, args).await
     }
 
     async fn start_in(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>) -> App {
@@ -235,7 +235,7 @@ impl App {
     async fn launch(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>, on_desktop: bool, headless: bool, args: &[&str]) -> Result<App, StartFailure> {
         let dir = work.path();
         let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
-        let port = free_port();
+        let port = args.windows(2).find(|p| p[0]=="--port").and_then(|p| p[1].parse().ok()).unwrap_or_else(free_port);
         let settings = [
             ("PORT", port.to_string()),
             ("HARNESS", harness.into()),

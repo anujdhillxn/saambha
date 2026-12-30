@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::artifact_chats::Chats;
+use crate::artifacts::Listed;
 use crate::status::{Activity, Step, Work};
 use crate::ui::icon::{self, Strokes};
 use crate::listings::{Kind, Listing, TaskListing};
@@ -141,20 +141,20 @@ impl Category {
     /// Those checked at first.
     pub(super) const DEFAULT: [Category; 1] = [Category::Conversations];
 
-    /// Whether it lists [conversation], [chats] being each artifact's conversations.
-    fn lists(self, conversation: &Listing, chats: &HashMap<String, Chats>) -> bool {
+    /// Whether it lists [conversation], [artifacts] being those shown.
+    fn lists(self, conversation: &Listing, artifacts: &[Listed]) -> bool {
         match self {
             Category::Conversations => conversation.kind == Kind::Own,
             Category::Tasks => conversation.kind == Kind::TaskRun,
-            Category::Artifacts => conversation.artifact.as_ref().is_some_and(|slug| chats.contains_key(slug)),
+            Category::Artifacts => conversation.artifact.as_ref().is_some_and(|slug| artifacts.iter().any(|artifact| artifact.slug == *slug)),
         }
     }
 }
 
 /// Those of [conversations] any of [categories] lists with [query] in their title or a subtask's.
-pub(super) fn sought<'a>(conversations: &'a [Listing], chats: &HashMap<String, Chats>, categories: &[Category], query: &str) -> Vec<&'a Listing> {
+pub(super) fn sought<'a>(conversations: &'a [Listing], artifacts: &[Listed], categories: &[Category], query: &str) -> Vec<&'a Listing> {
     let query = query.to_lowercase();
-    let listed = |c: &Listing| categories.iter().any(|category| category.lists(c, chats));
+    let listed = |c: &Listing| categories.iter().any(|category| category.lists(c, artifacts));
     let titled = |title: &str| title.to_lowercase().contains(&query);
     conversations.iter().filter(|c| listed(c) && (titled(&c.title) || c.subtasks.iter().any(|subtask| titled(&subtask.title)))).collect()
 }
@@ -370,8 +370,8 @@ mod tests {
             Listing { artifact: Some("a".into()), ..of("owned", Kind::Artifact, "Chart hours") },
             Listing { artifact: Some("b".into()), ..of("deleted", Kind::Artifact, "Of an artifact being deleted") },
         ];
-        let chats = HashMap::from([("a".to_string(), Chats { owned: vec!["owned".into()], selected: "owned".into() })]);
-        let shown = |categories: &[Category], query: &str| sought(&conversations, &chats, categories, query).iter().map(|c| c.session.as_str()).collect::<Vec<_>>();
+        let artifacts = [Listed { slug: "a".into(), title: "A".into(), subtitle: String::new(), version: 1, updated_at: 1.0 }];
+        let shown = |categories: &[Category], query: &str| sought(&conversations, &artifacts, categories, query).iter().map(|c| c.session.as_str()).collect::<Vec<_>>();
 
         assert_eq!(shown(&Category::DEFAULT, ""), ["mine", "other"]);
         assert_eq!(shown(&Category::DEFAULT, "éTÉ"), ["mine"]);
@@ -385,7 +385,7 @@ mod tests {
         assert!(shown(&[Category::Tasks], "hours").is_empty());
 
         let empty = HashSet::new();
-        let top = order_conversations(sought(&conversations, &chats, &Category::ALL, ""), &empty, &empty);
+        let top = order_conversations(sought(&conversations, &artifacts, &Category::ALL, ""), &empty, &empty);
         let rows = page_rows(&top, 0..top.len(), &empty, &HashMap::new(), &Activity::default(), |t| t.to_string());
         let told: Vec<_> = rows.iter().map(|row| match row {
             SidebarRow::Conversation(c) => (c.has_menu(), c.kind_icon()),

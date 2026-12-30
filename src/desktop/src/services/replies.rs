@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
-use json_blocks::saved;
+use json_blocks::{Slot, saved};
 
 use super::Services;
 use crate::refs::Reply;
@@ -37,6 +37,15 @@ impl Services {
     /// the reply's details now, and the answer to send as the user's command.
     pub fn choose(&self, session: &str, exchange: i64, path: &[usize], chosen: &[String]) -> Option<(String, String)> {
         self.change_reply(session, exchange, |details| saved::choose(details, path, chosen))
+    }
+
+    /// Has the slot at [path] in the reply [exchange] in [session] hold [slot], in the history: the reply's details
+    /// now, or None if there's no slot there.
+    pub fn refill(&self, session: &str, exchange: i64, path: &[usize], slot: Slot) -> Option<String> {
+        self.change_reply(session, exchange, |details| {
+            let held = saved::slot(details, path)?;
+            Some((if held == slot { details.to_string() } else { saved::refill(details, path, slot)? }, ()))
+        }).map(|(now, ())| now)
     }
 
     /// Keeps what's unsaved of the reply [exchange] in [session] in the history.

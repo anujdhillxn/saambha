@@ -89,12 +89,23 @@ pub fn read(path: &str, folders: &[PathBuf], rules: &Rules) -> Result<Slot, Stri
     if !value.is_object() {
         return Err(wrong(&"it holds one component, an object"));
     }
-    let no_refs = |value: &mut Value, _: &Rules| if value["type"] == "ref" { Err(NESTED.into()) } else { Ok(()) };
-    let value = json_blocks::assemble(value, "", &Rules { resolve: Arc::new(no_refs), ..rules.clone() })
-        .map_err(|e| if e == NESTED { format!("{path} has {NESTED}") } else { wrong(&e) })?;
-    let component: Component = serde_json::from_value(value).map_err(|e| wrong(&e))?;
-    component.validate(rules).map_err(|e| wrong(&e))?;
+    let component = held(value, rules).map_err(|e| if e == NESTED { format!("{path} has {NESTED}") } else { wrong(&e) })?;
     Ok(Source { path: path.into(), live: true, modified }.slot(component))
+}
+
+/// The component [value] is, if a slot can hold it.
+fn held(value: Value, rules: &Rules) -> Result<Component, String> {
+    let no_refs = |value: &mut Value, _: &Rules| if value["type"] == "ref" { Err(NESTED.into()) } else { Ok(()) };
+    let value = json_blocks::assemble(value, "", &Rules { resolve: Arc::new(no_refs), ..rules.clone() })?;
+    let component: Component = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    component.validate(rules)?;
+    Ok(component)
+}
+
+/// Whether [slot] is a live ref's, as read gives it: why not, if it isn't.
+pub fn check_slot(slot: &Slot, rules: &Rules) -> Result<(), String> {
+    Source::of(slot).filter(|source| source.live).ok_or("the slot isn't a live ref's")?;
+    held(serde_json::to_value(&slot.snapshot).map_err(|e| e.to_string())?, rules).map(|_| ())
 }
 
 /// When the file at [path] was last changed, in milliseconds, if it's there.
@@ -146,6 +157,26 @@ impl Reply {
         if held.kept.as_ref().is_none_or(|(last, _)| *last < write) {
             held.kept = Some((write, details));
         }
+    }
+
+    /// The slots still to be kept, for a history kept elsewhere: each is told of once it is (see refilled).
+    pub fn unsaved(&self) -> Vec<(Vec<usize>, Slot)> {
+        self.held.lock().unwrap().unsaved.iter().map(|(path, slot)| (path.clone(), slot.clone())).collect()
+    }
+
+    /// [slot] is kept at [path], unless another has been drawn there since.
+    pub fn refilled(&self, path: &[usize], slot: &Slot) {
+        let mut held = self.held.lock().unwrap();
+        if held.unsaved.get(path) == Some(slot) {
+            held.unsaved.remove(path);
+        }
+    }
+
+    /// It's kept with [details], after every write before.
+    pub fn kept_last(&self, details: String) {
+        let mut held = self.held.lock().unwrap();
+        held.writes += 1;
+        held.kept = Some((held.writes, details));
     }
 
     /// Its details as last kept, if they've been since it was drawn.

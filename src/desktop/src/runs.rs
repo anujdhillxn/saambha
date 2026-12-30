@@ -233,7 +233,7 @@ impl Runs {
             .filter_map(|entry| entry.message.as_ref().map(|message| Waiting {
                 id: entry.id, conversation: entry.conversation.clone(), said: message.said.clone(), given: entry.place != Place::Waiting,
             })).collect();
-        let unsteerable = entries.list.iter().filter_map(|entry| entry.unsteerable.map(|why| (entry.conversation.clone(), why))).collect();
+        let unsteerable = entries.list.iter().filter_map(|entry| entry.unsteerable.map(|why| (entry.conversation.clone(), why.to_string()))).collect();
         self.status.set_runs(running, waiting, unsteerable);
         changed
     }

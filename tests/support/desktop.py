@@ -314,6 +314,15 @@ def main(pid, command, *args):
             if node.get_name():
                 print(node.get_name())
         return 0
+    if command == "log-text":
+        for window in everything(root):
+            if window.get_name() == "Saambha logs" and window.get_role_name() in ("frame", "window", "dialog"):
+                for node in showing(window):
+                    text = node.get_text_iface()
+                    if text is not None:
+                        print(Atspi.Text.get_text(text, 0, Atspi.Text.get_character_count(text)))
+                return 0
+        return 1
     if command == "names":
         for node in everything(root):
             for text in (node.get_name(), node.get_description()):
@@ -820,6 +829,16 @@ def main(pid, command, *args):
         for title in rows_with_menu_button(root):
             print(title)
         return 0
+    if command == "task-switch":
+        for row in everything(root):
+            if row.get_role_name() != "list item" or not any(n.get_name() == args[0] for n in showing(row)):
+                continue
+            for node in showing(row):
+                if node.get_role_name() in ("switch", "check box", "toggle button"):
+                    action = node.get_action_iface()
+                    if action is not None and action.get_n_actions() > 0:
+                        return 0 if action.do_action(0) else 1
+        return 1
     if command == "switch":
         for node in everything(root):
             if node.get_role_name() not in ("switch", "check box", "toggle button") or node.get_name() != args[0]:

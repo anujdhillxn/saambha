@@ -1,11 +1,8 @@
 //! The panel snapshot assembled from conversation and task data.
 
-use std::collections::HashMap;
-
 use crate::agent::Context;
 use crate::agents::team::Worker;
-use crate::artifact_chats::Chats;
-use crate::artifacts::{Artifacts, Listed};
+use crate::artifacts::{Artifact, Listed, Revision};
 use crate::history::Page;
 use crate::listings::{Listing, Overview, SideChat, TaskListing, TaskRun};
 use crate::tasks::Task;
@@ -37,8 +34,6 @@ pub struct View {
     pub artifacts: Vec<Listed>,
     pub artifact: Option<ArtifactPage>,
     pub chats: Vec<SideChat>,
-    /// Every artifact's conversations, by its slug.
-    pub artifact_chats: HashMap<String, Chats>,
 }
 
 /// An artifact to open, at [version] (None: its latest, whichever that comes to be).
@@ -63,16 +58,14 @@ pub struct ArtifactPage {
 }
 
 impl ArtifactPage {
-    /// The page [opening] is of, of [artifacts], if it's there: its latest version if the one asked for is gone.
-    pub(super) fn of(artifacts: &Artifacts, opening: &Opening) -> Option<ArtifactPage> {
-        let latest = artifacts.get(&opening.slug)?;
-        let older = opening.version.filter(|version| *version != latest.version).and_then(|version| artifacts.revision(&opening.slug, version));
+    /// The page of an artifact at its [latest] version, or at the [older] one asked for, if that's kept.
+    pub(super) fn of(latest: Artifact, older: Option<Revision>) -> Option<ArtifactPage> {
         let (title, subtitle, body, data, version) = match older {
             Some(older) => (older.title, older.subtitle, older.body, older.data, older.version),
             None => (latest.title, latest.subtitle, latest.body, latest.data, latest.version),
         };
         let body = json_blocks::Layout::new(json_blocks::saved::updated(body));
-        let data = json_blocks::Definitions::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", opening.slug)).ok()?;
+        let data = json_blocks::Definitions::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", latest.slug)).ok()?;
         Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions })
     }
 
@@ -101,6 +94,11 @@ pub struct Span {
     pub to: Option<i64>,
 }
 
+pub(super) fn rows(opened: &Opened) -> Vec<(i64, crate::ui::chat::Row)> {
+    let now = gtk::glib::DateTime::now_local().expect("the time now");
+    crate::ui::chat::tagged(&opened.page.entries, opened.page.earlier, &now)
+}
+
 /// The [View] of [overview], [current] open (its [page]), [viewing] the task opened in the sidebar.
 pub(super) fn gather(overview: &Overview, page: Option<Page>, current: Option<String>, viewing: Option<&str>, context: Option<Context>, worker: Option<Worker>) -> View {
     let conversation = current.as_deref().and_then(|current| overview.summary(current)).zip(page)
@@ -109,17 +107,13 @@ pub(super) fn gather(overview: &Overview, page: Option<Page>, current: Option<St
         Some(_) => None,
         None => viewing.and_then(|viewing| overview.tasks.iter().find(|task| task.name == viewing)).cloned(),
     };
-    let rows = conversation.as_ref().map(|c| {
-        let now = gtk::glib::DateTime::now_local().expect("the time now");
-        crate::ui::chat::tagged(&c.page.entries, c.page.earlier, &now)
-    }).unwrap_or_default();
+    let rows = conversation.as_ref().map(rows).unwrap_or_default();
     View {
         listings: overview.listings(),
         tasks: overview.task_listings(),
         branchable: current.as_deref().is_some_and(|current| overview.is_own(current)),
         run_task: current.as_deref().and_then(|current| overview.task_of(current)).map(|task| task.name.clone()),
         task_runs: task.as_ref().map(|task| overview.runs(task)).unwrap_or_default(),
-        artifact_chats: overview.chats.clone(),
         current, conversation, rows, task, context, worker, artifacts: Vec::new(), artifact: None, chats: Vec::new(),
     }
 }

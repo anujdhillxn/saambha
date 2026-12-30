@@ -63,6 +63,7 @@ Responses:
 | `GET /conversations/{id}/exchanges` | Paginated exchanges (`?before=`, `?after=`, `?from=&to=`, `?limit=`) with parsed `ui` component |
 | `POST /conversations/{id}/exchanges/{exchange}/check` | Toggle a check at `{"path": [...], "done": bool}` → `{"details", "ui"}` |
 | `POST /conversations/{id}/exchanges/{exchange}/choose` | Record choices at `{"path": [...], "chosen": [...]}` → `{"details", "ui", "answer"}` |
+| `POST /conversations/{id}/exchanges/{exchange}/refill` | Persist a refilled live ref `Slot` at `{"path": [...], "slot": <Slot>}` → `{"details", "ui"}` |
 
 ### Tasks & watches
 
@@ -101,6 +102,7 @@ Responses:
 | `GET /settings` | Resolved effective settings as JSON |
 | `GET /preferences` / `PATCH /preferences` | Read or update `auto_compact`, `roles` (`new_chats`, `titles`, `tasks`), `voice`, and `advanced` (`skills_dir`, `agent_timeout`) |
 | `POST /actions/{name}` | Run registered `<skill>.<action>` with JSON body → `{"output": "<stdout>"}` |
+| `GET /providers` | List registered skill data providers sorted by name (`[{"name", "mode": "once" \| "stream"}]`) |
 | `POST /providers/{name}` | Run registered one-shot `<skill>.<provider>` with JSON body → `{"data": <json>}` |
 | `POST /providers/{name}/stream` | Stream any registered `<skill>.<provider>` (streaming or one-shot) over SSE: `event: data` (`{"data": <json>}`), `event: error` (`{"detail": "<why>"}`); stops provider process tree on disconnect (`404`/`422` before streaming) |
 | `GET /refs?path=<file>` | Read and validate a live ref file within allowed skills/refs folders |

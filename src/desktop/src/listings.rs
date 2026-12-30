@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::artifact_chats::Chats;
 use crate::history::Summary;
@@ -14,7 +14,7 @@ use crate::tasks::Task;
 pub const NEW_CONVERSATION: &str = "New conversation";
 
 /// What a conversation is of: only the user's own are in the sidebar's Conversations by default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Own,
@@ -23,7 +23,7 @@ pub enum Kind {
 }
 
 /// A conversation as the sidebar lists it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Listing {
     pub session: String,
     pub kind: Kind,
@@ -53,7 +53,7 @@ pub struct Subtasks {
 }
 
 /// One run of a scheduled task, for the task's view.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskRun {
     pub session: String,
     /// When the run started.
@@ -67,7 +67,7 @@ pub struct TaskRun {
 }
 
 /// A subtask nested under the conversation or task run that started it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubtaskRun {
     pub session: String,
     /// The agent it's handed to, if it's an agent's.
@@ -78,7 +78,7 @@ pub struct SubtaskRun {
 }
 
 /// A scheduled task as the sidebar lists it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskListing {
     #[serde(flatten)]
     pub task: Task,
@@ -89,7 +89,7 @@ pub struct TaskListing {
 }
 
 /// An artifact's conversation, as the chat beside it lists it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SideChat {
     pub session: String,
     pub title: String,

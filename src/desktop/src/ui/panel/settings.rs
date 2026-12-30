@@ -13,11 +13,10 @@ use gtk::prelude::*;
 
 use crate::agent::harnesses::Role;
 use crate::agent::preferences::{AutoCompact, Pair};
-use crate::agent::readiness;
 use crate::ui::component::{Component, Place, Scope, while_mapped};
 use crate::ui::column::Column;
 use crate::ui::panel::widgets::{clear, effort_slider, fitted, harness_segments, model_list};
-use crate::ui::server::Server;
+use crate::ui::server::{Harness, Server};
 use crate::ui::{setup, theme};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,6 +27,11 @@ pub(super) const HARNESSES: i32 = 0;
 
 impl Page {
     const ALL: [Self; 6] = [Self::Harnesses, Self::Agents, Self::Voice, Self::Desktop, Self::Advanced, Self::About];
+
+    /// Those [server] has: what's set of this desktop is for the Saambha that runs on it.
+    fn of(server: &Server) -> Vec<Self> {
+        Self::ALL.into_iter().filter(|page| *page != Self::Desktop || server.here().is_some()).collect()
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -59,7 +63,7 @@ pub(super) struct SettingsSection {
 impl SettingsSection {
     pub(super) fn widgets(server: Server, state: Rc<super::PanelState>) -> (gtk::ScrolledWindow, gtk::ScrolledWindow) {
         let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["conversations", "settings-list"]).build();
-        for page in Page::ALL {
+        for page in Page::of(&server) {
             let title = gtk::Label::builder().label(page.name()).xalign(0.).build();
             rows.append(&gtk::ListBoxRow::builder().child(&title).build());
         }
@@ -82,7 +86,7 @@ impl SettingsSection {
     }
 
     fn show(self: &Rc<Self>) {
-        match Page::ALL[self.state.settings_page.get() as usize] {
+        match Page::of(&self.server)[self.state.settings_page.get() as usize] {
             Page::Harnesses => self.place.show(Harnesses {
                 server: self.server.clone(),
                 window: self.view.root().and_downcast::<gtk::Window>().unwrap(),
@@ -128,14 +132,14 @@ impl Component for Harnesses {
             let properties = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XL).build();
             body.append(&properties);
             let inspector = Rc::new(Inspector {
-                inspected: RefCell::new(server.services.harnesses.defaults().pair()),
+                inspected: RefCell::new(server.holder(Role::NewChats).unwrap_or_else(|| server.picks(None).pair())),
                 server: server.clone(), scope: scope.clone(), segments, why, models, properties,
                 rows: RefCell::default(), threshold: RefCell::default(), readiness: RefCell::default(), installers: RefCell::default(), loading: RefCell::default(),
             });
             inspector.show_models();
             inspector.show_properties();
             scope.defer(glib::clone!(#[strong] inspector, move || inspector.save_threshold()));
-            for name in server.services.harnesses.all() { inspector.find_out(name); }
+            for harness in server.harnesses() { inspector.find_out(&harness.name); }
             // Installing or signing in happens in other windows: coming back finds out again.
             scope.listen(&window, window.connect_is_active_notify(glib::clone!(#[strong] inspector, move |window| {
                 if window.is_active() { inspector.find_out_again(); }
@@ -150,10 +154,10 @@ impl Component for Harnesses {
 enum Readiness { Missing, Checking, SigningIn, SignedOut, Unknown, Ready }
 
 /// The harnesses to find out about again: those not ready, unless already being found out about.
-fn stale(readiness: &HashMap<&'static str, Readiness>) -> Vec<&'static str> {
+fn stale(readiness: &HashMap<String, Readiness>) -> Vec<String> {
     let mut stale: Vec<_> = readiness.iter()
         .filter(|(_, r)| matches!(r, Readiness::Missing | Readiness::SignedOut | Readiness::Unknown))
-        .map(|(name, _)| *name).collect();
+        .map(|(name, _)| name.clone()).collect();
     stale.sort_unstable();
     stale
 }
@@ -173,32 +177,36 @@ struct Inspector {
     /// The threshold's field, whose text is saved before it goes.
     threshold: RefCell<Option<gtk::Entry>>,
     loading: RefCell<Option<glib::Source>>,
-    readiness: RefCell<HashMap<&'static str, Readiness>>,
+    readiness: RefCell<HashMap<String, Readiness>>,
     /// Each missing harness's *Install*, kept across redraws so a running or failed install stays shown.
-    installers: RefCell<HashMap<&'static str, gtk::Box>>,
+    installers: RefCell<HashMap<String, gtk::Box>>,
 }
 
 impl Inspector {
+    fn harness(&self, name: &str) -> Option<Harness> {
+        self.server.harnesses().into_iter().find(|harness| harness.name == name)
+    }
+
     /// Finds out whether [name] is installed and signed in.
-    fn find_out(self: &Rc<Self>, name: &'static str) {
-        let readiness = if !readiness::installed(&self.server.settings, name) { Readiness::Missing }
+    fn find_out(self: &Rc<Self>, name: &str) {
+        let readiness = if self.harness(name).is_none_or(|harness| !harness.installed) { Readiness::Missing }
             else if name == "builtin" { Readiness::Ready }
             else { Readiness::Checking };
-        self.readiness.borrow_mut().insert(name, readiness);
+        self.readiness.borrow_mut().insert(name.into(), readiness);
         if readiness == Readiness::Checking { self.check(name, false); }
     }
 
     /// Finds out again for the harnesses that weren't ready, nor being checked.
     fn find_out_again(self: &Rc<Self>) {
         let stale = stale(&self.readiness.borrow());
-        for name in stale { self.find_out(name); }
+        for name in &stale { self.find_out(name); }
         self.show_readiness();
     }
 
     fn show_segments(self: &Rc<Self>) {
         let current = self.inspected.borrow().harness.clone();
-        let picker = harness_segments(&self.server.services.harnesses.all(), &current, glib::clone!(#[weak(rename_to = this)] self, move |name| {
-            this.inspected.replace(Pair { harness: name.into(), model: this.server.services.harnesses.default_model(name) });
+        let picker = harness_segments(&self.server.harnesses().into_iter().map(|harness| harness.name).collect::<Vec<_>>(), &current, glib::clone!(#[weak(rename_to = this)] self, move |name| {
+            this.inspected.replace(Pair { harness: name.into(), model: this.harness(name).map(|harness| harness.default_model).unwrap_or_default() });
             this.show_models();
             this.show_properties();
             this.show_why();
@@ -227,7 +235,6 @@ impl Inspector {
         why.set_visible(false);
         let name = self.inspected.borrow().harness.clone();
         let Some(&readiness) = self.readiness.borrow().get(name.as_str()) else { return };
-        let Some(name) = self.server.services.harnesses.all().into_iter().find(|n| *n == name) else { return };
         let note = match readiness {
             Readiness::Ready => return,
             Readiness::Missing => "Not installed.",
@@ -241,46 +248,45 @@ impl Inspector {
         why.set_visible(true);
         match readiness {
             Readiness::Missing => {
-                let Some(install) = self.installer(name) else { return };
+                let Some(install) = self.installer(&name) else { return };
                 if let Some(old) = install.parent().and_downcast::<gtk::Box>() { old.remove(&install); }
                 why.append(&install);
             }
-            Readiness::SignedOut | Readiness::Unknown => {
+            // Its sign-in opens a browser where Saambha runs.
+            Readiness::SignedOut | Readiness::Unknown if self.server.here().is_some() => {
                 let sign_in = button("Sign in");
-                sign_in.connect_clicked(glib::clone!(#[weak(rename_to = this)] self, move |_| this.check(name, true)));
+                sign_in.connect_clicked(glib::clone!(#[weak(rename_to = this)] self, move |_| this.check(&name, true)));
                 why.append(&sign_in);
             }
             _ => {}
         }
     }
 
-    /// [name]'s *Install*, made the first time it's needed: once it succeeds, it finds out about [name] again.
-    fn installer(self: &Rc<Self>, name: &'static str) -> Option<gtk::Box> {
+    /// [name]'s *Install*, for a Saambha that runs here, made the first time it's needed: once it succeeds, it finds
+    /// out about [name] again.
+    fn installer(self: &Rc<Self>, name: &str) -> Option<gtk::Box> {
+        self.server.here()?;
         if let Some(install) = self.installers.borrow().get(name) { return Some(install.clone()); }
         let command = setup::install::command(&self.server.settings, name)?;
-        let installed = glib::clone!(#[weak(rename_to = this)] self, move || {
-            this.find_out(name);
+        let installed = glib::clone!(#[weak(rename_to = this)] self, #[to_owned] name, move || {
+            this.find_out(&name);
             this.show_readiness();
         });
         let install = setup::install::installer(self.scope.clone(), false, self.server.runtime.clone(), command, |text| label(text, "setting-note"), installed);
-        self.installers.borrow_mut().insert(name, install.clone());
+        self.installers.borrow_mut().insert(name.into(), install.clone());
         Some(install)
     }
 
     /// Finds out whether [name] is signed in, signing in first if [sign_in], and shows what it finds.
-    fn check(self: &Rc<Self>, name: &'static str, sign_in: bool) {
+    fn check(self: &Rc<Self>, name: &str, sign_in: bool) {
         if sign_in {
-            self.readiness.borrow_mut().insert(name, Readiness::SigningIn);
+            self.readiness.borrow_mut().insert(name.into(), Readiness::SigningIn);
             self.show_why();
         }
-        let settings = self.server.settings.clone();
-        let job = self.server.runtime.spawn(async move {
-            if sign_in && readiness::sign_in(&settings, name).await.is_err() { return Some(false) }
-            readiness::signed_in(&settings, name).await
-        });
-        let this = self.clone();
+        let (this, server, name) = (self.clone(), self.server.clone(), name.to_string());
         self.scope.spawn(async move {
-            let readiness = match job.await.unwrap_or(None) {
+            let signed_in = if sign_in && server.sign_in(&name).await.is_err() { Some(false) } else { server.signed_in(&name).await };
+            let readiness = match signed_in {
                 Some(true) => Readiness::Ready,
                 Some(false) => Readiness::SignedOut,
                 None => Readiness::Unknown,
@@ -296,11 +302,10 @@ impl Inspector {
         self.rows.take();
         self.models.append(&label("Loading models…", "setting-note"));
         let harness = self.inspected.borrow().harness.clone();
-        let Some(name) = self.server.services.harnesses.all().into_iter().find(|name| *name == harness) else { return };
         let this = Rc::downgrade(self);
         let server = self.server.clone();
         self.loading.replace(Some(self.scope.spawn(async move {
-            let models = server.all_models(name).await;
+            let models = server.all_models(&harness).await;
             let Some(this) = this.upgrade() else { return };
             clear(&this.models);
             this.models.append(&label("Model", "setting-name"));
@@ -325,8 +330,7 @@ impl Inspector {
 
     /// Badges each model listed with the roles it has.
     fn show_roles(&self) {
-        let harnesses = &self.server.services.harnesses;
-        let holders = Role::ALL.map(|role| (role, harnesses.holder(role)));
+        let holders = Role::ALL.map(|role| (role, self.server.holder(role)));
         let harness = self.inspected.borrow().harness.clone();
         for (model, row, badges) in self.rows.borrow().iter() {
             clear(badges);
@@ -344,41 +348,39 @@ impl Inspector {
         self.save_threshold();
         clear(&self.properties);
         let pair = self.inspected.borrow().clone();
-        let services = &self.server.services;
-        let harnesses = &services.harnesses;
-        let set = harnesses.properties(&pair);
+        let Some(harness) = self.harness(&pair.harness) else { return };
+        let server = &self.server;
+        let set = server.properties(&pair);
         for role in Role::ALL {
-            let held = harnesses.holder(role).as_ref() == Some(&pair);
+            let held = server.holder(role).as_ref() == Some(&pair);
             let toggle = self.toggle(title(role), held);
             // One is always the default: turning another on moves it.
             toggle.set_sensitive(role != Role::NewChats || !held);
             toggle.connect_active_notify(glib::clone!(#[weak(rename_to = this)] self, #[strong] pair, move |toggle| {
-                let harnesses = &this.server.services.harnesses;
-                if toggle.is_active() { harnesses.assign(role, &pair) } else { harnesses.unassign(role) }
+                if toggle.is_active() { this.server.assign(role, &pair) } else { this.server.unassign(role) }
                 toggle.set_sensitive(role != Role::NewChats || !toggle.is_active());
                 this.show_roles();
             }));
         }
         let effort = group(&self.properties);
         effort.append(&label("Default effort", "setting-name"));
-        let efforts = harnesses.get(&pair.harness).expect("one of the harnesses").efforts;
-        let slider = effort_slider(efforts, &harnesses.starting(pair.clone()).effort, glib::clone!(#[strong] services, #[strong] pair, move |effort| {
-            services.harnesses.update_properties(&pair, |properties| properties.effort = Some(effort.into()));
+        let slider = effort_slider(harness.efforts, &server.starting(pair.clone()).effort, glib::clone!(#[strong] server, #[strong] pair, move |effort| {
+            server.update_properties(&pair, |properties| properties.effort = Some(effort.into()));
         }));
         slider.update_property(&[gtk::accessible::Property::Label("Default effort")]);
         effort.append(&slider);
         let row = group(&self.properties);
         let share = set.auto_compact.map(|share| format!("{:.0}", share * 100.)).unwrap_or_default();
-        let threshold = entry(&row, "Auto-compact threshold", &share, glib::clone!(#[strong] services, #[strong] pair, move |text| {
+        let threshold = entry(&row, "Auto-compact threshold", &share, glib::clone!(#[strong] server, #[strong] pair, move |text| {
             let share = threshold(text)?;
-            services.harnesses.update_properties(&pair, |properties| properties.auto_compact = share);
+            server.update_properties(&pair, |properties| properties.auto_compact = share);
             Ok("")
         }));
         threshold.set_placeholder_text(Some("Global default"));
         row.insert_child_after(&label("In percent of the context, from 10 to 95.", "setting-note"), Some(&threshold));
         self.threshold.replace(Some(threshold));
-        self.toggle("Show in chat picker", !set.hidden).connect_active_notify(glib::clone!(#[strong] services, move |toggle| {
-            services.harnesses.update_properties(&pair, |properties| properties.hidden = !toggle.is_active());
+        self.toggle("Show in chat picker", !set.hidden).connect_active_notify(glib::clone!(#[strong] server, move |toggle| {
+            server.update_properties(&pair, |properties| properties.hidden = !toggle.is_active());
         }));
     }
 
@@ -563,7 +565,7 @@ mod tests {
         let readiness = HashMap::from([
             ("builtin", Readiness::Ready), ("agy", Readiness::Missing), ("claude", Readiness::SignedOut),
             ("codex", Readiness::Unknown), ("other", Readiness::Checking), ("more", Readiness::SigningIn),
-        ]);
+        ].map(|(name, readiness)| (name.to_string(), readiness)));
         assert_eq!(stale(&readiness), ["agy", "claude", "codex"]);
     }
 

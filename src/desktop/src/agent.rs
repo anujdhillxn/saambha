@@ -74,7 +74,7 @@ impl std::ops::AddAssign for Usage {
 pub type EventHandler<'a> = &'a (dyn Fn(Event) + Send + Sync);
 
 /// How much of the model's context a conversation fills, in tokens.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Context {
     pub used: usize,
     pub window: usize,

@@ -57,6 +57,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/conversations/{id}/exchanges", get(conversations::exchanges))
         .route("/conversations/{id}/exchanges/{exchange}/check", post(conversations::check))
         .route("/conversations/{id}/exchanges/{exchange}/choose", post(conversations::choose))
+        .route("/conversations/{id}/exchanges/{exchange}/refill", post(conversations::refill))
         .route("/picks", patch(conversations::pick_new))
         .route("/watches", get(tasks::watches).post(tasks::watch))
         .route("/watches/{id}", delete(tasks::unwatch))
@@ -70,6 +71,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/settings", get(harnesses::settings))
         .route("/preferences", get(harnesses::preferences).patch(harnesses::set_preferences))
         .route("/actions/{name}", post(skills::act))
+        .route("/providers", get(skills::providers))
         .route("/providers/{name}", post(skills::provide))
         .route("/providers/{name}/stream", post(skills::stream))
         .route("/refs", get(skills::read_ref))
@@ -384,6 +386,7 @@ pub mod tests {
             (Method::POST, "/conversations/c1/stop"), (Method::POST, "/conversations/c1/branch"), (Method::POST, "/conversations/c1/compact"),
             (Method::GET, "/conversations/c1/picks"), (Method::PATCH, "/conversations/c1/picks"), (Method::GET, "/conversations/c1/exchanges"),
             (Method::POST, "/conversations/c1/exchanges/1/check"), (Method::POST, "/conversations/c1/exchanges/1/choose"), (Method::PATCH, "/picks"),
+            (Method::POST, "/conversations/c1/exchanges/1/refill"), (Method::GET, "/providers"),
             (Method::GET, "/watches"), (Method::POST, "/watches"), (Method::DELETE, "/watches/1"),
             (Method::GET, "/tasks"), (Method::GET, "/tasks/a"), (Method::PATCH, "/tasks/a"), (Method::POST, "/tasks/a/run"),
             (Method::GET, "/agents"), (Method::GET, "/harnesses"), (Method::GET, "/harnesses/claude/models"), (Method::PATCH, "/harnesses/claude/models/haiku"),

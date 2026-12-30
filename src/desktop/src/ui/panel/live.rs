@@ -4,38 +4,22 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gtk::prelude::*;
-use gtk::{gio, glib};
+use futures_util::StreamExt;
+use gtk::glib;
 use json_blocks::Slot;
 use json_blocks_gtk::SlotHandle;
 
-use crate::refs::{self, Reply, Source};
-use crate::ui::server::Server;
-
-/// The least time between two changes to a file told of, in ms: GLib's own, 800, shows.
-const RATE_LIMIT: i32 = 20;
+use crate::refs::{Reply, Source};
+use crate::ui::server::{Server, once};
 
 /// Reads the file [source] is, each time it changes, till [handle]'s slot is no longer drawn: what's valid
-/// is drawn there, then kept by [keeper]. Changes while it's being read are read once, after.
+/// is drawn there, then kept by [keeper].
 pub(super) fn follow(source: Source, handle: SlotHandle, keeper: Rc<Keeper>) {
-    let Source { path, modified, .. } = source;
-    // Told of a file renamed onto it too, as it's its folder that's watched.
-    let monitor = gio::File::for_path(&path).monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE);
-    let monitor = match monitor {
-        Ok(monitor) => monitor,
-        Err(e) => return log::warn!("Can't follow {path}: {e}"),
-    };
-    monitor.set_rate_limit(RATE_LIMIT);
-    let changed = Rc::new(tokio::sync::Notify::new());
-    monitor.connect_changed(glib::clone!(#[strong] changed, move |_, _, _, _| changed.notify_one()));
-    if refs::modified(&path).is_some_and(|now| now != modified) {
-        changed.notify_one(); // while it wasn't drawn
-    }
+    let mut slots = keeper.server.follow_ref(&source.path, source.modified);
     let handle = Rc::new(handle);
     let reading = glib::spawn_future_local(glib::clone!(#[strong] handle, async move {
-        loop {
-            changed.notified().await;
-            match keeper.server.read_ref(&path).await {
+        while let Some(slot) = slots.next().await {
+            match slot {
                 Ok(slot) => {
                     handle.refill(&slot);
                     // Apart from the reading, so the next change isn't drawn only once this one's kept.
@@ -47,10 +31,7 @@ pub(super) fn follow(source: Source, handle: SlotHandle, keeper: Rc<Keeper>) {
             }
         }
     }));
-    handle.connect_gone(move || {
-        monitor.cancel();
-        reading.abort();
-    });
+    handle.connect_gone(move || reading.abort());
 }
 
 /// Keeps the reply [exchange] in [session] in the history as it's used and its live refs' files change, and
@@ -64,26 +45,28 @@ pub(super) struct Keeper {
     keeping: Cell<bool>,
     /// Whether there's been more to keep since it last began a write.
     more: Cell<bool>,
-    changed: Box<dyn Fn(String)>,
+    changed: Rc<dyn Fn(String)>,
 }
 
 impl Keeper {
     pub fn new(server: Server, session: &str, exchange: i64, changed: impl Fn(String) + 'static) -> Rc<Keeper> {
-        let reply = server.services.replies.get(exchange);
-        Rc::new(Keeper { server, session: session.into(), exchange, reply, keeping: Cell::new(false), more: Cell::new(false), changed: Box::new(changed) })
+        let reply = server.reply(exchange);
+        Rc::new(Keeper { server, session: session.into(), exchange, reply, keeping: Cell::new(false), more: Cell::new(false), changed: Rc::new(changed) })
     }
 
     pub fn set_done(&self, path: &[usize], done: bool) {
-        if let Some(details) = self.server.services.set_done(&self.session, self.exchange, path, done) {
-            (self.changed)(details);
-        }
+        let (server, session, exchange, changed, path) = (self.server.clone(), self.session.clone(), self.exchange, self.changed.clone(), path.to_vec());
+        once(async move { server.set_done(&session, exchange, &path, done).await }, move |details| if let Some(details) = details { changed(details); });
     }
 
-    /// The answer to send as the user's command, if [chosen] is one to the choices at [path].
-    pub fn choose(&self, path: &[usize], chosen: &[String]) -> Option<String> {
-        let (details, answer) = self.server.services.choose(&self.session, self.exchange, path, chosen)?;
-        (self.changed)(details);
-        Some(answer)
+    /// Has [answered] send the answer as the user's command, if [chosen] is one to the choices at [path].
+    pub fn choose(&self, path: &[usize], chosen: &[String], answered: impl FnOnce(String) + 'static) {
+        let (server, session, exchange, changed) = (self.server.clone(), self.session.clone(), self.exchange, self.changed.clone());
+        let (path, chosen) = (path.to_vec(), chosen.to_vec());
+        once(async move { server.choose(&session, exchange, &path, &chosen).await }, move |chosen| if let Some((details, answer)) = chosen {
+            changed(details);
+            answered(answer);
+        });
     }
 
     /// Has [slot], drawn at [path], to keep: whether keep is to be run for it, as it isn't already.
@@ -240,7 +223,8 @@ mod tests {
                 }
                 tokio::task::yield_now().await;
             }
-            let read = tokio::time::timeout(LONGEST, first.server.read_ref("/a.json")).await;
+            let reader = w.services.clone();
+            let read = tokio::time::timeout(LONGEST, tokio::task::spawn_blocking(move || reader.read_ref("/a.json"))).await;
             unlock.send(()).unwrap();
             holder.join().unwrap();
             assert!(read.is_ok(), "no thread was left to read a ref");

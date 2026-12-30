@@ -46,9 +46,7 @@ impl Artifacts {
 
     pub(super) fn commit(&self, artifact: &Listed) {
         self.restore(artifact);
-        if let Err(why) = self.ui.server.services.delete_artifact(&artifact.slug, Some(artifact.version)) {
-            log::error!("{why}");
-        }
+        self.ui.server.delete_artifact(&artifact.slug, artifact.version);
     }
 
     /// Lists [artifacts], the one [open] selected.
