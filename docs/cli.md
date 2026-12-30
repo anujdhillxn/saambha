@@ -23,6 +23,7 @@ saambha --ssh <dest> [--remote-port <port>] [--remote-bin <path>] [--ssh-bin <pa
 - `saambha server` skips first-run setup and exits `0` on `SIGTERM` or `SIGINT`. Restarting a headless server (`saambha restart` / `POST /restart`) keeps it headless.
 - `saambha --connect <https-url> [--ca <path>]` skips local server startup, local DB access, and first-run setup, running all UI features over the target server's HTTPS JSON + SSE APIs (`--ca` defaults to the configured `ca.pem`). If the server drops or restarts, the dot shows `Reconnecting…` and resyncs automatically once `/events` reconnects.
 - `saambha --ssh <dest>` discovers the remote port (unless `--remote-port` is passed) and fetches `ca.pem` via `<remote-bin> settings` (`--remote-bin` defaults to `saambha`, `--ssh-bin` / `SAAMBHA_SSH_BIN` defaults to `ssh`), starts `<remote-bin> server` detached if nothing is listening, manages the local loopback port-forwarding tunnel (re-establishing it automatically if dropped), and terminates the tunnel process when the UI exits.
+- In desktop UI mode (local, `--connect`, or `--ssh`), the chat header's **Host** switcher lists `This machine` (when running with a local server), the initial remote target, and saved SSH hosts stored locally in `$XDG_STATE_HOME/saambha/hosts.json` (`~/.local/state/saambha/hosts.json`), switching the entire UI live and tearing down the previous SSH tunnel when switching away.
 
 ### Building without desktop UI libraries
 

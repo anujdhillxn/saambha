@@ -12,10 +12,34 @@ const NAME: &str = "logs";
 
 /// Opens the log window, or brings it forward if it's open.
 pub fn open(app: &gtk::Application, server: &Server) {
-    if let Some(window) = app.windows().into_iter().find(|w| w.widget_name() == NAME) {
+    if let Some(window) = opened(app) {
         window.present();
         return;
     }
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .name(NAME)
+        .title("Saambha logs")
+        .default_width(theme::LOGS_WIDTH)
+        .default_height(theme::LOGS_HEIGHT)
+        .child(&log(server))
+        .build();
+    window.present();
+}
+
+/// Has the log window, if it's open, show [server]'s log instead.
+pub fn show(app: &gtk::Application, server: &Server) {
+    if let Some(window) = opened(app) {
+        window.set_child(Some(&log(server)));
+    }
+}
+
+fn opened(app: &gtk::Application) -> Option<gtk::Window> {
+    app.windows().into_iter().find(|window| window.widget_name() == NAME)
+}
+
+/// [server]'s log, followed till it's gone.
+fn log(server: &Server) -> gtk::ScrolledWindow {
     let view = gtk::TextView::builder()
         .editable(false)
         .cursor_visible(false)
@@ -27,26 +51,17 @@ pub fn open(app: &gtk::Application, server: &Server) {
         .bottom_margin(theme::SPACE_M)
         .css_classes(["log"])
         .build();
-    let scroller = gtk::ScrolledWindow::builder().child(&view).build();
-    let window = gtk::ApplicationWindow::builder()
-        .application(app)
-        .name(NAME)
-        .title("Saambha logs")
-        .default_width(1100)
-        .default_height(650)
-        .child(&scroller)
-        .build();
-    window.present();
-
-    let view = view.downgrade();
     let mut log = server.follow_log();
-    let following = glib::spawn_future_local(async move {
-        while let Some(text) = log.next().await {
-            let Some(view) = view.upgrade() else { break };
-            append(&view, &text);
+    let following = glib::spawn_future_local({
+        let view = view.downgrade();
+        async move {
+            while let Some((text, view)) = log.next().await.zip(view.upgrade()) {
+                append(&view, &text);
+            }
         }
     });
-    window.connect_destroy(move |_| following.abort());
+    view.connect_destroy(move |_| following.abort());
+    gtk::ScrolledWindow::builder().child(&view).build()
 }
 
 fn append(view: &gtk::TextView, text: &str) {

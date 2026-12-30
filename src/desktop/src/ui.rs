@@ -14,6 +14,7 @@ pub mod column;
 mod component;
 pub mod desktop;
 pub mod dot;
+pub mod hosts;
 pub mod icon;
 pub mod layer_shell;
 pub mod layout;

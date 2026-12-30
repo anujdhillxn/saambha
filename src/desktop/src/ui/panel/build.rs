@@ -4,10 +4,9 @@ use super::widgets::{bar, icon_button};
 use super::*;
 
 impl Panel {
-    /// The card, its sidebar open or not as kept in [listing]; [close] puts it away, [pop] moves it
-    /// into its window or back, [logs] opens the detailed logs, and [resized] is told when its size changes.
-    pub fn new(server: Server, state: Rc<PanelState>, listing: Saved<bool>, close: impl Fn() + 'static, pop: impl Fn() + 'static,
-               logs: impl Fn() + 'static, resized: impl Fn() + 'static) -> Rc<Self> {
+    /// The card for [server], the one of [hosts] shown, its sidebar open or not as kept in [listing].
+    pub fn new(server: Server, state: Rc<PanelState>, listing: Saved<bool>, hosts: Rc<Hosts>, asks: Asks) -> Rc<Self> {
+        let Asks { close, pop, logs, resized, switch } = asks;
         let sidebar = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["sidebar"]).width_request(theme::SIDEBAR_WIDTH)
             .hexpand(false) // its width, however its rows expand: opening it mustn't narrow the conversation
             .visible(listing.load().unwrap_or(true)).build();
@@ -100,7 +99,7 @@ impl Panel {
                 glib::clone!(#[strong] panel, move |message| panel.upgrade().and_then(|panel| panel.content()).map(|chat| chat.text(message)).unwrap_or_default()),
                 glib::clone!(#[strong] panel, move |act, message| if let Some(panel) = panel.upgrade() { panel.act_on(act, message); })),
             header: Mounted::new(|root| card.prepend(root), header::Header {
-                close: Box::new(close), pop: Box::new(pop),
+                close, pop,
                 sidebar: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() {
                     panel.set_listed(!panel.sidebar.get_visible());
                 })),
@@ -109,6 +108,7 @@ impl Panel {
                 restore: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.restore_version(); })),
                 chatting: side_chat.load().unwrap_or(true),
                 chat: Box::new(glib::clone!(#[strong] panel, move |open| if let Some(panel) = panel.upgrade() { panel.set_side_chat(open); })),
+                hosts: host_switcher::HostSwitcher { hosts: hosts.clone(), switch },
             }),
             composer: Mounted::new(|root| main.append(&Column::new(root)), composer::Footer {
                 server: server.clone(), state: state.clone(),
@@ -140,7 +140,7 @@ impl Panel {
                 new: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.new_chat(); })),
             }),
             artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat, open: Rc::new(std::cell::Cell::new(true)), pane,
-            server, card, sidebar, sections, rail, views, state, listing, resized: Box::new(resized), content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::default(), runs_page: Default::default(), run_subtask_pages: RefCell::default(), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, hosts, card, sidebar, sections, rail, views, state, listing, resized, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::default(), runs_page: Default::default(), run_subtask_pages: RefCell::default(), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.pane.add_overlay(panel.toast.widget());
         let adjustment = panel.scroller.vadjustment();
