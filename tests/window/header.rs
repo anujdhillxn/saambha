@@ -9,6 +9,8 @@ async fn header_spans_sidebar_and_conversation(app: &App, where_: &str) {
     let find = |name: &str, roles: &[&str]| extents(&tree, roles, name)
         .unwrap_or_else(|| panic!("CHAT-6: with the chat in its {where_}, expected {name:?} on screen; the accessibility tree:\n{tree}"));
     let toggle = find(&toggle_name, BUTTON);
+    let host = find("Host", BUTTON);
+    assert!(host[1] < toggle[1]+toggle[3] && toggle[1] < host[1]+host[3], "CHAT-6 SRV-10: {where_}: expected Host {host:?} level with header toggle {toggle:?}");
     let new = find("New conversation", BUTTON);
     let send = find("Send", BUTTON);
     let mut header = vec![("the sidebar toggle", toggle)];
@@ -43,7 +45,7 @@ async fn header_spans_sidebar_and_conversation(app: &App, where_: &str) {
         "CHAT-6: with the chat in its {where_}, expected the sidebar on the left of the conversation, below the header; New conversation spans x {} to {}, Send starts at x {}", new[0], new[0] + new[2], send[0]);
 }
 
-/// CHAT-6
+/// CHAT-6, SRV-10
 #[tokio::test]
 async fn the_header_bar_spans_the_sidebar_and_the_conversation() {
     let (app, _) = open(3).await;

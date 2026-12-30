@@ -37,7 +37,7 @@
   and only appears in the conversation that is running. When switching conversations, live activity and
   watched-command rows switch together with the conversation's messages and never appear under the previous
   conversation's messages before its messages are replaced.
-- **CHAT-6** The chat's header bar (sidebar toggle, conversation title, status indicator, pop-out and close
+- **CHAT-6** The chat's header bar (sidebar toggle, conversation title, host switcher, status indicator, pop-out and close
   buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
   rail's icon buttons below it so all seven icons share one vertical centre line. The sidebar sits below the

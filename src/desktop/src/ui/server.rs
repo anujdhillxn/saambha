@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use crate::agent::harnesses::Role;
 use crate::agent::preferences::{self, Pair, Picks, Properties, Voice};
@@ -38,6 +39,8 @@ mod ssh;
 const RATE_LIMIT: i32 = 20;
 /// How often the log is read again while its window is open.
 const LOG_POLL: Duration = Duration::from_millis(700);
+/// How long a server that answers gets to say what goes on there.
+const GREETING: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct Server {
@@ -53,6 +56,42 @@ enum Backend {
     There(Arc<Remote>),
 }
 use Backend::{Here, There};
+
+/// Where a server elsewhere is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Address {
+    /// --connect: its URL, and the text of the PEM file of the CA certificate it's trusted by.
+    Url { url: String, ca: Vec<u8> },
+    Ssh(Ssh),
+}
+
+/// A server shown, and what's kept up for it, which ends with this.
+pub struct Connection {
+    pub server: Server,
+    tunnel: Option<Tunnel>,
+}
+
+impl Connection {
+    /// Ends it once what's been asked of the server has reached it: no tunnel is left then.
+    pub async fn close(mut self) {
+        if let There(remote) = &self.server.backend { remote.part().await; }
+        let tunnel = self.tunnel.take();
+        drop(self);
+        if let Some(tunnel) = tunnel { tunnel.close().await; }
+    }
+}
+
+impl From<Server> for Connection {
+    fn from(server: Server) -> Connection {
+        Connection { server, tunnel: None }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let There(remote) = &self.server.backend { remote.close(); }
+    }
+}
 
 /// A harness, as the UI offers it.
 #[derive(Clone, Debug, Deserialize)]
@@ -90,17 +129,36 @@ impl Server {
     }
 
     /// The one at [url], trusted by the CA certificate [ca], a PEM file's text: whether or not it can be reached now.
-    pub fn connect(url: &str, ca: &[u8], runtime: Handle, settings: &Settings) -> Result<Server, String> {
+    pub fn connect(url: &str, ca: &[u8], runtime: Handle, settings: Arc<Settings>) -> Result<Connection, String> {
         let remote = Remote::new(Client::new(url, ca)?, runtime.clone());
-        Ok(Server { backend: There(remote), runtime, settings: Arc::new(settings.clone()) })
+        Ok(Server { backend: There(remote), runtime, settings }.into())
     }
 
     /// The one [ssh] is to, started if it isn't running, through a tunnel kept up till it's closed.
-    pub async fn over_ssh(ssh: Ssh, runtime: Handle, settings: &Settings) -> Result<(Server, Tunnel), String> {
+    async fn over_ssh(ssh: Ssh, runtime: Handle, settings: Arc<Settings>) -> Result<Connection, String> {
         let (link, client) = Link::open(&settings.ssh_bin, ssh).await?;
         let remote = Remote::new(client, runtime.clone());
         let tunnel = Tunnel::keep(link, remote.connection(), &runtime);
-        Ok((Server { backend: There(remote), runtime, settings: Arc::new(settings.clone()) }, tunnel))
+        Ok(Connection { server: Server { backend: There(remote), runtime, settings }, tunnel: Some(tunnel) })
+    }
+
+    /// The one at [address], once what goes on there is known.
+    pub async fn reach(address: Address, runtime: Handle, settings: Arc<Settings>) -> Result<Connection, String> {
+        let (connection, place) = match address {
+            Address::Url { url, ca } => {
+                let answer = timeout(GREETING, Client::new(&url, &ca)?.get::<Value>("status")).await.map_err(|_| format!("{url} doesn't answer"))?;
+                answer.map_err(|why| format!("Can't reach {url}: {why}"))?;
+                (Server::connect(&url, &ca, runtime, settings)?, url)
+            }
+            Address::Ssh(ssh) => {
+                let place = ssh.dest.clone();
+                (Server::over_ssh(ssh, runtime, settings).await?, place)
+            }
+        };
+        if let There(remote) = &connection.server.backend {
+            timeout(GREETING, remote.connected()).await.map_err(|_| format!("Saambha on {place} doesn't say what goes on there"))?;
+        }
+        Ok(connection)
     }
 
     /// Its services, if they're in this process.

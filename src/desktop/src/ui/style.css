@@ -262,6 +262,11 @@ popover.models > contents, popover.menu > contents {
 .card .model-list button.choice:hover, .card .menu button.item:hover { background: @control; }
 .card .menu checkbutton.item { padding: var(--space-s) var(--field-x); border-radius: var(--radius-control); font-size: var(--text-small); }
 .card .menu checkbutton.item:hover { background: @control; }
+.card button.host { padding: var(--space-xxs) var(--space-s); background: none; color: @text_muted; font-size: var(--text-tiny); }
+.card button.host:hover { background: @control; }
+.card .add-host { margin-top: var(--space-xs); padding: var(--space-m); border-top: var(--hairline) solid @border; }
+.card .add-host entry { padding: var(--space-s) var(--field-x); font-size: var(--text-small); }
+.card .add-host .wrong { color: @stop; font-size: var(--text-small); }
 .card .menu button.item.danger { color: @stop; }
 .card .menu button.item.danger:hover { background: alpha(@stop, 0.15); }
 .card .model-list .role {

@@ -57,6 +57,9 @@ const SETTINGS_AFTER: [&str; 3] = [SERVER, "settings", "listen"];
 /// The commands' own flag (`saambha settings --json`), which takes no value.
 const JSON: &str = "json";
 
+/// The program of a Saambha elsewhere, unless another is given.
+pub const REMOTE_BIN: &str = "saambha";
+
 /// The Saambha elsewhere to show over SSH.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ssh {
@@ -124,7 +127,7 @@ pub fn from_args(args: &[String]) -> Result<Args, String> {
     if ssh.is_none() && (remote_port.is_some() || remote_bin.is_some()) {
         return Err("--remote-port and --remote-bin are of the Saambha to show over --ssh: give that too".into());
     }
-    read.ssh = ssh.map(|dest| Ssh { dest, port: remote_port, bin: remote_bin.unwrap_or_else(|| "saambha".into()) });
+    read.ssh = ssh.map(|dest| Ssh { dest, port: remote_port, bin: remote_bin.unwrap_or_else(|| REMOTE_BIN.into()) });
     if read.ssh.is_some() && (read.connect.is_some() || read.ca.is_some()) {
         return Err("--ssh finds the server and its CA certificate itself: it can't go with --connect or --ca".into());
     }
