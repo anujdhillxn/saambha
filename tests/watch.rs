@@ -267,3 +267,47 @@ async fn a_conversation_with_a_watch_spins_in_the_conversations_list() {
 async fn a_task_conversation_with_a_watch_spins_in_the_sidebar_and_tasks_list() {
     a_watch_spins_in_the_sidebar("a task's conversation", json!({"text": format!("{} {}", word(), word()), "speak": "none", "task": format!("task-{}", word())})).await;
 }
+
+/// WATCH-1
+#[tokio::test]
+async fn concurrent_watch_completions_leave_exactly_the_running_ids() {
+    let app = App::start("claude", &[], &[]).await;
+    let here = app.device(HERE);
+    let conversation = word();
+    let first = app.work.path().join(word());
+    let last = app.work.path().join(word());
+    let start = async |gate: &std::path::Path| {
+        let command = format!("while [ ! -f '{}' ]; do sleep 0.05; done; echo {}", gate.display(), word());
+        let body = json!({"conversation": conversation, "command": command});
+        let (status, reply) = here.post("/watches", Some(body.clone())).await;
+        assert!(status == StatusCode::OK && reply["ok"] == true && reply["id"].is_i64(),
+            "WATCH-1: POST /watches {body} expected 200 with ok and integer ID, got {status} {reply}");
+        reply["id"].as_i64().unwrap()
+    };
+    let (a, b, c, d, e) = tokio::join!(
+        start(&first), start(&last), start(&first), start(&last), start(&first)
+    );
+    let mut all = vec![a, b, c, d, e];
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 5, "WATCH-1: expected five distinct concurrent watch IDs, got {a}, {b}, {c}, {d}, {e}");
+
+    let check = async |phase: &str, mut expected: Vec<i64>| {
+        expected.sort_unstable();
+        assert!(eventually(async || {
+            let (status, reply) = here.get("/watches").await;
+            let Some(rows) = reply.as_array() else { return false };
+            let Some(mut ids) = rows.iter().map(|row| row["id"].as_i64()).collect::<Option<Vec<_>>>() else {
+                return false;
+            };
+            ids.sort_unstable();
+            status == StatusCode::OK && ids == expected
+        }).await, "WATCH-1: {phase}: GET /watches expected 200 with exactly IDs {expected:?}, got {:?}",
+            here.get("/watches").await);
+    };
+    check("both gates closed", all).await;
+    std::fs::write(first, "go").unwrap();
+    check("three released together", vec![b, d]).await;
+    std::fs::write(last, "go").unwrap();
+    check("all released", vec![]).await;
+}
