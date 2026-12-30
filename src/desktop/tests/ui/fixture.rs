@@ -97,7 +97,7 @@ pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
         check_first_run(&setup, dir.path());
         check_release(&server, dir.path());
     });
-    let panel = Panel::new(server, Rc::default(), Saved::new(dir.path().join("conversations.json")), || {}, || {}, || {}, || {});
+    let panel = Panel::new(server, Rc::default(), Saved::new(dir.path().join("conversations.json")), hosts(dir.path()), asks());
     let card: gtk::Widget = panel.widget().clone().upcast();
     let window = gtk::Window::builder().child(&card).build();
     let busy = Activity {
@@ -229,7 +229,7 @@ fn check_release(server: &Server, dir: &Path) {
         glib::clone!(#[strong] closed, move || closed.set(true)));
     // COST-5: a component's callbacks must not keep its conversation or controls alive.
     for cycle in 0..4 {
-        let panel = Panel::new(server.clone(), state.clone(), Saved::new(dir.join("conversations.json")), || {}, || {}, || {}, || {});
+        let panel = Panel::new(server.clone(), state.clone(), Saved::new(dir.join("conversations.json")), hosts(dir), asks());
         panel.show(None);
         wait_for(|| panel.settled(), "the conversation to show");
         let input = first_of::<gtk::TextView>(panel.widget().upcast_ref()).unwrap().buffer();
@@ -291,7 +291,7 @@ pub(super) fn switching_during_read() {
     seed_history(&settings.database, &exchanges);
     let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).enable_all().build().unwrap();
     let server = Server::new(compose::services(&settings, false).unwrap(), runtime.handle().clone(), &settings);
-    let panel = Panel::new(server.clone(), Rc::default(), Saved::new(dir.path().join("listing")), || {}, || {}, || {}, || {});
+    let panel = Panel::new(server.clone(), Rc::default(), Saved::new(dir.path().join("listing")), hosts(dir.path()), asks());
     let card = panel.widget().upcast_ref();
     server.resume("first");
     panel.show(None);

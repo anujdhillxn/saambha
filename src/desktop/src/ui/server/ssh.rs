@@ -2,9 +2,11 @@
 //! and an SSH tunnel to it, opened again whenever it's lost.
 
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::runtime::Handle;
@@ -46,11 +48,45 @@ const ANSWER: Duration = Duration::from_secs(10);
 const GRACE: Duration = Duration::from_secs(10);
 /// How long ssh gets to end by itself.
 const ENDING: Duration = Duration::from_secs(2);
+/// How long to wait for the last of what an ended ssh said: one it left behind, sharing its connection, can hold it open.
+const LAST_WORDS: Duration = Duration::from_millis(200);
 
 /// What [FIND] printed, after whatever the login shell did: the port and the CA certificate.
 fn found(printed: &str) -> Option<(u16, &str)> {
     let (port, ca) = printed.rsplit_once("\nsaambha-port ")?.1.split_once('\n')?;
     Some((port.parse().ok()?, ca))
+}
+
+/// What an ssh says is wrong, logged as it comes, and the last of it kept.
+struct Complaints {
+    last: Arc<Mutex<String>>,
+    heard: JoinHandle<()>,
+}
+
+impl Complaints {
+    fn of(ssh: &mut Child) -> Complaints {
+        let last = Arc::<Mutex<String>>::default();
+        let mut lines = BufReader::new(ssh.stderr.take().expect("it's piped")).split(b'\n');
+        let heard = tokio::spawn({
+            let last = last.clone();
+            async move {
+                while let Ok(Some(line)) = lines.next_segment().await {
+                    let line = String::from_utf8_lossy(&line).trim().to_string();
+                    if line.is_empty() { continue }
+                    log::warn!("ssh: {line}");
+                    *last.lock().unwrap() = line;
+                }
+            }
+        });
+        Complaints { last, heard }
+    }
+
+    /// [wrong], with what the ssh, which has ended, said last.
+    async fn explain(self, wrong: String) -> String {
+        let _ = timeout(LAST_WORDS, self.heard).await;
+        let last = self.last.lock().unwrap();
+        if last.is_empty() { wrong } else { format!("{wrong}: {last}") }
+    }
 }
 
 struct Way {
@@ -61,11 +97,11 @@ struct Way {
 }
 
 impl Way {
-    /// An ssh to there, that says what's wrong, and asks what it must, on our terminal. It goes with us however we end.
+    /// An ssh to there, that asks what it must on our terminal. It goes with us however we end.
     fn ssh(&self, options: &[&str]) -> Command {
         let mut command = Command::new(&self.program);
         command.args(["-T", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15"]).args(options).arg(&self.ssh.dest)
-            .stdin(Stdio::null()).kill_on_drop(true);
+            .stdin(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
         // SAFETY: prctl is a plain syscall, fine between fork and exec.
         unsafe {
             command.pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) {
@@ -84,10 +120,11 @@ impl Way {
     async fn find(&self) -> Result<(u16, String), String> {
         let bin = shlex::try_quote(&self.ssh.bin).map_err(|e| e.to_string())?;
         let port = self.ssh.port.map(|port| port.to_string()).unwrap_or_default();
-        let ssh = self.ssh(&[]).arg(format!("sh -c '{FIND}' sh {bin} {port}")).stdout(Stdio::piped()).spawn().map_err(|e| self.cant_run(e))?;
+        let mut ssh = self.ssh(&[]).arg(format!("sh -c '{FIND}' sh {bin} {port}")).stdout(Stdio::piped()).spawn().map_err(|e| self.cant_run(e))?;
+        let complaints = Complaints::of(&mut ssh);
         let output = ssh.wait_with_output().await.map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(format!("Can't find or start Saambha on {} ({})", self.ssh.dest, output.status));
+            return Err(complaints.explain(format!("Can't find or start Saambha on {} ({})", self.ssh.dest, output.status)).await);
         }
         let printed = String::from_utf8_lossy(&output.stdout);
         found(&printed).map(|(port, ca)| (port, ca.to_string())).ok_or_else(|| format!("{} on {} doesn't say its port", self.ssh.bin, self.ssh.dest))
@@ -99,9 +136,10 @@ impl Way {
         // Not over a connection the user's other sshs share: the tunnel would outlive this one there.
         let mut tunnel = self.ssh(&["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ControlPath=none", "-L", &forwarded]).stdout(Stdio::null()).spawn()
             .map_err(|e| self.cant_run(e))?;
+        let complaints = Complaints::of(&mut tunnel);
         loop {
             if let Some(ended) = tunnel.try_wait().map_err(|e| e.to_string())? {
-                return Err(format!("Can't open an SSH tunnel to {} ({ended})", self.ssh.dest));
+                return Err(complaints.explain(format!("Can't open an SSH tunnel to {} ({ended})", self.ssh.dest)).await);
             }
             if TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
                 return Ok(tunnel);
@@ -181,7 +219,7 @@ async fn end(ssh: &mut Child) {
     }
 }
 
-/// A tunnel kept up till it's closed.
+/// A tunnel kept up till it's closed or dropped.
 pub struct Tunnel {
     close: oneshot::Sender<()>,
     kept: JoinHandle<()>,
@@ -210,9 +248,8 @@ impl Tunnel {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
-    use super::super::Server;
+    use super::super::{Address, Connection, Server};
     use super::super::remote::tests::{Host, ca, pem};
     use super::*;
     use crate::server::api::tests::soon;
@@ -302,10 +339,10 @@ esac
             Way { program: self.path("ssh").to_str().unwrap().into(), ssh: self.ssh(port), port: 0 }
         }
 
-        async fn open(&self) -> Result<(Server, Tunnel), String> {
+        async fn open(&self) -> Result<Connection, String> {
             let ssh = self.path("ssh").to_str().unwrap().to_string();
             let settings = Settings::new(self.dir.path(), self.dir.path(), |name| (name == "SAAMBHA_SSH_BIN").then(|| ssh.clone())).unwrap();
-            Server::over_ssh(self.ssh(None), Handle::current(), &settings).await
+            Server::reach(Address::Ssh(self.ssh(None)), Handle::current(), Arc::new(settings)).await
         }
     }
 
@@ -353,7 +390,8 @@ esac
     async fn what_cant_be_reached_or_started_is_an_error() {
         let there = There::new(8765);
         there.has("broken");
-        assert!(there.open().await.err().unwrap().contains("Can't find or start Saambha on me@box"));
+        let why = there.open().await.err().unwrap();
+        assert!(why.contains("Can't find or start Saambha on me@box") && why.ends_with("No room"), "{why}");
 
         there.has("up"); // but nothing serves there
         assert!(there.open().await.err().unwrap().contains("Can't reach Saambha through the SSH tunnel"));
@@ -361,7 +399,7 @@ esac
         soon(|| !running(&tunnel)).await;
 
         there.has("refuses");
-        assert!(there.open().await.is_err());
+        assert!(there.open().await.err().unwrap().ends_with("Permission denied"));
         assert!(there.way(None).forward(8765).await.err().unwrap().contains("Can't open an SSH tunnel to me@box"));
         let none = Way { program: "/no/ssh".into(), ..there.way(None) };
         assert!(none.find().await.unwrap_err().contains("Can't run /no/ssh"));
@@ -374,9 +412,9 @@ esac
         let host = Host::new(&w, 0);
         let there = There::new(host.port);
         there.has("up");
-        let (server, tunnel) = there.open().await.unwrap();
-        let mut activity = server.subscribe();
-        let _ = timeout(ANSWER, activity.wait_for(|activity| activity.model_cold.is_none())).await.unwrap().unwrap();
+        let connection = there.open().await.unwrap();
+        let mut activity = connection.server.subscribe();
+        assert!(activity.borrow().model_cold.is_none(), "it's reached once its events come");
         assert!(there.lines("asked").iter().all(|asked| asked.contains("me@box")));
 
         // SAFETY: a plain syscall, on the tunnel the fake started.
@@ -388,8 +426,22 @@ esac
         assert_eq!(tunnels.len(), 2);
         assert_eq!(there.lines("server").len(), 1, "the server, down too, was started again");
 
-        tunnel.close().await;
+        connection.close().await;
         assert!(!running(&tunnels[1]));
+    }
+
+    // SRV-11
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_dropped_leaves_no_tunnel() {
+        let w = world();
+        let host = Host::new(&w, 0);
+        let there = There::new(host.port);
+        there.has("up");
+
+        drop(there.open().await.unwrap());
+
+        let tunnel = there.lines("tunnels").pop().unwrap();
+        soon(|| !running(&tunnel)).await;
     }
 
     // SRV-9

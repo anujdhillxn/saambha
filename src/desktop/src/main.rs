@@ -186,11 +186,11 @@ mod desktop {
 
     use gtk::prelude::*;
     use gtk::{gdk, gio, glib};
-    use tokio::runtime::Handle;
 
     use saambha::ui::desktop::Desktop;
+    use saambha::ui::hosts::{Host, Hosts};
     use saambha::ui::saved::Saved;
-    use saambha::ui::server::Server;
+    use saambha::ui::server::{Address, Connection, Server};
     use saambha::ui::{overlay, theme};
 
     use super::*;
@@ -212,21 +212,24 @@ mod desktop {
             services.new_conversation();
         }
         runtime.block_on(listen(&settings, services));
-        show(server, runtime.handle().clone(), Start { settings, open_conversation, prompt }, first_run)
+        show(server.into(), Host::Here, &runtime, Start { settings, open_conversation, prompt }, first_run)
     }
 
     /// Shows the server at [url], trusted by the CA certificate in the file [ca].
     pub fn connect(start: Start, url: &str, ca: &Path) -> ExitCode {
         let runtime = runtime();
-        let server = std::fs::read(ca).map_err(|e| format!("Can't read the CA certificate {}: {e}", ca.display()))
-            .and_then(|ca| Server::connect(url, &ca, runtime.handle().clone(), &start.settings).map_err(|why| format!("Can't connect: {why}")))
+        let (connection, ca) = std::fs::read(ca).map_err(|e| format!("Can't read the CA certificate {}: {e}", ca.display()))
+            .and_then(|ca| {
+                let connection = Server::connect(url, &ca, runtime.handle().clone(), Arc::new(start.settings.clone()));
+                connection.map(|connection| (connection, ca)).map_err(|why| format!("Can't connect: {why}"))
+            })
             .unwrap_or_else(|why| {
                 eprintln!("{why}");
                 std::process::exit(2);
             });
         start_over_if_needed();
         log_to_stderr(&start.settings);
-        show_elsewhere(server, &runtime, start)
+        show_elsewhere(connection, Address::Url { url: url.into(), ca }, &runtime, start)
     }
 
     /// Shows the Saambha [ssh] is to, through a tunnel that ends with this.
@@ -234,13 +237,13 @@ mod desktop {
         start_over_if_needed();
         log_to_stderr(&start.settings);
         let runtime = runtime();
-        let (server, tunnel) = runtime.block_on(Server::over_ssh(ssh, runtime.handle().clone(), &start.settings)).unwrap_or_else(|why| {
+        let address = Address::Ssh(ssh);
+        let reached = Server::reach(address.clone(), runtime.handle().clone(), Arc::new(start.settings.clone()));
+        let connection = runtime.block_on(reached).unwrap_or_else(|why| {
             eprintln!("{why}");
             std::process::exit(1);
         });
-        let ended = show_elsewhere(server, &runtime, start);
-        runtime.block_on(tunnel.close());
-        ended
+        show_elsewhere(connection, address, &runtime, start)
     }
 
     /// The log file is the server's own, which may run here too.
@@ -248,11 +251,11 @@ mod desktop {
         logs::configure(Logger::new(logs::level(&settings.log_level), None, true));
     }
 
-    fn show_elsewhere(server: Server, runtime: &Runtime, start: Start) -> ExitCode {
+    fn show_elsewhere(connection: Connection, address: Address, runtime: &Runtime, start: Start) -> ExitCode {
         if !start.open_conversation.is_empty() {
-            server.resume(&start.open_conversation);
+            connection.server.resume(&start.open_conversation);
         }
-        show(server, runtime.handle().clone(), start, false)
+        show(connection, Host::There(address), runtime, start, false)
     }
 
     /// Starts over under X11 where the dot can't float under Wayland.
@@ -267,8 +270,9 @@ mod desktop {
         }
     }
 
-    /// Runs the dot and chat panel of [server] till they're quit, the panel [set_up] just now opening with them.
-    fn show(server: Server, signals: Handle, Start { settings, open_conversation, prompt }: Start, set_up: bool) -> ExitCode {
+    /// Runs the dot and chat panel, of [host] at first, which [connection] is to, till they're quit, the panel [set_up]
+    /// just now opening with them.
+    fn show(connection: Connection, host: Host, runtime: &Runtime, Start { open_conversation, prompt, .. }: Start, set_up: bool) -> ExitCode {
         let state_dir = std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| settings::home().join(".local/state"));
@@ -280,17 +284,20 @@ mod desktop {
             .build();
         if !set_up { app.connect_startup(|_| style()); }
         let desktop = Rc::new(RefCell::new(None)); // held while the app runs
-        let dot_frame = Duration::from_millis(settings.dot_frame_ms);
+        let (signals, connection, shown) = (runtime.handle().clone(), RefCell::new(Some(connection)), desktop.clone());
         app.connect_activate(move |app| {
+            let Some(connection) = connection.take() else { return };
+            let server = connection.server.clone();
+            let hosts = Rc::new(Hosts::new(host.clone(), Saved::new(state_dir.join("hosts.json"))));
             let (dot, conversations, window) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")),
                                                 Saved::new(state_dir.join("window.json")));
             let open = !open_conversation.is_empty();
-            let started = Desktop::start(app, server.clone(), dot, conversations, window, open || set_up, dot_frame);
+            let started = Desktop::start(app, connection, hosts, dot, conversations, window, open || set_up);
             if !prompt.is_empty() {
                 let (server, prompt, conversation) = (server.clone(), prompt.clone(), open.then(|| open_conversation.clone()));
                 glib::spawn_future_local(async move { server.send_command(None, conversation.as_deref(), &prompt, Source::Saambha).await });
             }
-            desktop.replace(Some(started.clone()));
+            shown.replace(Some(started.clone()));
             // The end of a session sends SIGTERM: what's kept for next time is kept first.
             let _in = signals.enter(); // the signals are watched on the server's runtime
             for kind in [SignalKind::terminate(), SignalKind::interrupt()] {
@@ -303,7 +310,11 @@ mod desktop {
                 });
             }
         });
-        app.run_with_args(&[std::env::args().next().unwrap_or_default()]).into()
+        let ended = app.run_with_args(&[std::env::args().next().unwrap_or_default()]);
+        if let Some(connection) = desktop.take().and_then(|desktop| desktop.disconnect()) {
+            runtime.block_on(connection.close());
+        }
+        ended.into()
     }
 
     fn style() {

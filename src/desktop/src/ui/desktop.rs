@@ -15,15 +15,17 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
+use tokio::task::JoinSet;
 
 use crate::ui::chat_window::{ChatWindow, Placement};
 use crate::ui::dot::{self, DotView, Look};
+use crate::ui::hosts::{Host, Hosts};
 use crate::ui::layout::{self, Point, Size};
 use crate::ui::logs;
 use crate::ui::{layer_shell, overlay, x11};
-use crate::ui::panel::Panel;
+use crate::ui::panel::{Asks, Panel};
 use crate::ui::saved::Saved;
-use crate::ui::server::Server;
+use crate::ui::server::{Connection, Server};
 use crate::ui::theme;
 use crate::status::Activity;
 use stage::{Chat, Release, Stage};
@@ -35,7 +37,15 @@ const RELEASE_AFTER: Duration = Duration::from_secs(1);
 
 pub struct Desktop {
     app: gtk::Application,
-    server: Server,
+    /// To the host shown, till the app has quit.
+    connection: RefCell<Option<Connection>>,
+    /// The server in this process, if there's one: it's there whichever is shown.
+    here: Option<Server>,
+    hosts: Rc<Hosts>,
+    /// Connecting to another host, till it's shown or that fails.
+    switching: RefCell<Option<glib::JoinHandle<()>>>,
+    /// Following what goes on at the host shown.
+    watching: RefCell<Option<glib::JoinHandle<()>>>,
     saved: Saved<Point>,
     dot_window: gtk::Window,
     dot: DotView,
@@ -53,13 +63,14 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// Puts the dot and its stage on the screen.
+    /// Puts the dot and its stage on the screen, for the one of [hosts] shown, which [connection] is to.
     /// Where the dot was left is kept in [saved]; whether the panel lists the conversations, in
     /// [conversations]; the chat's window, and whether the chat is in it, in [window]. With [open], the
-    /// panel opens once the dot is placed. The dot draws a frame every [dot_frame] while it moves.
-    pub fn start(app: &gtk::Application, server: Server, saved: Saved<Point>, conversations: Saved<bool>,
-                 window: Saved<Placement>, open: bool, dot_frame: Duration) -> Rc<Self> {
+    /// panel opens once the dot is placed.
+    pub fn start(app: &gtk::Application, connection: Connection, hosts: Rc<Hosts>, saved: Saved<Point>, conversations: Saved<bool>,
+                 window: Saved<Placement>, open: bool) -> Rc<Self> {
         let look = Look { state: Activity::default().look().0, speaking: false, running: 0 };
+        let dot_frame = Duration::from_millis(connection.server.settings.dot_frame_ms);
         let dot = DotView::new(look, false, dot_frame);
         let dragged = DotView::new(look, true, dot_frame);
         dragged.widget().set_can_target(false);
@@ -75,7 +86,11 @@ impl Desktop {
             );
             Desktop {
                 app: app.clone(),
-                server,
+                here: connection.server.here().map(|_| connection.server.clone()),
+                connection: RefCell::new(Some(connection)),
+                hosts,
+                switching: RefCell::default(),
+                watching: RefCell::default(),
                 saved,
                 dot_window,
                 dot,
@@ -195,8 +210,8 @@ impl Desktop {
 
     fn watch_status(self: &Rc<Self>) {
         let me = Rc::downgrade(self);
-        let mut changes = self.server.subscribe();
-        glib::spawn_future_local(async move {
+        let mut changes = self.server().subscribe();
+        let watching = glib::spawn_future_local(async move {
             loop {
                 let activity = changes.borrow_and_update().clone();
                 let Some(d) = me.upgrade() else { break };
@@ -207,12 +222,95 @@ impl Desktop {
                 }
             }
         });
+        if let Some(before) = self.watching.replace(Some(watching)) { before.abort(); }
+    }
+
+    fn server(&self) -> Server {
+        self.connection.borrow().as_ref().expect("a host shown").server.clone()
+    }
+
+    /// Shows [host] once it's connected to, till when the one shown stays. If it can't be, a toast says why.
+    fn switch(self: &Rc<Self>, host: Host) {
+        if let Some(before) = self.switching.take() { before.abort(); }
+        let shown = host == self.hosts.shown();
+        self.hosts.connect((!shown).then(|| host.clone()));
+        self.show_status(self.server().activity());
+        if shown { return; }
+        let (me, here, server) = (Rc::downgrade(self), self.here.clone(), self.server());
+        let switching = glib::spawn_future_local(async move {
+            let connected = match host.clone() {
+                Host::Here => Ok(here.expect("offered only if it's there").into()),
+                Host::There(address) => {
+                    let mut reaching = JoinSet::new(); // which it ends with
+                    reaching.spawn_on(Server::reach(address, server.runtime.clone(), server.settings.clone()), &server.runtime);
+                    reaching.join_next().await.expect("the one spawned").unwrap_or_else(|e| Err(e.to_string()))
+                }
+            };
+            let Some(d) = me.upgrade() else { return };
+            d.switching.take();
+            match connected {
+                Ok(connection) => d.show_host(host, connection),
+                Err(why) => d.stay(&why),
+            }
+        });
+        self.switching.replace(Some(switching));
+    }
+
+    fn show_host(self: &Rc<Self>, host: Host, connection: Connection) {
+        // What it's still to do, it does where it was asked to.
+        if let Some(panel) = self.panel.borrow().clone() { panel.quitting(); }
+        self.hosts.show(host);
+        let server = connection.server.clone();
+        let left = self.connection.replace(Some(connection)).expect("a host shown");
+        self.panel_state.leave_host();
+        self.state.borrow_mut().set_status(server.activity());
+        self.replace_panel();
+        self.watch_status();
+        logs::show(&self.app, &server);
+        server.runtime.spawn(left.close());
+    }
+
+    /// Puts one for the host shown now in the panel's place.
+    fn replace_panel(self: &Rc<Self>) {
+        let Some(panel) = self.panel.take() else { return };
+        if let Some(timer) = self.release.take() { timer.remove(); }
+        let chat = self.state.borrow().chat();
+        if chat == Chat::Window {
+            self.prepare();
+            let (panel, status) = (self.panel(), self.state.borrow().status().clone());
+            self.fixed.remove(panel.widget());
+            panel.widget().set_visible(true);
+            panel.set_windowed(true);
+            self.window.replace(panel.widget());
+            panel.show(Some(&status));
+            panel.take_keyboard();
+            return;
+        }
+        GtkWindowExt::set_focus(&self.stage, None::<&gtk::Widget>);
+        self.fixed.remove(panel.widget());
+        if chat == Chat::Card { self.open_panel(); }
+    }
+
+    /// Goes on with the host shown, as another can't be: the chat says [why].
+    fn stay(self: &Rc<Self>, why: &str) {
+        log::warn!("Can't show another host: {why}");
+        self.hosts.connect(None);
+        self.show_status(self.server().activity());
+        if self.state.borrow().chat() == Chat::Hidden { self.open_panel(); }
+        if let Some(panel) = self.panel.borrow().clone() { panel.show_toast(why, None, None); }
+    }
+
+    /// The connection to the host shown, to end once the app has quit.
+    pub fn disconnect(&self) -> Option<Connection> {
+        if let Some(switching) = self.switching.take() { switching.abort(); }
+        self.connection.take()
     }
 
     fn show_status(self: &Rc<Self>, status: Activity) {
-        let (state, line) = status.look();
-        let running = status.running_count();
-        self.dot.set_look(Look { state, speaking: status.just_speaking(), running });
+        let seen = self.hosts.seen(&status);
+        let (state, line) = seen.look();
+        let running = seen.running_count();
+        self.dot.set_look(Look { state, speaking: seen.just_speaking(), running });
         let line = dot::status_line(&line, running);
         self.dot.set_status_line(&line);
         let shown = {
@@ -287,12 +385,14 @@ impl Desktop {
         }
         if self.panel.borrow().is_none() {
             let panel = Panel::new(
-                self.server.clone(), self.panel_state.clone(),
-                self.conversations.clone(),
-                glib::clone!(#[weak(rename_to = d)] self, move || d.close_panel()),
-                glib::clone!(#[weak(rename_to = d)] self, move || d.pop()),
-                glib::clone!(#[weak(rename_to = d)] self, move || logs::open(&d.app, &d.server)),
-                glib::clone!(#[weak(rename_to = d)] self, move || d.panel_resized()),
+                self.server(), self.panel_state.clone(), self.conversations.clone(), self.hosts.clone(),
+                Asks {
+                    close: Box::new(glib::clone!(#[weak(rename_to = d)] self, move || d.close_panel())),
+                    pop: Box::new(glib::clone!(#[weak(rename_to = d)] self, move || d.pop())),
+                    logs: Box::new(glib::clone!(#[weak(rename_to = d)] self, move || logs::open(&d.app, &d.server()))),
+                    resized: Box::new(glib::clone!(#[weak(rename_to = d)] self, move || d.panel_resized())),
+                    switch: Box::new(glib::clone!(#[weak(rename_to = d)] self, move |host| d.switch(host))),
+                },
             );
             panel.widget().set_visible(false);
             self.fixed.put(panel.widget(), 0.0, 0.0);
@@ -413,7 +513,7 @@ impl Desktop {
         self.hover(self.dot.hovered());
         match action {
             Release::Drop(point) => self.dropped(point),
-            Release::Click if self.dot.look().speaking => self.server.stop_speech(),
+            Release::Click if self.dot.look().speaking => self.server().stop_speech(),
             Release::Click => self.toggle_panel(),
             Release::Cancel => {}
         }

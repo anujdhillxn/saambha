@@ -1,0 +1,32 @@
+#!/bin/bash
+# An ssh to a machine whose Saambha, on this one, listens on the port and is trusted by the CA certificate in this
+# program's folder: it says so, or forwards a port there, noting its pid in "tunnels". The host "down" can't be reached.
+dir=$(dirname "$0")
+case " $* " in *" down "*) echo "ssh: connect to host down: No route to host" >&2; exit 255;; esac
+forward=
+while [ $# -gt 0 ]; do
+    [ "$1" = -L ] && forward=$2
+    shift
+done
+if [ -z "$forward" ]; then
+    echo; echo "saambha-port $(cat "$dir/port")"; cat "$dir/ca.pem"
+    exit
+fi
+IFS=: read -r _ from _ to <<< "$forward"
+echo $$ >> "$dir/tunnels"
+exec python3 -I -c '
+import socket, sys, threading
+here = socket.create_server(("127.0.0.1", int(sys.argv[1])))
+def pump(a, b):
+    try:
+        while data := a.recv(65536): b.sendall(data)
+    except OSError: pass
+    for end in (a, b):
+        try: end.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+while True:
+    near, _ = here.accept()
+    try: far = socket.create_connection(("127.0.0.1", int(sys.argv[2])))
+    except OSError: near.close(); continue
+    for pair in ((near, far), (far, near)): threading.Thread(target=pump, args=pair, daemon=True).start()
+' "$from" "$to"

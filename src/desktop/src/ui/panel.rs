@@ -11,6 +11,7 @@ use gtk::glib;
 
 use crate::status::{Activity, Step, Watching};
 use crate::ui::chat;
+use crate::ui::hosts::{Host, Hosts};
 use crate::ui::icon;
 use crate::ui::saved::Saved;
 use crate::ui::server::{Server, once};
@@ -36,6 +37,7 @@ mod drafts;
 mod faded;
 mod finder;
 mod header;
+mod host_switcher;
 mod listing;
 mod live;
 mod message_bar;
@@ -91,10 +93,33 @@ impl PanelState {
         self.artifact.borrow().as_ref().filter(|open| Some(open.conversation.as_str()) == conversation)
             .map(|open| Viewed { slug: open.slug.clone(), version: open.version })
     }
+
+    /// Leaves what's open of the host shown till now, for another's to be: what's typed for its conversations is kept.
+    pub(super) fn leave_host(&self) {
+        self.viewing.take();
+        self.artifact.take();
+        self.settings_page.take();
+        if self.section.get() == Section::Settings { self.section.take(); }
+    }
+}
+
+/// What the panel asks of what it's in.
+pub struct Asks {
+    /// To put it away.
+    pub close: Box<dyn Fn()>,
+    /// To move it into its window or back.
+    pub pop: Box<dyn Fn()>,
+    /// To open the detailed logs.
+    pub logs: Box<dyn Fn()>,
+    /// To place it again, as its size has changed.
+    pub resized: Box<dyn Fn()>,
+    /// To show another host.
+    pub switch: Box<dyn Fn(Host)>,
 }
 
 pub struct Panel {
     server: Server,
+    hosts: Rc<Hosts>,
     card: gtk::Box,
     sidebar: gtk::Box,
     /// The sidebar's sections, one shown at a time; the rail's buttons for them, in [Section::ALL]'s
@@ -375,7 +400,7 @@ impl Panel {
         if refreshed && let Some(artifact) = self.artifact.borrow().as_deref() {
             artifact.refresh(open.as_deref());
         }
-        self.header.show_activity(status);
+        self.header.show_activity(&self.hosts.seen(status));
     }
 
     /// Shows [status] (else keeps what's shown), the conversations, the current one and its title, and

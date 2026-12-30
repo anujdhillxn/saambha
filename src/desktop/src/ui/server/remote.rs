@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::client::{Answered, Client, Failure, if_there};
 use super::{Feed, Harness};
@@ -44,6 +44,8 @@ pub(super) const SOONEST: Duration = Duration::from_millis(250);
 pub(super) const LATEST: Duration = Duration::from_secs(4);
 /// How long what a probe of the harnesses found is taken for how they are.
 const PROBE_KEPT: Duration = Duration::from_secs(2);
+/// How long what's been asked of the server gets to reach it once another is shown.
+const PARTING: Duration = Duration::from_secs(2);
 
 /// GET /status's answer.
 #[derive(Clone, Deserialize)]
@@ -278,6 +280,10 @@ pub struct Remote {
     /// The changes made here, for one task to send in order, and how many it hasn't yet.
     changes: mpsc::UnboundedSender<BoxFuture<'static, ()>>,
     unsent: watch::Sender<usize>,
+    /// Held to read while a command is on its way there.
+    commanding: tokio::sync::RwLock<()>,
+    /// Whether another server is shown in its place, which ends whatever goes on with it.
+    closed: watch::Sender<bool>,
     probed: tokio::sync::Mutex<Option<(Instant, Vec<Harness>)>>,
     pub replies: Replies,
 }
@@ -297,22 +303,49 @@ impl Remote {
         let (changes, mut made) = mpsc::unbounded_channel::<BoxFuture<'static, ()>>();
         let remote = Arc::new(Remote {
             client, runtime, known: Mutex::default(), activity: watch::Sender::new(unreachable(&Activity::default())), connected: watch::Sender::new(false),
-            changes, unsent: watch::Sender::new(0), probed: tokio::sync::Mutex::default(), replies: Replies::default(),
+            changes, unsent: watch::Sender::new(0), commanding: tokio::sync::RwLock::default(), closed: watch::Sender::new(false), probed: tokio::sync::Mutex::default(), replies: Replies::default(),
         });
         let unsent = remote.unsent.clone();
-        remote.runtime.spawn(async move {
+        remote.runtime.spawn(remote.till_closed(async move {
             while let Some(change) = made.recv().await {
                 change.await;
                 unsent.send_modify(|unsent| *unsent -= 1);
             }
-        });
-        remote.runtime.spawn(remote.clone().follow());
+        }));
+        remote.runtime.spawn(remote.till_closed(remote.clone().follow()));
         remote
     }
 
+    /// Lets what's been asked of the server reach it, if it can be reached.
+    pub async fn part(&self) {
+        if *self.connected.borrow() {
+            let _ = timeout(PARTING, async {
+                let _ = self.commanding.write().await;
+                self.sent().await;
+            }).await;
+        }
+    }
+
+    /// Ends whatever goes on with the server, for good.
+    pub fn close(&self) {
+        self.closed.send_replace(true);
+    }
+
+    /// What [work] comes to, or nothing if it's closed first.
+    fn till_closed<T: Default, F: Future<Output = T>>(&self, work: F) -> impl Future<Output = T> + use<T, F> {
+        let mut closed = self.closed.subscribe();
+        async move {
+            tokio::select! {
+                biased;
+                _ = closed.wait_for(|closed| *closed) => T::default(),
+                done = work => done,
+            }
+        }
+    }
+
     /// Runs [work] on the runtime, whose clock and connections it needs, for the UI's main loop to wait for.
-    async fn on_runtime<T: Send + 'static>(self: &Arc<Self>, work: impl Future<Output = T> + Send + 'static) -> T {
-        self.runtime.spawn(work).await.expect("asking the server doesn't panic")
+    async fn on_runtime<T: Default + Send + 'static>(self: &Arc<Self>, work: impl Future<Output = T> + Send + 'static) -> T {
+        self.runtime.spawn(self.till_closed(work)).await.expect("asking the server doesn't panic")
     }
 
     /// Keeps what's known of the server up to date with its events, connecting again each time they stop.
@@ -402,7 +435,8 @@ impl Remote {
         self.connected.subscribe()
     }
 
-    async fn connected(&self) {
+    /// Waits till its events come.
+    pub async fn connected(&self) {
         let _ = self.connected.subscribe().wait_for(|connected| *connected).await;
     }
 
@@ -599,11 +633,11 @@ impl Remote {
     /// The page of [session] that [query] asks for: an empty one if it's deleted.
     pub fn page(self: &Arc<Self>, session: &str, query: String) -> tokio::task::JoinHandle<Page> {
         let (me, session) = (self.clone(), session.to_string());
-        self.runtime.spawn(async move {
+        self.runtime.spawn(self.till_closed(async move {
             let path = exchanges(&session, &format!("{query}&limit={HISTORY_PAGE}"));
             me.insist(|| me.client.get::<Exchanges>(&path)).await.map(|page| page.page(&session))
                 .inspect_err(|why| log::warn!("Can't read more of {session}: {why}")).unwrap_or_default()
-        })
+        }))
     }
 
     /// As Server::send_command. It runs on if the connection is lost.
@@ -613,6 +647,7 @@ impl Remote {
         if let Some(Viewed { slug, version }) = beside { command["artifact"] = json!({ "slug": slug, "version": version }); }
         let me = self.clone();
         self.on_runtime(async move {
+            let commanding = me.commanding.read().await;
             let started: Value = loop {
                 me.connected().await;
                 me.sent().await;
@@ -626,6 +661,7 @@ impl Remote {
                 }
                 sleep(SOONEST).await;
             };
+            drop(commanding);
             me.finished(started["id"].as_str().unwrap_or_default(), started["conversation"].as_str().unwrap_or_default()).await
         }).await
     }
@@ -749,7 +785,7 @@ impl Remote {
     fn feed<T: Send + 'static, F: Future<Output = ()> + Send + 'static>(&self, work: impl FnOnce(mpsc::UnboundedSender<T>) -> F) -> Feed<T> {
         let (told, news) = mpsc::unbounded_channel();
         let mut work_on = tokio::task::JoinSet::new();
-        work_on.spawn_on(work(told), &self.runtime);
+        work_on.spawn_on(self.till_closed(work(told)), &self.runtime);
         unfold((news, work_on), |(mut news, work_on)| async move { Some((news.recv().await?, (news, work_on))) }).boxed_local()
     }
 
@@ -992,7 +1028,8 @@ impl Remote {
 
     pub async fn agents(self: &Arc<Self>) -> Result<Vec<(Agent, String)>, String> {
         let me = self.clone();
-        let agents: Vec<Value> = self.on_runtime(async move { me.client.get("agents").await }).await.map_err(|why| why.to_string())?;
+        let answer: Option<Answered<Vec<Value>>> = self.on_runtime(async move { Some(me.client.get("agents").await) }).await;
+        let agents = answer.unwrap_or_else(|| Ok(Vec::new())).map_err(|why| why.to_string())?;
         Ok(agents.iter().map(|agent| {
             let text = |name: &str| agent[name].as_str().unwrap_or_default().to_string();
             let texts = |name: &str| agent[name].as_array().into_iter().flatten().filter_map(|text| text.as_str().map(String::from)).collect();
@@ -1337,6 +1374,31 @@ pub mod tests {
         assert_eq!(remote.voice().speaker, "hall");
         assert!(sent.await.unwrap(), "what's sent meanwhile is run once it can be");
         assert_eq!(*w.assistant.asked.lock().unwrap(), ["[typed] hello"]);
+    }
+
+    // SRV-11
+    #[tokio::test]
+    async fn once_closed_what_was_asked_has_reached_it_and_nothing_goes_on() {
+        let w = world();
+        let (host, remote) = connected(&w).await;
+        w.assistant.holding.store(true, Ordering::SeqCst);
+        let sent = tokio::spawn({ let remote = remote.clone(); async move { remote.send_command(None, None, "hello").await } });
+        while remote.commanding.try_write().is_ok() { tokio::task::yield_now().await; }
+        remote.update_voice(|voice| voice.speaker = "hall".into());
+        let mut log = remote.follow_log();
+
+        remote.part().await;
+        remote.close();
+
+        assert_eq!(w.services.preferences.voice().speaker, "hall");
+        soon(|| w.assistant.asked.lock().unwrap().len() == 1).await;
+        sent.await.unwrap();
+        while log.next().await.is_some() {}
+        drop(log);
+        host.stop().await;
+        assert!(remote.view(None, None, None).await.listings.is_empty(), "nothing waits for it any more");
+        let remote = { let weak = Arc::downgrade(&remote); drop(remote); weak };
+        soon(|| remote.upgrade().is_none()).await;
     }
 
     // SRV-4

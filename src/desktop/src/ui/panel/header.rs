@@ -20,6 +20,7 @@ pub(super) struct Header {
     pub restore: Box<dyn Fn()>,
     pub chatting: bool,
     pub chat: Box<dyn Fn(bool)>,
+    pub hosts: host_switcher::HostSwitcher,
 }
 
 /// The panel’s handle for naming the current view and making its header the window’s title bar.
@@ -48,7 +49,7 @@ pub(super) struct Bar {
 }
 
 impl Component<Bar> for Header {
-    fn build(self, _: Rc<Scope>) -> (gtk::Widget, Bar) {
+    fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Bar) {
         let list_button = icon_button(icon::CONVERSATIONS, "");
         let close = icon_button(icon::CLOSE, "Close");
         let pop = icon_button(icon::POP_OUT, POP_OUT);
@@ -86,9 +87,10 @@ impl Component<Bar> for Header {
         let chat = gtk::ToggleButton::builder().child(&icon::new(icon::CHATS)).css_classes(["icon"]).tooltip_text("Chat")
             .active(self.chatting).visible(false).build();
         chat.update_property(&[gtk::accessible::Property::Label("Chat")]);
+        let (host, ()) = self.hosts.build(scope);
         let controls = [icon_button(icon::MINIMIZE, "Minimize"), icon_button(icon::MAXIMIZE, "Maximize"), icon_button(icon::QUIT, "Close the window")];
         let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), restore.clone().upcast(), versions.clone().upcast(),
-            chat.clone().upcast(), doing.clone().upcast(), pop.clone().upcast(), close.clone().upcast()];
+            chat.clone().upcast(), host, doing.clone().upcast(), pop.clone().upcast(), close.clone().upcast()];
         parts.extend(controls.iter().map(|button| button.clone().upcast()));
         let header = bar(&parts);
         let [minimize, maximize, quit] = &controls;

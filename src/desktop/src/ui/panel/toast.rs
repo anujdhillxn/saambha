@@ -12,6 +12,9 @@ use crate::ui::icon;
 use crate::ui::panel::widgets::icon_button;
 use crate::ui::theme;
 
+/// The most of a message shown: why a host can't be reached takes a few.
+const LINES: i32 = 3;
+
 /// An action offered on a toast (e.g. Undo).
 pub struct ToastAction {
     pub label: String,
@@ -38,7 +41,8 @@ pub struct Toast {
 impl Toast {
     /// A toast that dismisses itself after [duration].
     pub fn new(duration: Duration) -> Rc<Self> {
-        let message = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build();
+        let message = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End)
+            .wrap(true).wrap_mode(pango::WrapMode::WordChar).lines(LINES).build();
         let action_button = gtk::Button::builder().css_classes(["toast-action"]).visible(false).build();
         let close_button = icon_button(icon::QUIT, "Dismiss");
         close_button.add_css_class("toast-close");

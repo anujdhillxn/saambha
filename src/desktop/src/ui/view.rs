@@ -8,6 +8,7 @@ use crate::listings::{Listing, Overview, SideChat, TaskListing, TaskRun};
 use crate::tasks::Task;
 
 /// What the panel shows, at one moment.
+#[derive(Default)]
 pub struct View {
     /// The conversation open, the one beside the artifact if one is (None for New conversation or a task's view).
     pub current: Option<String>,

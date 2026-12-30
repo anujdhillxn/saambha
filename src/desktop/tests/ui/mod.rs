@@ -20,6 +20,8 @@ mod growing;
 use growing::*;
 mod messages;
 use messages::*;
+mod hosts;
+use hosts::*;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -73,7 +75,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 57] = [
+    let checks: [(&str, Check); 58] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -87,6 +89,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("the_smallest_window_keeps_the_conversations_width", the_smallest_window_keeps_the_conversations_width),
         ("the_models_pop_up_over_the_panel", the_models_pop_up_over_the_panel),
         ("the_header_names_the_conversation", the_header_names_the_conversation),
+        ("hosts_are_saved_and_removed_in_the_header", hosts_are_saved_and_removed_in_the_header),
         ("live_draft_stays_visible", live_draft_stays_visible),
         ("stubs_show_as_skeletons_till_filled", stubs_show_as_skeletons_till_filled),
         ("a_live_ref_follows_its_file_while_shown", a_live_ref_follows_its_file_while_shown),
@@ -146,7 +149,7 @@ pub(super) fn run() -> std::process::ExitCode {
             }
         }
     }
-    let alone: [(&str, LoneCheck); 10] = [
+    let alone: [(&str, LoneCheck); 11] = [
         ("a_scrolled_column_measures_only_its_height_at_a_width", a_scrolled_column_measures_only_its_height_at_a_width),
         ("a_long_waiting_message_stays_clear_of_the_live_steps", a_long_waiting_message_stays_clear_of_the_live_steps),
         ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
@@ -157,6 +160,7 @@ pub(super) fn run() -> std::process::ExitCode {
         ("a_conversations_subtasks_unfold_in_place", a_conversations_subtasks_unfold_in_place),
         ("a_tasks_runs_fill_the_view_and_grow", a_tasks_runs_fill_the_view_and_grow),
         ("a_rows_menu_is_built_when_opened", a_rows_menu_is_built_when_opened),
+        ("another_host_is_shown_in_place", another_host_is_shown_in_place),
     ];
     for (name, check) in alone {
         match check() {

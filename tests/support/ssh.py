@@ -10,6 +10,9 @@ root = Path(os.environ["SAAMBHA_TEST_HOST"])
 args = sys.argv[1:]
 with (root / "calls").open("a") as log:
     print(args, file=log)
+if os.environ.get("SAAMBHA_TEST_INITIAL") in args:
+    root = Path(os.environ["SAAMBHA_TEST_INITIAL_ROOT"])
+    os.environ["SAAMBHA_TEST_DEST"] = os.environ["SAAMBHA_TEST_INITIAL"]
 dest = args.index(os.environ["SAAMBHA_TEST_DEST"])
 while (root / "offline").exists():
     time.sleep(.05)

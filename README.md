@@ -41,13 +41,17 @@ Launch Saambha from your applications menu (or run `saambha`). First launch walk
 
 ### Use a Saambha running elsewhere
 
-Show the dot and chat of the Saambha on another machine, and run nothing else on this one:
+Switch between machines from the host button in the chat's header, which says **This machine** at first: add one by its SSH destination (`[user@]host`), with a name, port or program there if you like, then pick it. Everything shown is then that machine's, till you pick another; those you add are kept for next time. If one can't be reached, a message says why and the one shown stays.
+
+It needs Saambha installed there and SSH access with a key, to a host `ssh` already knows (connect once in a terminal first). It starts the server there if it isn't running, which goes on when you switch away or quit, and reconnects by itself when the connection drops.
+
+To show the Saambha on another machine from the start, and run nothing else on this one:
 
 ```bash
 saambha --ssh <[user@]host>
 ```
 
-It needs Saambha installed there and SSH access, best with a key, as it signs in more than once. It starts the server there if it isn't running (which goes on when you quit), and reconnects by itself when the connection drops. Add `--remote-port <port>` or `--remote-bin <path>` if Saambha's port or program there isn't the usual one, and `--ssh-bin <path>` for an `ssh` of your own.
+Add `--remote-port <port>` or `--remote-bin <path>` if Saambha's port or program there isn't the usual one, and `--ssh-bin <path>` for an `ssh` of your own.
 
 For a server you reach some other way, give its address and a copy of its `ca.pem`:
 

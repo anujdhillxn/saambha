@@ -157,6 +157,13 @@ impl ChatWindow {
         self.keep(true, None);
     }
 
+    /// Shows [chat] in place of the one in the window.
+    pub fn replace(&self, chat: &impl IsA<gtk::Widget>) {
+        let window = self.window.borrow().as_ref().expect("chat in window").clone();
+        GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+        window.set_child(Some(chat));
+    }
+
     /// Takes the chat out of the window and releases its rendering surface.
     pub fn hide(&self) {
         let window = self.window.take().expect("chat in window");

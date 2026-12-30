@@ -746,6 +746,34 @@ def main(pid, command, *args):
                             return 1
                 group = group.get_parent()
         return 1
+    if command == "host-labels":
+        # Only the inline form under Host, excluding the saved rows and chat toasts.
+        for host in everything(root):
+            if host.get_role_name() not in BUTTONS or host.get_name() != "Host":
+                continue
+            for node in showing(host):
+                if node.get_role_name() not in BUTTONS or not (node.get_name() or "").startswith("Add"):
+                    continue
+                form = node.get_parent()
+                while form and form != host:
+                    children = list(showing(form))
+                    if any(n.get_editable_text_iface() for n in children):
+                        for child in children:
+                            if child.get_role_name() in ("label", "alert", "static") and child.get_name():
+                                print(child.get_name())
+                        return 0
+                    form = form.get_parent()
+        return 1
+    if command == "host-field":
+        for node in everything(root):
+            field = node.get_editable_text_iface()
+            if not field:
+                continue
+            labels = [node.get_name(), node.get_description(), *node.get_attributes().values()]
+            print(labels)
+            if args[0] in " ".join(filter(None, labels)).lower():
+                return 0 if field.set_text_contents(args[1]) else 1
+        return 1
     if command == "search-text":
         activate(pid, root)
         for node in everything(root):
