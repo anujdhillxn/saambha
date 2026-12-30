@@ -14,6 +14,15 @@ pub fn repo(root: &Path) -> PathBuf {
     root.ancestors().nth(2).expect("the repo").to_path_buf()
 }
 
+pub fn home() -> PathBuf {
+    std::env::home_dir().expect("a home folder")
+}
+
+pub fn runtime_dir() -> PathBuf {
+    let dir = |name| std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    dir("XDG_RUNTIME_DIR").or_else(|| dir("XDG_CACHE_HOME")).unwrap_or_else(|| home().join(".cache"))
+}
+
 /// Clear the variables set by this run before restarting with fresh flags.
 pub static OWN_VARS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
@@ -36,8 +45,10 @@ pub fn set_vars(overrides: Overrides, defaults: Overrides, is_set: impl Fn(&str)
     own
 }
 
+pub const SERVER: &str = "server";
+
 /// The commands that settings can follow, as well as go before.
-const SETTINGS_AFTER: [&str; 2] = ["settings", "listen"];
+const SETTINGS_AFTER: [&str; 3] = [SERVER, "settings", "listen"];
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
@@ -74,6 +85,14 @@ pub fn from_args(args: &[String]) -> Result<Args, String> {
         }
     }
     Ok(read)
+}
+
+pub(crate) fn restart_args(mut args: Vec<String>, headless: bool) -> Vec<String> {
+    let says_so = from_args(&args).is_ok_and(|read| read.rest.first().is_some_and(|command| command == SERVER));
+    if headless && !says_so {
+        args.insert(0, SERVER.into());
+    }
+    args
 }
 
 /// A setting's value, read from its SAAMBHA_<NAME> override.
@@ -502,6 +521,30 @@ mod tests {
                     &["restart", "--port", "9000"], &["status", "--port"]] {
             assert_eq!(read(own), args(&[], own));
         }
+    }
+
+    // SRV-1
+    #[test]
+    fn a_server_takes_settings_a_conversation_and_a_prompt_on_either_side() {
+        let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap();
+        let expected = Args {
+            overrides: pairs(&[("SAAMBHA_PORT", "1")]), open_conversation: "c1".into(), prompt: "carry on".into(), rest: vec!["server".into()],
+        };
+
+        assert_eq!(read(&["--port", "1", "--open-conversation=c1", "--prompt", "carry on", "server"]), expected);
+        assert_eq!(read(&["server", "--port", "1", "--open-conversation", "c1", "--prompt=carry on"]), expected);
+        assert_eq!(read(&["--port", "1", "server", "--open-conversation", "c1", "--prompt", "carry on"]), expected);
+    }
+
+    // SRV-2
+    #[test]
+    fn a_headless_restart_stays_headless_and_a_desktops_is_left_as_asked() {
+        let restart = |args: &[&str], headless| restart_args(args.iter().map(|arg| arg.to_string()).collect(), headless);
+
+        assert_eq!(restart(&[], true), ["server"]);
+        assert_eq!(restart(&["--prompt", "server"], true), ["server", "--prompt", "server"]);
+        assert_eq!(restart(&["--port", "9000", "server"], true), ["--port", "9000", "server"]);
+        assert_eq!(restart(&["--port", "9000"], false), ["--port", "9000"]);
     }
 
     // CMD-7

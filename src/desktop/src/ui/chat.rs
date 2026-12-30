@@ -30,15 +30,6 @@ pub fn when(time: f64, now: &DateTime) -> String {
     then.format(format).expect("a valid format").into()
 }
 
-/// A conversation's name in the list: the [title] the model gave it, else what the user started it
-/// with, [first_said] (read only when there's no title).
-pub fn title(title: &str, first_said: impl FnOnce() -> Option<String>) -> String {
-    if !title.is_empty() {
-        return title.to_string();
-    }
-    first_said().map(|said| said.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
-}
-
 /// How full the model's context is, as the bar under the command field shows it.
 #[derive(Debug, PartialEq)]
 pub struct Fill {
@@ -269,16 +260,6 @@ mod tests {
         let usage = Usage { cost_usd: 0.01, ..Usage::default() };
         let entries = [Entry { usage: Some(usage.clone()), ..exchange(at(15, 5, 10), "hi", "Hi") }];
         assert_eq!(rows(&entries, None, &now())[2], Row::Steps(Vec::new(), Some(usage)));
-    }
-
-    #[test]
-    fn a_conversation_is_named_by_what_it_started_with() {
-        assert_eq!(title("", || Some("play\n  some   music".into())), "play some music");
-    }
-
-    #[test]
-    fn a_conversation_is_named_by_its_title_once_it_has_one() {
-        assert_eq!(title("Turning it up", || unreachable!("the first exchange isn't read")), "Turning it up");
     }
 
     #[test]

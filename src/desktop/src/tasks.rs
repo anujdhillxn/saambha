@@ -10,8 +10,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gtk::glib;
-
 use crate::agent::Assistant;
 use crate::agent::preferences::Picks;
 
@@ -162,7 +160,7 @@ fn unit_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 
 /// What the command line [runs] asks Saambha as the task [name], if that's what it does.
 fn asked(runs: &str, name: &str) -> Option<String> {
-    let words: Vec<String> = glib::shell_parse_argv(runs).ok()?.iter().map(|word| word.to_string_lossy().into_owned()).collect();
+    let words = shlex::split(runs)?;
     let after = words.windows(2).position(|pair| pair == ["command", "run"])? + 2;
     let run = crate::cli::run(&words[after..]).ok()?;
     (run.body["task"] == name).then(|| run.body["text"].as_str().map(String::from)).flatten()

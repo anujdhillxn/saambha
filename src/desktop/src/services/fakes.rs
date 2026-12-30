@@ -356,7 +356,7 @@ pub fn picks(harness: &str, model: &str, effort: &str) -> crate::agent::preferen
 pub async fn titles(w: &World, n: usize) -> Vec<(String, String)> {
     let titled = || {
         let mut titled: Vec<(String, String)> = w.services.history.summaries().iter()
-            .map(|c| (c.session.clone(), crate::ui::chat::title(&c.title, || w.services.history.first_said(&c.session)))).collect();
+            .map(|c| (c.session.clone(), crate::titles::shown(&c.title, || w.services.history.first_said(&c.session)))).collect();
         titled.sort();
         titled
     };

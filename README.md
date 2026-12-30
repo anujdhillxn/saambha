@@ -46,3 +46,8 @@ Contributors can install missing dependencies, build, and start the desktop app 
 ```bash
 ./dev-setup.sh
 ```
+
+## Docs
+
+- [CLI & headless server](docs/cli.md) — running `saambha server`, building without GTK (`--no-default-features`), and all CLI subcommands.
+- [Local HTTPS API](docs/api.md) — endpoints, loopback TLS auth, and OpenAPI schema reference.

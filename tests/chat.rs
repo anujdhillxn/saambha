@@ -865,3 +865,6 @@ fn check_settings(app: &App, what: &str) {
             "{what}; expected agent command without either startup variable but with CLI claude-bin and environment port; got {line}");
     }
 }
+
+#[path = "chat/server.rs"]
+mod server;

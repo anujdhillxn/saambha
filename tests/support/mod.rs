@@ -218,6 +218,15 @@ impl App {
         App::launch(work, harness, &env, lease, false, &args).await
     }
 
+    pub async fn server(history: &[Value], extra: &[(&str, &str)], args: &[&str]) -> App {
+        App::launch(prepare_work(history), "claude", extra, None, false, args).await
+            .unwrap_or_else(|e| panic!("SRV-1: {args:?} without display expected HTTPS /status 200; exit {:?}, {}", e.exited, e.report))
+    }
+
+    pub fn exit_status(&mut self) -> Option<std::process::ExitStatus> {
+        self.process.try_wait().unwrap()
+    }
+
     /// Starts it, then waits for its API to answer, or with [on_desktop], for something of it on the accessibility bus.
     async fn launch(work: tempfile::TempDir, harness: &'static str, extra: &[(&str, &str)], lease: Option<display::DisplayLease>, on_desktop: bool, args: &[&str]) -> Result<App, StartFailure> {
         let dir = work.path();
@@ -247,6 +256,9 @@ impl App {
         ];
         let mut command = Command::new(binary());
         command.args(args);
+        if lease.is_none() && args.contains(&"server") {
+            command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("XDG_RUNTIME_DIR");
+        }
         // A test's own stand-ins for system commands come first.
         if dir.join("test-bin").is_dir() { command.env("PATH", format!("{}:{}", path("test-bin"), std::env::var("PATH").unwrap())); }
         // Only these settings: none inherited from a Saambha this runs under.
@@ -657,7 +669,7 @@ pub fn running(pid: i32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.split_whitespace().nth(2) != Some("Z"))
 }
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 

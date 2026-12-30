@@ -68,6 +68,8 @@ jobs:
         working-directory: src/json-blocks-gtk
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: src/desktop
+      - run: cargo clippy --no-default-features --all-targets -- -D warnings
+        working-directory: src/desktop
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: tests
 
@@ -93,6 +95,8 @@ jobs:
       - run: cargo test
         working-directory: src/json-blocks-gtk
       - run: xvfb-run -a cargo test # a display for tests/ui.rs
+        working-directory: src/desktop
+      - run: cargo test --no-default-features
         working-directory: src/desktop
 
   build:

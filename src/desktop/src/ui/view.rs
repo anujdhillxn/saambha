@@ -273,7 +273,7 @@ pub(super) fn gather(conversations: &[Summary], first: &First, page: Option<Page
           current: Option<String>, viewing: Option<&str>, context: Option<Context>, worker: Option<Worker>) -> View {
     let name = |summary: &Summary| match tasks.iter().find(|task| task.runs.contains(&summary.session)) {
         Some(task) => task_title(&task.name),
-        None => crate::ui::chat::title(&summary.title, || (first.said)(&summary.session)),
+        None => crate::titles::shown(&summary.title, || (first.said)(&summary.session)),
     };
     let started = |runs: &[String]| crate::subtasks::started_from(runs, &subtasks.parents);
     let started_at = |session: &str| conversations.iter().find(|c| c.session == session).map_or(0.0, |c| c.first_at);
