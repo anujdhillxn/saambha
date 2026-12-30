@@ -31,7 +31,8 @@ x-invariants:
   API-11: >-
     GET /status returns the live runtime snapshot: ok (true), open (open conversation ID or null),
     new_picks ({harness, model, effort} for a new conversation), listening, speaking, model_cold, working,
-    drafts, running, waiting, unsteerable, watching, titled, artifacts, refreshed, and branch_failures.
+    drafts, running, waiting, unsteerable, watching, titled, artifacts, refreshed, changes, and
+    branch_failures.
   API-12: >-
     Waiting messages and desktop speech are controlled over HTTP: POST /waiting/{id}/steer steers the
     active run with that waiting message (404 if unknown, 409 if the active run cannot be steered); DELETE /waiting/{id} removes a waiting message
@@ -113,6 +114,33 @@ x-invariants:
     returns its Slot JSON (400 if missing or outside allowed folders, 422 if invalid component).
     GET /logs with optional ?offset=<u64> returns {"text": "<string>", "offset": <u64>}, reading the tail
     backlog when offset is omitted or from offset (resetting to 0 after rotation).
+  API-18: >-
+    GET /events streams live runtime status snapshots over Server-Sent Events (200, Content-Type:
+    text/event-stream, Cache-Control: no-cache, loopback-only under API-2). On connect it immediately emits
+    event: status whose data is the GET /status JSON snapshot (API-11), then emits event: status on each
+    status change without polling, and sends periodic SSE comment keepalives while idle.
+  API-19: >-
+    POST /providers/{name}/stream runs any registered <skill>.<provider> (streaming or one-shot) with the
+    optional JSON body (default {}) and streams its output over Server-Sent Events (text/event-stream,
+    Cache-Control: no-cache). Unregistered providers return 404 and invalid JSON bodies return 422 before
+    streaming starts. Each valid JSON output value is emitted as event: data with {"data": <json>}; an
+    invalid output line or provider failure is emitted as event: error with {"detail": "<why>"}. The stream
+    closes when the provider exits, and disconnecting stops the provider process tree.
+  API-20: >-
+    GET /refs/stream?path=<file> watches a live ref file inside the allowed skills or refs folders over
+    Server-Sent Events (text/event-stream, Cache-Control: no-cache). Missing path or a path whose target
+    (or parent directory when the file does not exist yet) resolves outside the allowed folders returns 400
+    before streaming starts. On connect it immediately emits event: ref with the validated Slot JSON (or
+    event: error with {"detail": "<why>"} if missing, unreadable, or invalid), then watches the file and
+    its parent directory (including atomic renames and recreations) without polling, emitting event: ref on
+    valid updates or event: error when invalid or removed, and stops watching on disconnect.
+  API-21: >-
+    GET /logs/stream with optional ?offset=<u64> tails the log file over Server-Sent Events
+    (text/event-stream, Cache-Control: no-cache). An invalid offset returns 400 before streaming starts. On
+    connect it immediately emits event: log with {"text": "<string>", "offset": <u64>} when initial text is
+    present from offset (or the tail backlog when omitted, resetting to 0 after rotation, matching GET
+    /logs), then watches the log file and its parent directory (handling rotation) without polling, emitting
+    event: log for each appended chunk or rotation, and stops watching on disconnect.
 paths:
   /commands:
     post:
@@ -257,6 +285,7 @@ paths:
                   - titled
                   - artifacts
                   - refreshed
+                  - changes
                   - branch_failures
                 properties:
                   ok: { const: true }
@@ -312,7 +341,17 @@ paths:
                   refreshed:
                     type: object
                     additionalProperties: { type: integer }
+                  changes: { type: integer }
                   branch_failures: { type: integer }
+  /events:
+    get:
+      summary: Server-Sent Events stream of live GET /status snapshots (API-18).
+      responses:
+        "200":
+          description: "SSE stream emitting event: status with the GET /status JSON payload on connect and on each change."
+          content:
+            text/event-stream:
+              schema: { type: string }
   /open:
     put:
       summary: Set the open conversation (API-5).
@@ -1159,6 +1198,27 @@ paths:
         "400": { description: Streaming-only provider }
         "404": { description: Unregistered provider }
         "500": { description: Provider failed }
+  /providers/{name}/stream:
+    post:
+      summary: Runs any registered skill data provider <skill>.<provider> and streams values over SSE (API-19).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {}
+      responses:
+        "200":
+          description: 'SSE stream emitting event: data ({"data": <json>}) and event: error ({"detail": "<why>"}).'
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "404": { description: Unregistered provider }
+        "422": { description: Invalid JSON body }
   /refs:
     get:
       summary: Reads and validates a live ref JSON file within allowed folders (API-17).
@@ -1174,6 +1234,21 @@ paths:
               schema: { type: object }
         "400": { description: Missing path or path outside allowed folders }
         "422": { description: File is not a valid component }
+  /refs/stream:
+    get:
+      summary: Watches a live ref JSON file within allowed folders and streams updates over SSE (API-20).
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 'SSE stream emitting event: ref (Slot JSON) and event: error ({"detail": "<why>"}).'
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "400": { description: Missing path or path outside allowed folders }
   /logs:
     get:
       summary: Reads log text from the given byte offset, or the tail backlog when omitted (API-17).
@@ -1191,6 +1266,20 @@ paths:
                 properties:
                   text: { type: string }
                   offset: { type: integer, minimum: 0 }
+  /logs/stream:
+    get:
+      summary: Tails the log file over Server-Sent Events from offset or tail backlog (API-21).
+      parameters:
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: 'SSE stream emitting event: log ({"text": "<string>", "offset": <u64>}).'
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "400": { description: Invalid offset }
 components:
   schemas:
     Picks:
