@@ -66,7 +66,7 @@ impl Tasks {
     }
 
     /// Lists the tasks: each one's name, when its latest run finished (or that it's running or paused), a dot
-    /// if a run finished since it was last opened, and a switch for its timer.
+    /// if a run finished since it was last opened, and a switch for its schedule.
     pub(super) fn update(&self, activity: &Activity, tasks: Vec<TaskListing>, current: Option<&str>, viewing: Option<&str>) {
         let listed: Vec<_> = tasks.into_iter().map(|task| ListedTask::of(task, activity)).collect();
         let unread = listed.iter().any(|task| task.last.is_some_and(|last| self.unseen(&task.name, last)));

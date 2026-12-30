@@ -15,10 +15,10 @@ fn full_world() -> World {
         let parents: serde_json::Map<_, _> = (0..23).map(|i| (format!("sub{i:02}"), json!("chat59")))
             .chain((0..12).map(|i| (format!("nested{i:02}"), json!("run29")))).collect();
         std::fs::write(dir.join("subtasks.json"), json!(parents).to_string()).unwrap();
-        for i in 0..40 {
-            std::fs::write(dir.join(format!("tasks/task-{i:02}.session")), "").unwrap();
-        }
-        std::fs::write(dir.join(format!("tasks/{TASK}.session")), (0..30).map(|i| format!("run{i:02}\n")).collect::<String>()).unwrap();
+        let database = dir.join("saambha.sqlite3");
+        rusqlite::Connection::open(&database).unwrap().execute_batch(&(0..40).map(|i| format!(
+            "INSERT INTO tasks(name, schedule, prompt, enabled, created_at, updated_at) VALUES ('task-{i:02}', '@daily', 'x', 0, 1.0, 1.0);")).collect::<String>()).unwrap();
+        seed_runs(&database, TASK, (0..30).map(|i| format!("run{i:02}")));
     });
     show_listing(&w, true);
     settle(&w);

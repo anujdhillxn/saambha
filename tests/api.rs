@@ -2,6 +2,7 @@
 mod support;
 mod streams;
 mod remote;
+mod scheduler;
 use support::{App,HERE,LAN,word};
 use serde_json::{Value,json};
 

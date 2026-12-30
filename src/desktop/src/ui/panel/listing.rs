@@ -17,7 +17,7 @@ pub(super) struct ListedTask {
     pub(super) running_sessions: Vec<String>,
     /// When its latest finished run ran.
     pub(super) last: Option<f64>,
-    /// Whether its timer is on, if it has one.
+    /// Whether its schedule is on, if it has one.
     pub(super) on: Option<bool>,
     pub(super) running: bool,
     pub(super) mark: Mark,
@@ -234,7 +234,7 @@ mod tests {
     use crate::listings::SubtaskRun;
 
     fn news(subtasks: &[&str]) -> TaskListing {
-        let task = crate::tasks::Task { name: "news".into(), on: Some(true), runs: vec!["news-1".into()], running: false, about: Default::default() };
+        let task = crate::tasks::Task { name: "news".into(), on: Some(true), runs: vec!["news-1".into()], running: false, about: Default::default(), plan: Default::default() };
         TaskListing { task, last: Some(1.0), subtasks: subtasks.iter().map(|a| (*a).into()).collect() }
     }
 

@@ -23,7 +23,7 @@ pub struct Entry {
     /// Only shown in the chat.
     pub details: String,
     pub session: String,
-    /// Whether Saambha sent it itself (a task's timer, the prompt it restarted with), not the user: then
+    /// Whether Saambha sent it itself (a scheduled task's, the prompt it restarted with), not the user: then
     /// only its reply is shown.
     pub automatic: bool,
     /// The command offered next (see reply::Reply).

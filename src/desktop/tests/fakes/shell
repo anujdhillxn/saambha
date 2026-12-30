@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake `sh -c <command>`: runs nothing, but logs its arguments, a line each, to shell_calls in the folder it's
+# run in, where it reads shell_mode:
+#   fail   says "no jobs" on stderr and exits 3
+#   leave  leaves a process running that holds its output open
+set -euo pipefail
+printf '%s\n' "$@" >> shell_calls
+case "$(cat shell_mode 2>/dev/null || true)" in
+    fail) echo "no jobs" >&2; exit 3 ;;
+    leave) sleep 5 & ;;
+esac

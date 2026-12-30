@@ -16,6 +16,7 @@ use crate::agent::{Answer, Assistant, Context, Event, EventHandler, Options};
 use crate::history::ChatHistory;
 use crate::logs::LogFile;
 use crate::open_conversation::OpenConversation;
+use crate::services::shell::Shell;
 use crate::services::{How, Services, Source};
 use crate::status::{Status, Step};
 use crate::voice_input::whisper::Transcriber;
@@ -205,15 +206,31 @@ impl Transcriber for FakeTranscriber {
     }
 }
 
-pub struct NoTimers;
+/// Runs nothing.
+#[derive(Default)]
+pub struct FakeShell {
+    /// Each command it was given, and where to run it.
+    pub ran: Mutex<Vec<(String, Option<String>)>>,
+    /// The command that fails, at once.
+    pub failing: Mutex<Option<&'static str>>,
+    /// While set, every other command waits for [hold] before it ends.
+    pub holding: AtomicBool,
+    pub hold: tokio::sync::Notify,
+}
 
-impl crate::tasks::Timers for NoTimers {
-    fn list(&self) -> Vec<(String, bool)> {
-        Vec::new()
-    }
-
-    fn set(&self, _: &str, _: bool) -> Result<(), String> {
-        Ok(())
+impl Shell for Arc<FakeShell> {
+    fn run<'a>(&'a self, command: &'a str, cwd: Option<&'a str>) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let held = self.hold.notified();
+            self.ran.lock().unwrap().push((command.into(), cwd.map(String::from)));
+            if *self.failing.lock().unwrap() == Some(command) {
+                return Err("exit status: 3".into());
+            }
+            if self.holding.load(Ordering::SeqCst) {
+                held.await;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -226,6 +243,7 @@ pub struct World {
     /// Every agent's; their repo is <dir>/saambha, once a test makes it (agents::team::tests::repo).
     pub agent: Arc<FakeAssistant>,
     pub speaker: Arc<FakeSpeaker>,
+    pub shell: Arc<FakeShell>,
     pub transcript: Arc<Mutex<Result<String, String>>>,
     pub uploads: Arc<Mutex<Vec<Vec<u8>>>>,
     pub now: Arc<AtomicU64>,
@@ -270,6 +288,7 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
             Agent { name: "claude", assistant: claude.clone(), model: "haiku".into(),
                     models: Models::Listed(vec!["haiku".into()]), efforts: &["low"], binary: None },
         ], "builtin", "off", preferences.clone()).unwrap();
+    let shell = Arc::new(FakeShell::default());
     let titler = Arc::new(crate::titles::Titler { chat: titles.clone() });
     let db = crate::database::tests::database(dir.path());
     let settings = crate::settings::Settings::new(dir.path(), dir.path(), |key| match key {
@@ -294,21 +313,22 @@ pub fn world_in(dir: tempfile::TempDir) -> World {
         new_conversation_id: Box::new(move || format!("conv-{}", conversations.fetch_add(1, Ordering::SeqCst) + 1)),
         replies: Default::default(),
         history: ChatHistory::new(db.clone(), clock.clone()),
-        artifacts: crate::artifacts::Artifacts::new(db, 50, clock.clone()),
+        artifacts: crate::artifacts::Artifacts::new(db.clone(), 50, clock.clone()),
         artifact_chats: crate::artifact_chats::ArtifactChats::new(dir.path().join("artifact_chats.json")),
         titler,
         log: LogFile::new(dir.path().join("saambha.log"), 1000),
         transcriber: Box::new(FakeTranscriber { result: transcript.clone(), uploads: Arc::clone(&uploads) }),
-        tasks: crate::tasks::Tasks::new(dir.path().join("tasks"), {
+        tasks: crate::tasks::Tasks::new(db.clone(), {
             let (assistant, claude) = (assistant.clone(), claude.clone());
             Box::new(move |picks| Ok(if picks.harness == "claude" { claude.clone() } else { assistant.clone() } as Arc<dyn crate::agent::Assistant>))
-        }, Box::new(NoTimers)),
+        }, clock.clone()),
+        shell: Box::new(shell.clone()),
         runs,
         commands: Default::default(),
         watches,
         restart: Box::new(move |args| restarted_with.lock().unwrap().push(args)),
     });
-    World { services, assistant, claude, agent, speaker, transcript, uploads, now, ollama, restarts, titles, dir }
+    World { services, assistant, claude, agent, speaker, shell, transcript, uploads, now, ollama, restarts, titles, dir }
 }
 
 impl World {

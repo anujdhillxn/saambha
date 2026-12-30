@@ -31,6 +31,7 @@ use crate::agent::model::activity::{self, HeavyTaskDetector};
 use crate::agent::model::ollama::OllamaClient;
 use crate::agent::model::warden::ModelWarden;
 use crate::services::Services;
+use crate::services::shell::Sh;
 use crate::settings::Settings;
 use crate::status::Status;
 use crate::voice_output::narrator::Narrator;
@@ -259,10 +260,11 @@ pub fn services(settings: &Settings, headless: bool) -> Result<Arc<Services>, St
         reply_tries: settings.reply_tries,
         auto_compact: auto_compact.clone(),
         harnesses,
-        tasks: crate::tasks::Tasks::new(settings.tasks_dir.clone(), {
+        tasks: crate::tasks::Tasks::new(database.clone(), {
             let (settings, auto_compact) = (settings.clone(), auto_compact.clone());
             Box::new(move |picks| harness(&settings, &picks.harness, fixed(picks.clone()), &auto_compact, &skills_dir))
-        }, Box::new(crate::tasks::Systemd { prefix: settings.task_timers.clone(), units: crate::settings::home().join(".config/systemd/user") })),
+        }, now),
+        shell: Box::new(Sh { binary: "sh".into() }),
         runs: crate::runs::Runs::new(status.clone()),
         commands: Default::default(),
         watches: crate::watches::Watches::new(status.clone()),
@@ -292,13 +294,15 @@ pub fn services(settings: &Settings, headless: bool) -> Result<Arc<Services>, St
     }))
 }
 
-/// Starts serving on the current runtime: the services, which the dot shows and asks things of too.
+/// Starts serving on the current runtime: the services, which the dot shows and asks things of too, and the
+/// scheduled tasks, whose commands can ask things of them once it does.
 pub async fn start(settings: &Settings, services: Arc<Services>) -> Result<(), String> {
     let tls = https::tls(&settings.cert_file, &settings.key_file)?;
     let address = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, settings.port));
     let listener = TcpListener::bind(address).await.map_err(|e| format!("Can't serve on port {}: {e}", settings.port))?;
     log::info!("Starting on https://127.0.0.1:{} with the {} harness", settings.port, settings.harness);
     tokio::spawn(https::serve(listener, tls, api::router(services.clone())));
+    tokio::spawn(services.clone().keep_schedule());
     if let Some(warden) = model_warden(settings, &services) {
         warden.start(Duration::from_secs(settings.heavy_check_interval));
     }

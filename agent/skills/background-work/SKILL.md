@@ -7,9 +7,14 @@ description: Scheduled tasks, alarms and reminders, watches that wait for a comm
 
 ## Scheduled tasks
 
-For anything to run on a schedule and report back (e.g. "check X every hour"), make a task named <name> (lowercase, dashes): a systemd user timer ~/.config/systemd/user/saambha-task-<name>.timer with a matching .service (its Description= a sentence on what the task does: the chat shows it at the top of the task, with the schedule and command; no apostrophes in ExecStart) whose ExecStart is `<saambha> commands run --task <name> [--agent <agent>] <what to do>` (`--agent` has one of the agents `saambha agents` lists do it), then `systemctl --user daemon-reload && systemctl --user enable --now saambha-task-<name>.timer`. Each task run starts a new conversation linked from the task under Tasks in the chat, with an on/off switch. For frequent checks, have the service run a cheap script first that only calls `saambha commands run --task <name>` when there's something new (see the job-search skill's check.sh).
+For anything to run on a schedule and report back (e.g. "check X every hour"), make a task named <name> (lowercase letters, digits and dashes), which Saambha runs itself, from then on:
 
-`<saambha>` is the full path of the `saambha` command, as your system prompt gives it: systemd doesn't look in your PATH.
+- `saambha tasks add <name> --schedule "<schedule>" --description "<a sentence on what it does>" --prompt "<what to do>" [--agent <agent>]`: at each slot, does it in a new conversation linked from the task under Tasks in the chat, where it can also be switched off. `--agent` has one of the agents `saambha agents` lists do it.
+- `saambha tasks add <name> --schedule "<schedule>" --description "<sentence>" --exec "<shell command>" [--cwd <dir>]`: runs the command instead. For frequent checks, make it a cheap script that only calls `<saambha> commands run --task <name> <what to do>` when there's something new (see the job-search skill's check.sh): that run is linked from the task too. `<saambha>` is the full path of the `saambha` command, as your system prompt gives it: the script may not have it in its PATH.
+
+The schedule is a cron expression in local time (`"30 9 * * mon-fri"`, `"*/10 * * * *"`), `@hourly`, `@daily`, `@weekly`, or `@every <N><s|m|h>`. A slot that comes while the task still runs is skipped. One missed while Saambha wasn't running is caught up on once at its next start, unless the task has `--catch-up false`.
+
+`saambha tasks list` and `saambha tasks get <name>` show the tasks and their runs. `saambha tasks set <name>` changes one, with the flags of `add` (`--on false` pauses it, `--agent none` and `--cwd none` clear those), `saambha tasks run <name>` runs it now, and `saambha tasks delete <name>` removes it, keeping its conversations.
 
 ## Alarms and reminders
 

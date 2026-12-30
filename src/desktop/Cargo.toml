@@ -6,7 +6,7 @@ description = "Saambha: a highly optimized agentic harness for the Linux desktop
 
 [features]
 default = ["ui"]
-ui = ["dep:gdk4-x11", "dep:gtk", "dep:json-blocks-gtk"]  # the dot and chat panel: without it, Saambha is only the server
+ui = ["dep:gdk4-x11", "dep:gtk", "dep:json-blocks-gtk", "dep:shlex"]  # the dot and chat panel: without it, Saambha is only the server
 
 [dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "multipart", "tokio"] }
@@ -26,7 +26,7 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 rustls-platform-verifier = "=0.7.1"  # MCP servers' HTTPS, checked against the system's certificates
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip"] } # the history finds an exchange by its time
-shlex = "=2.0.1"  # the command lines in tasks' units
+shlex = { version = "=2.0.1", optional = true }  # what's run on the machine --ssh reaches
 tempfile = "=3.27.0"  # files made whole before they take their place, and the hotkey's recordings, for whisper to read
 tokio = { version = "=1.53.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
