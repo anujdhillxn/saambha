@@ -62,8 +62,8 @@ How scheduled tasks (`saambha commands run --task <name> [--agent <agent>] ...`)
   `@every <N><s|m|h>` with duration at least `1s`. `about.schedule` formats common schedules in plain words
   (such as `Daily at HH:MM`, `Hourly`, `Every N minutes`, `Every N hours`, `Every N seconds`) and falls back
   to the raw schedule expression. Invalid schedule expressions are rejected with `400`.
-- **TASK-9** The in-process scheduler runs in `saambha server` and desktop local-server mode, and does not run
-  in `--connect` or `--ssh` UI-only clients (SRV-4, SRV-7). An enabled task fires when `now >= next_run_at`
+- **TASK-9** Scheduled tasks fire in `saambha server` and desktop local-server mode, and do not fire in
+  `--connect` or `--ssh` UI-only clients (SRV-4, SRV-7). An enabled task fires when `now >= next_run_at`
   and persists the next future `next_run_at` in SQLite. On server startup, if an enabled task has
   `next_run_at <= now`, it fires once when `catch_up` is `true` and advances `next_run_at` to the next future
   slot, or skips straight to the next future slot without firing when `catch_up` is `false`. If a task is
