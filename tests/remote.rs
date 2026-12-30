@@ -33,10 +33,37 @@ async fn shown(ui:&App,what:&str,why:&str){
         "{why}: expected {what} on client, got {:?}, {}",ui.on_screen().await,ui.report());
 }
 
-fn isolated(ui:&App){
-    assert!(!ui.path(HISTORY_DATABASE).exists(),"SRV-4: --connect created a local history database");
-    let address=ui.url.trim_start_matches("https://");
-    assert!(std::net::TcpStream::connect(address).is_err(),"SRV-4: --connect unexpectedly accepting connections at {address}");
+fn isolated(ui: &App, mode: &str) {
+    use std::{collections::HashSet, fs, io::ErrorKind};
+
+    let pid = ui.pid();
+    assert!(!ui.path(HISTORY_DATABASE).exists(), "{mode}: UI {pid} created a local history database");
+
+    // A parallel server or the SSH child can claim the unused client port.
+    // Match listening socket inodes only against descriptors owned by the UI.
+    let mut sockets = HashSet::new();
+    let fail = |e| panic!("{mode}: cannot check TCP listeners for UI {pid}: {e}");
+    for entry in fs::read_dir(format!("/proc/{pid}/fd")).unwrap_or_else(fail) {
+        let fd = entry.unwrap_or_else(|e| panic!("{mode}: cannot enumerate UI {pid} descriptors: {e}"));
+        match fs::read_link(fd.path()) {
+            Ok(target) => { sockets.insert(target); }
+            Err(e) if e.kind() == ErrorKind::NotFound => continue, // closed since enumeration
+            Err(e) => panic!("{mode}: cannot inspect UI {pid} descriptor {fd:?}: {e}"),
+        }
+    }
+    for table in ["tcp", "tcp6"] {
+        let rows = fs::read_to_string(format!("/proc/{pid}/net/{table}"))
+            .unwrap_or_else(|e| panic!("{mode}: cannot inspect UI {pid} {table} listeners: {e}"));
+        for row in rows.lines().skip(1) {
+            let fields: Vec<_> = row.split_whitespace().collect();
+            assert!(fields.len() >= 10, "{mode}: unexpected {table} socket row: {row}");
+            if fields[3] == "0A" {
+                let socket = format!("socket:[{}]", fields[9]);
+                assert!(!sockets.contains(std::path::Path::new(&socket)),
+                    "{mode}: expected no TCP listener, UI {pid} owns {table} listener {} ({socket})", fields[1]);
+            }
+        }
+    }
 }
 
 /// SRV-4, SRV-5, SRV-6
@@ -54,7 +81,7 @@ async fn resync_open_chat(){
     let path=format!("/conversations/{id}/exchanges");
     let page=get(&a,"SRV-4",&path).await;
     assert!(page.to_string().contains(&prompt),"SRV-4: expected prompt {prompt} on server in {id}, got {page}");
-    isolated(&ui);
+    isolated(&ui, "SRV-4: --connect");
     let work=a.stop();
     shown(&ui,"Reconnecting…","SRV-6: stopped server").await;
     let after=word();
@@ -66,7 +93,7 @@ async fn resync_open_chat(){
     answered(&ui,&typed,"SRV-5 SRV-6: sent after reconnect").await;
     let page=get(&a,"SRV-6",&path).await;
     assert!(page.to_string().contains(&typed),"SRV-6: expected {typed} in remote {id}, got {page}");
-    isolated(&ui);
+    isolated(&ui, "SRV-4: --connect");
 }
 
 async fn answered(ui:&App,text:&str,why:&str){
@@ -150,7 +177,7 @@ async fn remote_components(){
     ui.click("Submit").await;
     assert!(eventually(async ||a.file("agent/claude_calls.jsonl").contains(&choice)).await,
         "{s}: submitted {choice}, expected remote run, got {}",a.file("agent/claude_calls.jsonl"));
-    isolated(&ui);
+    isolated(&ui, "SRV-4: --connect");
 }
 
 /// SRV-4, SRV-5, CHAT-39
@@ -187,7 +214,7 @@ async fn steer_and_stop_remote_run(){
     ui.click("Stop").await;
     assert!(eventually(async ||get(&a,s,"/status").await["running"]==json!([])).await,
         "{s}: stopped {first}, expected no running commands, got {}",get(&a,s,"/status").await);
-    isolated(&ui);
+    isolated(&ui, "SRV-4: --connect");
 }
 
 /// SRV-5

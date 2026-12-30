@@ -76,8 +76,7 @@ exec {:?} "$@"
 }
 
 async fn shutdown(ui:App,root:&Path){
- let addr=ui.url.trim_start_matches("https://");
- assert!(!ui.path(HISTORY_DATABASE).exists()&&std::net::TcpStream::connect(addr).is_err(),"SRV-7: SSH UI created local history or listened at {addr}");
+ isolated(&ui, "SRV-7: --ssh");
  let tunnels=live(root,"tunnels");
  assert!(!tunnels.is_empty(),"SRV-8: expected live tunnel before SIGTERM, got {}",read(root,"calls"));
  ui.stop();
