@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::agent::Assistant;
 use crate::agent::preferences::Picks;
@@ -32,7 +32,7 @@ pub trait Timers: Send + Sync {
 }
 
 /// A task's description, schedule (e.g. "Every 10 minutes") and command, as its timer has them.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct About {
     pub description: String,
     pub schedule: String,
@@ -40,7 +40,7 @@ pub struct About {
 }
 
 /// A task, for the list.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub name: String,
     /// Whether its timer is on; None if it has none (it was only run by hand).

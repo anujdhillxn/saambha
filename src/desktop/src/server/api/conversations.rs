@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path as Id, RawQuery, State};
 use axum::http::StatusCode;
-use json_blocks::saved;
+use json_blocks::{Slot, saved};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -16,6 +16,7 @@ use super::{Refusal, Shared, blocking, error, failed, ok};
 use crate::agent::harnesses::Overrides;
 use crate::agent::preferences::Picks;
 use crate::history::{Entry, Summary};
+use crate::refs;
 use crate::listings::{Listing, NEW_CONVERSATION, Overview};
 use crate::services::{Services, Undeletable};
 use crate::settings::HISTORY_PAGE;
@@ -222,6 +223,24 @@ pub(super) async fn choose(State(s): Shared, Id((id, exchange)): Id<(String, Str
     }).await?
 }
 
+#[derive(Deserialize)]
+pub(super) struct RefillRequest {
+    path: Vec<usize>,
+    slot: Slot,
+}
+
+pub(super) async fn refill(State(s): Shared, Id((id, exchange)): Id<(String, String)>, request: Result<Json<RefillRequest>, JsonRejection>) -> Result<Json<Value>, Refusal> {
+    let RefillRequest { path, slot } = body(request)?;
+    let refused = |why: &str| error(StatusCode::UNPROCESSABLE_ENTITY, why);
+    blocking(s, move |s| {
+        let exchange = find(s, &id, &exchange)?;
+        refs::check_slot(&slot, &s.reply_rules()).map_err(|why| refused(&why))?;
+        let details = s.refill(&id, exchange, &path, slot).ok_or_else(|| refused("There's no slot at that path"))?;
+        s.status.changed();
+        Ok(Json(json!({ "ui": saved::from_json(&details), "details": details })))
+    }).await?
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
@@ -313,6 +332,7 @@ mod tests {
             (Method::GET, "nope", None), (Method::DELETE, "nope", None), (Method::POST, "nope/branch", None), (Method::POST, "nope/compact", None),
             (Method::GET, "nope/picks", None), (Method::PATCH, "nope/picks", Some(json!({}))), (Method::GET, "nope/exchanges", None),
             (Method::POST, "nope/exchanges/1/check", Some(json!({ "path": [], "done": true }))), (Method::POST, "conv-1/exchanges/99/check", Some(json!({ "path": [], "done": true }))),
+            (Method::POST, "conv-1/exchanges/99/refill", Some(json!({ "path": [], "slot": { "path": "/a", "live": true, "modified": 1, "snapshot": { "type": "text", "text": "x" } } }))),
             (Method::POST, "conv-1/exchanges/x/choose", Some(json!({ "path": [], "chosen": ["a"] }))),
         ] {
             let path = format!("/conversations/{path}");
@@ -450,6 +470,37 @@ mod tests {
         for (what, wrong) in [("check", json!({ "path": [9], "done": true })), ("check", json!({ "path": [1], "done": true })), ("check", json!({ "path": [0] })),
                               ("choose", json!({ "path": [0], "chosen": ["Red"] })), ("choose", json!({ "path": [1], "chosen": ["Green"] })), ("choose", json!({ "path": [1] }))] {
             assert_eq!(send(&w, Method::POST, &format!("{path}/{what}"), wrong.clone()).await.0, StatusCode::UNPROCESSABLE_ENTITY, "{what} {wrong}");
+        }
+    }
+
+    // API-13, API-17
+    #[tokio::test]
+    async fn a_live_refs_slot_is_refilled_and_keeps_it() {
+        let w = world();
+        let file = w.dir.path().join("refs/a.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let write = |text: &str| std::fs::write(&file, json!({ "type": "stack", "children": [{ "type": "text", "text": text }] }).to_string()).unwrap();
+        write("one");
+        let written = json!({ "type": "stack", "children": [{ "type": "ref", "path": file, "live": true }, { "type": "text", "text": "beside" }] });
+        say(&w, "Follow it", Some(json!({ "say": "Here.", "reply": written }))).await;
+        let kept = async || read(&w, "/conversations/conv-1/exchanges").await.1["entries"][0].clone();
+        let path = format!("/conversations/conv-1/exchanges/{}/refill", kept().await["id"]);
+        write("two");
+        let slot = read(&w, &format!("/refs?path={}", file.display())).await.1;
+
+        for _ in 0..2 {
+            let (status, refilled) = send(&w, Method::POST, &path, json!({ "path": [0], "slot": slot })).await;
+            assert_eq!((status, &refilled["ui"]["children"][0]["snapshot"]), (StatusCode::OK, &slot["snapshot"]), "{refilled}");
+            assert_eq!(kept().await["details"], refilled["details"]);
+        }
+
+        let source = json!({ "path": file, "live": true, "modified": 1 });
+        let with = |snapshot: Value| { let mut slot = source.clone(); slot["snapshot"] = snapshot; slot };
+        for wrong in [json!({ "path": [1], "slot": slot }), json!({ "path": [9], "slot": slot }), json!({ "path": [0], "slot": {} }), json!({ "path": [0] }), json!({ "slot": slot }),
+                      json!({ "path": [0], "slot": with(json!({ "type": "nope" })) }), json!({ "path": [0], "slot": with(json!({ "type": "button", "label": "" })) }),
+                      json!({ "path": [0], "slot": with(json!({ "type": "ref", "path": "/a", "live": true, "modified": 1, "snapshot": slot["snapshot"] })) }),
+                      json!({ "path": [0], "slot": { "snapshot": slot["snapshot"] } })] {
+            assert_eq!(send(&w, Method::POST, &path, wrong.clone()).await.0, StatusCode::UNPROCESSABLE_ENTITY, "{wrong}");
         }
     }
 }

@@ -51,7 +51,7 @@ impl Overrides {
 }
 
 /// What a harness's model can be picked for, each held by one model at most.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role { NewChats, Titles, Tasks }
 

@@ -1,14 +1,12 @@
 //! The log window: Saambha's log, following it as it grows while the window's open.
 
-use std::time::Duration;
-
+use futures_util::StreamExt;
 use gtk::glib;
 use gtk::prelude::*;
 
 use crate::ui::server::Server;
 use crate::ui::theme;
 
-const POLL: Duration = Duration::from_millis(700);
 const KEEP: i32 = 2_000_000; // characters shown, the oldest dropped beyond that
 const NAME: &str = "logs";
 
@@ -41,18 +39,14 @@ pub fn open(app: &gtk::Application, server: &Server) {
     window.present();
 
     let view = view.downgrade();
-    let server = server.clone();
-    glib::spawn_future_local(async move {
-        let mut offset = None;
-        loop {
-            let Some(view) = view.upgrade() else { break }; // the window's closed
-            let (text, end) = server.services.log.read(offset);
-            offset = Some(end);
+    let mut log = server.follow_log();
+    let following = glib::spawn_future_local(async move {
+        while let Some(text) = log.next().await {
+            let Some(view) = view.upgrade() else { break };
             append(&view, &text);
-            drop(view);
-            glib::timeout_future(POLL).await;
         }
     });
+    window.connect_destroy(move |_| following.abort());
 }
 
 fn append(view: &gtk::TextView, text: &str) {

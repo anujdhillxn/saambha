@@ -158,7 +158,7 @@ impl Providers {
 
 impl DataHost for Providers {
     fn providers(&self) -> ProviderRegistry {
-        self.server.services.providers()
+        self.server.providers()
     }
 
     fn run(&self, providing: Providing) -> Local<Result<(), String>> {

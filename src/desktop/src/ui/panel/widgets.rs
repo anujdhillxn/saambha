@@ -35,7 +35,7 @@ pub(super) fn fitted(label: gtk::Label) -> gtk::Label {
     label
 }
 
-pub(super) fn harness_segments(names: &[&str], current: &str, pick: impl Fn(&str) + Clone + 'static) -> gtk::Box {
+pub(super) fn harness_segments(names: &[String], current: &str, pick: impl Fn(&str) + Clone + 'static) -> gtk::Box {
     let segments = gtk::Box::builder().homogeneous(true).css_classes(["harness-segments"]).build();
     for name in names {
         let button = gtk::ToggleButton::with_label(name);
@@ -75,7 +75,7 @@ fn add_option(group: &gtk::Box, button: &gtk::ToggleButton, name: &str, current:
     group.append(button);
 }
 
-pub(super) fn effort_slider(efforts: &'static [&'static str], current: &str, pick: impl Fn(&str) + 'static) -> gtk::Scale {
+pub(super) fn effort_slider(efforts: Vec<String>, current: &str, pick: impl Fn(&str) + 'static) -> gtk::Scale {
     let last = (efforts.len() - 1) as f64;
     let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, last, 1.0);
     slider.set_draw_value(false);
@@ -84,11 +84,11 @@ pub(super) fn effort_slider(efforts: &'static [&'static str], current: &str, pic
     for (at, name) in efforts.iter().enumerate() {
         slider.add_mark(at as f64, gtk::PositionType::Bottom, Some(name));
     }
-    let selected = efforts.iter().position(|e| *e == current).unwrap_or(0);
+    let selected = efforts.iter().position(|e| e == current).unwrap_or(0);
     slider.set_value(selected as f64);
-    slider.update_property(&[gtk::accessible::Property::ValueText(efforts[selected])]);
+    slider.update_property(&[gtk::accessible::Property::ValueText(&efforts[selected])]);
     slider.connect_value_changed(move |slider| {
-        let value = efforts[slider.value().round() as usize];
+        let value = &efforts[slider.value().round() as usize];
         slider.update_property(&[gtk::accessible::Property::ValueText(value)]);
         pick(value);
     });

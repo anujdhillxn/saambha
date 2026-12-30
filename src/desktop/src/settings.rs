@@ -66,6 +66,10 @@ pub struct Args {
     /// --prompt: a command to run at start, typed (in the open conversation if there is one), e.g. for
     /// the agent to continue its work after a restart.
     pub prompt: String,
+    /// --connect: the URL of the server elsewhere to show, instead of running one.
+    pub connect: Option<String>,
+    /// --ca: the file of the CA certificate that server is trusted by, if not the configured one.
+    pub ca: Option<PathBuf>,
     /// The other arguments: a command, and those after it. All but SETTINGS_AFTER have flags of their own.
     pub rest: Vec<String>,
 }
@@ -92,10 +96,16 @@ pub fn from_args(args: &[String]) -> Result<Args, String> {
         match name {
             "open-conversation" => read.open_conversation = value,
             "prompt" => read.prompt = value,
+            "connect" => read.connect = Some(value),
+            "ca" => read.ca = Some(value.into()),
             _ => read.overrides.push((format!("SAAMBHA_{}", name.replace('-', "_").to_uppercase()), value)),
         }
     }
-    Ok(read)
+    match (&read.connect, read.rest.first()) {
+        (Some(_), Some(command)) => Err(format!("--connect only shows the server elsewhere: it can't go with {command:?}")),
+        (None, _) if read.ca.is_some() => Err("--ca is the CA certificate of the server to --connect to: give that too".into()),
+        _ => Ok(read),
+    }
 }
 
 pub(crate) fn restart_args(mut args: Vec<String>, headless: bool) -> Vec<String> {
@@ -581,12 +591,26 @@ mod tests {
     fn a_server_takes_settings_a_conversation_and_a_prompt_on_either_side() {
         let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap();
         let expected = Args {
-            overrides: pairs(&[("SAAMBHA_PORT", "1")]), open_conversation: "c1".into(), prompt: "carry on".into(), rest: vec!["server".into()],
+            overrides: pairs(&[("SAAMBHA_PORT", "1")]), open_conversation: "c1".into(), prompt: "carry on".into(), rest: vec!["server".into()], ..Args::default()
         };
 
         assert_eq!(read(&["--port", "1", "--open-conversation=c1", "--prompt", "carry on", "server"]), expected);
         assert_eq!(read(&["server", "--port", "1", "--open-conversation", "c1", "--prompt=carry on"]), expected);
         assert_eq!(read(&["--port", "1", "server", "--open-conversation", "c1", "--prompt", "carry on"]), expected);
+    }
+
+    // SRV-4
+    #[test]
+    fn a_server_to_connect_to_goes_with_what_to_open_there_but_no_command() {
+        let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+
+        assert_eq!(read(&["--connect", "https://a:1", "--ca=/ca.pem", "--open-conversation", "c1", "--prompt", "hi"]), Ok(Args {
+            connect: Some("https://a:1".into()), ca: Some("/ca.pem".into()), open_conversation: "c1".into(), prompt: "hi".into(), ..Args::default()
+        }));
+        for wrong in [&["--connect", "https://a:1", "server"][..], &["server", "--connect", "https://a:1"], &["settings", "--connect=https://a:1"],
+                      &["--connect", "https://a:1", "status"], &["--ca", "/ca.pem"], &["--connect"]] {
+            assert!(read(wrong).is_err(), "{wrong:?}");
+        }
     }
 
     // SRV-2
@@ -606,7 +630,7 @@ mod tests {
         let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap();
 
         assert_eq!(read(&["--open-conversation", "c1", "--port", "1", "--prompt=carry on"]), Args {
-            overrides: pairs(&[("SAAMBHA_PORT", "1")]), open_conversation: "c1".into(), prompt: "carry on".into(), rest: vec![],
+            overrides: pairs(&[("SAAMBHA_PORT", "1")]), open_conversation: "c1".into(), prompt: "carry on".into(), ..Args::default()
         });
         assert_eq!(read(&["--prompt", "hi"]), Args { prompt: "hi".into(), ..Args::default() });
         assert_eq!(read(&["--open-conversation", "c1"]), Args { open_conversation: "c1".into(), ..Args::default() });

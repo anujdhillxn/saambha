@@ -478,7 +478,7 @@ mod artifacts;
 mod commands;
 mod conversations;
 mod output;
-mod replies;
+pub mod replies;
 mod steps;
 mod subtasks;
 mod tasks;

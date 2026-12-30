@@ -10,9 +10,13 @@ use super::*;
 impl Panel {
     /// Opens the artifact [slug] at [version] (None: its latest) in place of the conversation.
     pub(super) fn open_artifact(self: &Rc<Self>, slug: &str, version: Option<i64>) {
-        let conversation = self.server.services.chats_of_artifact(slug).selected;
-        self.state.artifact.replace(Some(Opening { slug: slug.into(), version, conversation }));
-        self.show(None);
+        let (panel, server, slug) = (Rc::downgrade(self), self.server.clone(), slug.to_string());
+        let asked = slug.clone();
+        once(async move { server.chat_of_artifact(&asked).await }, move |conversation| {
+            let Some((panel, conversation)) = panel.upgrade().zip(conversation) else { return };
+            panel.state.artifact.replace(Some(Opening { slug, version, conversation }));
+            panel.show(None);
+        });
     }
 
     fn show_beside(self: &Rc<Self>, conversation: String) {
@@ -21,11 +25,14 @@ impl Panel {
     }
 
     /// Shows beside the artifact open the conversation selected for it, which the API can change.
-    pub(super) fn follow_selected_chat(&self) {
-        if let Some(open) = self.state.artifact.borrow_mut().as_mut()
-            && let Some(chats) = self.server.services.artifact_chats.all().remove(&open.slug) {
-            open.conversation = chats.selected;
-        }
+    pub(super) fn follow_selected_chat(self: &Rc<Self>) {
+        let Some((slug, shown)) = self.opened() else { return };
+        let (panel, server, asked) = (Rc::downgrade(self), self.server.clone(), slug.clone());
+        once(async move { server.selected_chat(&asked).await }, move |selected| {
+            let Some((panel, selected)) = panel.upgrade().zip(selected) else { return };
+            // Unless another is open by then.
+            if selected != shown && panel.opened() == Some((slug, shown)) { panel.show_beside(selected); }
+        });
     }
 
     fn opened(&self) -> Option<(String, String)> {
@@ -34,25 +41,33 @@ impl Panel {
 
     pub(super) fn pick_chat(self: &Rc<Self>, session: &str) {
         let Some((slug, _)) = self.opened() else { return };
-        self.server.services.artifact_chats.select(&slug, session);
+        self.server.select_chat(&slug, session);
         self.show_beside(session.into());
     }
 
     pub(super) fn new_chat(self: &Rc<Self>) {
         let Some((slug, shown)) = self.opened() else { return };
-        self.show_beside(self.server.services.new_artifact_conversation(&slug, &shown));
-        self.focus();
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
+        once(async move { server.new_chat(&slug, &shown).await }, move |conversation| {
+            let Some(panel) = panel.upgrade() else { return };
+            panel.show_beside(conversation);
+            panel.focus();
+        });
     }
 
     /// Moves the conversation [session] from Conversations to the artifact [slug], and opens that with it beside.
     pub(super) fn open_in_artifact(self: &Rc<Self>, session: &str, slug: &str) {
-        // It may have been deleted since the menu listed it.
-        if !self.server.services.move_to_artifact(session, slug) { return }
-        self.conversations.unpin(session);
-        self.open_section(Section::Artifacts);
-        self.header.open_chat();
-        self.open_artifact(slug, None);
-        self.focus();
+        let (panel, server, session, slug) = (Rc::downgrade(self), self.server.clone(), session.to_string(), slug.to_string());
+        let (moved, to) = (session.clone(), slug.clone());
+        once(async move { server.move_to_artifact(&moved, &to).await }, move |moved| {
+            // It may have been deleted since the menu listed it.
+            let Some(panel) = panel.upgrade().filter(|_| moved) else { return };
+            panel.conversations.unpin(&session);
+            panel.open_section(Section::Artifacts);
+            panel.header.open_chat();
+            panel.open_artifact(&slug, None);
+            panel.focus();
+        });
     }
 
     pub(super) fn pick_version(self: &Rc<Self>, version: Option<i64>) {
@@ -63,9 +78,7 @@ impl Panel {
     pub(super) fn restore_version(self: &Rc<Self>) {
         let open = self.state.artifact.borrow().clone();
         let Some((slug, version)) = open.and_then(|open| Some((open.slug, open.version?))) else { return };
-        if let Err(why) = self.server.services.restore_artifact(&slug, version) {
-            log::error!("{why}");
-        }
+        self.server.restore_artifact(&slug, version);
         self.pick_version(None);
     }
 
@@ -77,7 +90,7 @@ impl Panel {
     /// The conversation the chat shows: the one beside the artifact open, else the one open.
     pub(super) fn current(&self) -> Option<String> {
         let beside = self.state.artifact.borrow().as_ref().map(|open| open.conversation.clone());
-        beside.or_else(|| self.server.services.open.shown())
+        beside.or_else(|| self.server.shown())
     }
 
     /// Goes back to the conversation from the artifact open, if there's one, once the panel is shown again.

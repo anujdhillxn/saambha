@@ -13,7 +13,7 @@ use crate::status::{Activity, Step, Watching};
 use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::saved::Saved;
-use crate::ui::server::Server;
+use crate::ui::server::{Server, once};
 use crate::listings::{NEW_CONVERSATION, TaskRun, task_title};
 use crate::ui::view::{Opening, View};
 use crate::artifact_chats::Viewed;
@@ -174,7 +174,7 @@ impl Panel {
         }
         if let Some(artifact) = self.artifact.borrow().as_deref() {
             // This makes up for any refresh asked for while it was closed.
-            self.activity.borrow_mut().refreshed = self.server.services.status.activity().refreshed;
+            self.activity.borrow_mut().refreshed = self.server.activity().refreshed;
             artifact.reopened();
         }
     }
@@ -225,12 +225,11 @@ impl Panel {
         if self.tasks.contains(&session) || self.conversations.nested(&session) {
             return;
         }
-        self.server.services.runs.stop_all_in(&session);
-        self.server.services.speaker.stop();
-        let was_open = self.server.services.open.shown().as_deref() == Some(session.as_str());
+        self.server.stop_all_in(&session);
+        let was_open = self.server.shown().as_deref() == Some(session.as_str());
         if was_open {
             self.state.viewing.replace(None);
-            self.server.services.new_conversation();
+            self.server.new_conversation();
         }
         self.conversations.hide(&session);
         self.show(None);
@@ -244,7 +243,7 @@ impl Panel {
                 label: "Undo".into(),
                 run: Box::new(move || {
                     undo_panel.conversations.restore(&undo_session);
-                    if was_open && undo_panel.server.services.open.shown().is_none() {
+                    if was_open && undo_panel.server.shown().is_none() {
                         undo_panel.server.resume(&undo_session);
                     }
                     undo_panel.show(None);
@@ -467,17 +466,10 @@ impl Panel {
     }
 
     fn act_on(self: &Rc<Self>, act: Act, message: &Message) {
-        let runs = &self.server.services.runs;
         match (act, &message.kind) {
-            (Act::Steer, Kind::Waiting(id, _)) => {
-                let _ = runs.steer(*id); // offered only where it can be; one run meanwhile shows as it is
-            }
-            (Act::Edit, Kind::Waiting(id, _)) => if let Some(said) = runs.take_out(*id) {
-                self.composer.edit(drafts::Draft::of(&said));
-            },
-            (Act::Remove, Kind::Waiting(id, _)) => {
-                runs.take_out(*id);
-            }
+            (Act::Steer, Kind::Waiting(id, _)) => self.server.steer(*id),
+            (Act::Edit, Kind::Waiting(id, _)) => self.take_out(*id, |panel, said| panel.composer.edit(drafts::Draft::of(&said))),
+            (Act::Remove, Kind::Waiting(id, _)) => self.take_out(*id, |_, _| {}),
             (Act::UseAgain, _) => if let Some(chat) = self.content() {
                 self.composer.use_again(&chat.text(message));
             },
@@ -487,6 +479,14 @@ impl Panel {
             },
             _ => {}
         }
+    }
+
+    /// Takes the waiting message [id] out of the line, for [then] to use what was said if it still waited.
+    fn take_out(self: &Rc<Self>, id: u64, then: impl FnOnce(Rc<Self>, String) + 'static) {
+        let (panel, server) = (Rc::downgrade(self), self.server.clone());
+        once(async move { server.take_out(id).await }, move |said| {
+            if let Some((panel, said)) = panel.upgrade().zip(said) { then(panel, said); }
+        });
     }
 
     /// Opens a new conversation with what [session] holds before the exchange [before], and [draft] in its input.
@@ -511,7 +511,7 @@ impl Panel {
     }
 
     fn show_view(self: &Rc<Self>, view: View) {
-        let View { current, listings, tasks, conversation, rows, branchable, task, task_runs, run_task, context, worker, mut artifacts, artifact, chats, mut artifact_chats } = view;
+        let View { current, listings, tasks, conversation, rows, branchable, task, task_runs, run_task, context, worker, mut artifacts, artifact, chats } = view;
         self.composer.shows(current.clone());
         if current.is_some() && artifact.is_none() {
             self.state.viewing.replace(None); // a conversation opened: leave the task view
@@ -523,12 +523,8 @@ impl Panel {
         }
         self.tasks.update(&self.activity.borrow(), tasks, current.as_deref(), viewing_task.as_deref());
         self.switcher.update(current.as_deref(), chats);
-        artifacts.retain(|artifact| {
-            let hidden = self.artifacts.hidden(artifact);
-            if hidden { artifact_chats.remove(&artifact.slug); }
-            !hidden
-        });
-        self.conversations.update(&self.activity.borrow(), listings, artifact_chats, artifacts.clone(), current.as_deref());
+        artifacts.retain(|artifact| !self.artifacts.hidden(artifact));
+        self.conversations.update(&self.activity.borrow(), listings, artifacts.clone(), current.as_deref());
         let open_artifact = artifact.as_ref().map(|page| page.title.clone());
         self.show_artifacts(artifacts, artifact);
         let now = glib::DateTime::now_local().expect("the time now");
@@ -550,7 +546,7 @@ impl Panel {
             let activity = self.activity.borrow();
             if let Some((chat, current)) = self.content().zip(current.as_deref()) {
                 chat.branchable.set(branchable);
-                chat.show_waiting(activity.waiting_in(current), activity.unsteerable.get(current).copied());
+                chat.show_waiting(activity.waiting_in(current), activity.unsteerable.get(current).cloned());
             }
         }
         self.message_bar.settle();
@@ -631,7 +627,7 @@ mod tests {
         waits.waiting.push(crate::status::Waiting { id: 1, conversation: "c1".into(), said: "And tea".into(), given: false });
         assert!(needs_view_refresh(&base, &waits, Some("c1"), Some("c1")));
         let mut unsteerable = waits.clone();
-        unsteerable.unsteerable.insert("c1".into(), "no");
+        unsteerable.unsteerable.insert("c1".into(), "no".into());
         assert!(needs_view_refresh(&waits, &unsteerable, Some("c1"), Some("c1")));
 
         // A watch starts: refresh.

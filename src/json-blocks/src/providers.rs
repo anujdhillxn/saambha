@@ -36,6 +36,11 @@ impl ProviderRegistry {
         self.0.get(name).map(|(mode, _)| *mode)
     }
 
+    /// Each data provider's name, in order, and how it gives its data.
+    pub fn modes(&self) -> impl Iterator<Item = (&str, Mode)> {
+        self.0.iter().map(|(name, (mode, _))| (name.as_str(), *mode))
+    }
+
     pub fn provide(&self, name: &str, given: Value, give: Give) -> Option<Providing> {
         self.0.get(name).map(|(_, provider)| provider(given, give))
     }

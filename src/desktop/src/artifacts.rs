@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use json_blocks::{ProviderRegistry, Rules, read_with_data};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::database::Database;
@@ -13,7 +13,7 @@ use crate::database::Database;
 const SLUG_CHARS: usize = 64;
 
 /// An artifact, as the sidebar lists it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
     pub slug: String,
     pub title: String,
@@ -23,7 +23,7 @@ pub struct Listed {
 }
 
 /// An artifact's latest revision, and which are kept.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Artifact {
     pub slug: String,
     pub title: String,
@@ -37,7 +37,7 @@ pub struct Artifact {
 }
 
 /// One of an artifact's revisions.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revision {
     pub slug: String,
     pub title: String,

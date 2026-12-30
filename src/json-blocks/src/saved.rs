@@ -100,6 +100,14 @@ pub fn refill(json: &str, path: &[usize], slot: Slot) -> Option<String> {
     from_json(&refilled).is_some().then_some(refilled)
 }
 
+/// The slot at [path] in [json], if there's one there.
+pub fn slot(json: &str, path: &[usize]) -> Option<Slot> {
+    match from_json(json)?.at(path)? {
+        Component::Slot(slot) => Some(slot.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -129,6 +137,7 @@ mod tests {
         let refilled = refill(&details, &[0], testing::slot("two")).unwrap();
 
         assert_eq!(as_text(&refilled), "two\nbeside");
+        assert_eq!((slot(&refilled, &[0]), slot(&refilled, &[1])), (Some(testing::slot("two")), None));
         assert_eq!(refill(&refilled, &[0], testing::slot("two")), None, "it holds that already");
         for elsewhere in [&[][..], &[1], &[2]] {
             assert_eq!(refill(&details, elsewhere, testing::slot("two")), None, "not a slot");

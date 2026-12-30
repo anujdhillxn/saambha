@@ -3,7 +3,7 @@
 use tokio::sync::watch;
 use std::sync::{Arc, OnceLock};
 use json_blocks::Component;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// All snapshots of one stream share its outcome, even if the watch receiver
 /// skips the last update or an explicit clear before done.
@@ -14,6 +14,21 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// Of a stream that has begun.
+    pub fn new(component: Component) -> Draft {
+        Draft { component: component.into(), saved: Arc::default() }
+    }
+
+    /// The same stream's next.
+    pub fn next(&self, component: Component) -> Draft {
+        Draft { component: component.into(), saved: self.saved.clone() }
+    }
+
+    /// Its stream is over, and in the history.
+    pub fn save(&self) {
+        let _ = self.saved.set(());
+    }
+
     pub fn saved(&self) -> bool {
         self.saved.get().is_some()
     }
@@ -29,7 +44,7 @@ pub enum State {
 }
 
 /// A step the agent takes, e.g. "bash: pactl list sinks"; done once it moves on.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub note: bool,
     pub what: String,
@@ -37,7 +52,7 @@ pub struct Step {
 }
 
 /// What the agent is doing on a command, in its conversation.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Work {
     pub conversation: String,
     /// e.g. "Running skill spotify".
@@ -47,7 +62,7 @@ pub struct Work {
 }
 
 /// A background command being watched for a conversation (`saambha watches start <command>`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watching {
     pub id: u64,
     pub conversation: String,
@@ -55,7 +70,7 @@ pub struct Watching {
 }
 
 /// A message sent in a conversation, until its run starts or takes it and the history has it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub id: u64,
     pub conversation: String,
@@ -78,7 +93,7 @@ pub struct Activity {
     /// The messages not in the history yet, those of a conversation in the order they'll run.
     pub waiting: Vec<Waiting>,
     /// The conversations whose run going on can't be given messages: why.
-    pub unsteerable: std::collections::BTreeMap<String, &'static str>,
+    pub unsteerable: std::collections::BTreeMap<String, String>,
     /// The background commands being watched, oldest first.
     pub watching: Vec<Watching>,
     /// How many titles conversations have been given, so the chat shows each as it comes.
@@ -177,7 +192,7 @@ impl Status {
         });
     }
 
-    pub fn set_runs(&self, running: Vec<String>, waiting: Vec<Waiting>, unsteerable: std::collections::BTreeMap<String, &'static str>) {
+    pub fn set_runs(&self, running: Vec<String>, waiting: Vec<Waiting>, unsteerable: std::collections::BTreeMap<String, String>) {
         self.activity.send_if_modified(|a| {
             let changed = (&a.running, &a.waiting, &a.unsteerable) != (&running, &waiting, &unsteerable);
             (a.running, a.waiting, a.unsteerable) = (running, waiting, unsteerable);
@@ -206,8 +221,11 @@ impl Status {
                 return false;
             }
             if let Some(component) = draft {
-                let saved = a.drafts.get(conversation).map(|d| d.saved.clone()).unwrap_or_default();
-                a.drafts.insert(conversation.into(), Draft { component: component.into(), saved });
+                let draft = match a.drafts.get(conversation) {
+                    Some(last) => last.next(component),
+                    None => Draft::new(component),
+                };
+                a.drafts.insert(conversation.into(), draft);
             } else {
                 a.drafts.remove(conversation);
             }
@@ -224,7 +242,7 @@ impl Status {
     pub fn finish(&self, conversation: &str, saved: bool) {
         self.activity.send_modify(|a| {
             if let Some(draft) = a.drafts.remove(conversation) && saved {
-                draft.saved.set(()).unwrap();
+                draft.save();
             }
             if a.running.iter().any(|c| c == conversation) {
                 match a.working.iter_mut().find(|work| work.conversation == conversation) {

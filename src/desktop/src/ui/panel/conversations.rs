@@ -3,7 +3,6 @@ use std::collections::HashMap;
 
 use gtk::pango;
 
-use crate::artifact_chats::Chats;
 use crate::artifacts::Listed;
 use crate::listings::{Kind, Listing};
 
@@ -33,7 +32,6 @@ struct Given {
     activity: Activity,
     conversations: Vec<Listing>,
     /// Each artifact's conversations, by its slug.
-    chats: HashMap<String, Chats>,
     /// Those to open a conversation in, in order.
     artifacts: Vec<Listed>,
     current: Option<String>,
@@ -95,9 +93,7 @@ impl Conversations {
     pub(super) fn commit(&self, session: &str) {
         self.restore(session);
         self.unpin(session);
-        if let Err(why) = self.ui.server.services.delete_conversation(session) {
-            log::warn!("{session} isn't deleted: {why:?}");
-        }
+        self.ui.server.delete_conversation(session);
     }
 
     pub(super) fn unpin(&self, session: &str) {
@@ -116,11 +112,11 @@ impl Conversations {
         self.draw();
     }
 
-    /// Lists those of [conversations] searched for in the checked categories, [chats] being each artifact's by its slug,
-    /// [current] (a session) selected. Their menus offer to open them in [artifacts].
-    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, chats: HashMap<String, Chats>, artifacts: Vec<Listed>, current: Option<&str>) {
+    /// Lists those of [conversations] searched for in the checked categories, [current] (a session)
+    /// selected. Their menus offer to open them in [artifacts], whose conversations are among them.
+    pub(super) fn update(self: &Rc<Self>, activity: &Activity, conversations: Vec<Listing>, artifacts: Vec<Listed>, current: Option<&str>) {
         *self.nested.borrow_mut() = conversations.iter().flat_map(|l| l.subtasks.iter().map(|a| a.session.clone())).collect();
-        self.given.replace(Given { activity: activity.clone(), conversations, chats, artifacts, current: current.map(String::from) });
+        self.given.replace(Given { activity: activity.clone(), conversations, artifacts, current: current.map(String::from) });
         self.draw();
     }
 
@@ -128,7 +124,7 @@ impl Conversations {
     fn draw(self: &Rc<Self>) {
         let given = self.given.borrow();
         let (categories, query) = (self.ui.finder.categories(), self.ui.finder.query());
-        let top = order_conversations(sought(&given.conversations, &given.chats, &categories, &query), &self.pinned.borrow(), &self.pending.borrow());
+        let top = order_conversations(sought(&given.conversations, &given.artifacts, &categories, &query), &self.pinned.borrow(), &self.pending.borrow());
         if top.is_empty() {
             say_empty(&self.list, if categories == Category::DEFAULT && query.is_empty() { NONE_YET } else { "No matching conversations" });
         }

@@ -47,7 +47,7 @@ impl Wizard {
             details.set_margin_top(theme::SPACE_M);
             item.append(&details);
             body.append(&item);
-            if self.server.services.harnesses.get(name).is_some() { self.details(&scope, name, &details, &badge); }
+            if self.services.harnesses.get(name).is_some() { self.details(&scope, name, &details, &badge); }
         }
         self.refresh();
     }
@@ -101,7 +101,7 @@ impl Wizard {
             wizard.draft.borrow_mut().default = name.into();
             wizard.refresh();
         }));
-        let services = self.server.services.clone();
+        let services = self.services.clone();
         let task = self.server.runtime.spawn(async move {
             let agent = services.harnesses.get(name).expect("installed harness");
             (services.harnesses.models_of(agent).await, agent.efforts, agent.model.clone())

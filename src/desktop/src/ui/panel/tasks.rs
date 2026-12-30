@@ -47,7 +47,7 @@ impl Panel {
         self.state.viewing.replace(Some(name.to_string()));
         self.runs_page.set(0);
         self.close_artifact();
-        self.server.services.new_conversation();
+        self.server.new_conversation();
         self.show(None);
     }
 

@@ -10,11 +10,15 @@ saambha [--<setting> <value> ...] [--open-conversation <id>] [--prompt <text>]
 
 # Headless server (local HTTPS API and background services, no display or GTK UI)
 saambha server [--<setting> <value> ...] [--open-conversation <id>] [--prompt <text>]
+
+# Remote UI client (desktop dot and chat panel connected to a running Saambha server over HTTPS + SSE)
+saambha --connect <https-url> [--ca <path>] [--open-conversation <id>] [--prompt <text>]
 ```
 
 - Setting overrides (`--<setting> <value>` or `--<setting>=<value>`, e.g. `--port 9000`, `--harness agy`) apply for that run only and override `SAAMBHA_<SETTING>` environment variables and `preferences.json`.
 - For `server`, `settings`, and `listen`, setting flags (plus `--open-conversation` and `--prompt` for `server`) are accepted both before and after the subcommand.
 - `saambha server` skips first-run setup and exits `0` on `SIGTERM` or `SIGINT`. Restarting a headless server (`saambha restart` / `POST /restart`) keeps it headless.
+- `saambha --connect <https-url> [--ca <path>]` skips local server startup, local DB access, and first-run setup, running all UI features over the target server's HTTPS JSON + SSE APIs (`--ca` defaults to the configured `ca.pem`). If the server drops or restarts, the dot shows `Reconnecting…` and resyncs automatically once `/events` reconnects.
 
 ### Building without desktop UI libraries
 
@@ -96,6 +100,7 @@ saambha conversations picks <id> [--harness <h>] [--model <m>] [--effort <e>]
 saambha conversations exchanges <id> [--before <n> | --after <n> | --from <n> [--to <n>]] [--limit <n>]
 saambha conversations check <id> <exchange> --path <csv> --done <true|false>
 saambha conversations choose <id> <exchange> --path <csv> <choice> ...
+saambha conversations refill <id> <exchange> --path <csv> <json|@file>
 saambha picks [--harness <h>] [--model <m>] [--effort <e>]
 ```
 
@@ -144,6 +149,7 @@ saambha preferences set [--auto-compact <f>] [--role-new-chats <harness:model>] 
 
 ```bash
 saambha actions run <name> [<json|@file>]
+saambha providers list
 saambha providers run <name> [<json|@file>]
 saambha providers stream <name> [<json|@file>]
 saambha refs get <path>

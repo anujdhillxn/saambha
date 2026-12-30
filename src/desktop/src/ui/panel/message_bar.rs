@@ -18,7 +18,7 @@ const COPIED: Duration = Duration::from_millis(1200);
 pub(super) enum Kind {
     Said,
     /// Said, and waiting to run: its id, and why it can't be given to the run going on, if it can't.
-    Waiting(u64, Option<&'static str>),
+    Waiting(u64, Option<String>),
     Reply,
 }
 
@@ -234,11 +234,11 @@ impl MessageBar {
     }
 
     fn fill(self: &Rc<Self>, message: &Message) {
-        match message.kind {
+        match &message.kind {
             Kind::Waiting(_, unsteerable) => {
                 let steer = self.add(icon::STEER, "Steer", |buttons, message, _| (buttons.act)(Act::Steer, message));
                 steer.set_sensitive(unsteerable.is_none());
-                steer.set_tooltip_text(Some(unsteerable.unwrap_or("Steer: give it to the run going on")));
+                steer.set_tooltip_text(Some(unsteerable.as_deref().unwrap_or("Steer: give it to the run going on")));
                 self.add(icon::EDIT, "Edit", |buttons, message, _| (buttons.act)(Act::Edit, message));
                 self.add(icon::COPY, "Copy", MessageBar::copy);
                 self.add(icon::DELETE, "Remove", |buttons, message, _| (buttons.act)(Act::Remove, message));

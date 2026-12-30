@@ -39,6 +39,15 @@ sudo apt install ./saambha_0.1_amd64.deb
 
 Launch Saambha from your applications menu (or run `saambha`). First launch walks you through picking an AI harness, voice devices, and login startup; everything else is in **Settings** (the gear icon).
 
+### Use a Saambha running elsewhere
+
+`saambha --connect` shows the dot and chat of a server that's already running, and runs nothing else itself. A server only takes connections from its own machine, so reach one on another over SSH, with a copy of its `ca.pem`:
+
+```bash
+ssh -N -L 8766:localhost:8765 <host> &
+saambha --connect https://localhost:8766 --ca ca.pem
+```
+
 ### Build from source
 
 Contributors can install missing dependencies, build, and start the desktop app with:

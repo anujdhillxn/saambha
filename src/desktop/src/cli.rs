@@ -30,6 +30,7 @@ Without a command it runs Saambha. The commands:
                 exchanges <id> [--before <n> | --after <n> | --from <n> [--to <n>]] [--limit <n>]
                 check <id> <exchange> --path <csv> --done <true|false>
                 choose <id> <exchange> --path <csv> <choice> ...
+                refill <id> <exchange> --path <csv> <json|@file>
   picks [--harness <h>] [--model <m>] [--effort <e>]
   watches list | start [--conversation <id>] [--cwd <dir>] <command> | delete <id>
   tasks list | get <name> | set <name> --on <true|false> | run <name>
@@ -44,7 +45,7 @@ Without a command it runs Saambha. The commands:
                   [--role-tasks <harness:model|none>] [--voice-disabled <true|false>] [--microphone <name>]
                   [--speaker <name>] [--voice-model <path|none>] [--skills-dir <paths>] [--agent-timeout <secs>]
   actions run <name> [<json|@file>]
-  providers run <name> [<json|@file>] | stream <name> [<json|@file>]
+  providers list | run <name> [<json|@file>] | stream <name> [<json|@file>]
   refs get <path> | stream <path>
   logs get [--offset <n>] | stream [--offset <n>]
 All but server take --json, to print the answer as JSON.";
@@ -131,6 +132,7 @@ pub fn request(args: &[String], from: &Caller) -> Result<Request, String> {
                 ("speech", ["stop"]) => Request::new("DELETE", at(&["speech"])),
                 ("actions" | "providers", ["run", name]) => Request::new("POST", at(&[command, name])).with(json!({})),
                 ("actions" | "providers", ["run", name, body]) => Request::new("POST", at(&[command, name])).with(json_or_file("What it's given", body)?),
+                ("providers", ["list"]) => Request::new("GET", at(&["providers"])),
                 ("providers", ["stream", name]) => Request::stream("POST", at(&[command, name, "stream"])).with(json!({})),
                 ("providers", ["stream", name, body]) => Request::stream("POST", at(&[command, name, "stream"])).with(json_or_file("What it's given", body)?),
                 ("refs", ["get", path]) => Request::new("GET", at(&["refs"]) + &path_query(from, path)),
@@ -143,12 +145,12 @@ pub fn request(args: &[String], from: &Caller) -> Result<Request, String> {
 
 const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     utf8_percent_encode(text, ESCAPED).to_string()
 }
 
 /// The path of [parts], each escaped. curl takes "." and ".." out of a path as it is, so they're no part.
-fn at(parts: &[&str]) -> String {
+pub(crate) fn at(parts: &[&str]) -> String {
     parts.iter().map(|part| escaped(part)).collect::<Vec<_>>().join("/")
 }
 
@@ -374,6 +376,12 @@ fn conversations(args: &[String]) -> Result<Request, String> {
             }
             Request::new("POST", at(&["conversations", id, "exchanges", exchange, "choose"])).with(json!({ "path": path(&given)?, "chosen": chosen }))
         }
+        Some("refill") => {
+            let given = read(&["path"], &[])?;
+            let [id, exchange, slot] = given.words("conversations", [(); 3])?;
+            let body = json!({ "path": path(&given)?, "slot": json_or_file("The slot", slot)? });
+            Request::new("POST", at(&["conversations", id, "exchanges", exchange, "refill"])).with(body)
+        }
         _ => return Err(usage("conversations")),
     })
 }
@@ -534,6 +542,9 @@ fn restart(args: &[String]) -> Result<Request, String> {
     let read = crate::settings::from_args(&settings)?;
     if let Some(stray) = read.rest.first() {
         return Err(format!("restart takes only --setting-name value flags, not {stray:?}"));
+    }
+    if read.connect.is_some() {
+        return Err("restart starts a server again, so it can't --connect to another".into());
     }
     crate::settings::check(&read.overrides)?;
     let request = Request::new("POST", at(&["restart"])).with(json!({ "args": settings }));
@@ -770,6 +781,7 @@ mod tests {
             (&["conversations", "exchanges", "c", "--limit", "5", "--from", "2", "--to", "9"], "GET", "conversations/c/exchanges?from=2&to=9&limit=5", Value::Null),
             (&["conversations", "check", "c", "7", "--path", "0, 2", "--done", "false"], "POST", "conversations/c/exchanges/7/check", json!({"path": [0, 2], "done": false})),
             (&["conversations", "choose", "c", "7", "--path", "", "Red", "--", "--blue"], "POST", "conversations/c/exchanges/7/choose", json!({"path": [], "chosen": ["Red", "--blue"]})),
+            (&["conversations", "refill", "c", "7", "--path", "0,1", r#"{"path": "/a"}"#], "POST", "conversations/c/exchanges/7/refill", json!({"path": [0, 1], "slot": {"path": "/a"}})),
             (&["picks"], "GET", "status", Value::Null),
             (&["picks", "--harness", "agy", "--effort", "low"], "PATCH", "picks", json!({"harness": "agy", "effort": "low"})),
             (&["watches", "list"], "GET", "watches", Value::Null),
@@ -801,6 +813,7 @@ mod tests {
             (&["preferences", "set", "--voice-disabled", "--microphone", "Mic", "--voice-model", "a.onnx", "--skills-dir", "~/a:/b"], "PATCH", "preferences",
              json!({"voice": {"disabled": true, "microphone": "Mic", "model": "/work/a.onnx"}, "advanced": {"skills_dir": "~/a:/b"}})),
             (&["actions", "run", "jobs.mark"], "POST", "actions/jobs.mark", json!({})),
+            (&["providers", "list"], "GET", "providers", Value::Null),
             (&["providers", "run", "jobs.list", r#"{"state": "open"}"#], "POST", "providers/jobs.list", json!({"state": "open"})),
             (&["refs", "get", "out/a b.json"], "GET", "refs?path=%2Fwork%2Fout%2Fa%20b.json", Value::Null),
             (&["refs", "stream", "/a.json"], "GET", "refs/stream?path=%2Fa.json", Value::Null),
@@ -853,11 +866,13 @@ mod tests {
             (&["commands", "get"], "Usage: saambha commands run"), (&["commands"], "Usage"), (&["status", "--port"], "no flag --port"), (&["stop", "run-1"], "Usage"),
             (&["stop", "--id", "run-1"], "no flag --id"), (&["open"], "Usage: saambha open"), (&["waiting", "steer"], "Usage"), (&["speech"], "Usage"),
             (&["watches", "start"], "Say what to watch"), (&["watches", "start", "--id", "3", "true"], "no flag --id"), (&["watches"], "Usage"),
-            (&["restart", "now"], "\"now\""), (&["restart", "--port"], "--port needs a value"), (&["restart", "--colour", "red"], "no setting --colour"),
+            (&["restart", "now"], "\"now\""), (&["restart", "--port"], "--port needs a value"), (&["restart", "--colour", "red"], "no setting --colour"), (&["restart", "--connect", "https://a"], "--connect"),
             (&["conversations"], "Usage"), (&["conversations", "get"], "Usage"), (&["conversations", "rename", "c"], "Usage"), (&["conversations", "list", "c"], "Usage"),
             (&["conversations", "branch", "c", "--before", "x"], "--before"), (&["conversations", "check", "c", "1", "--done"], "Give --path"),
             (&["conversations", "check", "c", "1", "--path", "0"], "Give --done"), (&["conversations", "check", "c", "1", "--path", "a", "--done"], "--path"),
             (&["conversations", "choose", "c", "1", "--path", "0"], "Say what to choose"),
+            (&["conversations", "refill", "c", "1", "--path", "0"], "Usage"), (&["conversations", "refill", "c", "1", "--path", "0", "{"], "The slot isn't JSON"),
+            (&["conversations", "refill", "c", "1", "{}"], "Give --path"),
             (&["tasks", "set", "jobs"], "Give --on"), (&["tasks", "run", "jobs", "--on"], "no flag --on"),
             (&["artifacts", "set", "a"], "--title"), (&["artifacts", "set", "a", "--title"], "--title needs a value"), (&["artifacts", "list", "a"], "Usage"),
             (&["artifacts", "list", "--title", "T"], "no flag --title"), (&["artifacts", "get", "a", "--version", "x"], "--version"),

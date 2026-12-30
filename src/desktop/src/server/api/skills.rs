@@ -25,6 +25,16 @@ pub(super) async fn act(State(s): Shared, Id(name): Id<String>, body: Bytes) -> 
     Ok(Json(json!({ "output": output })))
 }
 
+pub(super) async fn providers(State(s): Shared) -> Result<Json<Value>, Refusal> {
+    blocking(s, |s| {
+        let mode = |mode| match mode {
+            Mode::Once => "once",
+            Mode::Stream => "stream",
+        };
+        Json(s.providers().modes().map(|(name, its)| json!({ "name": name, "mode": mode(its) })).collect())
+    }).await
+}
+
 fn no_provider(name: &str) -> Refusal {
     error(StatusCode::NOT_FOUND, &format!("No skill has the data provider {name}"))
 }
@@ -179,6 +189,14 @@ mod tests {
         for (name, status) in [("live", StatusCode::BAD_REQUEST), ("bad", StatusCode::INTERNAL_SERVER_ERROR), ("nope", StatusCode::NOT_FOUND)] {
             assert_eq!(ask(&w, Method::POST, &format!("/providers/jobs.{name}")).await.0, status, "{name}");
         }
+    }
+
+    // API-17
+    #[tokio::test]
+    async fn data_providers_are_listed_by_name() {
+        assert_eq!(read(&world(), "/providers").await, (StatusCode::OK, json!([])));
+        let w = with_skill("data:\n  watch: {run: [sh, list.sh], stream: true}\n  list: [sh, list.sh]", &[("list.sh", "cat")]);
+        assert_eq!(read(&w, "/providers").await, (StatusCode::OK, json!([{ "name": "jobs.list", "mode": "once" }, { "name": "jobs.watch", "mode": "stream" }])));
     }
 
     // API-17

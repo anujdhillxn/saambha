@@ -7,6 +7,7 @@ pub(super) mod probe;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gtk::prelude::*;
 use gtk::glib;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::preferences::Picks;
 use crate::agent::readiness;
+use crate::services::Services;
 use crate::shortcut::{self, Desktop};
 use crate::ui::{component::{Component, Place, Scope}, saved::Saved, server::Server, theme};
 
@@ -78,6 +80,7 @@ impl Draft {
 struct Wizard {
     window: gtk::Window,
     server: Server,
+    services: Arc<Services>,
     draft: RefCell<Draft>,
     file: Saved<Draft>,
     steps: gtk::Box,
@@ -143,6 +146,7 @@ pub fn first_run(server: &Server) -> bool {
 
 impl Wizard {
     fn new(server: &Server) -> Rc<Self> {
+        let services = server.here().expect("it sets up the Saambha in this process").clone();
         let content = column();
         let window = gtk::Window::builder().title("Set up Saambha").default_width(theme::SETUP_WIDTH)
             .default_height(theme::SETUP_HEIGHT).modal(true).build();
@@ -173,11 +177,11 @@ impl Wizard {
         content.append(&buttons);
         let file = Saved::<Draft>::new(server.settings.preferences_file.with_file_name("setup-draft.json"));
         let mut draft = file.load().unwrap_or_else(|| Draft {
-            page: Page::Welcome, picks: Vec::new(), default: server.services.harnesses.defaults().harness,
+            page: Page::Welcome, picks: Vec::new(), default: services.harnesses.defaults().harness,
             ready: Vec::new(), login: None, shortcut: None, skills: server.settings.skills_dir.last().cloned().unwrap_or_default(),
         });
         draft.ready.retain(|p| draft.picks.contains(p) && readiness::installed(&server.settings, &p.harness)
-            && server.services.harnesses.get(&p.harness).is_some());
+            && services.harnesses.get(&p.harness).is_some());
         if !matches!(draft.page, Page::Welcome | Page::Ai) && draft.validated().is_none() {
             draft.page = Page::Ai;
         }
@@ -186,7 +190,7 @@ impl Wizard {
         if draft.shortcut.is_none() {
             draft.shortcut = Some(bound.clone().unwrap_or_else(|| shortcut::DEFAULT.into()));
         }
-        let wizard = Rc::new(Self { window, server: server.clone(), draft: RefCell::new(draft), file,
+        let wizard = Rc::new(Self { window, server: server.clone(), services, draft: RefCell::new(draft), file,
             steps, title, body, error, back, next, defaults: RefCell::default(), finished: Cell::default(), login: Cell::default(),
             desktop, bound: RefCell::new(bound) });
         wizard.next.connect_clicked(glib::clone!(#[weak] wizard, move |_| wizard.advance()));
@@ -283,13 +287,13 @@ impl Wizard {
             self.bound.replace(Some(accel.clone()));
         }
         let default = d.validated().ok_or("Choose a tested default.")?;
-        if let Err(why) = self.server.services.harnesses.finish_setup(default, &d.picks, &d.ready, skills) {
+        if let Err(why) = self.services.harnesses.finish_setup(default, &d.picks, &d.ready, skills) {
             if login.is_some_and(|(_, old)| !set_login(old)) {
                 return Err(format!("{why}. Could not restore login startup."));
             }
             return Err(why);
         }
-        self.server.services.skills_dir.set(vec![skills.clone()]);
+        self.services.skills_dir.set(vec![skills.clone()]);
         Ok(())
     }
 
@@ -326,12 +330,12 @@ impl Wizard {
             body.append(&again);
         }
         speaker.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, move |_| {
-            wizard.server.services.speaker.speak("This is how Saambha sounds.");
+            wizard.services.speaker.speak("This is how Saambha sounds.");
         }));
         mic.connect_clicked(glib::clone!(#[weak(rename_to = wizard)] self, #[weak] status, move |button| {
             status.set_text("Recording for three seconds…");
             button.set_sensitive(false);
-            let services = wizard.server.services.clone();
+            let services = wizard.services.clone();
             let job = wizard.server.runtime.spawn(async move {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
                 let wav = dir.path().join("test.wav");

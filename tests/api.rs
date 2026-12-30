@@ -1,6 +1,7 @@
 //! Cross-check CLI writes with HTTPS reads and vice versa.
 mod support;
 mod streams;
+mod remote;
 use support::{App,HERE,LAN,word};
 use serde_json::{Value,json};
 
@@ -220,13 +221,25 @@ async fn configuration(){
 #[tokio::test]
 async fn skills_and_logs(){
  let s="API-17";
- let work=support::prepare_work(&[]);
+ let baseline=App::start("claude",&[],&[]).await;
+ let builtins=get(&baseline,s,"/providers").await;
+ let mut expected=builtins.as_array().unwrap_or_else(||panic!("{s}: expected built-in provider array, got {builtins}")).clone();
+ assert!(expected.iter().all(|row| matches!(row["mode"].as_str(),Some("once"|"stream")))
+     && expected.windows(2).all(|pair|string(s,&pair[0],"name")<string(s,&pair[1],"name")),
+     "{s}: expected sorted built-in providers with modes, got {builtins}");
+ let work=baseline.stop();
  let skill=word();
  let dir=work.path().join("skills").join(&skill);
  std::fs::create_dir_all(&dir).unwrap();
  std::fs::write(dir.join("echo.py"),"import sys; print(sys.stdin.read())").unwrap();
- std::fs::write(dir.join("SKILL.md"),format!("---\nname: {skill}\ndescription: Echo\ndata:\n  read: {{run: [python3, echo.py], stream: false}}\nactions:\n  save: [python3, echo.py]\n---\nEcho.")).unwrap();
+ std::fs::write(dir.join("SKILL.md"),format!("---\nname: {skill}\ndescription: Echo\ndata:\n  read: {{run: [python3, echo.py], stream: false}}\n  live: {{run: [python3, echo.py], stream: true}}\nactions:\n  save: [python3, echo.py]\n---\nEcho.")).unwrap();
  let a=App::start_with_files(work,"claude",&[]).await;
+ let listed=get(&a,s,"/providers").await;
+ expected.push(json!({"name":format!("{skill}.live"),"mode":"stream"}));
+ expected.push(json!({"name":format!("{skill}.read"),"mode":"once"}));
+ expected.sort_by(|a,b|string(s,a,"name").cmp(string(s,b,"name")));
+ assert_eq!(listed,Value::Array(expected),"{s}: GET /providers expected exactly the built-ins plus {skill}.live and {skill}.read in name order");
+ assert_eq!(cli(&a,&["providers","list"]),listed,"CMD-9: providers list --json should match GET /providers");
  let input=json!({"message":word()});
  for (kind,verb,key) in [("actions","save","output"),("providers","read","data")]{
  let name=format!("{skill}.{verb}");
@@ -299,10 +312,11 @@ async fn scheduled_history(){
  request(&a,"API-13","DELETE",&format!("/conversations/{id}"),Value::Null,409).await;
 }
 
-/// SRV-3, CMD-9. Run explicitly with SAAMBHA_BIN pointing at the no-default-features build.
+/// SRV-3, SRV-4, CMD-9. Run explicitly with SAAMBHA_BIN pointing at the no-default-features build.
 #[tokio::test]
 #[ignore = "requires a build without ui"]
 async fn no_ui_binary(){
+ remote::invalid(&["--connect","https://127.0.0.1:443"]).await;
  let out=std::process::Command::new("ldd").arg(support::binary()).output().expect("SRV-3: need ldd to inspect headless binary");
  let libs=String::from_utf8_lossy(&out.stdout).to_lowercase();
  assert!(out.status.success()&&!["libgtk","libglib","libx11"].iter().any(|lib|libs.contains(lib)),"SRV-3: expected no GTK, GLib or X11 links, got {out:?}");

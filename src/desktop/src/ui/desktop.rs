@@ -296,7 +296,7 @@ impl Desktop {
 
     fn watch_status(self: &Rc<Self>) {
         let me = Rc::downgrade(self);
-        let mut changes = self.server.services.status.subscribe();
+        let mut changes = self.server.subscribe();
         glib::spawn_future_local(async move {
             loop {
                 let activity = changes.borrow_and_update().clone();
@@ -514,7 +514,7 @@ impl Desktop {
         self.hover(self.dot.hovered());
         match action {
             Release::Drop(point) => self.dropped(point),
-            Release::Click if self.dot.look().speaking => { self.server.services.speaker.stop(); }
+            Release::Click if self.dot.look().speaking => self.server.stop_speech(),
             Release::Click => self.toggle_panel(),
             Release::Cancel => {}
         }

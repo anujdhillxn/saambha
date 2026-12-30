@@ -31,7 +31,7 @@ pub(super) struct ChatView {
     showing: RefCell<Option<crate::status::Draft>>,
     /// The messages that wait to run, after those of [window], and why they can't be given to the run going on.
     waiting: gtk::Box,
-    waiting_on: RefCell<(Vec<Waiting>, Option<&'static str>)>,
+    waiting_on: RefCell<(Vec<Waiting>, Option<String>)>,
     pub working: gtk::Box,
     pub working_on: RefCell<Vec<Step>>,
     pub watching: gtk::Box,
@@ -434,7 +434,7 @@ impl ChatView {
 
     /// Shows the messages [waiting], after the rest: [unsteerable] says why none can be given to the run going on,
     /// if none can.
-    pub(super) fn show_waiting(&self, waiting: Vec<Waiting>, unsteerable: Option<&'static str>) {
+    pub(super) fn show_waiting(&self, waiting: Vec<Waiting>, unsteerable: Option<String>) {
         if self.waiting_on.borrow().0 != waiting {
             refill(&self.waiting);
             for message in &waiting {
@@ -458,7 +458,7 @@ impl ChatView {
             let (waiting, unsteerable) = &*self.waiting_on.borrow();
             let message = &waiting[index(&widget)];
             // One given to the run going on comes after all that's in the history.
-            let (kind, branch) = if message.given { (Kind::Said, Some(i64::MAX)) } else { (Kind::Waiting(message.id, *unsteerable), None) };
+            let (kind, branch) = if message.given { (Kind::Said, Some(i64::MAX)) } else { (Kind::Waiting(message.id, unsteerable.clone()), None) };
             return Some(Message { kind, widgets: vec![widget], branch: branch.filter(|_| self.branchable.get()) });
         }
         let widget = child_of(&self.chat)?;
@@ -545,10 +545,12 @@ impl ChatView {
             theme: theme::blocks(),
             done: Box::new(glib::clone!(#[strong] keeper, move |path, ticked| keeper.set_done(path, ticked))),
             choose: Box::new(glib::clone!(#[strong] keeper, #[strong] server, #[strong(rename_to = state)] self.state, move |path, chosen, _| {
-                let Some(answer) = keeper.choose(path, chosen) else { return };
-                paging.borrow_mut().position = Position::End;
-                let (server, session, beside) = (server.clone(), session.clone(), state.beside(Some(&session)));
-                glib::spawn_future_local(async move { server.send_command(beside, Some(&session), &answer, crate::services::Source::Typed).await });
+                let (server, session, state, paging) = (server.clone(), session.clone(), state.clone(), paging.clone());
+                keeper.choose(path, chosen, move |answer| {
+                    paging.borrow_mut().position = Position::End;
+                    let beside = state.beside(Some(&session));
+                    glib::spawn_future_local(async move { server.send_command(beside, Some(&session), &answer, crate::services::Source::Typed).await });
+                });
             })),
             act: Box::new(move |action, given, _| drop(server.act(action, given))),
             changed: Box::new(|_, _| {}),

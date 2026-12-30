@@ -140,12 +140,12 @@ impl Component<Rc<Composer>> for Footer {
         drag_mark(&bar, composer.mark.clone(), composer.dragged.clone(), glib::clone!(#[weak] composer, move |to| {
             composer.mark.set(to);
             composer.show_context();
-        }), glib::clone!(#[weak] composer, move |to| composer.server.services.auto_compact.set(&composer.picks().pair(), to)));
+        }), glib::clone!(#[weak] composer, move |to| composer.server.set_auto_compact(&composer.picks().pair(), to)));
         composer.context.connect_clicked(glib::clone!(#[weak] composer, move |_| if !composer.dragged.get() && let Some(conversation) = composer.current() {
             composer.server.compact(conversation);
         }));
         composer.stop.connect_clicked(glib::clone!(#[weak] composer, move |_| composer.server.stop(composer.current().as_deref())));
-        composer.pause.connect_toggled(glib::clone!(#[weak] composer, move |pause| composer.server.services.speaker.pause(pause.is_active())));
+        composer.pause.connect_toggled(glib::clone!(#[weak] composer, move |pause| composer.server.pause_speech(pause.is_active())));
         // Ctrl+V with a picture on the clipboard attaches it; otherwise the entry pastes text as usual.
         let paste = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         paste.connect_key_pressed(glib::clone!(#[weak] composer, #[upgrade_or] glib::Propagation::Proceed, move |_, key, _, modifiers| {
@@ -193,7 +193,7 @@ impl Composer {
     pub(super) fn current(&self) -> Option<String> { self.current.borrow().clone() }
 
     /// What the conversation shown runs with, or the one its next message starts.
-    fn picks(&self) -> Picks { self.server.services.harnesses.picks(self.current().as_deref()) }
+    fn picks(&self) -> Picks { self.server.picks(self.current().as_deref()) }
 
     pub(super) fn focus(&self) { self.text.grab_focus(); }
 
@@ -225,7 +225,7 @@ impl Composer {
     /// How full the shown context is, against the mark, which is where the shown conversation's model has it.
     fn show_context(&self) {
         if !self.dragged.get() {
-            self.mark.set(self.server.services.auto_compact.get(&self.picks().pair()));
+            self.mark.set(self.server.auto_compact(&self.picks().pair()));
         }
         let context = self.shown_context.get();
         if let Some(context) = context {
@@ -382,16 +382,17 @@ impl Composer {
     /// efforts, each under its heading; with nothing to switch, the harness and model are only named.
     /// The popup stays open on a switch, so several can be made in a row.
     fn show_choices(self: &Rc<Self>, models: Vec<String>) {
-        let offered = &self.server.services.harnesses;
-        let (harnesses, efforts) = (offered.names(), offered.efforts(self.current().as_deref()));
         let Picks { harness, model, effort } = self.picks();
+        let offered = self.server.harnesses();
+        let efforts = offered.iter().find(|its| its.name == harness).map(|its| its.efforts.clone()).unwrap_or_default();
+        let harnesses: Vec<String> = offered.into_iter().filter(|harness| harness.offered).map(|harness| harness.name).collect();
         self.switchable.set(harnesses.len() > 1 || !models.is_empty() || efforts.len() > 1);
         self.show_running();
         clear(&self.models);
         let heading = |text: &str| gtk::Label::builder().label(text).css_classes(["heading"]).halign(gtk::Align::Center).build();
         self.models.append(&heading("Harness"));
         let segments = harness_segments(&harnesses, &harness, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
-            composer.server.services.harnesses.switch_harness(name, composer.current().as_deref());
+            composer.server.switch_harness(name, composer.current().as_deref());
             composer.refresh_choices();
             (composer.refresh)(); // the context is the new model's
         }));
@@ -399,7 +400,7 @@ impl Composer {
         self.models.append(&heading("Model"));
         let list = model_list(models, &model, glib::clone!(#[weak(rename_to = composer)] self, move |name| {
             let model = name.to_string();
-            let (before, hidden) = (composer.picks(), composer.server.services.harnesses.properties(&composer.picks().pair()).hidden);
+            let (before, hidden) = (composer.picks(), composer.server.properties(&composer.picks().pair()).hidden);
             let (composer, server, conversation) = (Rc::downgrade(&composer), composer.server.clone(), composer.current());
             glib::spawn_future_local(async move {
                 server.switch_model(&model, conversation).await;
@@ -422,7 +423,7 @@ impl Composer {
             // Keep the slider in place while dragging. Only the button's label follows.
             let slider = effort_slider(efforts, &effort, glib::clone!(#[weak(rename_to = composer)] self, move |picked| {
                 if picked != composer.picks().effort {
-                    composer.server.services.harnesses.switch_effort(picked, composer.current().as_deref());
+                    composer.server.switch_effort(picked, composer.current().as_deref());
                     composer.show_running();
                 }
             }));
