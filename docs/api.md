@@ -10,16 +10,17 @@ Saambha serves an HTTPS JSON API on `https://127.0.0.1:<port>` (`SAAMBHA_PORT`, 
 
 ### Commands
 
-#### `POST /command`
+#### `POST /commands`
 Run a text command synchronously (`200`) or asynchronously (`202` with `async: true`).
 
 Request fields:
 - `text` *(required)*: command text
 - `speak` (`"desktop"` | `"none"`, default `"desktop"`), `typed` (default `false`), `interrupt_speech` (default `true`), `ui` (default `true`), `history` (default `true`), `raw` (default `false`), `async` (default `false`)
 - `agent`: run as a named repo agent in its own worktree
-- `conversation`: continue an existing conversation (regular, agent, or subtask)
+- `conversation`: continue an existing conversation (regular, agent, subtask, or artifact chat)
 - `parent`: nest as a subtask under an existing conversation and wake it when done (requires `async: true`)
 - `task`: run as a named scheduled task (combinable with `agent`)
+- `artifact`: open-artifact context (`{"slug": "<slug>", "version"?: <int>}`)
 - Per-run overrides (do not modify `preferences.json`): `harness`, `model`, `effort`, `system_prompt`, `max_turns`, `tools`, `mcp_servers`
 
 Responses:
@@ -27,35 +28,51 @@ Responses:
 - `202` (`async: true`): `{"id", "conversation"?}`
 - `400`: invalid or incompatible options; `500`: harness failure
 
-#### `GET /command/{id}`
-Inspect an async command run. Returns `{"id", "status": "running" | "done" | "failed" | "cancelled", "result"?, "error"?}` (`404` if unknown).
+#### `GET /commands/{id}` & `DELETE /commands/{id}`
+- `GET /commands/{id}` inspects an async command run (`{"id", "status": "running" | "done" | "failed" | "cancelled", "result"?, "error"?}`, `404` if unknown).
+- `DELETE /commands/{id}` cancels a running async command immediately (`200 {"ok": true}`, idempotent once finished; `404` if unknown).
 
-#### `DELETE /command/{id}`
-Cancel a running async command immediately (`200 {"ok": true}`, idempotent once finished; `404` if unknown).
-
-### Control & lifecycle
+### State, lifecycle, waiting queue & speech
 
 | Method & Path | Description |
 |---|---|
-| `GET /status` | Health and session state (`{"ok": true, "has_session": <bool>}`) |
-| `POST /stop` | Stop active desktop (`ui: true`) commands and speech; pass `{"id": "<run-id>"}` to cancel one specific run |
-| `POST /reset` | Start a new conversation on the next command |
+| `GET /status` | Live runtime snapshot (`ok`, `open`, `new_picks`, `listening`, `speaking`, `model_cold`, `working`, `drafts`, `running`, `waiting`, `unsteerable`, `watching`, `titled`, `artifacts`, `refreshed`, `branch_failures`) |
+| `PUT /open` | Set the open conversation (`{"conversation": "<id>"}`) |
+| `DELETE /open` | Close the open conversation so the next command starts a new one |
+| `POST /stop` | Stop active desktop (`ui: true`) commands and desktop speech |
 | `POST /restart` | Restart Saambha once idle with optional `{"args": [...]}` (preserves headless mode when running as `saambha server`) |
-
-### Voice
-
-| Method & Path | Description |
-|---|---|
-| `POST /listen` | Notify Saambha that hotkey recording started (cuts off speech) |
-| `DELETE /listen` | End hotkey recording without sending audio |
+| `POST /waiting/{id}/steer` | Steer an active run with waiting message `{id}` (`404` if unknown, `409` if unsteerable) |
+| `DELETE /waiting/{id}` | Remove waiting message `{id}` before it runs (`{"ok": true, "said": "<text>"}`, `404` if unknown) |
+| `POST /listen` / `DELETE /listen` | Notify Saambha that hotkey recording started (cuts off speech) or stopped without audio |
 | `POST /voice` | `multipart/form-data` with `audio` file; transcribes and answers as a spoken command (`{"input", "text"}`) |
+| `PATCH /speech` / `DELETE /speech` | Pause/resume desktop speech (`{"paused": bool}`) or stop desktop speech without cancelling runs |
 
-### Watches & agents
+### Conversations & history
 
 | Method & Path | Description |
 |---|---|
-| `POST /watch` | Run `{"command", "conversation", "cwd"?}` in the background and wake `conversation` when it exits (`{"ok": true, "id": <int>}`) |
-| `GET /agents` | List configured named agents (`[{"name", "description", "repo"}]`) |
+| `GET /conversations` | List all top-level conversations newest first (`kind`, `title`, `times`, `agent`, `task`, `artifact`, nested `subtasks`) |
+| `GET /conversations/{id}` | Conversation detail (`summary`, `kind`, `branchable`, `picks`, `context`, `worker`, `run_task`, `artifact`, `subtasks`) |
+| `DELETE /conversations/{id}` | Delete conversation (`404` if unknown, `409` for a task run or task subtask) |
+| `POST /conversations/{id}/stop` | Stop active runs in `{id}` and desktop speech |
+| `POST /conversations/{id}/branch` | Branch `{id}` (optionally before `{"before": <exchange_id>}`) and open the branch (`{"conversation": "<id>" \| null}`) |
+| `POST /conversations/{id}/compact` | Compact `{id}` to free model context |
+| `GET /conversations/{id}/picks` / `PATCH /conversations/{id}/picks` | Read or update `{harness, model, effort}` for `{id}` |
+| `PATCH /picks` | Update `{harness, model, effort}` for a new conversation |
+| `GET /conversations/{id}/exchanges` | Paginated exchanges (`?before=`, `?after=`, `?from=&to=`, `?limit=`) with parsed `ui` component |
+| `POST /conversations/{id}/exchanges/{exchange}/check` | Toggle a check at `{"path": [...], "done": bool}` → `{"details", "ui"}` |
+| `POST /conversations/{id}/exchanges/{exchange}/choose` | Record choices at `{"path": [...], "chosen": [...]}` → `{"details", "ui", "answer"}` |
+
+### Tasks & watches
+
+| Method & Path | Description |
+|---|---|
+| `GET /tasks` / `GET /tasks/{name}` | List scheduled tasks, or get one task with expanded run previews and subtasks |
+| `PATCH /tasks/{name}` | Enable or disable a task's timer (`{"on": true \| false}`) |
+| `POST /tasks/{name}/run` | Trigger a scheduled task immediately off its schedule |
+| `GET /watches` | List active background watches (`[{"id", "conversation", "command"}]`) |
+| `POST /watches` | Run `{"command", "conversation", "cwd"?}` in the background and wake `conversation` when it exits (`{"ok": true, "id": <int>}`) |
+| `DELETE /watches/{id}` | Stop a background watch without waking its conversation |
 
 ### Artifacts
 
@@ -64,6 +81,25 @@ Cancel a running async command immediately (`200 {"ok": true}`, idempotent once 
 | `GET /artifacts` | List all saved artifacts ordered alphabetically by title |
 | `GET /artifacts/{slug}` | Get the latest revision and retained version numbers |
 | `GET /artifacts/{slug}/versions/{version}` | Get a specific retained revision |
+| `POST /artifacts/{slug}/versions/{version}/restore` | Restore a retained revision as a new latest version |
 | `PUT /artifacts/{slug}` | Create or update an artifact (`{"title", "subtitle"?, "body", "data"?}`) as a new version |
 | `POST /artifacts/{slug}/refresh` | Re-run data providers / streams for an open artifact |
-| `DELETE /artifacts/{slug}` | Delete an artifact and all of its retained revisions |
+| `DELETE /artifacts/{slug}` | Delete an artifact and all of its retained revisions (optional `?version=<n>` returns `409` on mismatch) |
+| `GET /artifacts/{slug}/chats` | List the artifact's side conversations (`owned`, `selected`, `chats`) |
+| `POST /artifacts/{slug}/chats` | Start a new side chat (empty body) or move an existing conversation (`{"conversation": "<id>"}`) into the artifact |
+| `PUT /artifacts/{slug}/chats/selected` | Select an owned side conversation (`{"conversation": "<id>"}`) |
+
+### Harnesses, agents, configuration, skills & logs
+
+| Method & Path | Description |
+|---|---|
+| `GET /harnesses` | List harnesses (`?probe=true` includes `ready` and `unready`) |
+| `GET /harnesses/{name}/models` | List models for `{name}` with properties and roles (`?all=true` includes hidden models) |
+| `PATCH /harnesses/{name}/models/{model}` | Update per-model `effort`, `auto_compact`, and `hidden` |
+| `GET /agents` | List configured named agents with full `AGENT.md` settings and resolved model |
+| `GET /settings` | Resolved effective settings as JSON |
+| `GET /preferences` / `PATCH /preferences` | Read or update `auto_compact`, `roles` (`new_chats`, `titles`, `tasks`), `voice`, and `advanced` (`skills_dir`, `agent_timeout`) |
+| `POST /actions/{name}` | Run registered `<skill>.<action>` with JSON body → `{"output": "<stdout>"}` |
+| `POST /providers/{name}` | Run registered one-shot `<skill>.<provider>` with JSON body → `{"data": <json>}` |
+| `GET /refs?path=<file>` | Read and validate a live ref file within allowed skills/refs folders |
+| `GET /logs` | Read log chunk (`?offset=<u64>`) → `{"text": "<string>", "offset": <u64>}` |

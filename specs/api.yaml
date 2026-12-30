@@ -34,7 +34,7 @@ x-invariants:
     drafts, running, waiting, unsteerable, watching, titled, artifacts, refreshed, and branch_failures.
   API-12: >-
     Waiting messages and desktop speech are controlled over HTTP: POST /waiting/{id}/steer steers the
-    active run with that waiting message (404 if unknown); DELETE /waiting/{id} removes a waiting message
+    active run with that waiting message (404 if unknown, 409 if the active run cannot be steered); DELETE /waiting/{id} removes a waiting message
     before it runs and returns {"ok": true, "said": "<text>"} (404 if unknown); PATCH /speech with
     {"paused": true | false} pauses or resumes desktop speech; DELETE /speech stops desktop speech without
     cancelling running commands.
@@ -359,6 +359,7 @@ paths:
       responses:
         "200": { description: '{"ok": true}' }
         "404": { description: Unknown waiting message id }
+        "409": { description: Active run cannot be steered }
   /waiting/{id}:
     delete:
       summary: Removes the waiting message {id} before it runs (API-12).
