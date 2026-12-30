@@ -1,13 +1,12 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
-use std::ops::Range;
 
 use crate::listings::TaskListing;
 
 use super::*;
 use super::faded::Faded;
 use super::listing::{ListedTask, of_a_task};
-use super::paginator::Paged;
+use super::show_more::GrowingList;
 use super::sidebar::{list, on_activate, remove_rows, row_height, row_mark, select};
 
 /// Inputs and panel callback for mounting Tasks and updating its rail button.
@@ -22,13 +21,13 @@ pub(super) struct TaskList {
 /// The panel's handle for updating Tasks and marking runs seen.
 pub(super) struct Tasks {
     list: gtk::ListBox,
-    paged: Paged,
+    growing: GrowingList,
     /// How tall a task's row is, once measured.
     row_height: OnceCell<i32>,
     /// Tasks in display order, including the sessions belonging to each.
     listed: RefCell<Vec<ListedTask>>,
-    /// Those of [Self::listed] drawn, none if they're to be drawn again.
-    drawn: RefCell<Option<Range<usize>>>,
+    /// How many of [Self::listed] are drawn, none if they're to be drawn again.
+    drawn: Cell<Option<usize>>,
     /// The one of [Self::listed] viewed, or whose conversation is.
     selected: Cell<Option<usize>>,
     /// Latest finished run seen per task, kept across restarts in [Self::seen_file].
@@ -42,16 +41,15 @@ impl Component<Rc<Tasks>> for TaskList {
         let seen_file = Saved::new(glib::user_data_dir().join("saambha/tasks_seen.json"));
         let list = list("No tasks yet");
         let tasks = Rc::new_cyclic(|tasks: &std::rc::Weak<Tasks>| Tasks {
-            paged: Paged::new(&scope, "Tasks", &list, glib::clone!(#[strong] tasks, move || if let Some(tasks) = tasks.upgrade() { tasks.draw(); })),
-            row_height: OnceCell::new(), drawn: RefCell::default(), selected: Cell::default(),
+            growing: GrowingList::new(&scope, "Tasks", &list, glib::clone!(#[strong] tasks, move || if let Some(tasks) = tasks.upgrade() { tasks.draw(); })),
+            row_height: OnceCell::new(), drawn: Cell::default(), selected: Cell::default(),
             list: list.clone(), listed: RefCell::default(), ui: self,
             seen: RefCell::new(seen_file.load().unwrap_or_default()), seen_file });
         on_activate(&scope, &list, &tasks, |tasks, index| {
-            let start = tasks.drawn.borrow().as_ref().map_or(0, |drawn| drawn.start);
-            let name = tasks.listed.borrow().get(start + index).map(|t| t.name.clone());
+            let name = tasks.listed.borrow().get(index).map(|t| t.name.clone());
             if let Some(name) = name { (tasks.ui.open)(&name); }
         });
-        (tasks.paged.root.clone().upcast(), tasks)
+        (tasks.growing.root.clone().upcast(), tasks)
     }
 }
 
@@ -91,18 +89,18 @@ impl Tasks {
         self.draw();
     }
 
-    /// Lists the page shown of the tasks.
+    /// Lists as many of the tasks as show.
     fn draw(&self) {
         let listed = self.listed.borrow();
-        let shown = self.paged.fit(listed.len(), |_, _| *self.row_height.get_or_init(|| row_height(&self.list, &self.row(&listed[0]))));
-        if self.drawn.borrow().as_ref() != Some(&shown) {
+        let shown = self.growing.fit(listed.len(), |_| *self.row_height.get_or_init(|| row_height(&self.list, &self.row(&listed[0]))));
+        let drawn = self.drawn.replace(Some(shown)).filter(|drawn| *drawn <= shown).unwrap_or_else(|| {
             remove_rows(&self.list);
-            for task in &listed[shown.clone()] {
-                self.list.append(&self.row(task));
-            }
-            self.drawn.replace(Some(shown.clone()));
+            0
+        });
+        for task in &listed[drawn..shown] {
+            self.list.append(&self.row(task));
         }
-        select(&self.list, self.selected.get().filter(|at| shown.contains(at)).map(|at| at - shown.start));
+        select(&self.list, self.selected.get());
     }
 
     fn row(&self, task: &ListedTask) -> gtk::ListBoxRow {

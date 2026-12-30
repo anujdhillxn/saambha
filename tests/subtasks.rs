@@ -636,9 +636,9 @@ async fn search_titles_including_collapsed_children(app: &App, parent: &str, pla
 
 /// CHAT-19
 #[tokio::test]
-async fn conversation_subtask_pages() {
+async fn conversation_subtasks_double() {
     let _turn = ONE_AT_A_TIME.lock().await;
-    for count in [10, 11] {
+    for count in [10, 35] {
         let app = App::start("claude", &[], &[]).await;
         let (parent, title) = parent(&app).await;
         let mut names = vec![];

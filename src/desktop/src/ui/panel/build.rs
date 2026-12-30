@@ -140,7 +140,7 @@ impl Panel {
                 new: Box::new(glib::clone!(#[strong] panel, move || if let Some(panel) = panel.upgrade() { panel.new_chat(); })),
             }),
             artifact: RefCell::default(), artifact_pane, side, main: main.clone(), side_chat, open: Rc::new(std::cell::Cell::new(true)), pane,
-            server, hosts, card, sidebar, sections, rail, views, state, listing, resized, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::default(), runs_page: Default::default(), run_subtask_pages: RefCell::default(), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
+            server, hosts, card, sidebar, sections, rail, views, state, listing, resized, content: Place::new(&scroller), activity: RefCell::default(), scroller, toast, expanded_task_runs: RefCell::default(), runs_loaded: Default::default(), run_subtasks_loaded: RefCell::default(), pinned, collapsed: Saved::new(glib::user_data_dir().join("saambha/tasks_collapsed.json")), shown: RefCell::default(), rendered: RefCell::new(None), refreshes: Default::default(), refreshed: Default::default(),
         });
         panel.pane.add_overlay(panel.toast.widget());
         let adjustment = panel.scroller.vadjustment();

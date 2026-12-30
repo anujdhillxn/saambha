@@ -152,11 +152,11 @@
   subtasks (and a running indicator while any nested subtask is running), shown while the row is hovered,
   while it is expanded, or while any nested subtask is running, and hidden otherwise. Clicking the conversation opens the
   parent; clicking the toggle expands or collapses its nested subtask conversations (indented, newest
-  first, at most 10 per page, each showing its title, its state, and—for an agent subtask—the agent's
-  name). When a parent has more than 10 subtasks, a compact paginator below them (Previous button,
-  page indicator `<page> / <total>`, Next button; each button with a tooltip, accessible name, and
-  keyboard activation) steps between pages; it is hidden when 10 or fewer subtasks belong to the parent.
-  Clicking a nested subtask opens it. Nested subtask rows have no menu (CHAT-8). A subtask conversation
+  first, initially showing up to 10, each showing its title, its state, and—for an agent subtask—the agent's
+  name). When more subtasks remain than are shown, a *Show more…* button (with accessible name and
+  keyboard activation) sits below them; each click loads as many additional subtasks as are currently
+  shown (doubling the shown count, capped at the total), and the button is hidden once all subtasks are
+  shown. Clicking a nested subtask opens it. Nested subtask rows have no menu (CHAT-8). A subtask conversation
   whose parent is not listed stands on its own.
 - **CHAT-20** In the sidebar's *Conversations*, *Tasks*, and *Artifacts* lists, conversation titles, nested subtask titles,
   task titles, and artifact titles stay on a single line without an ellipsis (`…`). When a title is wider than the available
@@ -307,15 +307,15 @@
     accessible name *Task*) and artifact rows show an *Artifacts* icon (with accessible name *Artifact*) to
     the right of their timestamp, distinguishing them from regular conversations. When a search or the
     checked categories leave no conversations to show, the list reads *No matching conversations*.
-- **CHAT-36** The sidebar's *Conversations* list paginates top-level conversations so each page holds as
-  many top-level rows as fit in the visible list height (at least 1). Top-level conversations are ordered
-  newest first, with pinned conversations first under *Pinned* and unpinned conversations following under
-  *Recent* (CHAT-8), sliced across pages in that order. When there is more than one page, a compact
-  paginator sits at the bottom of the list with Previous and Next buttons (each with a tooltip, accessible
-  name, and keyboard activation, disabled at the first and last page respectively) and a page indicator
-  (`<page> / <total>`); when all conversations fit on one page, the paginator is hidden. Resizing the
-  window or changing the number of conversations recalculates the page size and clamps the current page
-  into range.
+- **CHAT-36** The sidebar's *Conversations* list initially shows as many top-level conversations as fit
+  in the visible list height (at least 1), ordered newest first with pinned conversations first under
+  *Pinned* and unpinned conversations following under *Recent* (CHAT-8). When more top-level conversations
+  remain than are shown, a *Show more…* button (with accessible name and keyboard activation) sits at the
+  bottom of the scrollable list; each click loads as many additional top-level conversations as are
+  currently shown (doubling the shown count, capped at the total), and the button is hidden once all
+  top-level conversations are shown. Resizing the window or changing the number of conversations keeps at
+  least as many top-level conversations shown as fit in the visible list height (at least 1), preserves any
+  extra already loaded, and clamps the shown count to the total.
 
 ## Buttons on messages
 

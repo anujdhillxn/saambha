@@ -1,12 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 use crate::artifacts::Listed;
 use crate::status::{Activity, Step, Work};
 use crate::ui::icon::{self, Strokes};
 use crate::listings::{Kind, Listing, TaskListing};
 
-use super::paginator::subtask_page;
+use super::show_more::subtasks_shown;
 
 /// A task as listed in the sidebar.
 #[derive(PartialEq)]
@@ -87,13 +86,13 @@ pub(super) struct ListedSubtask {
 }
 
 /// A row in the sidebar's Conversations list: a section heading, a conversation, a nested subtask, or the
-/// paginator below the subtasks of the conversation named.
+/// button for more of the subtasks of the conversation named.
 #[derive(Debug, PartialEq)]
 pub(super) enum SidebarRow {
     Heading(&'static str),
     Conversation(ListedConversation),
     Subtask(ListedSubtask),
-    SubtaskPages(String),
+    MoreSubtasks(String),
 }
 
 /// The mark on a sidebar entry: none, a working indicator while only watched commands run in its conversation, or a
@@ -167,21 +166,20 @@ pub(super) fn order_conversations<'a>(conversations: impl IntoIterator<Item = &'
     pinned.into_iter().chain(recent).collect()
 }
 
-/// The heading above the conversation [at] of [top], as ordered, if it's the [first] on its page or in its section;
-/// none while nothing is pinned.
-pub(super) fn heading(top: &[(&Listing, bool)], at: usize, first: bool) -> Option<&'static str> {
+/// The heading above the conversation [at] of [top], as ordered, if it's the first in its section; none while
+/// nothing is pinned.
+pub(super) fn heading(top: &[(&Listing, bool)], at: usize) -> Option<&'static str> {
     let pinned = top[at].1;
-    (top[0].1 && (first || top[at - 1].1 != pinned)).then_some(if pinned { "Pinned" } else { "Recent" })
+    (top[0].1 && (at == 0 || top[at - 1].1 != pinned)).then_some(if pinned { "Pinned" } else { "Recent" })
 }
 
-/// The rows of the page [shown] of [top], as ordered: its conversations under their headings, with the
-/// subtasks of those in [expanded] nested under them, each at its page in [subtask_pages]. [when] says a time.
-pub(super) fn page_rows(top: &[(&Listing, bool)], shown: Range<usize>, expanded: &HashSet<String>, subtask_pages: &HashMap<String, usize>,
-                        activity: &Activity, when: impl Fn(f64) -> String) -> Vec<SidebarRow> {
+/// The rows of [top], as ordered: its conversations under their headings, with the subtasks of those in
+/// [expanded] nested under them, as many as are in [subtasks_loaded] or show at first. [when] says a time.
+pub(super) fn sidebar_rows(top: &[(&Listing, bool)], expanded: &HashSet<String>, subtasks_loaded: &HashMap<String, usize>,
+                           activity: &Activity, when: impl Fn(f64) -> String) -> Vec<SidebarRow> {
     let mut rows = Vec::new();
-    for at in shown.clone() {
-        rows.extend(heading(top, at, at == shown.start).map(SidebarRow::Heading));
-        let (l, pinned) = top[at];
+    for (at, &(l, pinned)) in top.iter().enumerate() {
+        rows.extend(heading(top, at).map(SidebarRow::Heading));
         rows.push(SidebarRow::Conversation(ListedConversation {
             session: l.session.clone(),
             title: l.title.clone(),
@@ -196,8 +194,8 @@ pub(super) fn page_rows(top: &[(&Listing, bool)], shown: Range<usize>, expanded:
         if l.subtasks.is_empty() || !expanded.contains(&l.session) {
             continue;
         }
-        let (nested, _, pages) = subtask_page(l.subtasks.len(), subtask_pages.get(&l.session).copied().unwrap_or(0));
-        rows.extend(l.subtasks[nested].iter().map(|a| {
+        let shown = subtasks_shown(l.subtasks.len(), subtasks_loaded.get(&l.session).copied());
+        rows.extend(l.subtasks[..shown].iter().map(|a| {
             let running = activity.running.contains(&a.session);
             SidebarRow::Subtask(ListedSubtask {
                 session: a.session.clone(),
@@ -207,8 +205,8 @@ pub(super) fn page_rows(top: &[(&Listing, bool)], shown: Range<usize>, expanded:
                 mark: Mark::of(activity, Some(&a.session), running),
             })
         }));
-        if pages > 1 {
-            rows.push(SidebarRow::SubtaskPages(l.session.clone()));
+        if shown < l.subtasks.len() {
+            rows.push(SidebarRow::MoreSubtasks(l.session.clone()));
         }
     }
     rows
@@ -322,20 +320,20 @@ mod tests {
         Listing { session: session.into(), kind: Kind::Own, title: session.into(), first_at: time, last_at: time, first_answered: true, agent: None, task: None, artifact: None, subtasks }
     }
 
-    /// The rows of the page [shown] of [listings], in short.
-    fn page(listings: &[Listing], shown: Range<usize>, pinned: &[&str], pending: &[&str], expanded: &[&str], subtask_pages: &[(&str, usize)]) -> Vec<String> {
+    /// The rows of the first [shown] of [listings], in short.
+    fn rows(listings: &[Listing], shown: usize, pinned: &[&str], pending: &[&str], expanded: &[&str], subtasks_loaded: &[(&str, usize)]) -> Vec<String> {
         let set = |of: &[&str]| of.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
         let top = order_conversations(listings, &set(pinned), &set(pending));
         let activity = Activity { running: vec!["a2".into()], ..Activity::default() };
-        let subtask_pages = subtask_pages.iter().map(|(session, page)| (session.to_string(), *page)).collect();
-        page_rows(&top, shown, &set(expanded), &subtask_pages, &activity, |time| time.to_string()).into_iter().map(|row| match row {
+        let subtasks_loaded = subtasks_loaded.iter().map(|(session, loaded)| (session.to_string(), *loaded)).collect();
+        sidebar_rows(&top[..shown], &set(expanded), &subtasks_loaded, &activity, |time| time.to_string()).into_iter().map(|row| match row {
             SidebarRow::Heading(h) => format!("#{h}"),
             SidebarRow::Conversation(c) => {
                 let subtasks = if c.subtask_count > 0 { format!(":{}", c.subtask_count) } else { String::new() };
                 format!("{}{subtasks}{}{}", c.session, if c.pinned { " pinned" } else { "" }, if c.subtasks_running { " running" } else { "" })
             }
             SidebarRow::Subtask(a) => format!(">{}{}{}", a.session, a.agent.map(|agent| format!(" by {agent}")).unwrap_or_default(), if a.running { " running" } else { "" }),
-            SidebarRow::SubtaskPages(parent) => format!("<{parent}>"),
+            SidebarRow::MoreSubtasks(parent) => format!("<{parent}>"),
         }).collect()
     }
 
@@ -344,18 +342,18 @@ mod tests {
     fn pinned_conversations_come_above_recent_ones_without_pending_deletes() {
         let listings = ["c3", "c2", "c1"].map(|session| listing(session, 1.0, vec![]));
 
-        assert_eq!(page(&listings, 0..3, &[], &[], &[], &[]), ["c3", "c2", "c1"]);
-        assert_eq!(page(&listings, 0..3, &["c1", "c3"], &[], &[], &[]), ["#Pinned", "c3 pinned", "c1 pinned", "#Recent", "c2"]);
-        assert_eq!(page(&listings, 0..2, &["c1", "c3"], &["c2"], &[], &[]), ["#Pinned", "c3 pinned", "c1 pinned"]);
+        assert_eq!(rows(&listings, 3, &[], &[], &[], &[]), ["c3", "c2", "c1"]);
+        assert_eq!(rows(&listings, 3, &["c1", "c3"], &[], &[], &[]), ["#Pinned", "c3 pinned", "c1 pinned", "#Recent", "c2"]);
+        assert_eq!(rows(&listings, 2, &["c1", "c3"], &["c2"], &[], &[]), ["#Pinned", "c3 pinned", "c1 pinned"]);
     }
 
     // CHAT-36
     #[test]
-    fn each_page_starts_under_its_sections_heading() {
+    fn recent_conversations_come_under_their_heading_once_shown() {
         let listings = ["c4", "c3", "c2", "c1"].map(|session| listing(session, 1.0, vec![]));
 
-        assert_eq!(page(&listings, 0..2, &["c1"], &[], &[], &[]), ["#Pinned", "c1 pinned", "#Recent", "c4"]);
-        assert_eq!(page(&listings, 2..4, &["c1"], &[], &[], &[]), ["#Recent", "c3", "c2"]);
+        assert_eq!(rows(&listings, 1, &["c1"], &[], &[], &[]), ["#Pinned", "c1 pinned"]);
+        assert_eq!(rows(&listings, 3, &["c1"], &[], &[], &[]), ["#Pinned", "c1 pinned", "#Recent", "c4", "c3"]);
     }
 
     // CHAT-35
@@ -386,7 +384,7 @@ mod tests {
 
         let empty = HashSet::new();
         let top = order_conversations(sought(&conversations, &artifacts, &Category::ALL, ""), &empty, &empty);
-        let rows = page_rows(&top, 0..top.len(), &empty, &HashMap::new(), &Activity::default(), |t| t.to_string());
+        let rows = sidebar_rows(&top, &empty, &HashMap::new(), &Activity::default(), |t| t.to_string());
         let told: Vec<_> = rows.iter().map(|row| match row {
             SidebarRow::Conversation(c) => (c.has_menu(), c.kind_icon()),
             other => panic!("not a conversation: {other:?}"),
@@ -396,7 +394,7 @@ mod tests {
 
     // CHAT-19
     #[test]
-    fn subtasks_show_under_an_expanded_parent_at_most_ten_at_a_time() {
+    fn subtasks_show_under_an_expanded_parent_ten_at_first() {
         let subtasks = |count: usize| (1..=count).rev()
             .map(|n| SubtaskRun { session: format!("a{n}"), agent: None, title: String::new(), time: n as f64 }).collect::<Vec<_>>();
         let few = [listing("c2", 20.0, vec![]), listing("c1", 10.0, vec![
@@ -405,10 +403,11 @@ mod tests {
         ])];
         let many = [listing("c1", 10.0, subtasks(12))];
 
-        assert_eq!(page(&few, 0..2, &[], &[], &[], &[]), ["c2", "c1:2 running"], "collapsed by default");
-        assert_eq!(page(&few, 0..2, &[], &[], &["c1"], &[]), ["c2", "c1:2 running", ">a2 running", ">a1 by saambha-code"]);
-        let first = page(&many, 0..1, &[], &[], &["c1"], &[]);
+        assert_eq!(rows(&few, 2, &[], &[], &[], &[]), ["c2", "c1:2 running"], "collapsed by default");
+        assert_eq!(rows(&few, 2, &[], &[], &["c1"], &[]), ["c2", "c1:2 running", ">a2 running", ">a1 by saambha-code"]);
+        let first = rows(&many, 1, &[], &[], &["c1"], &[]);
         assert_eq!((first.len(), &first[1], &first[10], &first[11]), (12, &">a12".into(), &">a3".into(), &"<c1>".into()));
-        assert_eq!(page(&many, 0..1, &[], &[], &["c1"], &[("c1", 1)]), ["c1:12 running", ">a2 running", ">a1", "<c1>"]);
+        let all = rows(&many, 1, &[], &[], &["c1"], &[("c1", 12)]);
+        assert_eq!((all.len(), &all[..11], &all[11..]), (13, &first[..11], &[">a2 running".to_string(), ">a1".into()][..]));
     }
 }

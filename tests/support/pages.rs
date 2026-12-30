@@ -2,18 +2,21 @@ use super::{App, Node, eventually, nodes, desktop};
 
 pub async fn hidden(app: &App, did: &str) {
     let screen = app.on_screen().await;
-    assert!(!screen.iter().any(|s| matches!(s.as_str(), "Previous"|"Next"|"1 / 1")),
-        "{did}; expected no paginator on one page; saw {screen:?}");
+    assert!(!screen.iter().any(|s| matches!(s.as_str(), "Show more…"|"Previous"|"Next")),
+        "{did}; expected no Show more… when everything fits; saw {screen:?}");
+}
+
+fn relevant(tree: &[Node], node: &Node, spec: &str) -> bool {
+    match spec {
+            "TASK-3" | "TASK-5" => node.name.contains("Finished") && node.role != "label",
+            _ => tree.iter().any(|r| r.role == "list item" && r.holds(node)),
+    }
 }
 
 fn rows(tree: &[Node], names: &[String], spec: &str) -> Vec<String> {
     let mut found = vec![];
     for node in tree {
-        let relevant = match spec {
-            "TASK-3" | "TASK-5" => node.name.contains("Finished") && node.role != "label",
-            _ => tree.iter().any(|r| r.role == "list item" && r.holds(node)),
-        };
-        if relevant {
+        if relevant(tree, node, spec) {
             for name in names {
                 if node.name.contains(name) && !found.contains(name) { found.push(name.clone()); }
             }
@@ -47,70 +50,53 @@ async fn height(app: &App, spec: &str, h: &str) {
 pub async fn check(app: &App, spec: &str, names: &[String]) {
     let nested = matches!(spec, "CHAT-19"|"TASK-5");
     let did = format!("{spec}: opened list with entries {names:?}");
-    let capacity = if nested { 10 } else {
+    const MORE: &str = "Show more…";
+    let mut count = if nested { 10 } else {
         height(app, spec, "600").await;
-        let small = rows(&nodes(app).await, names, spec);
-        height(app, spec, "950").await;
-        assert!(eventually(async || {
-            let n = rows(&nodes(app).await, names, spec).len();
-            !small.is_empty() && n > small.len() && n < names.len()
-        }).await, "{did}; expected at least one row and more rows per page after resizing from 600 to 950px; got {small:?} then {:?}", app.on_screen().await);
-        rows(&nodes(app).await, names, spec).len()
+        let small = rows(&nodes(app).await, names, spec).len();
+        assert!((1..names.len()).contains(&small),
+            "{did}; expected at least one row and overflow at 600px, got {small}");
+        small
     };
-    // On Conversations, defer verifying the displayed total until we see
-    // how many rows fit on the first page without the Pinned heading.
-    let total = if spec == "CHAT-36" {
-        let screen = app.on_screen().await;
-        screen.iter().find_map(|s| s.strip_prefix("1 / ")?.parse::<usize>().ok())
-            .filter(|n| (2..=names.len()).contains(n))
-            .unwrap_or_else(|| panic!("{did}; expected 1 / <total> on overflow; saw {screen:?}"))
-    } else {
-        names.len().div_ceil(capacity)
-    };
-    if total == 1 {
-        assert!(eventually(async || rows(&nodes(app).await, names, spec) == names).await,
-            "{did}; expected all ten newest first, got {:?}", app.on_screen().await);
-        hidden(app, &did).await;
-        return;
-    }
     let mut seen = vec![];
-    let mut later_capacity = capacity;
-    for page in (1..=total).chain([total-1]) {
-        let indicator = format!("{page} / {total}");
-        // Only page one has the Pinned heading. Later pages may fit more rows.
-        if spec == "CHAT-36" && page == 2 && seen.len() == capacity {
-            assert!(eventually(async || app.on_screen().await.contains(&indicator)).await,
-                "{did}; pressed Next, expected {indicator}, saw {:?}", app.on_screen().await);
-            later_capacity = rows(&nodes(app).await, names, spec).len();
-            let remaining = names.len() - capacity;
-            let minimum = capacity.min(remaining);
-            assert!(later_capacity >= minimum, "{did}; expected at least {minimum} rows without Pinned; got {later_capacity}");
-            assert_eq!(total, 1 + remaining.div_ceil(later_capacity),
-                "{did}; expected total for {capacity} rows on page one and {later_capacity} per later page; saw {indicator}");
-        }
-        let start = if page == 1 { 0 } else { capacity + (page-2)*later_capacity };
-        let expected = &names[start..names.len().min(start + if page == 1 { capacity } else { later_capacity })];
+    let mut clicks = 0;
+    let mut grew = nested;
+    loop {
+        let more = count < names.len();
         let valid = async || {
             let tree = nodes(app).await;
             let got = rows(&tree, names, spec);
             let ordered = if spec == "TASK-4" {
-                if seen.len() == names.len() {got == seen[start..start+capacity]}
-                else {got.len() == expected.len() && got.iter().all(|n| !seen.contains(n))}
-            } else {got == expected};
-            ordered && tree.iter().any(|n| n.name == indicator) &&
-                ["Previous", "Next"].iter().all(|b| tree.iter().any(|n| n.name == *b && n.role.contains("button")))
-        };
-        let want = if spec == "TASK-4" {
-            format!("{} distinct tasks for this page", expected.len())
-        } else {
-            format!("{expected:?} newest first")
+                got.len() == count && got.starts_with(&seen)
+            } else { got == names[..count] };
+            let buttons = tree.iter().filter(|n| n.name == MORE && n.role.contains("button"))
+                .filter(|button| !tree.iter().any(|row| row.at[1] >= button.at[1]
+                    && relevant(&tree, row, spec) && names.iter().any(|name| row.name.contains(name))))
+                .count();
+            ordered && buttons == usize::from(more) && (more || !tree.iter().any(|n| n.name == MORE))
         };
         assert!(eventually(valid).await,
-            "{did}; expected Previous, {indicator}, Next and {want}; got rows {:?}, screen {:?}",
+            "{did}; after {clicks} activations expected {count} cumulative rows in order and Show more… below them present={more}; got {:?}, screen {:?}",
             rows(&nodes(app).await, names, spec), app.on_screen().await);
-        if seen.len() == names.len(){ break; }
-        seen.extend(rows(&nodes(app).await, names, spec));
-        let button = if page == total {"Previous"} else {"Next"};
-        let _ = desktop(app.pid(), &["press", button]).await;
+        if !more { break; }
+        seen = rows(&nodes(app).await, names, spec);
+        if !grew {
+            height(app, spec, "950").await;
+            let larger = rows(&nodes(app).await, names, spec).len();
+            assert!(larger > count && larger < names.len(),
+                "{did}; grew from 600 to 950px; expected more than {count} rows and overflow, got {larger}");
+            count = larger;
+            grew = true;
+            continue;
+        }
+        let out = desktop(app.pid(), &["activate-button", MORE]).await;
+        assert!(out.status.success(), "{did}; expected keyboard focus and Space activation on {MORE} after {count} rows; got {out:?}");
+        clicks += 1;
+        count = (2 * count).min(names.len());
+        if spec == "CHAT-36" && clicks == 1 {
+            assert!(eventually(async || rows(&nodes(app).await, names, spec).len() == count).await,
+                "{did}; expected {count} after first activation before shrinking, got {:?}", app.on_screen().await);
+            height(app, spec, "600").await;
+        }
     }
 }
