@@ -241,7 +241,7 @@ impl App {
             ("HARNESS", harness.into()),
             ("CERT_FILE", path("cert.pem")),
             ("KEY_FILE", path("key.pem")),
-            ("HISTORY_DATABASE", path(HISTORY_DATABASE)),
+            ("DATABASE", path(HISTORY_DATABASE)),
             ("LOG_FILE", path("saambha.log")),
             ("WORKSPACE", path("agent")),
             ("SKILLS_DIR", path("skills")),
@@ -516,7 +516,7 @@ pub struct StartFailure {
     pub work: tempfile::TempDir,
 }
 
-/// Where a profile's history database is, in its files (SAAMBHA_HISTORY_DATABASE).
+/// Where a profile's history database is, in its files (SAAMBHA_DATABASE).
 pub const HISTORY_DATABASE: &str = "history.sqlite3";
 
 /// The text of [v], a string as it is, anything else as JSON; empty for none.
