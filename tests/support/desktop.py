@@ -746,6 +746,17 @@ def main(pid, command, *args):
                             return 1
                 group = group.get_parent()
         return 1
+    if command == "host-state":
+        for host in everything(root):
+            if host.get_role_name() in BUTTONS and host.get_name() == "Host":
+                for node in showing(host):
+                    if node.get_editable_text_iface():
+                        print("field")
+                    if node.get_name():
+                        kind = "button" if node.get_role_name() in BUTTONS else "text"
+                        print(kind, node.get_name())
+                return 0
+        return 1
     if command == "host-labels":
         # Only the inline form under Host, excluding the saved rows and chat toasts.
         for host in everything(root):

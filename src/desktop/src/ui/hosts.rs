@@ -71,6 +71,7 @@ pub struct Choice {
 }
 
 pub struct Hosts {
+    hostname: String,
     first: Host,
     saved: Saved<Vec<SavedHost>>,
     shown: RefCell<Host>,
@@ -79,8 +80,8 @@ pub struct Hosts {
 
 impl Hosts {
     /// Those kept in [saved], and the [first] shown.
-    pub fn new(first: Host, saved: Saved<Vec<SavedHost>>) -> Hosts {
-        Hosts { shown: RefCell::new(first.clone()), first, saved, connecting: RefCell::default() }
+    pub fn new(hostname: String, first: Host, saved: Saved<Vec<SavedHost>>) -> Hosts {
+        Hosts { hostname, shown: RefCell::new(first.clone()), first, saved, connecting: RefCell::default() }
     }
 
     pub fn shown(&self) -> Host {
@@ -120,7 +121,7 @@ impl Hosts {
 
     pub fn label(&self, host: &Host) -> String {
         match host {
-            Host::Here => "This machine".into(),
+            Host::Here => self.hostname.clone(),
             Host::There(Address::Url { url, .. }) => url.clone(),
             Host::There(Address::Ssh(ssh)) => self.kept().iter().find(|kept| kept.ssh() == *ssh).map_or(&*ssh.dest, SavedHost::label).into(),
         }
@@ -166,19 +167,19 @@ mod tests {
     #[test]
     fn hosts_are_kept_across_restarts_till_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let hosts = |first| Hosts::new(first, Saved::new(dir.path().join("saambha/hosts.json")));
+        let hosts = |first| Hosts::new("desk".into(), first, Saved::new(dir.path().join("saambha/hosts.json")));
         let before = hosts(Host::Here);
-        assert_eq!(labels(&before), ["This machine"]);
+        assert_eq!(labels(&before), ["desk"]);
         before.add(form(" me@box ", "Work", "9000", "~/saambha")).unwrap();
         before.add(form("lab", " ", "", "")).unwrap();
 
         let after = hosts(Host::Here);
         let choices = after.choices();
-        assert_eq!(labels(&after), ["This machine", "Work", "lab"]);
+        assert_eq!(labels(&after), ["desk", "Work", "lab"]);
         assert_eq!((choices[1].host.clone(), choices[2].host.clone()), (over("me@box", Some(9000), "~/saambha"), over("lab", None, "saambha")));
         assert_eq!(choices.iter().map(|choice| choice.saved.as_deref()).collect::<Vec<_>>(), [None, Some("me@box"), Some("lab")]);
         after.remove("me@box");
-        assert_eq!(labels(&hosts(Host::Here)), ["This machine", "lab"]);
+        assert_eq!(labels(&hosts(Host::Here)), ["desk", "lab"]);
         assert_eq!(after.label(&choices[1].host), "me@box", "still shown, it goes by its destination");
     }
 
@@ -186,21 +187,21 @@ mod tests {
     #[test]
     fn a_host_that_cant_be_reached_or_is_saved_already_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let hosts = Hosts::new(Host::Here, Saved::new(dir.path().join("hosts.json")));
+        let hosts = Hosts::new("desk".into(), Host::Here, Saved::new(dir.path().join("hosts.json")));
         hosts.add(form("box", "", "", "")).unwrap();
         for wrong in [form("", "", "", ""), form("  ", "Work", "", ""), form("-oProxyCommand=x", "", "", ""), form("a b", "", "", ""),
                       form("box", "Another", "9000", ""), form(" box", "", "", ""),
                       form("lab", "", "0", ""), form("lab", "", "ssh", ""), form("lab", "", "65536", ""), form("lab", "", "-1", "")] {
             assert!(hosts.add(wrong).is_err());
         }
-        assert_eq!(labels(&hosts), ["This machine", "box"]);
+        assert_eq!(labels(&hosts), ["desk", "box"]);
     }
 
     // SRV-12
     #[test]
     fn one_started_with_elsewhere_is_listed_once_in_place_of_this_machine() {
         let dir = tempfile::tempdir().unwrap();
-        let hosts = |first| Hosts::new(first, Saved::new(dir.path().join("hosts.json")));
+        let hosts = |first| Hosts::new("desk".into(), first, Saved::new(dir.path().join("hosts.json")));
         let url = Host::There(Address::Url { url: "https://box:1".into(), ca: Vec::new() });
         hosts(Host::Here).add(form("box", "Work", "", "")).unwrap();
 
@@ -214,7 +215,7 @@ mod tests {
     #[test]
     fn while_connecting_whatever_goes_on_the_dot_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let hosts = Hosts::new(Host::Here, Saved::new(dir.path().join("hosts.json")));
+        let hosts = Hosts::new("desk".into(), Host::Here, Saved::new(dir.path().join("hosts.json")));
         let busy = Activity { speaking: true, ..Activity::default() };
 
         hosts.connect(Some(over("box", None, "saambha")));

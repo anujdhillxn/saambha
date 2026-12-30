@@ -20,6 +20,8 @@ struct Switcher {
     name: gtk::Label,
     popup: gtk::Popover,
     choices: gtk::Box,
+    form: gtk::Box,
+    reveal: gtk::Button,
     destination: gtk::Entry,
     host_name: gtk::Entry,
     remote_port: gtk::Entry,
@@ -58,21 +60,27 @@ impl Component for HostSwitcher {
         form.append(&add);
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(theme::SIDEBAR_WIDTH).build();
         content.append(&listed);
+        let reveal = gtk::Button::builder().label("+ Add host").css_classes(["item"]).build();
+        content.append(&reveal);
         content.append(&form);
         let popup = gtk::Popover::builder().child(&content).css_classes(["menu"]).position(gtk::PositionType::Bottom)
             .halign(gtk::Align::End).has_arrow(false).build();
         popup.set_parent(&button);
         scope.defer(glib::clone!(#[strong] popup, move || popup.unparent()));
 
-        let switcher = Rc::new(Switcher { ui: self, button: button.downgrade(), name, popup, choices, destination, host_name, remote_port, remote_binary, wrong });
+        let switcher = Rc::new(Switcher { ui: self, button: button.downgrade(), name, popup, choices, form, reveal, destination, host_name, remote_port, remote_binary, wrong });
         switcher.show_name();
         for entry in switcher.entries() {
             entry.connect_activate(glib::clone!(#[weak] switcher, move |_| switcher.add()));
         }
         add.connect_clicked(glib::clone!(#[weak] switcher, move |_| switcher.add()));
+        switcher.reveal.connect_clicked(glib::clone!(#[weak] switcher, move |_| {
+            switcher.editing(true);
+            switcher.destination.grab_focus();
+        }));
         button.connect_clicked(move |_| {
             switcher.list();
-            switcher.wrong.set_visible(false);
+            switcher.editing(false);
             switcher.popup.popup();
         });
         (button.upcast(), ())
@@ -80,6 +88,12 @@ impl Component for HostSwitcher {
 }
 
 impl Switcher {
+    fn editing(&self, editing: bool) {
+        self.wrong.set_visible(false);
+        self.form.set_visible(editing);
+        self.reveal.set_visible(!editing);
+    }
+
     fn entries(&self) -> [&gtk::Entry; 4] {
         [&self.destination, &self.host_name, &self.remote_port, &self.remote_binary]
     }
@@ -138,6 +152,7 @@ impl Switcher {
                 for entry in self.entries() {
                     entry.set_text("");
                 }
+                self.editing(false);
                 self.changed();
             }
             Err(why) => self.wrong.set_label(&why),
