@@ -312,11 +312,12 @@ async fn scheduled_history(){
  request(&a,"API-13","DELETE",&format!("/conversations/{id}"),Value::Null,409).await;
 }
 
-/// SRV-3, SRV-4, CMD-9. Run explicitly with SAAMBHA_BIN pointing at the no-default-features build.
+/// SRV-3, SRV-4, SRV-7, CMD-9. Run explicitly with SAAMBHA_BIN pointing at the no-default-features build.
 #[tokio::test]
 #[ignore = "requires a build without ui"]
 async fn no_ui_binary(){
  remote::invalid(&["--connect","https://127.0.0.1:443"]).await;
+ remote::ssh_invalid(&["--ssh",&word()],"SRV-3 SRV-7").await;
  let out=std::process::Command::new("ldd").arg(support::binary()).output().expect("SRV-3: need ldd to inspect headless binary");
  let libs=String::from_utf8_lossy(&out.stdout).to_lowercase();
  assert!(out.status.success()&&!["libgtk","libglib","libx11"].iter().any(|lib|libs.contains(lib)),"SRV-3: expected no GTK, GLib or X11 links, got {out:?}");

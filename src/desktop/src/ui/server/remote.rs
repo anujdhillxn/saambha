@@ -1,4 +1,4 @@
-//! A Saambha server elsewhere, over its HTTPS API (`saambha --connect`). What the UI asks for at once is answered
+//! A Saambha server elsewhere, over its HTTPS API (`saambha --connect` and `--ssh`). What the UI asks for at once is answered
 //! from what's known of it, kept up to date by its events; what the UI changes there is known at once and sent in
 //! the order it's changed.
 
@@ -40,8 +40,8 @@ use crate::ui::view::{ArtifactPage, Opened, Opening, Span, View, rows};
 /// What the dot says while the server can't be reached.
 const RECONNECTING: &str = "Reconnecting…";
 /// How long it waits before it tries the server again: this at first, twice as long each time, up to LATEST.
-const SOONEST: Duration = Duration::from_millis(250);
-const LATEST: Duration = Duration::from_secs(4);
+pub(super) const SOONEST: Duration = Duration::from_millis(250);
+pub(super) const LATEST: Duration = Duration::from_secs(4);
 /// How long what a probe of the harnesses found is taken for how they are.
 const PROBE_KEPT: Duration = Duration::from_secs(2);
 
@@ -395,6 +395,11 @@ impl Remote {
 
     pub fn subscribe(&self) -> watch::Receiver<Activity> {
         self.activity.subscribe()
+    }
+
+    /// Whether its events are coming, as that changes.
+    pub fn connection(&self) -> watch::Receiver<bool> {
+        self.connected.subscribe()
     }
 
     async fn connected(&self) {
@@ -1056,7 +1061,7 @@ pub mod tests {
         dir
     });
 
-    fn pem(name: &str) -> PathBuf {
+    pub fn pem(name: &str) -> PathBuf {
         CERTIFICATES.path().join(name)
     }
 
@@ -1065,15 +1070,18 @@ pub mod tests {
     }
 
     /// A world's server, on a runtime of its own so that stopping it ends all its connections.
-    struct Host {
+    pub struct Host {
         runtime: Option<Runtime>,
-        port: u16,
+        pub port: u16,
     }
 
     impl Host {
-        fn new(w: &World, port: u16) -> Host {
+        pub fn new(w: &World, port: u16) -> Host {
             let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
-            let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            // A program another test is just starting holds a copy of a stopped host's socket till it's its own.
+            let listener = (0..100).find_map(|_| {
+                TcpListener::bind(("127.0.0.1", port)).inspect_err(|_| std::thread::sleep(Duration::from_millis(20))).ok()
+            }).expect("the port, free again");
             listener.set_nonblocking(true).unwrap();
             let port = listener.local_addr().unwrap().port();
             let listener = { let _in = runtime.enter(); tokio::net::TcpListener::from_std(listener).unwrap() };

@@ -57,6 +57,17 @@ const SETTINGS_AFTER: [&str; 3] = [SERVER, "settings", "listen"];
 /// The commands' own flag (`saambha settings --json`), which takes no value.
 const JSON: &str = "json";
 
+/// The Saambha elsewhere to show over SSH.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ssh {
+    /// --ssh: where it is, as ssh takes it.
+    pub dest: String,
+    /// --remote-port: the port of its server, if not the one its settings say.
+    pub port: Option<u16>,
+    /// --remote-bin: its program there.
+    pub bin: String,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
     /// Settings given as --name value or --name=value (e.g. --claude-model opus).
@@ -70,12 +81,14 @@ pub struct Args {
     pub connect: Option<String>,
     /// --ca: the file of the CA certificate that server is trusted by, if not the configured one.
     pub ca: Option<PathBuf>,
+    pub ssh: Option<Ssh>,
     /// The other arguments: a command, and those after it. All but SETTINGS_AFTER have flags of their own.
     pub rest: Vec<String>,
 }
 
 pub fn from_args(args: &[String]) -> Result<Args, String> {
     let (mut read, mut args) = (Args::default(), args.iter());
+    let (mut ssh, mut remote_port, mut remote_bin) = (None, None, None);
     while let Some(arg) = args.next() {
         let Some(flag) = arg.strip_prefix("--") else {
             read.rest.push(arg.clone());
@@ -98,10 +111,25 @@ pub fn from_args(args: &[String]) -> Result<Args, String> {
             "prompt" => read.prompt = value,
             "connect" => read.connect = Some(value),
             "ca" => read.ca = Some(value.into()),
+            "ssh" if value.is_empty() || value.starts_with('-') => return Err(format!("--ssh takes where to connect, as ssh does ([user@]host): {value:?} isn't that")),
+            "ssh" => ssh = Some(value),
+            "remote-port" => match value.parse() {
+                Ok(port) if port != 0 => remote_port = Some(port),
+                _ => return Err(format!("--remote-port takes a port from 1 to 65535: {value:?} isn't one")),
+            },
+            "remote-bin" => remote_bin = Some(value),
             _ => read.overrides.push((format!("SAAMBHA_{}", name.replace('-', "_").to_uppercase()), value)),
         }
     }
+    if ssh.is_none() && (remote_port.is_some() || remote_bin.is_some()) {
+        return Err("--remote-port and --remote-bin are of the Saambha to show over --ssh: give that too".into());
+    }
+    read.ssh = ssh.map(|dest| Ssh { dest, port: remote_port, bin: remote_bin.unwrap_or_else(|| "saambha".into()) });
+    if read.ssh.is_some() && (read.connect.is_some() || read.ca.is_some()) {
+        return Err("--ssh finds the server and its CA certificate itself: it can't go with --connect or --ca".into());
+    }
     match (&read.connect, read.rest.first()) {
+        (_, Some(command)) if read.ssh.is_some() => Err(format!("--ssh only shows the Saambha elsewhere: it can't go with {command:?}")),
         (Some(_), Some(command)) => Err(format!("--connect only shows the server elsewhere: it can't go with {command:?}")),
         (None, _) if read.ca.is_some() => Err("--ca is the CA certificate of the server to --connect to: give that too".into()),
         _ => Ok(read),
@@ -355,6 +383,8 @@ settings! {
     piper_bin: PathBuf = |_, home: &Path| home.join(".local/share/saambha/piper/piper"),
     piper_voice: PathBuf = |_, home: &Path| home.join(".local/share/piper-voices/en_US-lessac-medium.onnx"),
     aplay_bin: String = |_, _| "aplay".to_string(),
+    /// What --ssh reaches the other machine with.
+    ssh_bin: String = |_, _| "ssh".to_string(),
     /// Speech recognition, and its model (scripts/speech.sh installs both).
     whisper_bin: PathBuf = |_, home: &Path| home.join(".local/share/saambha/whisper/whisper-cli"),
     whisper_model: PathBuf = |_, home: &Path| home.join(".local/share/saambha/whisper/ggml-small-q8_0.bin"),
@@ -607,6 +637,24 @@ mod tests {
                       &["--connect", "https://a:1", "status"], &["--ca", "/ca.pem"], &["--connect"]] {
             assert!(read(wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    // SRV-7
+    #[test]
+    fn a_saambha_to_show_over_ssh_goes_with_what_to_open_there_but_no_other_server_or_command() {
+        let read = |args: &[&str]| from_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        let ssh = |port, bin: &str| Some(Ssh { dest: "me@box".into(), port, bin: bin.into() });
+
+        assert_eq!(read(&["--ssh", "me@box", "--ssh-bin", "/opt/ssh", "--prompt", "hi"]), Ok(Args {
+            overrides: pairs(&[("SAAMBHA_SSH_BIN", "/opt/ssh")]), ssh: ssh(None, "saambha"), prompt: "hi".into(), ..Args::default()
+        }));
+        assert_eq!(read(&["--remote-port=9000", "--remote-bin", "~/saambha", "--ssh=me@box"]).unwrap().ssh, ssh(Some(9000), "~/saambha"));
+        for wrong in [&["--ssh"][..], &["--ssh", ""], &["--ssh", "-oProxyCommand=x"], &["--ssh", "box", "--remote-port", "0"], &["--ssh", "box", "--remote-port", "ssh"],
+                      &["--ssh", "box", "--remote-port", "65536"], &["--ssh", "box", "--connect", "https://a:1"], &["--ssh", "box", "--ca", "/ca.pem"],
+                      &["--ssh", "box", "server"], &["server", "--ssh", "box"], &["--ssh", "box", "status"], &["--remote-port", "1"], &["--remote-bin", "a"]] {
+            assert!(read(wrong).is_err(), "{wrong:?}");
+        }
+        assert_eq!((settings(&[]).unwrap().ssh_bin, settings(&[("SAAMBHA_SSH_BIN", "/opt/ssh")]).unwrap().ssh_bin), ("ssh".into(), "/opt/ssh".into()));
     }
 
     // SRV-2

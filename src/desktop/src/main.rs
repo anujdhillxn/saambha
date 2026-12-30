@@ -3,6 +3,8 @@
 //!     saambha            runs it
 //!     saambha --connect <https-url> [--ca <path>]
 //!                        shows the dot and chat panel of the Saambha server there, running none here
+//!     saambha --ssh <dest> [--remote-port <port>] [--remote-bin <path>]
+//!                        the same of the Saambha on another machine, reached, and started if needed, over SSH
 //!     saambha server     runs it without the dot and chat panel, needing no display, as a build without
 //!                        the ui feature always does
 //!     saambha settings   prints the settings as shell variables, for scripts/install.sh (--json: the running
@@ -39,7 +41,7 @@ struct Start {
 fn main() -> ExitCode {
     let root = settings::root();
     // Settings on the command line win over the environment.
-    let Args { overrides, open_conversation, prompt, connect, ca: given_ca, rest: args } = settings::from_args(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|e| {
+    let Args { overrides, open_conversation, prompt, connect, ca: given_ca, ssh, rest: args } = settings::from_args(&std::env::args().skip(1).collect::<Vec<_>>()).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(2);
     });
@@ -65,13 +67,17 @@ fn main() -> ExitCode {
         std::process::exit(2);
     }
     let client = Client { ca, port: settings.port };
-    if let Some(url) = connect {
-        #[cfg(feature = "ui")]
+    #[cfg(feature = "ui")]
+    if let Some(ssh) = ssh {
+        return desktop::connect_over_ssh(Start { settings, open_conversation, prompt }, ssh);
+    } else if let Some(url) = connect {
         return desktop::connect(Start { settings, open_conversation, prompt }, &url, &given_ca.unwrap_or(client.ca));
-        #[cfg(not(feature = "ui"))]
-        {
-            let _ = given_ca;
-            eprintln!("Can't show {url}: this Saambha was built without the dot and chat panel");
+    }
+    #[cfg(not(feature = "ui"))]
+    {
+        let _ = given_ca;
+        if let Some(elsewhere) = ssh.map(|ssh| ssh.dest).or(connect) {
+            eprintln!("Can't show {elsewhere}: this Saambha was built without the dot and chat panel");
             return ExitCode::from(2);
         }
     }
@@ -219,8 +225,30 @@ mod desktop {
                 std::process::exit(2);
             });
         start_over_if_needed();
-        // The log file is the server's own, which may run here too.
-        logs::configure(Logger::new(logs::level(&start.settings.log_level), None, true));
+        log_to_stderr(&start.settings);
+        show_elsewhere(server, &runtime, start)
+    }
+
+    /// Shows the Saambha [ssh] is to, through a tunnel that ends with this.
+    pub fn connect_over_ssh(start: Start, ssh: settings::Ssh) -> ExitCode {
+        start_over_if_needed();
+        log_to_stderr(&start.settings);
+        let runtime = runtime();
+        let (server, tunnel) = runtime.block_on(Server::over_ssh(ssh, runtime.handle().clone(), &start.settings)).unwrap_or_else(|why| {
+            eprintln!("{why}");
+            std::process::exit(1);
+        });
+        let ended = show_elsewhere(server, &runtime, start);
+        runtime.block_on(tunnel.close());
+        ended
+    }
+
+    /// The log file is the server's own, which may run here too.
+    fn log_to_stderr(settings: &Settings) {
+        logs::configure(Logger::new(logs::level(&settings.log_level), None, true));
+    }
+
+    fn show_elsewhere(server: Server, runtime: &Runtime, start: Start) -> ExitCode {
         if !start.open_conversation.is_empty() {
             server.resume(&start.open_conversation);
         }
