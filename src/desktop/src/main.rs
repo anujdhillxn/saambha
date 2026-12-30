@@ -8,6 +8,8 @@
 //!     saambha listen     starts recording, or stops and sends it: what the voice shortcut runs
 //!     saambha <command>  asks the running Saambha over the API (see cli.rs)
 
+use std::io::Write;
+use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,6 +91,19 @@ fn main() -> ExitCode {
                 eprintln!("{why}");
                 std::process::exit(2);
             });
+            if request.streams {
+                let mut out = std::io::stdout();
+                // Till the stream is over, or what reads it has had enough.
+                let print = |data: &_| match write!(out, "{}", (request.shown)(data)).and_then(|()| out.flush()) {
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(_) => ControlFlow::Break(()),
+                };
+                client.stream(&request, print).unwrap_or_else(|why| {
+                    eprintln!("{why}");
+                    std::process::exit(1);
+                });
+                return ExitCode::SUCCESS;
+            }
             let reply = client.send(&request).unwrap_or_else(|why| {
                 eprintln!("{why}");
                 std::process::exit(1);

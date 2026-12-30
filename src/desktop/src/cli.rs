@@ -1,7 +1,9 @@
 //! The command line's side of the API: each `saambha <command> ...` as the request it makes to the running
 //! Saambha, and what it prints of the answer (specs/command.md, CMD-9).
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::ops::ControlFlow;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::FromStr;
@@ -18,6 +20,7 @@ Without a command it runs Saambha. The commands:
   listen                              start recording, or stop and send it
   commands run [flags] [--] <text> | get <id> | delete <id>
   status
+  events                              the status, now and as it changes
   open <id> | close | stop
   restart [--setting-name value ...]
   waiting steer <id> | delete <id>
@@ -41,21 +44,29 @@ Without a command it runs Saambha. The commands:
                   [--role-tasks <harness:model|none>] [--voice-disabled <true|false>] [--microphone <name>]
                   [--speaker <name>] [--voice-model <path|none>] [--skills-dir <paths>] [--agent-timeout <secs>]
   actions run <name> [<json|@file>]
-  providers run <name> [<json|@file>]
-  refs get <path>
-  logs [--offset <n>]
+  providers run <name> [<json|@file>] | stream <name> [<json|@file>]
+  refs get <path> | stream <path>
+  logs get [--offset <n>] | stream [--offset <n>]
 All but server take --json, to print the answer as JSON.";
 
 pub struct Request {
     pub method: &'static str,
     pub path: String,
     pub body: Option<Value>,
+    /// Of a stream, what's printed of each event's data, line ends included.
     pub shown: fn(&Value) -> String,
+    /// Whether it's answered with events, till it's over.
+    pub streams: bool,
 }
 
 impl Request {
-    fn new(method: &'static str, path: String) -> Request {
-        Request { method, path, body: None, shown: raw }
+    pub fn new(method: &'static str, path: String) -> Request {
+        Request { method, path, body: None, shown: raw, streams: false }
+    }
+
+    /// One answered with events, each a line of JSON.
+    fn stream(method: &'static str, path: String) -> Request {
+        Request { shown: |data| format!("{data}\n"), streams: true, ..Request::new(method, path) }
     }
 
     fn with(self, body: Value) -> Request {
@@ -95,15 +106,19 @@ pub fn request(args: &[String], from: &Caller) -> Result<Request, String> {
         }
         "logs" => {
             let given = Given::read(rest, &["offset"], &[])?;
-            given.words(command, [])?;
-            let text = |reply: &Value| reply["text"].as_str().unwrap_or_default().trim_end_matches('\n').into();
-            Ok(given.shown(Request::new("GET", at(&["logs"]) + &given.query(&["offset"])), text))
+            let query = given.query(&["offset"]);
+            Ok(match given.words(command, [(); 1])? {
+                ["get"] => given.shown(Request::new("GET", at(&["logs"]) + &query), |reply| text_of(reply).trim_end_matches('\n').into()),
+                ["stream"] => given.shown(Request::stream("GET", at(&["logs", "stream"]) + &query), |data| text_of(data).into()),
+                _ => return Err(usage(command)),
+            })
         }
         _ => {
             let given = Given::read(rest, &[], &[])?;
             let words: Vec<&str> = given.words.iter().map(String::as_str).collect();
             Ok(match (command.as_str(), &words[..]) {
                 ("status", []) => Request::new("GET", at(&["status"])),
+                ("events", []) => Request::stream("GET", at(&["events"])),
                 ("settings", []) => Request::new("GET", at(&["settings"])),
                 ("agents", []) => given.shown(Request::new("GET", at(&["agents"])), agents),
                 ("open", [id]) => Request::new("PUT", at(&["open"])).with(json!({ "conversation": id })),
@@ -116,10 +131,10 @@ pub fn request(args: &[String], from: &Caller) -> Result<Request, String> {
                 ("speech", ["stop"]) => Request::new("DELETE", at(&["speech"])),
                 ("actions" | "providers", ["run", name]) => Request::new("POST", at(&[command, name])).with(json!({})),
                 ("actions" | "providers", ["run", name, body]) => Request::new("POST", at(&[command, name])).with(json_or_file("What it's given", body)?),
-                ("refs", ["get", path]) => {
-                    let path = from.cwd.join(path);
-                    Request::new("GET", format!("refs?path={}", escaped(&path.to_string_lossy())))
-                }
+                ("providers", ["stream", name]) => Request::stream("POST", at(&[command, name, "stream"])).with(json!({})),
+                ("providers", ["stream", name, body]) => Request::stream("POST", at(&[command, name, "stream"])).with(json_or_file("What it's given", body)?),
+                ("refs", ["get", path]) => Request::new("GET", at(&["refs"]) + &path_query(from, path)),
+                ("refs", ["stream", path]) => Request::stream("GET", at(&["refs", "stream"]) + &path_query(from, path)),
                 _ => return Err(usage(command)),
             })
         }
@@ -135,6 +150,11 @@ fn escaped(text: &str) -> String {
 /// The path of [parts], each escaped. curl takes "." and ".." out of a path as it is, so they're no part.
 fn at(parts: &[&str]) -> String {
     parts.iter().map(|part| escaped(part)).collect::<Vec<_>>().join("/")
+}
+
+/// The query for the file at [path], as [from] sees it.
+fn path_query(from: &Caller, path: &str) -> String {
+    format!("?path={}", escaped(&from.cwd.join(path).to_string_lossy()))
 }
 
 /// How [command] is used, from USAGE: all of it if it's no command.
@@ -524,6 +544,10 @@ pub fn raw(reply: &Value) -> String {
     format!("{reply:#}")
 }
 
+fn text_of(reply: &Value) -> &str {
+    reply["text"].as_str().unwrap_or_default()
+}
+
 fn replied(reply: &Value) -> String {
     let field = |name: &str| reply[name].as_str().filter(|text| !text.is_empty()).map(String::from);
     let conversation = field("conversation").map(|conversation| {
@@ -544,6 +568,8 @@ fn agents(reply: &Value) -> String {
     reply.as_array().into_iter().flatten().map(line).collect::<Vec<_>>().join("\n")
 }
 
+const UNREACHABLE: &str = "Couldn't reach Saambha: is it running?";
+
 /// The running Saambha's API.
 pub struct Client {
     pub ca: PathBuf,
@@ -553,12 +579,47 @@ pub struct Client {
 impl Client {
     /// Without a time limit, as giving up on a command stops its run.
     pub fn send(&self, request: &Request) -> Result<Value, String> {
+        let (curl, input) = self.asking(request);
+        answer(curl, &input)
+    }
+
+    /// Sends [request], one that streams, and tells [on_event] of each event's data till the stream is over, or
+    /// till it breaks.
+    pub fn stream(&self, request: &Request, mut on_event: impl FnMut(&Value) -> ControlFlow<()>) -> Result<(), String> {
+        let (mut curl, input) = self.asking(request);
+        // SAFETY: prctl is a plain syscall, fine between fork and exec.
+        unsafe {
+            // It goes with us however we end, so what's streamed stops too.
+            curl.arg("--no-buffer").pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+        let mut curl = curl.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| UNREACHABLE)?;
+        let _ = curl.stdin.take().expect("piped").write_all(input.as_bytes());
+        let answer = events(BufReader::new(curl.stdout.take().expect("piped")), &mut on_event);
+        let Some(answer) = answer else {
+            let _ = curl.kill();
+            let _ = curl.wait();
+            return Ok(());
+        };
+        let accepted = answer.lines().last().is_some_and(|status| status.starts_with('2'));
+        match (curl.wait().is_ok_and(|ended| ended.success()), accepted) {
+            (true, true) => Ok(()),
+            (true, false) => read(&answer).map(|_| ()),
+            (false, true) => Err("Saambha's stream was cut off".into()),
+            (false, false) => Err(UNREACHABLE.into()),
+        }
+    }
+
+    /// The curl that sends [request], and what to give it on its input.
+    fn asking(&self, request: &Request) -> (Command, String) {
         let mut curl = self.curl(request.method, &request.path);
         if request.body.is_some() {
             // On its input, as one argument can't be as long as a body.
             curl.args(["-H", "Content-Type: application/json", "--data-binary", "@-"]);
         }
-        answer(curl, &request.body.as_ref().map(Value::to_string).unwrap_or_default())
+        (curl, request.body.as_ref().map(Value::to_string).unwrap_or_default())
     }
 
     /// Sends the recording [audio] to run what's said in it.
@@ -583,8 +644,24 @@ fn answer(mut curl: Command, input: &str) -> Result<Value, String> {
         let _ = curl.stdin.take().expect("piped").write_all(input.as_bytes());
         curl.wait_with_output()
     });
-    let out = out.ok().filter(|out| out.status.success()).ok_or("Couldn't reach Saambha: is it running?")?;
+    let out = out.ok().filter(|out| out.status.success()).ok_or(UNREACHABLE)?;
     read(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Tells [on_event] of the data of each event curl prints to [output], and returns the rest: curl's own last line, the
+/// status, after a refusal's body. None if it's told to stop.
+fn events(output: impl BufRead, on_event: &mut impl FnMut(&Value) -> ControlFlow<()>) -> Option<String> {
+    let mut rest = Vec::new();
+    for line in output.lines().map_while(Result::ok) {
+        if let Some(data) = line.strip_prefix("data:") {
+            if serde_json::from_str(data).is_ok_and(|data| on_event(&data).is_break()) {
+                return None;
+            }
+        } else if !line.is_empty() && !line.starts_with(':') && !line.starts_with("event:") {
+            rest.push(line);
+        }
+    }
+    Some(rest.join("\n"))
 }
 
 fn read(answer: &str) -> Result<Value, String> {
@@ -726,8 +803,13 @@ mod tests {
             (&["actions", "run", "jobs.mark"], "POST", "actions/jobs.mark", json!({})),
             (&["providers", "run", "jobs.list", r#"{"state": "open"}"#], "POST", "providers/jobs.list", json!({"state": "open"})),
             (&["refs", "get", "out/a b.json"], "GET", "refs?path=%2Fwork%2Fout%2Fa%20b.json", Value::Null),
-            (&["logs"], "GET", "logs", Value::Null),
-            (&["logs", "--offset", "12"], "GET", "logs?offset=12", Value::Null),
+            (&["refs", "stream", "/a.json"], "GET", "refs/stream?path=%2Fa.json", Value::Null),
+            (&["providers", "stream", "jobs.list"], "POST", "providers/jobs.list/stream", json!({})),
+            (&["providers", "stream", "jobs.list", "[1]", "--json"], "POST", "providers/jobs.list/stream", json!([1])),
+            (&["events"], "GET", "events", Value::Null),
+            (&["logs", "get"], "GET", "logs", Value::Null),
+            (&["logs", "get", "--offset", "12"], "GET", "logs?offset=12", Value::Null),
+            (&["logs", "stream", "--offset=12"], "GET", "logs/stream?offset=12", Value::Null),
         ] {
             assert_eq!(made(args), (method, path.to_string(), body), "{args:?}");
         }
@@ -783,7 +865,8 @@ mod tests {
             (&["harnesses", "set-model", "claude"], "Usage"), (&["harnesses", "set-model", "claude", "opus", "--auto-compact", "half"], "--auto-compact"),
             (&["preferences", "set"], "Say what to set"), (&["preferences", "set", "--role-tasks", "claude"], "<harness>:<model>"),
             (&["preferences", "get", "--microphone", "x"], "no flag --microphone"),
-            (&["actions", "run"], "Usage"), (&["actions", "run", "a.b", "{"], "isn't JSON"), (&["refs", "get"], "Usage"), (&["logs", "all"], "Usage"),
+            (&["actions", "run"], "Usage"), (&["actions", "run", "a.b", "{"], "isn't JSON"), (&["refs", "get"], "Usage"), (&["logs", "all"], "Usage: saambha logs"), (&["logs"], "Usage: saambha logs"),
+            (&["events", "all"], "Usage: saambha events"), (&["providers", "stream"], "Usage: saambha providers"), (&["refs", "stream"], "Usage: saambha refs"),
             (&["ask", "hi"], "no command"), (&["command", "run", "hi"], "no command"), (&["watch", "true"], "no command"), (&["reset"], "no command"),
         ] {
             let wrong = asked(args).err().unwrap_or_else(|| panic!("{args:?} is taken"));
@@ -810,7 +893,7 @@ mod tests {
         let shown = |args: &[&str], reply: &Value| (asked(args).unwrap().shown)(reply);
         let json = |text: String| serde_json::from_str::<Value>(&text).unwrap();
         let logs = json!({"text": "one\ntwo\n", "offset": 8});
-        assert_eq!((shown(&["logs"], &logs), json(shown(&["logs", "--json"], &logs))), ("one\ntwo".into(), logs));
+        assert_eq!((shown(&["logs", "get"], &logs), json(shown(&["logs", "get", "--json"], &logs))), ("one\ntwo".into(), logs));
         let agents = json!([{"name": "a", "description": "Codes"}]);
         assert_eq!((shown(&["agents"], &agents), json(shown(&["agents", "--json"], &agents))), ("a: Codes".into(), agents));
         let status = json!({"ok": true, "new_picks": {"harness": "agy"}});
@@ -827,5 +910,40 @@ mod tests {
         assert_eq!(read("{\"detail\": \"a value\"}\n200"), Ok(json!({"detail": "a value"})));
         assert_eq!(read("{\"detail\": \"No such run\"}\n404"), Err("No such run".into()));
         assert!(read("\n500").is_err_and(|why| why.contains("500")));
+    }
+
+    // CMD-9
+    #[test]
+    fn a_streams_events_are_printed_as_json_lines_but_the_logs_text() {
+        let shown = |args: &[&str], data: &Value| {
+            let request = asked(args).unwrap();
+            assert!(request.streams, "{args:?}");
+            (request.shown)(data)
+        };
+        let log = json!({"text": "one\ntw", "offset": 6});
+        assert_eq!(shown(&["logs", "stream"], &log), "one\ntw");
+        for args in [&["logs", "stream", "--json"][..], &["events"], &["events", "--json"], &["refs", "stream", "a"], &["providers", "stream", "a.b"]] {
+            let line = shown(args, &log);
+            assert!(line.ends_with('\n') && line.lines().count() == 1, "{line:?}");
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), log);
+        }
+    }
+
+    // CMD-9
+    #[test]
+    fn a_streams_events_are_told_apart_from_its_refusal() {
+        let read = |output: &str, most: usize| {
+            let mut told = Vec::new();
+            let rest = events(output.as_bytes(), &mut |data| {
+                told.push(data.clone());
+                if told.len() == most { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+            });
+            (told, rest)
+        };
+        let streamed = "event: data\ndata: {\"data\":1}\n\n:\n\nevent: error\ndata: {\"detail\":\"no\"}\n\n\n200";
+        assert_eq!(read(streamed, 9), (vec![json!({"data": 1}), json!({"detail": "no"})], Some("200".into())));
+        assert_eq!(read(streamed, 1), (vec![json!({"data": 1})], None));
+        let (told, refused) = read("{\"detail\":\"No such\"}\n404", 9);
+        assert_eq!((told, super::read(&refused.unwrap())), (vec![], Err("No such".into())));
     }
 }

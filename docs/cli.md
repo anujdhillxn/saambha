@@ -72,6 +72,7 @@ Use `--` to stop flag parsing if `<text>` starts with `--`.
 
 ```bash
 saambha status                          # GET /status (live runtime snapshot)
+saambha events                          # GET /events (SSE stream of status snapshots, one JSON line per event)
 saambha open <id>                       # PUT /open (resume conversation)
 saambha close                           # DELETE /open (next command starts a new conversation)
 saambha stop                            # POST /stop (active desktop runs + speech)
@@ -144,6 +145,11 @@ saambha preferences set [--auto-compact <f>] [--role-new-chats <harness:model>] 
 ```bash
 saambha actions run <name> [<json|@file>]
 saambha providers run <name> [<json|@file>]
+saambha providers stream <name> [<json|@file>]
 saambha refs get <path>
-saambha logs [--offset <n>]
+saambha refs stream <path>
+saambha logs get [--offset <n>]
+saambha logs stream [--offset <n>]
 ```
+
+`events`, `providers stream`, and `refs stream` print each SSE event's JSON data payload on its own line (`--json` prints the same). `logs stream` prints raw log text chunks as they arrive by default, or each `log` event's JSON payload on its own line with `--json`. If a stream is cut off by the server, the CLI exits non-zero.

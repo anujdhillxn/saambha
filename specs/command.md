@@ -40,6 +40,7 @@
   - `saambha commands get <id>` sends `GET /commands/{id}`.
   - `saambha commands delete <id>` sends `DELETE /commands/{id}`.
   - `saambha status` sends `GET /status`.
+  - `saambha events` streams `GET /events`, printing each `status` event's JSON on its own line as it arrives (`--json` prints the same JSON lines).
   - `saambha open <id>` sends `PUT /open` with `{"conversation": "<id>"}`.
   - `saambha close` sends `DELETE /open`.
   - `saambha stop` sends `POST /stop`.
@@ -57,6 +58,6 @@
   - `saambha settings` prints resolved settings as shell variables (`saambha settings --json` fetches `GET /settings`).
   - `saambha preferences get` (`GET /preferences`), `set [--auto-compact <f>] [--role-new-chats <harness:model>] [--role-titles <harness:model|none>] [--role-tasks <harness:model|none>] [--voice-disabled <true|false>] [--microphone <name>] [--speaker <name>] [--voice-model <path|none>] [--skills-dir <colon-paths>] [--agent-timeout <secs>]` (`PATCH /preferences`).
   - `saambha actions run <name> [<json|@file>]` sends `POST /actions/{name}` (defaults to `{}` when omitted).
-  - `saambha providers run <name> [<json|@file>]` sends `POST /providers/{name}` (defaults to `{}` when omitted).
-  - `saambha refs get <path>` sends `GET /refs?path=<path>`.
-  - `saambha logs [--offset <n>]` sends `GET /logs` (printing the log text by default, or JSON with `--json`).
+  - `saambha providers run <name> [<json|@file>]` sends `POST /providers/{name}` (defaults to `{}` when omitted); `saambha providers stream <name> [<json|@file>]` streams `POST /providers/{name}/stream`, printing each event's JSON data payload (`{"data": ...}` or `{"detail": ...}`) on its own line (`--json` prints the same JSON lines).
+  - `saambha refs get <path>` sends `GET /refs?path=<path>`; `saambha refs stream <path>` streams `GET /refs/stream?path=<path>`, printing each event's JSON data payload (`Slot` JSON or `{"detail": ...}`) on its own line (`--json` prints the same JSON lines).
+  - `saambha logs get [--offset <n>]` sends `GET /logs` (printing the log text by default, or JSON with `--json`); `saambha logs stream [--offset <n>]` streams `GET /logs/stream` (printing each `log` event's `text` as it arrives by default, or its JSON data payload on its own line with `--json`).

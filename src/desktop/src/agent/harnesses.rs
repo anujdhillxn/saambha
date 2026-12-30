@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::watch;
+
 use crate::agent::Assistant;
 use crate::agent::model::Choice;
 use crate::agent::preferences::{Pair, Picks, Preferences, Properties};
@@ -66,7 +68,7 @@ pub struct Harnesses {
     effort: String,
     preferences: Arc<Preferences>,
     /// What the conversation the next message starts runs with, while *New conversation* is shown.
-    new: Mutex<Picks>,
+    new: watch::Sender<Picks>,
     /// The builtin harness's model the shown conversation runs (its default, for one in another harness).
     local: Arc<Choice>,
     /// Local models the shown conversation switched from, to unload before the next command.
@@ -83,10 +85,10 @@ impl Harnesses {
             return Err(format!("The {harness:?} harness isn't there: use {}", names.join(", ")));
         }
         let mut harnesses = Harnesses {
-            agents, configured: harness.into(), effort: effort.into(), preferences, new: Mutex::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), discovery: discovery::Discovery::default(),
+            agents, configured: harness.into(), effort: effort.into(), preferences, new: watch::Sender::default(), local: Arc::new(Choice::new("")), stale: Mutex::default(), discovery: discovery::Discovery::default(),
         };
         harnesses.local = Arc::new(Choice::new(&harnesses.default_model("builtin")));
-        harnesses.new = Mutex::new(harnesses.defaults());
+        harnesses.new.send_replace(harnesses.defaults());
         Ok(harnesses)
     }
 
@@ -262,20 +264,25 @@ impl Harnesses {
     pub fn picks(&self, shown: Option<&str>) -> Picks {
         match shown {
             Some(conversation) => self.picks_for(conversation),
-            None => self.new.lock().unwrap().clone(),
+            None => self.new.borrow().clone(),
         }
+    }
+
+    /// Told of what *New conversation* is to run with, as it changes.
+    pub fn new_picks(&self) -> watch::Receiver<Picks> {
+        self.new.subscribe()
     }
 
     /// [conversation] starts from *New conversation*: it runs with what was picked there.
     pub fn start(&self, conversation: &str) {
-        let picks = self.new.lock().unwrap().clone();
+        let picks = self.new.borrow().clone();
         self.preferences.ran(conversation, &picks);
     }
 
     /// The chat shows [conversation], or *New conversation* ([None]), which starts from the default picks.
     pub fn open(&self, conversation: Option<&str>) {
         if conversation.is_none() {
-            *self.new.lock().unwrap() = self.defaults();
+            self.new.send_replace(self.defaults());
         }
         self.shows(&self.picks(conversation));
     }
@@ -344,7 +351,9 @@ impl Harnesses {
     fn keep(&self, conversation: Option<&str>, picks: &Picks) {
         match conversation {
             Some(conversation) => self.preferences.ran(conversation, picks),
-            None => *self.new.lock().unwrap() = picks.clone(),
+            None => {
+                self.new.send_replace(picks.clone());
+            }
         }
     }
 

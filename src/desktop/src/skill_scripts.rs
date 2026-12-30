@@ -27,8 +27,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// The most of what a failed script says that's shown.
 const WHY_CHARS: usize = 200;
-/// In the environment of a stream's processes, which one's they are.
-const STREAM: &str = "SAAMBHA_STREAM";
+/// In the environment of a data provider's processes, which run's they are.
+const PROVIDER: &str = "SAAMBHA_PROVIDER";
 
 /// Given each line a script prints.
 type OnLine<'a> = &'a mut (dyn FnMut(&[u8]) + Send);
@@ -49,7 +49,7 @@ pub fn actions(skills: &BTreeMap<OsString, PathBuf>, timeout: Duration) -> Actio
     for (script, ()) in scripts(skills, "actions", |declared| Some((command(declared)?, ()))) {
         registry.register(script.name.clone(), Box::new(move |given| {
             let script = script.clone();
-            Box::pin(async move { run(&script, given.to_string().as_bytes(), timeout).await })
+            Box::pin(async move { run(&script, given.to_string().as_bytes(), timeout, None).await })
         }));
     }
     registry
@@ -70,7 +70,12 @@ pub fn providers(skills: &BTreeMap<OsString, PathBuf>, timeout: Duration) -> Pro
 /// Runs [script], given [input], telling [give] of what it prints.
 async fn provide(script: &Script, mode: Mode, input: &[u8], mut give: Give, timeout: Duration) -> Result<(), String> {
     match mode {
-        Mode::Once => give(Ok(read(run(script, input, timeout).await?.as_bytes())?)),
+        Mode::Once => {
+            let marked = Marked::new();
+            let printed = run(script, input, timeout, Some(&marked)).await;
+            marked.leave();
+            give(Ok(read(printed?.as_bytes())?));
+        }
         Mode::Stream => stream(script, input, &mut |line| give(read(line))).await?,
     }
     Ok(())
@@ -102,11 +107,10 @@ fn scripts<T>(skills: &BTreeMap<OsString, PathBuf>, key: &str, read: impl Fn(&Ya
 /// Runs [script], given [input], till it ends, telling [on_line] of each line it prints that isn't empty: why it
 /// failed, if it does. Every process it starts ends with it, and as this is dropped.
 async fn stream(script: &Script, input: &[u8], on_line: OnLine<'_>) -> Result<(), String> {
-    static STARTED: AtomicU64 = AtomicU64::new(0);
     let Script { name, command, folder } = script;
     log::info!("{name}: streaming {command:?}");
-    let marked = Marked(format!("{STREAM}={}-{}", std::process::id(), STARTED.fetch_add(1, Ordering::Relaxed)));
-    let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder).envs(marked.0.split_once('='))
+    let marked = Marked::new();
+    let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder).env(PROVIDER, &marked.id)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn().map_err(|e| {
             log::warn!("{name} couldn't run: {e}");
             format!("it couldn't run: {e}")
@@ -148,9 +152,22 @@ async fn lines(output: impl tokio::io::AsyncRead + Unpin, on_line: OnLine<'_>) {
 
 /// The processes with this in their environment, which one passes on to those it starts, whatever group or
 /// session they're in: all killed as this is dropped.
-struct Marked(String);
+struct Marked {
+    id: String,
+    left: bool,
+}
 
 impl Marked {
+    fn new() -> Marked {
+        static STARTED: AtomicU64 = AtomicU64::new(0);
+        Marked { id: format!("{}-{}", std::process::id(), STARTED.fetch_add(1, Ordering::Relaxed)), left: false }
+    }
+
+    /// Leaves them running, those there still are.
+    fn leave(mut self) {
+        self.left = true;
+    }
+
     fn kill(&self) {
         let mut killed = std::collections::HashSet::new();
         loop {
@@ -170,13 +187,16 @@ impl Marked {
     }
 
     fn is_on(&self, process: i32) -> bool {
-        std::fs::read(format!("/proc/{process}/environ")).is_ok_and(|environment| environment.split(|byte| *byte == 0).any(|variable| variable == self.0.as_bytes()))
+        let mark = format!("{PROVIDER}={}", self.id);
+        std::fs::read(format!("/proc/{process}/environ")).is_ok_and(|environment| environment.split(|byte| *byte == 0).any(|variable| variable == mark.as_bytes()))
     }
 }
 
 impl Drop for Marked {
     fn drop(&mut self) {
-        self.kill();
+        if !self.left {
+            self.kill();
+        }
     }
 }
 
@@ -235,11 +255,12 @@ fn within(mut command: Vec<String>, folder: &Path) -> Option<Vec<String>> {
     Some(command)
 }
 
-async fn run(script: &Script, input: &[u8], timeout: Duration) -> Result<String, String> {
+/// What [script] prints, given [input], if it ends well within [timeout]; its processes are [marked], if it's given.
+async fn run(script: &Script, input: &[u8], timeout: Duration, marked: Option<&Marked>) -> Result<String, String> {
     let Script { name, command, folder } = script;
     log::info!("{name}: running {command:?}");
     let run = async {
-        let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder)
+        let mut child = tokio::process::Command::new(&command[0]).args(&command[1..]).current_dir(folder).envs(marked.map(|marked| (PROVIDER, &marked.id)))
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
         let mut stdin = child.stdin.take().expect("piped");
         // It needn't read it: then writing fails, once it's done.
@@ -353,7 +374,7 @@ mod tests {
         let command = scripts(&[("saambha-agents".into(), skill.clone())].into(), "data", provider).into_iter().find(|(script, _)| script.name == "saambha-agents.prs").unwrap().0.command;
         let path = format!("PATH={}:{}", dir.path().display(), std::env::var("PATH").unwrap());
         let with_gh: Vec<String> = ["sh", "-c", "chmod +x \"$0/gh\"; exec env \"$@\"", dir.path().to_str().unwrap(), &path].map(String::from).into_iter().chain(command).collect();
-        let printed = run(&Script { name: "prs".into(), command: with_gh, folder: skill.clone() }, given.as_bytes(), Duration::from_secs(20)).await;
+        let printed = run(&Script { name: "prs".into(), command: with_gh, folder: skill.clone() }, given.as_bytes(), Duration::from_secs(20), None).await;
         (printed.map(|printed| serde_json::from_str(&printed).unwrap()), std::fs::read_to_string(dir.path().join("asked")).unwrap_or_default())
     }
 
@@ -445,7 +466,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ran = async |script: &str| {
             std::fs::write(dir.path().join("a.sh"), script).unwrap();
-            run(&a(dir.path()), b"{}", Duration::from_millis(500)).await
+            run(&a(dir.path()), b"{}", Duration::from_millis(500), None).await
         };
         assert_eq!(ran("echo '[1]'; echo noise >&2").await, Ok("[1]".into()));
         assert_eq!(ran("echo Traceback >&2; echo 'No network' >&2; echo >&2; exit 1").await, Err("No network".into()));
@@ -522,7 +543,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.sh"), "exec <&-; sleep 0.1; touch ran\n").unwrap();
 
-        run(&a(dir.path()), &vec![b' '; 1 << 20], Duration::from_secs(5)).await.unwrap();
+        run(&a(dir.path()), &vec![b' '; 1 << 20], Duration::from_secs(5), None).await.unwrap();
 
         assert!(dir.path().join("ran").exists());
     }

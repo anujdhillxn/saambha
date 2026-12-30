@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::cli::{Client, Request, raw};
+use crate::cli::{Client, Request};
 
 /// Where the recording in progress is, and its recorder's process id.
 pub struct Recording {
@@ -22,7 +22,7 @@ impl Recording {
 
     /// Starts recording, or stops it and sends it, to the Saambha [client] reaches: its answer.
     pub fn toggle(&self, client: &Client, voice: &crate::agent::preferences::Voice) -> Result<Value, String> {
-        let listen = |method| client.send(&Request { method, path: "listen".into(), body: None, shown: raw });
+        let listen = |method| client.send(&Request::new(method, "listen".into()));
         let mute = |on: bool| { let _ = Command::new("wpctl").args(["set-mute", "@DEFAULT_AUDIO_SINK@", if on { "1" } else { "0" }]).status(); };
         if let Ok(pid) = std::fs::read_to_string(&self.pid_file) {
             let _ = std::fs::remove_file(&self.pid_file);

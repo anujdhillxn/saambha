@@ -1,5 +1,6 @@
 //! Cross-check CLI writes with HTTPS reads and vice versa.
 mod support;
+mod streams;
 use support::{App,HERE,LAN,word};
 use serde_json::{Value,json};
 
@@ -42,7 +43,7 @@ async fn controls(){
  let s="API-5 API-11 /status";
  request(&a,s,"PUT","/open",json!({"conversation":id}),200).await;
  let v=cli(&a,&["status"]);
- fields(s,&v,"ok open new_picks listening speaking model_cold working drafts running waiting unsteerable watching titled artifacts refreshed branch_failures");
+ fields(s,&v,"ok open new_picks listening speaking model_cold working drafts running waiting unsteerable watching titled artifacts refreshed changes branch_failures");
  fields(s,&v["new_picks"],"harness model effort");
  assert!(v["ok"]==true&&v["open"]==id&&v["running"].is_array()&&v["waiting"].is_array(),"{s}: expected idle with {id} open, got {v}");
  cli(&a,&["close"]);
@@ -259,7 +260,7 @@ async fn skills_and_logs(){
  request(&a,s,"GET","/refs",Value::Null,400).await;
  let logs=get(&a,s,"/logs").await;
  let offset=logs["offset"].as_u64().unwrap_or_else(||panic!("{s}: expected log offset, got {logs}"));
- let tail=cli(&a,&["logs","--offset",&offset.to_string()]);
+ let tail=cli(&a,&["logs","get","--offset",&offset.to_string()]);
  assert!(tail["text"].is_string()&&tail["offset"].as_u64().is_some_and(|n|n>=offset),"{s}: expected log continuation from {offset}, got {tail}");
 }
 
@@ -308,7 +309,8 @@ async fn no_ui_binary(){
  for args in [&[][..],&["server"]]{
  let a=App::server(&[],&[],args).await;
  assert_eq!(cli(&a,&["status"])["ok"],true,"SRV-3: expected CLI status OK with {args:?}");
- for cmd in ["settings","agents","logs","picks"]{cli(&a,&[cmd]);}
+ for cmd in ["settings","agents","picks"]{cli(&a,&[cmd]);}
+ cli(&a,&["logs","get"]);
  for cmd in ["watches","conversations","tasks","artifacts","harnesses"]{cli(&a,&[cmd,"list"]);}
  cli(&a,&["preferences","get"]);
  for cmd in ["listen","commands","waiting","speech","actions","providers","refs","open"]{rejected(&a,&[cmd,"--unknown"]);}
