@@ -16,7 +16,10 @@ x-invariants:
     is refused with 403, whatever it asks for.
   API-3: A command's reply comes back as "text". With "speak":"none" it isn't spoken on the desktop.
   API-4: Otherwise the reply is spoken on the desktop, and any new command cuts that speech off.
-  API-5: A command continues the conversation the last one was in; /reset makes the next one start a new conversation.
+  API-5: >-
+    A command continues the open conversation unless conversation, agent, task, parent, or history=false
+    directs it elsewhere. PUT /open with {"conversation": "<id>"} sets the open conversation; DELETE /open
+    closes it so the next command starts a new conversation.
   API-6: >-
     The hotkey: POST /listen starts a recording, cutting off any speech; POST /voice sends it, answered
     like a spoken command; DELETE /listen ends a recording without sending anything.
@@ -25,8 +28,93 @@ x-invariants:
   API-10: >-
     A command is answered whatever its length: one of hundreds of kilobytes, in any harness, reaches the
     agent whole and gets its reply, as a short one does.
+  API-11: >-
+    GET /status returns the live runtime snapshot: ok (true), open (open conversation ID or null),
+    new_picks ({harness, model, effort} for a new conversation), listening, speaking, model_cold, working,
+    drafts, running, waiting, unsteerable, watching, titled, artifacts, refreshed, and branch_failures.
+  API-12: >-
+    Waiting messages and desktop speech are controlled over HTTP: POST /waiting/{id}/steer steers the
+    active run with that waiting message (404 if unknown); DELETE /waiting/{id} removes a waiting message
+    before it runs and returns {"ok": true, "said": "<text>"} (404 if unknown); PATCH /speech with
+    {"paused": true | false} pauses or resumes desktop speech; DELETE /speech stops desktop speech without
+    cancelling running commands.
+  API-13: >-
+    Conversations and history are managed over /conversations:
+    GET /conversations lists all top-level conversations newest first with kind (own, task_run, artifact),
+    title, first_at, last_at, first_answered, agent, task, artifact, and nested subtasks.
+    GET /conversations/{id} returns detail for a known conversation (history, agent task, or artifact chat)
+    including branchable, picks, context, worker, run_task, artifact, and subtasks (404 if unknown).
+    DELETE /conversations/{id} deletes a conversation (404 if unknown, 409 for a scheduled task run or
+    subtask started by a task run).
+    POST /conversations/{id}/stop stops active runs in {id} and desktop speech.
+    POST /conversations/{id}/branch branches {id} (whole conversation, or exchanges before optional
+    "before" exchange ID) and opens the branch, returning {"conversation": "<new_id>" | null} (null when
+    branching before the first exchange opens a new conversation with {id}'s picks; 404 if unknown).
+    POST /conversations/{id}/compact compacts {id} (404 if unknown, 500 on failure).
+    GET and PATCH /conversations/{id}/picks read and update {harness, model, effort} for {id} (400 on
+    invalid value, 404 if unknown); PATCH /picks updates {harness, model, effort} for a new conversation
+    (400 on invalid value).
+    GET /conversations/{id}/exchanges returns paginated exchanges (entries with parsed ui component,
+    earlier timestamp or null, later bool) supporting ?before=<id>, ?after=<id>, ?from=<id>[&to=<id>],
+    and ?limit=<n> (404 if unknown, 400 on invalid cursor combination or limit < 1).
+    POST /conversations/{id}/exchanges/{exchange}/check updates a check at path and returns {details, ui}
+    (404 if unknown, 422 if no check at path).
+    POST /conversations/{id}/exchanges/{exchange}/choose records choices at path and returns
+    {details, ui, answer} (404 if unknown, 422 if invalid path or choice).
+  API-14: >-
+    Artifact version safety, restoration, and side chats are managed over /artifacts/{slug}:
+    DELETE /artifacts/{slug} accepts optional ?version=<n> and returns 409 without deleting when the
+    artifact's latest version differs from n (404 if unknown).
+    POST /artifacts/{slug}/versions/{version}/restore saves that retained revision as a new latest version
+    and returns the updated Artifact (404 if unknown).
+    GET /artifacts/{slug}/chats returns {owned, selected, chats: [{session, title}]} (404 if unknown).
+    POST /artifacts/{slug}/chats with an empty body or {} creates and selects a new conversation for {slug}
+    (reusing the selected one if empty), or with {"conversation": "<id>"} moves that existing user
+    conversation into {slug} (404 if unknown slug or conversation, 409 if the conversation cannot be moved),
+    returning {conversation, owned, selected}.
+    PUT /artifacts/{slug}/chats/selected with {"conversation": "<id>"} selects an owned conversation for
+    {slug} (404 if unknown slug or unowned conversation).
+  API-15: >-
+    Scheduled tasks and watches are managed over /tasks and /watches:
+    GET /tasks lists all tasks with name, on, running, about ({description, schedule, command}), runs,
+    last (latest finished run timestamp or null), and subtasks.
+    GET /tasks/{name} returns one task with expanded runs ([{session, time, finished, preview, subtasks}])
+    (404 if unknown).
+    PATCH /tasks/{name} with {"on": bool} enables or disables the task timer (404 if unknown, 500 on timer
+    error).
+    POST /tasks/{name}/run triggers the task off its schedule (404 if unknown, 500 on failure).
+    GET /watches lists active background watches ([{id, conversation, command}]); POST /watches starts one
+    (WATCH-1, WATCH-5); DELETE /watches/{id} stops that watch without waking its conversation (404 if
+    unknown).
+  API-16: >-
+    Harnesses, models, agents, settings, and preferences are managed over HTTP:
+    GET /harnesses lists every harness with name, installed, offered, default_model, and efforts; with
+    ?probe=true each entry also includes ready (bool) and unready (string or null).
+    GET /harnesses/{name}/models lists models for {name} (default hides hidden models except the active
+    default; ?all=true includes hidden models), each with name, properties ({effort, auto_compact, hidden}),
+    and roles (404 if unknown harness).
+    PATCH /harnesses/{name}/models/{model} updates effort (string or null to clear), auto_compact (number
+    in (0, 1] or null to clear), and/or hidden (bool), returning updated Properties (404 if unknown
+    harness, 400 on invalid value).
+    GET /agents returns each configured agent with name, description, repo, harness, model, network,
+    limits ({cpus, memory_mb}), time_secs, tools, credentials, writes, and reads.
+    GET /settings returns the resolved effective settings as JSON.
+    GET and PATCH /preferences read and update auto_compact, roles ({new_chats, titles, tasks}), voice
+    ({disabled, microphone, speaker, model}), and advanced ({skills_dir, agent_timeout}). Setting
+    voice.disabled to true stops desktop speech. Clearing roles.new_chats or passing invalid values returns
+    400.
+  API-17: >-
+    Skill actions, one-shot data providers, live refs, and logs are accessible over HTTP:
+    POST /actions/{name} runs a registered <skill>.<action> with the JSON body and returns {"output": "..."}
+    (404 if unregistered, 500 on failure).
+    POST /providers/{name} runs a registered one-shot (stream=false) <skill>.<provider> with the JSON body
+    and returns {"data": <json>} (404 if unregistered, 400 if streaming-only, 500 on failure).
+    GET /refs?path=<file> reads and validates a live ref file inside the allowed skills or refs folders and
+    returns its Slot JSON (400 if missing or outside allowed folders, 422 if invalid component).
+    GET /logs with optional ?offset=<u64> returns {"text": "<string>", "offset": <u64>}, reading the tail
+    backlog when offset is omitted or from offset (resetting to 0 after rotation).
 paths:
-  /command:
+  /commands:
     post:
       summary: A text command, either a desktop assistant turn or a headless run (specs/command.md).
       requestBody:
@@ -40,9 +128,16 @@ paths:
                 speak: { enum: [desktop, none], default: desktop }
                 typed: { type: boolean, default: false, description: "Typed, not spoken: answered in full, not made for speech" }
                 agent: { type: string, description: "Run as this named agent (specs/agents.md)" }
-                conversation: { type: string, description: "Continue an existing conversation (regular, agent, or subtask)" }
+                conversation: { type: string, description: "Continue an existing conversation (regular, agent, subtask, or artifact chat)" }
                 parent: { type: string, minLength: 1, description: "Parent conversation to nest under and wake with the reply when done; requires async=true (specs/subtasks.md)" }
                 task: { type: string, description: "Run as this scheduled task, each run in a new conversation (combinable with agent)" }
+                artifact:
+                  type: object
+                  required: [slug]
+                  description: "Open artifact context sent alongside the command (ART-16)"
+                  properties:
+                    slug: { type: string, minLength: 1 }
+                    version: { type: integer, minimum: 1 }
                 interrupt_speech: { type: boolean, default: true, description: "Stop desktop speech before running" }
                 ui: { type: boolean, default: true, description: "Update the desktop dot and chat panel" }
                 history: { type: boolean, default: true, description: "Use and save conversation history/session" }
@@ -106,9 +201,9 @@ paths:
                 required: [detail]
                 properties:
                   detail: { type: string }
-  /command/{id}:
+  /commands/{id}:
     get:
-      summary: Status and result of an async command run (specs/command.md). Only from this machine.
+      summary: Status and result of an async command run (specs/command.md).
       parameters:
         - name: id
           in: path
@@ -124,11 +219,11 @@ paths:
                 properties:
                   id: { type: string }
                   status: { enum: [running, done, failed, cancelled] }
-                  result: { type: object, description: "Present when status is done; same shape as sync POST /command 200" }
+                  result: { type: object, description: "Present when status is done; same shape as sync POST /commands 200" }
                   error: { type: string, description: "Present when status is failed" }
         "404": { description: Unknown run id }
     delete:
-      summary: Cancel an async command run (specs/command.md). Only from this machine.
+      summary: Cancel an async command run (specs/command.md).
       parameters:
         - name: id
           in: path
@@ -137,9 +232,162 @@ paths:
       responses:
         "200": { description: '{"ok": true}' }
         "404": { description: Unknown run id }
+  /status:
+    get:
+      summary: Live runtime snapshot including open conversation, new-conversation picks, and activity (API-11).
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - open
+                  - new_picks
+                  - listening
+                  - speaking
+                  - model_cold
+                  - working
+                  - drafts
+                  - running
+                  - waiting
+                  - unsteerable
+                  - watching
+                  - titled
+                  - artifacts
+                  - refreshed
+                  - branch_failures
+                properties:
+                  ok: { const: true }
+                  open: { type: [string, "null"], description: "Open conversation ID, or null when none is open" }
+                  new_picks: { $ref: "#/components/schemas/Picks" }
+                  listening: { type: boolean }
+                  speaking: { type: boolean }
+                  model_cold: { type: [string, "null"] }
+                  working:
+                    type: array
+                    items:
+                      type: object
+                      required: [conversation, task, steps]
+                      properties:
+                        conversation: { type: string }
+                        task: { type: string }
+                        steps:
+                          type: array
+                          items:
+                            type: object
+                            required: [note, what, done]
+                            properties:
+                              note: { type: boolean }
+                              what: { type: string }
+                              done: { type: boolean }
+                  drafts:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [component, saved]
+                      properties:
+                        component: {}
+                        saved: { type: boolean }
+                  running: { type: array, items: { type: string } }
+                  waiting:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, conversation, said, given]
+                      properties:
+                        id: { type: integer }
+                        conversation: { type: string }
+                        said: { type: string }
+                        given: { type: boolean }
+                  unsteerable:
+                    type: object
+                    additionalProperties: { type: string }
+                  watching:
+                    type: array
+                    items: { $ref: "#/components/schemas/Watch" }
+                  titled: { type: integer }
+                  artifacts: { type: integer }
+                  refreshed:
+                    type: object
+                    additionalProperties: { type: integer }
+                  branch_failures: { type: integer }
+  /open:
+    put:
+      summary: Set the open conversation (API-5).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [conversation]
+              properties:
+                conversation: { type: string, minLength: 1 }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "400": { description: Empty conversation id }
+    delete:
+      summary: Close the open conversation so the next command starts a new one (API-5).
+      responses:
+        "200": { description: '{"ok": true}' }
+  /stop:
+    post:
+      summary: Stops active desktop (ui=true) commands and desktop speech (CMD-4).
+      responses:
+        "200": { description: '{"ok": true}' }
+  /restart:
+    post:
+      summary: Starts Saambha over with these command-line flags once it's idle (API-9).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                args: { type: array, items: { type: string } }
+      responses:
+        "200": { description: '{"ok": true, "message": "Restarting once idle"}' }
+  /waiting/{id}/steer:
+    post:
+      summary: Steers the active run with the waiting message {id} (API-12).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown waiting message id }
+  /waiting/{id}:
+    delete:
+      summary: Removes the waiting message {id} before it runs (API-12).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, said]
+                properties:
+                  ok: { const: true }
+                  said: { type: string }
+        "404": { description: Unknown waiting message id }
+  /listen:
+    post:
+      summary: The hotkey started recording (API-6).
+      responses: { "200": { description: '{"ok": true}' } }
+    delete:
+      summary: The hotkey stopped recording without anything to send (API-6).
+      responses: { "200": { description: '{"ok": true}' } }
   /voice:
     post:
-      summary: The hotkey's recording, transcribed and answered like a spoken command.
+      summary: The hotkey's recording, transcribed and answered like a spoken command (API-6).
       requestBody:
         content:
           multipart/form-data:
@@ -159,32 +407,76 @@ paths:
                   input: { type: string, description: What was heard }
                   text: { type: string, description: The reply, also spoken on the desktop }
         "400": { description: The recording couldn't be read, or nothing was heard in it }
-  /listen:
-    post:
-      summary: The hotkey started recording.
-      responses: { "200": { description: '{"ok": true}' } }
+  /speech:
+    patch:
+      summary: Pauses or resumes desktop speech (API-12).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paused]
+              properties:
+                paused: { type: boolean }
+      responses:
+        "200": { description: '{"ok": true}' }
     delete:
-      summary: The hotkey stopped recording without anything to send.
-      responses: { "200": { description: '{"ok": true}' } }
-  /reset:
-    post:
-      summary: The next command starts a new conversation.
-      responses: { "200": { description: '{"ok": true, "message": "Session reset"}' } }
-  /status:
+      summary: Stops desktop speech without cancelling running commands (API-12).
+      responses:
+        "200": { description: '{"ok": true}' }
+  /conversations:
     get:
+      summary: Lists all top-level conversations newest first (API-13).
       responses:
         "200":
           content:
             application/json:
               schema:
-                type: object
-                required: [ok, has_session]
-                properties:
-                  ok: { const: true }
-                  has_session: { type: boolean, description: Whether a conversation is open }
-  /stop:
+                type: array
+                items: { $ref: "#/components/schemas/ConversationListing" }
+  /conversations/{id}:
+    get:
+      summary: Returns metadata and runtime context for one conversation (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationDetail" }
+        "404": { description: Unknown conversation }
+    delete:
+      summary: Deletes a conversation from history and stops active runs in it (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown conversation }
+        "409": { description: Refused because conversation is a scheduled task run or subtask of one }
+  /conversations/{id}/stop:
     post:
-      summary: Stops active desktop (ui=true) commands and speech, or a single run when id is given (specs/command.md).
+      summary: Stops active runs in {id} and desktop speech (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: '{"ok": true}' }
+  /conversations/{id}/branch:
+    post:
+      summary: Branches {id} (whole or before an exchange ID) and opens the new conversation (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
       requestBody:
         required: false
         content:
@@ -192,23 +484,190 @@ paths:
             schema:
               type: object
               properties:
-                id: { type: string, description: "Cancel only this run id" }
+                before: { type: integer, description: "Keep only exchanges with id < before" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation]
+                properties:
+                  conversation: { type: [string, "null"] }
+        "404": { description: Unknown conversation }
+        "500": { description: Harness session branching failed }
+  /conversations/{id}/compact:
+    post:
+      summary: Compacts {id} to free model context (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
       responses:
         "200": { description: '{"ok": true}' }
-        "404": { description: Unknown run id }
-  /restart:
+        "404": { description: Unknown conversation }
+        "500": { description: Compaction failed }
+  /conversations/{id}/picks:
+    get:
+      summary: Returns the harness, model, and effort picks for {id} (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Picks" }
+        "404": { description: Unknown conversation }
+    patch:
+      summary: Updates harness, model, and/or effort picks for {id} (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PicksPatch" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Picks" }
+        "400": { description: Unknown harness, model, or effort }
+        "404": { description: Unknown conversation }
+  /conversations/{id}/exchanges:
+    get:
+      summary: Returns a page of exchanges for {id} (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: before
+          in: query
+          schema: { type: integer }
+        - name: after
+          in: query
+          schema: { type: integer }
+        - name: from
+          in: query
+          schema: { type: integer }
+        - name: to
+          in: query
+          schema: { type: integer }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, earlier, later]
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: "#/components/schemas/Exchange" }
+                  earlier: { type: [number, "null"] }
+                  later: { type: boolean }
+        "400": { description: Invalid cursor combination or limit < 1 }
+        "404": { description: Unknown conversation }
+  /conversations/{id}/exchanges/{exchange}/check:
     post:
-      summary: Starts Saambha over with these command-line flags once it's idle.
+      summary: Toggles a check component at path in exchange {exchange} (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: exchange
+          in: path
+          required: true
+          schema: { type: integer }
       requestBody:
         content:
           application/json:
             schema:
               type: object
+              required: [path, done]
               properties:
-                args: { type: array, items: { type: string } }
+                path: { type: array, items: { type: integer, minimum: 0 } }
+                done: { type: boolean }
       responses:
-        "200": { description: '{"ok": true, "message": "Restarting once idle"}' }
-  /watch:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [details, ui]
+                properties:
+                  details: { type: string }
+                  ui: {}
+        "404": { description: Unknown conversation or exchange }
+        "422": { description: No check component at path }
+  /conversations/{id}/exchanges/{exchange}/choose:
+    post:
+      summary: Records choices at path in exchange {exchange} and returns the answer text (API-13).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: exchange
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, chosen]
+              properties:
+                path: { type: array, items: { type: integer, minimum: 0 } }
+                chosen: { type: array, items: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [details, ui, answer]
+                properties:
+                  details: { type: string }
+                  ui: {}
+                  answer: { type: string }
+        "404": { description: Unknown conversation or exchange }
+        "422": { description: Invalid choices path or selection }
+  /picks:
+    patch:
+      summary: Updates harness, model, and/or effort picks for a new conversation (API-13).
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PicksPatch" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Picks" }
+        "400": { description: Unknown harness, model, or effort }
+  /watches:
+    get:
+      summary: Lists active background watches (API-15).
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Watch" }
     post:
       summary: >-
         Starts a shell command in the background and wakes the conversation with its exit status and
@@ -234,9 +693,75 @@ paths:
                   ok: { const: true }
                   id: { type: integer }
         "400": { description: Empty command or conversation }
+  /watches/{id}:
+    delete:
+      summary: Stops a running background watch without waking its conversation (API-15, WATCH-4).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown watch id }
+  /tasks:
+    get:
+      summary: Lists all scheduled tasks (API-15).
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TaskListing" }
+  /tasks/{name}:
+    get:
+      summary: Returns one scheduled task with expanded runs and previews (API-15).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskDetail" }
+        "404": { description: Unknown task }
+    patch:
+      summary: Enables or disables a scheduled task timer (API-15).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [on]
+              properties:
+                on: { type: boolean }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown task }
+        "500": { description: Timer control failed }
+  /tasks/{name}/run:
+    post:
+      summary: Triggers a scheduled task immediately off its schedule (API-15).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown task }
+        "500": { description: Trigger failed }
   /agents:
     get:
-      summary: The agents tasks can be handed to (`saambha agents`, specs/agents.md).
+      summary: The agents tasks can be handed to (`saambha agents`, specs/agents.md, API-16).
       responses:
         "200":
           content:
@@ -245,11 +770,25 @@ paths:
                 type: array
                 items:
                   type: object
-                  required: [name, description, repo]
+                  required: [name, description, repo, harness, model, network, limits, time_secs, tools, credentials, writes, reads]
                   properties:
                     name: { type: string }
                     description: { type: string }
                     repo: { type: string, description: "The repo the agent works on" }
+                    harness: { type: string }
+                    model: { type: string }
+                    network: { type: boolean }
+                    limits:
+                      type: object
+                      required: [cpus, memory_mb]
+                      properties:
+                        cpus: { type: [number, "null"] }
+                        memory_mb: { type: [integer, "null"] }
+                    time_secs: { type: [integer, "null"] }
+                    tools: { type: array, items: { type: string } }
+                    credentials: { type: array, items: { type: string } }
+                    writes: { type: array, items: { type: string } }
+                    reads: { type: array, items: { type: string } }
   /artifacts:
     get:
       summary: Lists all saved artifacts ordered alphabetically by title (specs/artifacts.md, ART-2).
@@ -299,15 +838,19 @@ paths:
               schema: { $ref: "#/components/schemas/Artifact" }
         "422": { description: Invalid slug, empty title, invalid component, disallowed ref, unregistered action, or invalid data }
     delete:
-      summary: Deletes an artifact and all of its retained revisions (ART-2).
+      summary: Deletes an artifact and all of its retained revisions, optionally guarded by expected version (ART-2, API-14).
       parameters:
         - name: slug
           in: path
           required: true
           schema: { type: string }
+        - name: version
+          in: query
+          schema: { type: integer, minimum: 1 }
       responses:
         "200": { description: '{"ok": true}' }
         "404": { description: Unknown artifact }
+        "409": { description: Artifact latest version differs from expected version }
   /artifacts/{slug}/refresh:
     post:
       summary: Reruns the artifact's sources, and starts its finished streams, if it is open (ART-2, ART-8, ART-13).
@@ -337,8 +880,492 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ArtifactVersion" }
         "404": { description: Unknown artifact or revision }
+  /artifacts/{slug}/versions/{version}/restore:
+    post:
+      summary: Restores a retained revision as a new latest version (ART-2, API-14).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - name: version
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Artifact" }
+        "404": { description: Unknown artifact or revision }
+  /artifacts/{slug}/chats:
+    get:
+      summary: Lists the side conversations of an artifact (ART-2, API-14).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [owned, selected, chats]
+                properties:
+                  owned: { type: array, items: { type: string } }
+                  selected: { type: string }
+                  chats:
+                    type: array
+                    items:
+                      type: object
+                      required: [session, title]
+                      properties:
+                        session: { type: string }
+                        title: { type: string }
+        "404": { description: Unknown artifact }
+    post:
+      summary: Starts a new side chat or moves an existing conversation into the artifact (ART-2, API-14).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                conversation: { type: string, minLength: 1 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation, owned, selected]
+                properties:
+                  conversation: { type: string }
+                  owned: { type: array, items: { type: string } }
+                  selected: { type: string }
+        "404": { description: Unknown artifact or conversation }
+        "409": { description: Conversation cannot be moved to an artifact }
+  /artifacts/{slug}/chats/selected:
+    put:
+      summary: Selects an owned conversation for the artifact (ART-2, API-14).
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [conversation]
+              properties:
+                conversation: { type: string, minLength: 1 }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown artifact or unowned conversation }
+  /harnesses:
+    get:
+      summary: Lists all harnesses and optional sign-in readiness (API-16).
+      parameters:
+        - name: probe
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [name, installed, offered, default_model, efforts]
+                  properties:
+                    name: { type: string }
+                    installed: { type: boolean }
+                    offered: { type: boolean }
+                    default_model: { type: string }
+                    efforts: { type: array, items: { type: string } }
+                    ready: { type: boolean, description: "Present when probe=true" }
+                    unready: { type: [string, "null"], description: "Present when probe=true" }
+  /harnesses/{name}/models:
+    get:
+      summary: Lists models discovered for a harness with properties and assigned roles (API-16).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+        - name: all
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [name, properties, roles]
+                  properties:
+                    name: { type: string }
+                    properties: { $ref: "#/components/schemas/ModelProperties" }
+                    roles:
+                      type: array
+                      items: { enum: [new_chats, titles, tasks] }
+        "404": { description: Unknown harness }
+  /harnesses/{name}/models/{model}:
+    patch:
+      summary: Updates per-model properties for a harness model (API-16).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+        - name: model
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                effort: { type: [string, "null"] }
+                auto_compact: { type: [number, "null"] }
+                hidden: { type: boolean }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelProperties" }
+        "400": { description: Invalid effort or auto_compact value }
+        "404": { description: Unknown harness }
+  /settings:
+    get:
+      summary: Returns the resolved effective settings as JSON (API-16).
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object }
+  /preferences:
+    get:
+      summary: Returns persisted user preferences (API-16).
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Preferences" }
+    patch:
+      summary: Updates persisted user preferences (API-16).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                auto_compact: { type: number }
+                roles:
+                  type: object
+                  properties:
+                    new_chats: { $ref: "#/components/schemas/Pair" }
+                    titles:
+                      oneOf:
+                        - { $ref: "#/components/schemas/Pair" }
+                        - { type: "null" }
+                    tasks:
+                      oneOf:
+                        - { $ref: "#/components/schemas/Pair" }
+                        - { type: "null" }
+                voice:
+                  type: object
+                  properties:
+                    disabled: { type: boolean }
+                    microphone: { type: string }
+                    speaker: { type: string }
+                    model: { type: [string, "null"] }
+                advanced:
+                  type: object
+                  properties:
+                    skills_dir:
+                      oneOf:
+                        - { type: string }
+                        - { type: array, items: { type: string } }
+                    agent_timeout: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Preferences" }
+        "400": { description: Invalid preference value }
+  /actions/{name}:
+    post:
+      summary: Dispatches a registered skill action <skill>.<action> (API-17).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {}
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [output]
+                properties:
+                  output: { type: string }
+        "404": { description: Unregistered action }
+        "500": { description: Action failed }
+  /providers/{name}:
+    post:
+      summary: Runs a registered one-shot skill data provider <skill>.<provider> (API-17).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {}
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: {}
+        "400": { description: Streaming-only provider }
+        "404": { description: Unregistered provider }
+        "500": { description: Provider failed }
+  /refs:
+    get:
+      summary: Reads and validates a live ref JSON file within allowed folders (API-17).
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { description: Missing path or path outside allowed folders }
+        "422": { description: File is not a valid component }
+  /logs:
+    get:
+      summary: Reads log text from the given byte offset, or the tail backlog when omitted (API-17).
+      parameters:
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text, offset]
+                properties:
+                  text: { type: string }
+                  offset: { type: integer, minimum: 0 }
 components:
   schemas:
+    Picks:
+      type: object
+      required: [harness, model, effort]
+      properties:
+        harness: { type: string }
+        model: { type: string }
+        effort: { type: string }
+    PicksPatch:
+      type: object
+      properties:
+        harness: { type: string }
+        model: { type: string }
+        effort: { type: string }
+    Pair:
+      type: object
+      required: [harness, model]
+      properties:
+        harness: { type: string }
+        model: { type: string }
+    ModelProperties:
+      type: object
+      required: [effort, auto_compact, hidden]
+      properties:
+        effort: { type: [string, "null"] }
+        auto_compact: { type: [number, "null"] }
+        hidden: { type: boolean }
+    Preferences:
+      type: object
+      required: [auto_compact, roles, voice, advanced]
+      properties:
+        auto_compact: { type: number }
+        roles:
+          type: object
+          required: [new_chats, titles, tasks]
+          properties:
+            new_chats: { $ref: "#/components/schemas/Pair" }
+            titles:
+              oneOf:
+                - { $ref: "#/components/schemas/Pair" }
+                - { type: "null" }
+            tasks:
+              oneOf:
+                - { $ref: "#/components/schemas/Pair" }
+                - { type: "null" }
+        voice:
+          type: object
+          required: [disabled, microphone, speaker, model]
+          properties:
+            disabled: { type: boolean }
+            microphone: { type: string }
+            speaker: { type: string }
+            model: { type: [string, "null"] }
+        advanced: { type: object }
+    Watch:
+      type: object
+      required: [id, conversation, command]
+      properties:
+        id: { type: integer }
+        conversation: { type: string }
+        command: { type: string }
+    SubtaskRun:
+      type: object
+      required: [session, agent, title, time]
+      properties:
+        session: { type: string }
+        agent: { type: [string, "null"] }
+        title: { type: string }
+        time: { type: number }
+    ConversationListing:
+      type: object
+      required: [session, kind, title, first_at, last_at, first_answered, agent, task, artifact, subtasks]
+      properties:
+        session: { type: string }
+        kind: { enum: [own, task_run, artifact] }
+        title: { type: string }
+        first_at: { type: number }
+        last_at: { type: number }
+        first_answered: { type: boolean }
+        agent: { type: [string, "null"] }
+        task: { type: [string, "null"] }
+        artifact: { type: [string, "null"] }
+        subtasks:
+          type: array
+          items: { $ref: "#/components/schemas/SubtaskRun" }
+    ConversationDetail:
+      type: object
+      required: [session, kind, title, first_at, last_at, first_answered, branchable, picks, context, worker, run_task, artifact, subtasks]
+      properties:
+        session: { type: string }
+        kind: { enum: [own, task_run, artifact] }
+        title: { type: string }
+        first_at: { type: number }
+        last_at: { type: number }
+        first_answered: { type: boolean }
+        branchable: { type: boolean }
+        picks: { $ref: "#/components/schemas/Picks" }
+        context:
+          oneOf:
+            - type: object
+              required: [used, window]
+              properties:
+                used: { type: integer }
+                window: { type: integer }
+            - { type: "null" }
+        worker:
+          oneOf:
+            - type: object
+              required: [agent, harness, model]
+              properties:
+                agent: { type: string }
+                harness: { type: [string, "null"] }
+                model: { type: [string, "null"] }
+            - { type: "null" }
+        run_task: { type: [string, "null"] }
+        artifact: { type: [string, "null"] }
+        subtasks:
+          type: array
+          items: { $ref: "#/components/schemas/SubtaskRun" }
+    Exchange:
+      type: object
+      required: [id, time, said, reply, details, ui, automatic, next, steps, usage, origin]
+      properties:
+        id: { type: integer }
+        time: { type: number }
+        said: { type: string }
+        reply: { type: string }
+        details: { type: string }
+        ui: {}
+        automatic: { type: boolean }
+        next: { type: string }
+        steps: { type: array, items: { type: string } }
+        usage: { type: [object, "null"] }
+        origin: { type: string }
+    TaskAbout:
+      type: object
+      required: [description, schedule, command]
+      properties:
+        description: { type: string }
+        schedule: { type: string }
+        command: { type: string }
+    TaskListing:
+      type: object
+      required: [name, on, running, about, runs, last, subtasks]
+      properties:
+        name: { type: string }
+        on: { type: [boolean, "null"] }
+        running: { type: boolean }
+        about: { $ref: "#/components/schemas/TaskAbout" }
+        runs: { type: array, items: { type: string } }
+        last: { type: [number, "null"] }
+        subtasks: { type: array, items: { type: string } }
+    TaskDetail:
+      type: object
+      required: [name, on, running, about, runs, last, subtasks]
+      properties:
+        name: { type: string }
+        on: { type: [boolean, "null"] }
+        running: { type: boolean }
+        about: { $ref: "#/components/schemas/TaskAbout" }
+        runs:
+          type: array
+          items:
+            type: object
+            required: [session, time, finished, preview, subtasks]
+            properties:
+              session: { type: string }
+              time: { type: number }
+              finished: { type: boolean }
+              preview: { type: string }
+              subtasks:
+                type: array
+                items: { $ref: "#/components/schemas/SubtaskRun" }
+        last: { type: [number, "null"] }
+        subtasks: { type: array, items: { type: string } }
     ArtifactSummary:
       type: object
       required: [slug, title, subtitle, version, updated_at]

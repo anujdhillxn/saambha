@@ -1,6 +1,6 @@
 # Named agents
 
-What the chat and API show of named agents (`--agent <name>` on `POST /command` / `saambha command run`,
+What the chat and API show of named agents (`--agent <name>` on `POST /commands` / `saambha commands run`,
 standalone, as a subtask, or as a scheduled task), and what comes back from them.
 
 - **AGENT-1** While an agent works on a task, its task's conversation shows each step it takes (each tool it

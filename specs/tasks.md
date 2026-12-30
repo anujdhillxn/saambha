@@ -1,6 +1,6 @@
 # Scheduled tasks
 
-How scheduled tasks (`saambha command run --task <name> [--agent <agent>] ...`) run and appear in the chat.
+How scheduled tasks (`saambha commands run --task <name> [--agent <agent>] ...`) run and appear in the chat.
 
 - **TASK-1** Every run of a scheduled task starts a new conversation with its own fresh session ID. Two runs
   of the same task never share a conversation.
@@ -35,8 +35,8 @@ How scheduled tasks (`saambha command run --task <name> [--agent <agent>] ...`) 
   is hidden when 10 or fewer subtasks belong to the run. Each nested subtask entry is clickable and shows
   its title, its state (running or finished), and—for an agent subtask—its agent's name. Clicking it opens
   that subtask conversation with a back link to the task, keeps the task selected in the **Tasks** section.
-- **TASK-6** A scheduled task run can specify `agent` (`POST /command` with `task` and `agent`; CLI:
-  `saambha command run --task <name> --agent <agent> <command>`). Each run starts a fresh conversation for
+- **TASK-6** A scheduled task run can specify `agent` (`POST /commands` with `task` and `agent`; CLI:
+  `saambha commands run --task <name> --agent <agent> <command>`). Each run starts a fresh conversation for
   that named agent in its own repo worktree with its `AGENT.md` settings, sandbox mode (AGENT-11 through
   AGENT-14), task inbox (AGENT-10), live tool steps (AGENT-1), and branch hand-back (AGENT-2, AGENT-3),
   recorded as a run of that task (TASK-1, TASK-3, TASK-4) and returning the agent result shape (`input`,
