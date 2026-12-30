@@ -117,8 +117,9 @@ x-invariants:
   API-18: >-
     GET /events streams live runtime status snapshots over Server-Sent Events (200, Content-Type:
     text/event-stream, Cache-Control: no-cache, loopback-only under API-2). On connect it immediately emits
-    event: status whose data is the GET /status JSON snapshot (API-11), then emits event: status on each
-    status change, and sends an SSE comment keepalive at least every 20 seconds while idle.
+    event: status whose data is the GET /status JSON snapshot (API-11), then emits event: status with the
+    latest snapshot when status changes (rapid consecutive changes may coalesce to the latest snapshot), and
+    sends an SSE comment keepalive at least every 20 seconds while idle.
   API-19: >-
     POST /providers/{name}/stream runs any registered <skill>.<provider> (streaming or one-shot) with the
     optional JSON body (default {}) and streams its output over Server-Sent Events (text/event-stream,
