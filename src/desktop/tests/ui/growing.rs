@@ -208,9 +208,9 @@ pub(super) fn a_tasks_runs_fill_the_view_and_grow() -> Result<(), String> {
     for height in [500, 1048] {
         lay_out(&w, height);
         let view = scroller.height();
-        let bottom = |run: &gtk::Widget| run.compute_bounds(&chat).unwrap().y() as i32 + run.height();
-        let (runs, taken) = (runs(), bottom(runs().last().unwrap()) + theme::SPACE_M);
-        let run = runs.last().unwrap().height() + theme::SPACE_S;
+        let runs = runs();
+        let last = runs.last().unwrap().compute_bounds(&scroller).unwrap(); // with its padding and border, which height() leaves out
+        let (taken, run) = ((last.y() + last.height()) as i32 + theme::SPACE_M, last.height() as i32 + theme::SPACE_S);
         if taken > view || taken + run <= view { problems.push(format!("{} runs take {taken}px of {view}px, {run}px a run", runs.len())); }
         walk(&w.card, &w.card, &mut problems);
     }
