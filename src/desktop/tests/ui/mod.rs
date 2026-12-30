@@ -16,8 +16,8 @@ mod widgets;
 use widgets::*;
 mod conversations;
 use conversations::*;
-mod paging;
-use paging::*;
+mod growing;
+use growing::*;
 mod messages;
 use messages::*;
 
@@ -152,10 +152,10 @@ pub(super) fn run() -> std::process::ExitCode {
         ("a_rows_menu_pins_and_deletes_its_conversation", a_rows_menu_pins_and_deletes_its_conversation),
         ("a_conversation_is_branched_from_a_message", a_conversation_is_branched_from_a_message),
         ("conversations_are_searched_and_shown_by_category", conversations_are_searched_and_shown_by_category),
-        ("sidebar_lists_come_in_pages_that_fit", sidebar_lists_come_in_pages_that_fit),
-        ("pinned_conversations_lead_the_first_page", pinned_conversations_lead_the_first_page),
+        ("sidebar_lists_fill_their_height_and_grow", sidebar_lists_fill_their_height_and_grow),
+        ("pinned_conversations_lead_the_list", pinned_conversations_lead_the_list),
         ("a_conversations_subtasks_unfold_in_place", a_conversations_subtasks_unfold_in_place),
-        ("a_tasks_runs_come_in_pages", a_tasks_runs_come_in_pages),
+        ("a_tasks_runs_fill_the_view_and_grow", a_tasks_runs_fill_the_view_and_grow),
         ("a_rows_menu_is_built_when_opened", a_rows_menu_is_built_when_opened),
     ];
     for (name, check) in alone {

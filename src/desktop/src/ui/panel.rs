@@ -39,9 +39,9 @@ mod header;
 mod listing;
 mod live;
 mod message_bar;
-mod paginator;
 mod reveal;
 mod settings;
+mod show_more;
 mod side_chat;
 mod sidebar;
 mod task_list;
@@ -135,10 +135,10 @@ pub struct Panel {
     toast: Rc<Toast>,
     /// Task run sessions whose nested agents accordion is expanded in the task view.
     expanded_task_runs: RefCell<HashSet<String>>,
-    /// The page of its runs the task view is on.
-    runs_page: std::cell::Cell<usize>,
-    /// The page of its subtasks each task run is on, the first if it's not here.
-    run_subtask_pages: RefCell<HashMap<String, usize>>,
+    /// How many of its runs were asked for in the task view, 0 till more than fit were.
+    runs_loaded: Rc<std::cell::Cell<usize>>,
+    /// How many of its subtasks were asked for under each task run, if more than show at first were.
+    run_subtasks_loaded: RefCell<HashMap<String, usize>>,
     /// Above the chat, not scrolled with it: a task's details card, or a back link on a task run.
     pinned: gtk::Box,
     /// The tasks whose card is folded away, kept across restarts.

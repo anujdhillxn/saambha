@@ -1,8 +1,7 @@
 //! A task's view in the chat pane: its details card and its runs, each with the subtasks it started.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
@@ -13,30 +12,32 @@ use crate::ui::chat;
 use crate::listings::{SubtaskRun, TaskRun};
 use crate::ui::theme;
 
-use super::paginator::{Paginator, on_resize, subtask_page};
+use super::show_more::{Growing, on_resize, show_more, subtasks_shown};
 use super::sidebar::{accordion_toggle, set_expanded};
-use super::widgets::{clear, fitted};
+use super::widgets::fitted;
 use super::{Panel, Shown, window};
 
-/// A task's runs, the newest first, a page at a time.
+/// A task's runs, the newest first.
 struct Runs {
     list: gtk::Box,
-    pager: Paginator,
+    growing: Growing,
     runs: Vec<TaskRun>,
     /// Those of them and their subtasks running now.
     running: Vec<String>,
     /// How tall a run is once measured, by whether it's without a preview and without subtasks.
     heights: RefCell<HashMap<(bool, bool), i32>>,
-    /// Those of [Self::runs] listed.
-    drawn: RefCell<Option<Range<usize>>>,
+    /// How many of [Self::runs] are listed.
+    drawn: Cell<usize>,
 }
 
 /// The subtasks [run] started, listed under it.
 struct Nested {
     root: gtk::Box,
     list: gtk::Box,
-    pager: Paginator,
+    more: gtk::Button,
     run: TaskRun,
+    /// How many of its subtasks are listed.
+    drawn: Cell<usize>,
     /// The conversations running now.
     running: Vec<String>,
 }
@@ -45,7 +46,7 @@ impl Panel {
     pub(super) fn open_task(self: &Rc<Self>, name: &str) {
         self.tasks.mark_seen(name);
         self.state.viewing.replace(Some(name.to_string()));
-        self.runs_page.set(0);
+        self.runs_loaded.set(0);
         self.close_artifact();
         self.server.new_conversation();
         self.show(None);
@@ -59,7 +60,7 @@ impl Panel {
         self.focus();
     }
 
-    /// Shows [task]'s details card and its [runs], the newest first, a page at a time.
+    /// Shows [task]'s details card and its [runs], the newest first.
     pub(super) fn show_task_view(self: &Rc<Self>, task: crate::tasks::Task, runs: Vec<TaskRun>) {
         let running_now: Vec<String> = {
             let activity = self.activity.borrow();
@@ -107,27 +108,23 @@ impl Panel {
         }
         let runs = Rc::new_cyclic(|this: &Weak<Runs>| Runs {
             list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).build(),
-            pager: Paginator::new("Runs", glib::clone!(#[weak(rename_to = panel)] self, #[strong] this, move |page| {
-                let Some(runs) = this.upgrade() else { return };
-                panel.runs_page.set(page);
-                panel.scroller.vadjustment().set_value(0.0);
-                panel.draw_runs(&runs);
+            growing: Growing::new("Runs", self.runs_loaded.clone(), glib::clone!(#[weak(rename_to = panel)] self, #[strong] this, move || {
+                if let Some(runs) = this.upgrade() { panel.draw_runs(&runs); }
             })),
-            runs, running: running_now, heights: RefCell::default(), drawn: RefCell::default(),
+            runs, running: running_now, heights: RefCell::default(), drawn: Cell::default(),
         });
-        // One child of the chat, so its spacing stays out of the paginator's height.
-        let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let listed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).build();
         listed.append(&runs.list);
-        listed.append(&runs.pager.root);
+        listed.append(&runs.growing.button);
         view.chat.append(&listed);
         self.draw_runs(&runs);
         self.scroller.vadjustment().set_value(scrolled);
         on_resize(&view.scope, &self.scroller, glib::clone!(#[weak(rename_to = panel)] self, move || panel.draw_runs(&runs)));
     }
 
-    /// Lists the page shown of [runs], as many as fit in the view with their subtasks folded away.
+    /// Lists those of [runs] asked for, and no fewer than fit in the view with their subtasks folded away.
     fn draw_runs(self: &Rc<Self>, runs: &Runs) {
-        let height = |at: usize, first: bool| {
+        let height = |at: usize| {
             let run = &runs.runs[at];
             let kind = (run.preview.is_empty(), run.subtasks.is_empty());
             let height = *runs.heights.borrow_mut().entry(kind).or_insert_with(|| {
@@ -137,21 +134,20 @@ impl Panel {
                 runs.list.remove(&row);
                 height
             });
-            height + if first { 0 } else { theme::SPACE_S }
+            height + if at == 0 { 0 } else { theme::SPACE_S }
         };
         let view = match self.scroller.height() {
             0 => theme::PANEL_TALLEST, // not laid out yet
             height => height,
         };
-        let shown = runs.pager.fit(&self.runs_page, runs.runs.len(), view - theme::SPACE_XS - theme::SPACE_M, height);
-        if runs.drawn.borrow().as_ref() == Some(&shown) {
-            return;
+        let shown = runs.growing.fit(runs.runs.len(), view - theme::SPACE_XS - theme::SPACE_M, height);
+        let drawn = runs.drawn.replace(shown);
+        for _ in shown..drawn {
+            runs.list.remove(&runs.list.last_child().expect("a run listed"));
         }
-        clear(&runs.list);
-        for run in &runs.runs[shown.clone()] {
+        for run in runs.runs.iter().take(shown).skip(drawn) {
             runs.list.append(&self.run(run, &runs.running, self.expanded_task_runs.borrow().contains(&run.session)));
         }
-        runs.drawn.replace(Some(shown));
     }
 
     /// The link to [run], and under it the toggle of the subtasks it started, shown if it's [expanded].
@@ -200,21 +196,24 @@ impl Panel {
         toggle.set_halign(gtk::Align::Start);
         row.append(&toggle);
         let nested = Rc::new_cyclic(|this: &Weak<Nested>| {
-            let session = run.session.clone();
+            let (session, count) = (run.session.clone(), run.subtasks.len());
             Nested {
-                root: gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(expanded).build(),
+                root: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).visible(expanded).build(),
                 list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).build(),
-                pager: Paginator::new("Subtasks", glib::clone!(#[weak(rename_to = panel)] self, #[strong] this, move |page| {
+                more: show_more("Subtasks", glib::clone!(#[strong(rename_to = panel)] Rc::downgrade(self), #[strong] session, move || {
+                    (panel.upgrade().map_or(0, |panel| panel.run_subtasks_shown(&session, count)), count)
+                }), glib::clone!(#[weak(rename_to = panel)] self, #[strong] this, move |more| {
                     let Some(nested) = this.upgrade() else { return };
-                    panel.run_subtask_pages.borrow_mut().insert(session.clone(), page);
+                    panel.run_subtasks_loaded.borrow_mut().insert(session.clone(), more);
                     panel.draw_subtasks(&nested);
                 })),
                 run: run.clone(),
+                drawn: Cell::default(),
                 running: running_now.to_vec(),
             }
         });
         nested.root.append(&nested.list);
-        nested.root.append(&nested.pager.root);
+        nested.root.append(&nested.more);
         row.append(&nested.root);
         if expanded { self.draw_subtasks(&nested); }
         toggle.connect_clicked(glib::clone!(#[weak(rename_to = panel)] self, move |toggle| {
@@ -230,15 +229,18 @@ impl Panel {
         row
     }
 
-    /// Lists the page shown of the subtasks a run started.
+    fn run_subtasks_shown(&self, session: &str, count: usize) -> usize {
+        subtasks_shown(count, self.run_subtasks_loaded.borrow().get(session).copied())
+    }
+
+    /// Lists those that show of the subtasks a run started, below any listed already.
     fn draw_subtasks(self: &Rc<Self>, nested: &Nested) {
-        let page = self.run_subtask_pages.borrow().get(&nested.run.session).copied().unwrap_or(0);
-        let (shown, page, pages) = subtask_page(nested.run.subtasks.len(), page);
-        clear(&nested.list);
-        for started in &nested.run.subtasks[shown] {
+        let count = nested.run.subtasks.len();
+        let shown = self.run_subtasks_shown(&nested.run.session, count);
+        for started in &nested.run.subtasks[nested.drawn.replace(shown)..shown] {
             nested.list.append(&self.subtask_run(started, nested.running.contains(&started.session)));
         }
-        nested.pager.show(page, pages);
+        nested.more.set_visible(shown < count);
     }
 
     /// The link, nested under its run, to the subtask [started], [running] or finished.

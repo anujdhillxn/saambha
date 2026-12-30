@@ -588,6 +588,22 @@ def main(pid, command, *args):
                     print(json.dumps({"at": value.get_current_value(), "max": value.get_maximum_value(), "page": page}))
                     return 0
         return 1
+    if command == "activate-button":
+        activate(pid, root)
+        for node in everything(root):
+            if node.get_name() == args[0] and node.get_role_name() in BUTTONS:
+                if not node.get_state_set().contains(Atspi.StateType.FOCUSABLE):
+                    return 1
+                # Traverse with Tab: GTK need not implement AT-SPI grab_focus.
+                for _ in range(300):
+                    node.clear_cache()
+                    if node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                        return 0 if Atspi.generate_keyboard_event(0x20, None, Atspi.KeySynthType.SYM) else 1
+                    if not Atspi.generate_keyboard_event(0xff09, None, Atspi.KeySynthType.SYM):
+                        return 1
+                    time.sleep(0.025)
+                return 1
+        return 1
     if command == "press":
         # Does the action of whatever's on screen named args[0] that has one, but a label (whose actions copy it): a button, a menu's or a
         # list's item, a combo box's choice.

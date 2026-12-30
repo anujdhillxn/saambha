@@ -503,14 +503,14 @@ async fn a_click_inside_a_row_that_takes_no_focus_then_tabbing_back_into_it_show
 
 /// CHAT-36, CHAT-8
 #[tokio::test]
-async fn pinned_first_across_conversation_pages() {
-    let history: Vec<Value> = (0..25).map(|i| json!({"time": 1_700_000_000 + i*60,
+async fn pinned_first_when_loading_more() {
+    let history: Vec<Value> = (0..83).map(|i| json!({"time": 1_700_000_000 + i*60,
         "said": format!("chat {}", word()), "reply": word(), "session": word()})).collect();
     let mut names: Vec<_> = history.iter().rev().map(|e| e["said"].as_str().unwrap().to_owned()).collect();
-    let app = App::start("claude", &[("OPEN_CONVERSATION", history[24]["session"].as_str().unwrap())], &history).await;
+    let app = App::start("claude", &[("OPEN_CONVERSATION", history[82]["session"].as_str().unwrap())], &history).await;
     show_chat(&app).await;
     support::pages::pop_out(&app, "CHAT-36").await;
-    row_menu(&app, &names[1], "Pin", "CHAT-36: opened 25 conversations").await;
+    row_menu(&app, &names[1], "Pin", "CHAT-36: opened 83 conversations").await;
     names.swap(0,1);
     assert!(eventually(async || sidebar(&app).await.contains(&"Pinned".to_string())).await,
         "CHAT-36: pinned {}; expected Pinned heading; got {:?}", names[0], sidebar(&app).await);

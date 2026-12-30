@@ -9,9 +9,9 @@ use crate::listings::{Kind, Listing};
 use super::*;
 use super::faded::Faded;
 use super::finder::Finder;
-use super::listing::{Category, ListedConversation, ListedSubtask, Mark, SidebarRow, heading, order_conversations, page_rows, sought};
-use super::paginator::{Paged, Paginator, subtask_page};
+use super::listing::{Category, ListedConversation, ListedSubtask, Mark, SidebarRow, heading, order_conversations, sidebar_rows, sought};
 use super::reveal::{Reveal, row_menu, toggle_shown};
+use super::show_more::{GrowingList, show_more, subtasks_shown};
 use super::sidebar::{accordion_toggle, list, on_activate, row_height, row_mark, say_empty, select, set_expanded};
 use super::widgets::{fitted, menu_item};
 
@@ -31,7 +31,6 @@ pub(super) struct ConversationList {
 struct Given {
     activity: Activity,
     conversations: Vec<Listing>,
-    /// Each artifact's conversations, by its slug.
     /// Those to open a conversation in, in order.
     artifacts: Vec<Listed>,
     current: Option<String>,
@@ -41,11 +40,11 @@ struct Given {
 pub(super) struct Conversations {
     ui: ConversationList,
     list: gtk::ListBox,
-    paged: Paged,
+    growing: GrowingList,
     given: RefCell<Given>,
     /// How tall a conversation's row and a heading are, once measured.
     heights: OnceCell<(i32, i32)>,
-    /// The rows of the page shown, in display order.
+    /// The rows shown, in display order.
     listed: RefCell<Vec<SidebarRow>>,
     /// Sessions pinned across restarts, saved in [ConversationList::pins].
     pinned: RefCell<HashSet<String>>,
@@ -53,10 +52,8 @@ pub(super) struct Conversations {
     pending: RefCell<HashSet<String>>,
     /// Parents whose subtask rows are shown.
     expanded: RefCell<HashSet<String>>,
-    /// The page of its subtasks each parent is on, the first if it's not here.
-    subtask_pages: RefCell<HashMap<String, usize>>,
-    /// The paginators listed, by their parents.
-    subtask_pagers: RefCell<HashMap<String, Paginator>>,
+    /// How many of its subtasks were asked for under each parent, if more than show at first were.
+    subtasks_loaded: RefCell<HashMap<String, usize>>,
     /// All subtask sessions, even under collapsed parents; neither pinnable nor deletable.
     nested: RefCell<HashSet<String>>,
 }
@@ -67,8 +64,8 @@ impl Component<Rc<Conversations>> for ConversationList {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<Conversations>) {
         let list = list(NONE_YET);
         let rows = Rc::new_cyclic(|rows: &std::rc::Weak<Conversations>| Conversations {
-            paged: Paged::new(&scope, "Conversations", &list, glib::clone!(#[strong] rows, move || if let Some(rows) = rows.upgrade() { rows.draw(); })),
-            given: RefCell::default(), heights: OnceCell::new(), subtask_pages: RefCell::default(), subtask_pagers: RefCell::default(),
+            growing: GrowingList::new(&scope, "Conversations", &list, glib::clone!(#[strong] rows, move || if let Some(rows) = rows.upgrade() { rows.draw(); })),
+            given: RefCell::default(), heights: OnceCell::new(), subtasks_loaded: RefCell::default(),
             pinned: RefCell::new(self.pins.load().unwrap_or_default()), ui: self, list: list.clone(),
             listed: RefCell::default(), pending: RefCell::default(), expanded: RefCell::default(), nested: RefCell::default(),
         });
@@ -80,7 +77,7 @@ impl Component<Rc<Conversations>> for ConversationList {
             }
         });
         rows.ui.finder.on_change(glib::clone!(#[weak] rows, move || rows.draw()));
-        (rows.paged.root.clone().upcast(), rows)
+        (rows.growing.root.clone().upcast(), rows)
     }
 }
 
@@ -120,7 +117,7 @@ impl Conversations {
         self.draw();
     }
 
-    /// Lists the page shown of what was last given, changing only the rows that differ.
+    /// Lists what shows of what was last given, changing only the rows that differ.
     fn draw(self: &Rc<Self>) {
         let given = self.given.borrow();
         let (categories, query) = (self.ui.finder.categories(), self.ui.finder.query());
@@ -128,12 +125,12 @@ impl Conversations {
         if top.is_empty() {
             say_empty(&self.list, if categories == Category::DEFAULT && query.is_empty() { NONE_YET } else { "No matching conversations" });
         }
-        let shown = self.paged.fit(top.len(), |at, first| {
+        let shown = self.growing.fit(top.len(), |at| {
             let (conversation, heading_height) = self.heights();
-            conversation + if heading(&top, at, first).is_some() { heading_height } else { 0 }
+            conversation + if heading(&top, at).is_some() { heading_height } else { 0 }
         });
         let now = glib::DateTime::now_local().expect("the time now");
-        let rows = page_rows(&top, shown, &self.expanded.borrow(), &self.subtask_pages.borrow(), &given.activity, |time| chat::when(time, &now));
+        let rows = sidebar_rows(&top[..shown], &self.expanded.borrow(), &self.subtasks_loaded.borrow(), &given.activity, |time| chat::when(time, &now));
         let before = self.listed.take();
         let kept = before.iter().zip(&rows).take_while(|(a, b)| a == b).count();
         let kept_after = before[kept..].iter().rev().zip(rows[kept..].iter().rev()).take_while(|(a, b)| a == b).count();
@@ -143,14 +140,6 @@ impl Conversations {
         for (at, row) in rows.iter().enumerate().take(rows.len() - kept_after).skip(kept) {
             self.list.insert(&self.row(row), at as i32);
         }
-        self.subtask_pagers.borrow_mut().retain(|parent, pager| {
-            let listed = rows.iter().any(|row| matches!(row, SidebarRow::SubtaskPages(listed) if listed == parent));
-            if listed && let Some((parent, _)) = top.iter().find(|(l, _)| l.session == *parent) {
-                let (_, page, pages) = subtask_page(parent.subtasks.len(), self.subtask_pages.borrow().get(&parent.session).copied().unwrap_or(0));
-                pager.show(page, pages);
-            }
-            listed
-        });
         let at = given.current.as_deref().and_then(|id| rows.iter().position(|row| session(row) == Some(id)));
         *self.listed.borrow_mut() = rows;
         select(&self.list, at);
@@ -188,16 +177,22 @@ impl Conversations {
                 }
                 gtk::ListBoxRow::builder().child(&row).build()
             }
-            SidebarRow::SubtaskPages(parent) => {
-                let pager = Paginator::new("Subtasks", glib::clone!(#[weak(rename_to = rows)] self, #[strong] parent, move |page| {
-                    rows.subtask_pages.borrow_mut().insert(parent.clone(), page);
+            SidebarRow::MoreSubtasks(parent) => {
+                let button = show_more("Subtasks", glib::clone!(#[strong(rename_to = rows)] Rc::downgrade(self), #[strong] parent, move || {
+                    rows.upgrade().map_or((0, 0), |rows| rows.subtasks_now(&parent))
+                }), glib::clone!(#[weak(rename_to = rows)] self, #[strong] parent, move |more| {
+                    rows.subtasks_loaded.borrow_mut().insert(parent.clone(), more);
                     rows.draw();
                 }));
-                let row = gtk::ListBoxRow::builder().child(&pager.root).selectable(false).activatable(false).focusable(false).css_classes(["pages"]).build();
-                self.subtask_pagers.borrow_mut().insert(parent.clone(), pager);
-                row
+                gtk::ListBoxRow::builder().child(&button).selectable(false).activatable(false).focusable(false).css_classes(["more"]).build()
             }
         }
+    }
+
+    /// How many subtasks of [parent] show while it's expanded, and how many it has.
+    fn subtasks_now(&self, parent: &str) -> (usize, usize) {
+        let count = self.given.borrow().conversations.iter().find(|l| l.session == parent).map_or(0, |l| l.subtasks.len());
+        (subtasks_shown(count, self.subtasks_loaded.borrow().get(parent).copied()), count)
     }
 
     fn conversation(self: &Rc<Self>, listed: &ListedConversation) -> gtk::ListBoxRow {
@@ -364,7 +359,7 @@ fn session(row: &SidebarRow) -> Option<&str> {
     match row {
         SidebarRow::Conversation(c) => Some(&c.session),
         SidebarRow::Subtask(a) => Some(&a.session),
-        SidebarRow::Heading(_) | SidebarRow::SubtaskPages(_) => None,
+        SidebarRow::Heading(_) | SidebarRow::MoreSubtasks(_) => None,
     }
 }
 

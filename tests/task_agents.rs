@@ -405,11 +405,11 @@ async fn a_task_is_running_while_a_plain_subtask_its_run_started_is_running() {
 
 /// TASK-3, TASK-4
 #[tokio::test]
-async fn runs_page_newest_first() {
+async fn runs_load_more_newest_first() {
     let app = App::start("claude", &[], &[]).await;
     let task = format!("task-{}", word());
     let mut prompts = vec![];
-    for _ in 0..28 {
+    for _ in 0..45 {
         let text = format!("check {}", word());
         run_task(&app, &task, &text).await;
         prompts.push(text);
@@ -423,10 +423,10 @@ async fn runs_page_newest_first() {
 
 /// TASK-4
 #[tokio::test]
-async fn tasks_page_without_skips() {
+async fn tasks_load_more_without_skips() {
     let app = App::start("claude", &[], &[]).await;
     let mut tasks = vec![];
-    for _ in 0..32 {
+    for _ in 0..51 {
         let task = format!("task-{}", word());
         run_task(&app, &task, &word()).await;
         tasks.push(task);
@@ -439,8 +439,8 @@ async fn tasks_page_without_skips() {
 
 /// TASK-5
 #[tokio::test]
-async fn task_subtask_pages() {
-    for count in [10, 11] {
+async fn task_subtasks_double() {
+    for count in [10, 35] {
         let app = App::start("claude", &[], &[]).await;
         let task = format!("task-{}", word());
         let prompt = format!("check {}", word());
