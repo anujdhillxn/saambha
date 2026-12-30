@@ -7,7 +7,7 @@ use saambha::ui::server::Address;
 use super::*;
 
 pub(super) fn hosts(dir: &Path) -> Rc<Hosts> {
-    Rc::new(Hosts::new(Host::Here, Saved::new(dir.join("hosts.json"))))
+    Rc::new(Hosts::new("desk".into(), Host::Here, Saved::new(dir.join("hosts.json"))))
 }
 
 /// Those of a panel in nothing that heeds it.
@@ -29,16 +29,21 @@ fn popup(card: &gtk::Widget) -> gtk::Widget {
 
 /// The hosts offered, by name.
 fn offered(card: &gtk::Widget) -> Vec<String> {
-    all(&popup(card), "item").iter().map(words).collect()
+    all(&popup(card), "item").iter().map(words).filter(|label| label != "+ Add host").collect()
 }
 
 /// SRV-10: what's typed is saved once it can be, listed with a button to remove it, and refused with a reason till then.
 pub(super) fn hosts_are_saved_and_removed_in_the_header(w: &World) -> Result<(), String> {
     let host = find(&find(&w.card, "header").unwrap(), "host").unwrap();
-    assert_eq!(words(&host), "This machine");
+    assert_eq!(words(&host), "desk");
     click(&host);
-    assert_eq!(offered(&w.card), ["This machine"]);
+    assert_eq!(offered(&w.card), ["desk"]);
     let popup = popup(&w.card);
+    let reveal = all(&popup, "item").into_iter().find(|button| words(button) == "+ Add host").unwrap();
+    let form = find(&popup, "add-host").unwrap();
+    assert!(!form.get_visible() && reveal.get_visible());
+    click(&reveal);
+    assert!(form.get_visible());
     let entries: Vec<gtk::Entry> = entries_in(&popup);
     let (add, wrong) = (find(&popup, "primary").unwrap(), find(&popup, "wrong").unwrap());
     let fill = |texts: [&str; 4]| for (entry, text) in entries.iter().zip(texts) { entry.set_text(text); };
@@ -51,17 +56,23 @@ pub(super) fn hosts_are_saved_and_removed_in_the_header(w: &World) -> Result<(),
     fill(["me@box", "A machine with a rather long name", "9000", "~/saambha"]);
     click(&add);
     assert!(!wrong.get_visible() && entries.iter().all(|entry| entry.text().is_empty()));
+    assert!(!form.get_visible() && reveal.get_visible());
+    click(&reveal);
     fill(["me@box", "", "", ""]);
     click(&add);
     assert!(wrong.get_visible(), "saved twice");
-    assert_eq!(offered(&w.card), ["This machine", "A machine with a rather long name"]);
+    assert_eq!(offered(&w.card), ["desk", "A machine with a rather long name"]);
 
     let removes: Vec<_> = all(&popup, "icon").into_iter().filter(|b| b.tooltip_text().as_deref() == Some("Remove")).collect();
     assert_eq!(removes.len(), 1, "only saved ones are removed");
     click(&removes[0]);
-    assert_eq!(offered(&w.card), ["This machine"]);
+    assert_eq!(offered(&w.card), ["desk"]);
     fill([""; 4]);
-    popup.downcast::<gtk::Popover>().unwrap().popdown();
+    let popup = popup.downcast::<gtk::Popover>().unwrap();
+    popup.popdown();
+    click(&host);
+    assert!(!form.get_visible() && reveal.get_visible());
+    popup.popdown();
     Ok(())
 }
 
@@ -123,7 +134,7 @@ pub(super) fn another_host_is_shown_in_place() -> Result<(), String> {
     let logged = || app.windows().iter().find(|window| window.widget_name() == "logs").and_then(|window| first_of::<gtk::TextView>(window.upcast_ref()))
         .map(|view| view.buffer()).map(|text| text.text(&text.start_iter(), &text.end_iter(), false).to_string()).unwrap_or_default();
 
-    shows("right here", "This machine");
+    shows("right here", "desk");
     click(&button(&card().unwrap(), "Logs").unwrap());
     wait_for(|| logged().contains("log of right here"), "the log");
     let typed = first_of::<gtk::TextView>(&card().unwrap()).unwrap().buffer();
@@ -143,16 +154,16 @@ pub(super) fn another_host_is_shown_in_place() -> Result<(), String> {
     shows("far away", "Work");
 
     click(&button(&card().unwrap(), "Pop out").unwrap());
-    pick("This machine");
-    shows("right here", "This machine");
+    pick("desk");
+    shows("right here", "desk");
     assert!(button(&card().unwrap(), "Maximize").unwrap().get_visible(), "it stays in its window");
     wait_for(|| !running(&tunnels()[0]), "the tunnel to end");
     assert_eq!(typed.text(&typed.start_iter(), &typed.end_iter(), false), "for this machine");
 
     pick("Work");
-    pick("This machine"); // before it's connected
+    pick("desk"); // before it's connected
     while glib::MainContext::default().iteration(false) {}
-    shows("right here", "This machine");
+    shows("right here", "desk");
     pick("Work");
     shows("far away", "Work");
     assert_eq!(hosts.shown(), Host::There(Address::Ssh(Ssh { dest: "me@box".into(), port: None, bin: "saambha".into() })));

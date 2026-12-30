@@ -288,7 +288,7 @@ mod desktop {
         app.connect_activate(move |app| {
             let Some(connection) = connection.take() else { return };
             let server = connection.server.clone();
-            let hosts = Rc::new(Hosts::new(host.clone(), Saved::new(state_dir.join("hosts.json"))));
+            let hosts = Rc::new(Hosts::new(glib::host_name().to_string(), host.clone(), Saved::new(state_dir.join("hosts.json"))));
             let (dot, conversations, window) = (Saved::new(state_dir.join("dot.json")), Saved::new(state_dir.join("conversations.json")),
                                                 Saved::new(state_dir.join("window.json")));
             let open = !open_conversation.is_empty();

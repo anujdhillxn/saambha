@@ -41,7 +41,7 @@ Launch Saambha from your applications menu (or run `saambha`). First launch walk
 
 ### Use a Saambha running elsewhere
 
-Switch between machines from the host button in the chat's header, which says **This machine** at first: add one by its SSH destination (`[user@]host`), with a name, port or program there if you like, then pick it. Everything shown is then that machine's, till you pick another; those you add are kept for next time. If one can't be reached, a message says why and the one shown stays.
+Switch between machines from the host button in the chat's header, which shows the active host (your computer’s hostname when local). Choose **+ Add host** and enter an SSH destination (`[user@]host`), with a name, port or program there if you like, then pick it. Everything shown is then that machine's, till you pick another; those you add are kept for next time. If one can't be reached, a message says why and the one shown stays.
 
 It needs Saambha installed there and SSH access with a key, to a host `ssh` already knows (connect once in a terminal first). It starts the server there if it isn't running, which goes on when you switch away or quit, and reconnects by itself when the connection drops.
 

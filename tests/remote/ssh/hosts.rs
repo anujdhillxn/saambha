@@ -2,7 +2,10 @@ use super::*;
 use support::desktop;
 
 const FILE:&str="state/saambha/hosts.json";
-const LOCAL:&str="This machine";
+fn hostname()->String{
+ fs::read_to_string("/proc/sys/kernel/hostname").expect("SRV-10: need system hostname").trim().to_owned()
+}
+const ADD:&str="+ Add host";
 const S:&str="SRV-11: after selecting saved SSH host";
 const MODEL:&str="claude-haiku-5-5";
 
@@ -11,13 +14,33 @@ async fn press(ui:&App, label:&str){
  "SRV-10 SRV-11 SRV-12: expected actionable {label:?}, got {:?}",ui.on_screen().await);
 }
 
+async fn state(ui:&App)->String{
+ let out=desktop(ui.pid(),&["host-state"]).await;
+ String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+async fn fields(ui:&App,count:usize,why:&str){
+ assert!(eventually(async ||{
+ let snapshot=state(ui).await;
+ !snapshot.is_empty() && snapshot.lines().filter(|l|*l=="field").count()==count
+ }).await,"SRV-10: {why}, expected {count} visible Host inputs, got {}",state(ui).await);
+}
+
 async fn open(ui:&App,target:&str){
- shown(ui,target,"SRV-10: active host before opening switcher").await;
+ assert!(eventually(async ||state(ui).await.lines().any(|l|l==format!("text {target}"))).await,
+ "SRV-10: expected active {target} in header Host button, got {}",state(ui).await);
  press(ui,"Host").await;
- shown(ui,"Add","SRV-10: Host popover").await;
- let names=ui.on_screen().await;
- assert_eq!(names.iter().any(|n|n==LOCAL),target==LOCAL,
- "SRV-10 SRV-12: initial target {target}, expected This machine only for local launch, got {names:?}");
+ shown(ui,ADD,"SRV-10: Host popover").await;
+ fields(ui,0,"opening Host").await;
+ let local=hostname();
+ let snapshot=state(ui).await;
+ assert_eq!(snapshot.lines().any(|l|l==format!("button {local}")),target==local,
+ "SRV-10 SRV-12: initial target {target}, expected selectable {local} only for local launch, got {snapshot}");
+}
+
+async fn reveal(ui:&App){
+ press(ui,ADD).await;
+ fields(ui,4,"selected + Add host").await;
 }
 
 async fn add(ui:&App,dest:&str,name:&str,port:&str,bin:&str){
@@ -37,9 +60,10 @@ async fn saved(ui:&App,dest:&str,present:bool){
  }).await,"SRV-10: expected {dest} present={present} in {FILE}, got {}",ui.file(FILE));
 }
 
-async fn menu(ui:&App){
- if !ui.on_screen().await.iter().any(|n|n.starts_with("Add")){press(ui,"Host").await;}
- shown(ui,"Add","SRV-10: saved host list").await;
+async fn after_save(ui:&App,name:&str){
+ shown(ui,name,"SRV-10: saved host list without reopening").await;
+ shown(ui,ADD,"SRV-10: returned to list after save").await;
+ fields(ui,0,&format!("saved {name}")).await;
 }
 
 /// CHAT-6, SRV-10, SRV-12
@@ -52,7 +76,7 @@ async fn offline_hosts(){
  script(&bin.join("ssh"),&format!("#!/bin/sh\necho 'Permission denied: {reason}' >&2\nexit 255\n"));
  let ui=App::start_with_files(work,"claude",&[]).await;
  ui.click_dot().await;
- open(&ui,LOCAL).await;
+ open(&ui,&hostname()).await;
  let dest=word();
  let name=word();
  let port=support::free_port().to_string();
@@ -60,36 +84,38 @@ async fn offline_hosts(){
  for (d,p) in [("",""),(&*dest,"0"),(&*dest,&*word())]{
  rejected_host(&ui,d,&name,p).await;
  saved(&ui,&dest,false).await;
- press(&ui,"Host").await; open(&ui,LOCAL).await;
+ press(&ui,"Host").await; open(&ui,&hostname()).await;
  }
+ reveal(&ui).await;
  add(&ui,&dest,&name,&port,&binary).await;
  saved(&ui,&dest,true).await;
+ after_save(&ui,&name).await;
  let data=ui.file(FILE);
  for value in [&name,&port,&binary]{
  assert!(data.contains(value),"SRV-10: saved {dest} with {value}, missing in {data}");
  }
  let ui=ui.restart(&[("TOAST_SECONDS","30")]).await;
  ui.click_dot().await;
- open(&ui,LOCAL).await;
+ open(&ui,&hostname()).await;
  shown(&ui,&name,"SRV-10: restart offline").await;
  rejected_host(&ui,&dest,&word(),"").await;
  assert_eq!(ui.file(FILE),data,"SRV-10: duplicate {dest} modified saved hosts");
  press(&ui,"Host").await;
- open(&ui,LOCAL).await;
+ open(&ui,&hostname()).await;
  press(&ui,&name).await;
  shown(&ui,"Permission denied","SRV-12: SSH rejected, expected reason toast").await;
- shown(&ui,LOCAL,"SRV-12: failed switch reverted").await;
+ shown(&ui,&hostname(),"SRV-12: failed switch reverted").await;
  let msg=word();
  ui.type_in_chat(&msg).await;
  answered(&ui,&msg,"SRV-12: local chat after SSH failure").await;
- open(&ui,LOCAL).await;
+ open(&ui,&hostname()).await;
  let nodes=support::nodes(&ui).await;
  let remove=nodes.iter().find(|n|n.role.contains("button")&&n.name.starts_with("Remove")).unwrap_or_else(||panic!("SRV-10: expected remove for {name}, got {nodes:?}"));
  press(&ui,&remove.name).await;
  saved(&ui,&dest,false).await;
  let ui=ui.restart(&[]).await;
  ui.click_dot().await;
- open(&ui,LOCAL).await;
+ open(&ui,&hostname()).await;
  let names=ui.on_screen().await;
  assert!(!names.iter().any(|n|n.contains(&name)||n.contains(&dest)),"SRV-10: removed {dest} ({name}), still listed after restart: {names:?}");
 }
@@ -100,12 +126,14 @@ async fn form_labels(ui:&App)->Vec<String>{
 }
 
 async fn rejected_host(ui:&App,d:&str,name:&str,p:&str){
+ reveal(ui).await;
  let before=form_labels(ui).await;
  assert!(!before.is_empty(),"SRV-10: expected visible Host form before submitting {d:?}/{p:?}, got {:?}",ui.on_screen().await);
  add(ui,d,name,p,"").await;
  assert!(eventually(async ||{
      form_labels(ui).await.iter().any(|label| !label.trim().is_empty() && !before.contains(label))
  }).await,"SRV-10: destination {d:?} port {p:?}, expected a new inline error in Host form; labels before {before:?}, after {:?}",form_labels(ui).await);
+ fields(ui,4,&format!("rejected destination {d:?} port {p:?}")).await;
 }
 
 fn history(title:&str)->Value{
@@ -132,16 +160,17 @@ async fn round_trip(mode:&str){
  let bin=work.path().join("test-bin");
  fs::create_dir_all(&bin).unwrap();
  script(&bin.join("ssh"),include_str!("../../support/ssh.py"));
- let target=match mode{"--connect"=>first.url.as_str(),"--ssh"=>&initial,_=>LOCAL};
+ let target=match mode{"--connect"=>first.url.as_str(),"--ssh"=>&initial,_=>&hostname()};
  let args=if mode.is_empty(){vec![]}else{vec![mode,target]};
  let ui=App::start_with_args(work,"claude",&[("TEST_HOST",root.to_str().unwrap()),("TEST_DEST",&dest),("TEST_INITIAL",&initial),("TEST_INITIAL_ROOT",other.to_str().unwrap())],&args).await.unwrap_or_else(|e|panic!("SRV-12: expected UI for {args:?}, got {}",e.report));
  shown(&ui,"Ready","SRV-12: initial connection").await;
  ui.click_dot().await;
  shown(&ui,&before,"SRV-12: initial conversations").await;
  open(&ui,target).await;
+ reveal(&ui).await;
  add(&ui,&dest,&name,"","").await;
  saved(&ui,&dest,true).await;
- menu(&ui).await;
+ after_save(&ui,&name).await;
  a.write("offline","");
  press(&ui,&name).await;
  shown(&ui,"Connecting…",S).await;
