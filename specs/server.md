@@ -1,0 +1,7 @@
+# Headless server
+
+Running Saambha without a desktop UI (`saambha server`) and building the binary without GTK dependencies (`--no-default-features`).
+
+- **SRV-1** `saambha server` starts the local HTTPS API server and background services without a display or desktop UI: it skips GTK initialisation, X11 re-exec, and the first-run setup wizard (even without existing `preferences.json` or database), serves every HTTPS API route, and exits with status `0` on `SIGTERM` or `SIGINT`. Setting overrides (`--<setting> <value>`), `--open-conversation <id>`, and `--prompt <text>` are accepted both before and after `server`; `--open-conversation` resumes that conversation before serving and `--prompt` runs once serving begins.
+- **SRV-2** `POST /restart` (and `saambha restart [flags...]`) issued to a headless server preserves headless mode across the restart so the restarted process stays headless without requiring a display.
+- **SRV-3** In `src/desktop/Cargo.toml`, the desktop UI is gated behind a default `ui` feature covering the GTK/GDK/`json-blocks-gtk` dependencies and `tests/ui.rs`. Building with `--no-default-features` compiles, passes unit tests, and links no GTK/GLib/X11 libraries; in a build without `ui`, both `saambha` and `saambha server` run headless, and every CLI subcommand (`settings`, `listen`, `command`, `status`, `stop`, `reset`, `restart`, `watch`, `agents`, `artifacts`) works.
