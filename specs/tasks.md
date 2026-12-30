@@ -45,13 +45,12 @@ How scheduled tasks (`saambha commands run --task <name> [--agent <agent>] ...`)
   `text`, `conversation`, `branch`, `files`). Opening that run in the chat shows the agent's read-only
   footer (AGENT-8), and typing a follow-up runs that agent (AGENT-15).
 - **TASK-7** Scheduled task definitions and run conversation links are persisted in Saambha's SQLite database
-  (`tasks` and `task_runs` tables in `specs/saambha.sql`), scheduled in-process by `saambha server` without
-  external system timers. Task names match `[a-z0-9-]+`. Each scheduled task stores `name`, `description`,
-  `schedule`, `on` (boolean, default `true`), `catch_up` (boolean, default `true`), `next_run_at` (Unix
-  seconds, or `null` when disabled), and exactly one execution kind:
+  (`tasks` and `task_runs` tables in `specs/saambha.sql`) and scheduled by `saambha server`. Task names
+  match `[a-z0-9-]+`. Each scheduled task stores `name`, `description`, `schedule`, `on` (boolean, default
+  `true`), `catch_up` (boolean, default `true`), `next_run_at` (Unix seconds, or `null` when disabled), and
+  exactly one execution kind:
   - **Prompt task**: non-empty `prompt` and optional `agent` (a configured agent listed by `GET /agents`),
-    executed directly in-process via Saambha's scheduled-task pipeline (TASK-1, TASK-2, TASK-6), recording
-    its conversation in `task_runs`.
+    run as a scheduled task conversation (TASK-1, TASK-2, TASK-6) and recorded in `task_runs`.
   - **Exec task**: non-empty `exec` shell command and optional `cwd`, executed in a background `sh -c` child
     process with Saambha's resolved environment (including `SAAMBHA_PORT` and `SAAMBHA_DATABASE` when set);
     non-zero exits are logged without affecting other tasks, and any `saambha commands run --task <name>`
