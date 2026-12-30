@@ -474,3 +474,5 @@ esac
         get(&a,s,&path).await["runs"].as_array().is_some_and(|runs| runs.len()>1)).await,
         "{s}: clicked Run now for {task}, expected server task start, got {:?} and {}",a.file("started"),get(&a,s,&path).await);
 }
+mod ssh;
+pub(super) use ssh::ssh_invalid;

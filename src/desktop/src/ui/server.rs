@@ -1,5 +1,5 @@
 //! Saambha's server: what the dot and its panel show of it and ask of it. It's in this process, where commands run
-//! on the server's runtime and the UI's main loop awaits them, or, with --connect, elsewhere, over its API (see
+//! on the server's runtime and the UI's main loop awaits them, or, with --connect or --ssh, elsewhere, over its API (see
 //! remote).
 
 use std::sync::Arc;
@@ -23,14 +23,16 @@ use crate::artifact_chats::Viewed;
 use crate::history::Page;
 use crate::refs::{self, Reply};
 use crate::services::{Services, Source};
-use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE, Settings};
+use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE, Settings, Ssh};
 use crate::status::Activity;
 use crate::ui::view::{ArtifactPage, Opening, Span, View, gather};
 use client::Client;
 use remote::Remote;
+use ssh::{Link, Tunnel};
 
 mod client;
 mod remote;
+mod ssh;
 
 /// The least time between two changes to a file told of, in ms: GLib's own, 800, shows.
 const RATE_LIMIT: i32 = 20;
@@ -91,6 +93,14 @@ impl Server {
     pub fn connect(url: &str, ca: &[u8], runtime: Handle, settings: &Settings) -> Result<Server, String> {
         let remote = Remote::new(Client::new(url, ca)?, runtime.clone());
         Ok(Server { backend: There(remote), runtime, settings: Arc::new(settings.clone()) })
+    }
+
+    /// The one [ssh] is to, started if it isn't running, through a tunnel kept up till it's closed.
+    pub async fn over_ssh(ssh: Ssh, runtime: Handle, settings: &Settings) -> Result<(Server, Tunnel), String> {
+        let (link, client) = Link::open(&settings.ssh_bin, ssh).await?;
+        let remote = Remote::new(client, runtime.clone());
+        let tunnel = Tunnel::keep(link, remote.connection(), &runtime);
+        Ok((Server { backend: There(remote), runtime, settings: Arc::new(settings.clone()) }, tunnel))
     }
 
     /// Its services, if they're in this process.
