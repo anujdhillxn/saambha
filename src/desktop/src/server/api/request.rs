@@ -25,7 +25,7 @@ pub(super) fn changes<T: DeserializeOwned>(given: Result<Json<Map<String, Value>
 }
 
 /// A field given, even as null, which a type with no null refuses.
-pub(super) fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(field: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(field: D) -> Result<Option<T>, D::Error> {
     T::deserialize(field).map(Some)
 }
 

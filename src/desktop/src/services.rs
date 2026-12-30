@@ -49,8 +49,10 @@ pub struct Services {
     pub titler: Arc<crate::titles::Titler>,
     pub log: LogFile,
     pub transcriber: Box<dyn Transcriber>,
-    /// Commands run on a schedule, each in a conversation of its own.
+    /// What runs on a schedule, each run in a conversation of its own.
     pub tasks: crate::tasks::Tasks,
+    /// Runs the tasks that are shell commands.
+    pub shell: Box<dyn shell::Shell>,
     /// Where the skills are: the only scripts an action may run.
     pub skills_dir: crate::agent::SkillsDirs,
     /// Where scripts write the components a reply's refs point to, besides the skills folder.
@@ -461,7 +463,7 @@ impl Services {
     /// finish its reply, and none is cut off), and a moment more for the reply to be shown.
     pub async fn restart_when_idle(&self, args: Vec<String>) {
         log::info!("Restarting with {args:?} once idle");
-        while self.status.activity().running_count() > 0 {
+        while self.status.activity().running_count() > 0 || self.tasks.any_going() {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -479,6 +481,7 @@ mod commands;
 mod conversations;
 mod output;
 pub mod replies;
+pub mod shell;
 mod steps;
 mod subtasks;
 mod tasks;

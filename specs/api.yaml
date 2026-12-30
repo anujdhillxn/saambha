@@ -79,14 +79,20 @@ x-invariants:
     PUT /artifacts/{slug}/chats/selected with {"conversation": "<id>"} selects an owned conversation for
     {slug} (404 if unknown slug or unowned conversation).
   API-15: >-
-    Scheduled tasks and watches are managed over /tasks and /watches:
-    GET /tasks lists all tasks with name, on, running, about ({description, schedule, command}), runs,
-    last (latest finished run timestamp or null), and subtasks.
+    Scheduled tasks and watches are managed over /tasks and /watches (TASK-7 through TASK-10):
+    GET /tasks lists all scheduled and ad-hoc tasks with name, on, running, about ({description, schedule,
+    command}), schedule, prompt, exec, agent, cwd, catch_up, next_run_at, runs, last (latest finished run
+    timestamp or null), and subtasks.
+    POST /tasks creates a scheduled task in SQLite and returns 200 with TaskDetail (400 on invalid name,
+    schedule, agent, or execution fields; 409 if a scheduled task with that name already exists).
     GET /tasks/{name} returns one task with expanded runs ([{session, time, finished, preview, subtasks}])
     (404 if unknown).
-    PATCH /tasks/{name} with {"on": bool} enables or disables the task timer (404 if unknown, 500 on timer
-    error).
-    POST /tasks/{name}/run triggers the task off its schedule (404 if unknown, 500 on failure).
+    PATCH /tasks/{name} toggles on and/or updates description, schedule, prompt, exec, agent, cwd, or
+    catch_up, returning 200 with TaskDetail (404 if unknown or unscheduled, 400 on invalid update).
+    DELETE /tasks/{name} removes the task and its run links from Tasks while keeping past conversations in
+    history (200 {"ok": true}, 404 if unknown).
+    POST /tasks/{name}/run triggers the scheduled task immediately off its schedule (200 {"ok": true},
+    404 if unknown or unscheduled, 409 if already running).
     GET /watches lists active background watches ([{id, conversation, command}]); POST /watches starts one
     (WATCH-1, WATCH-5); DELETE /watches/{id} stops that watch without waking its conversation (404 if
     unknown).
@@ -785,7 +791,7 @@ paths:
         "404": { description: Unknown watch id }
   /tasks:
     get:
-      summary: Lists all scheduled tasks (API-15).
+      summary: Lists all scheduled and ad-hoc tasks (API-15, TASK-7).
       responses:
         "200":
           content:
@@ -793,9 +799,22 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/TaskListing" }
+    post:
+      summary: Creates a scheduled task in SQLite (API-15, TASK-7 through TASK-10).
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TaskCreate" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskDetail" }
+        "400": { description: Invalid name, schedule, agent, or prompt/exec combination }
+        "409": { description: Scheduled task with that name already exists }
   /tasks/{name}:
     get:
-      summary: Returns one scheduled task with expanded runs and previews (API-15).
+      summary: Returns one scheduled or ad-hoc task with expanded runs and previews (API-15).
       parameters:
         - name: name
           in: path
@@ -808,7 +827,7 @@ paths:
               schema: { $ref: "#/components/schemas/TaskDetail" }
         "404": { description: Unknown task }
     patch:
-      summary: Enables or disables a scheduled task timer (API-15).
+      summary: Enables, disables, or updates a scheduled task (API-15, TASK-10).
       parameters:
         - name: name
           in: path
@@ -817,18 +836,16 @@ paths:
       requestBody:
         content:
           application/json:
-            schema:
-              type: object
-              required: [on]
-              properties:
-                on: { type: boolean }
+            schema: { $ref: "#/components/schemas/TaskPatch" }
       responses:
-        "200": { description: '{"ok": true}' }
-        "404": { description: Unknown task }
-        "500": { description: Timer control failed }
-  /tasks/{name}/run:
-    post:
-      summary: Triggers a scheduled task immediately off its schedule (API-15).
+        "200":
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskDetail" }
+        "400": { description: Invalid schedule, agent, or prompt/exec combination }
+        "404": { description: Unknown or unscheduled task }
+    delete:
+      summary: Deletes a task and its run links from Tasks, preserving conversations in history (API-15, TASK-10).
       parameters:
         - name: name
           in: path
@@ -837,7 +854,18 @@ paths:
       responses:
         "200": { description: '{"ok": true}' }
         "404": { description: Unknown task }
-        "500": { description: Trigger failed }
+  /tasks/{name}/run:
+    post:
+      summary: Triggers a scheduled task immediately off its schedule (API-15, TASK-9).
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: '{"ok": true}' }
+        "404": { description: Unknown or unscheduled task }
+        "409": { description: Task is already running }
   /agents:
     get:
       summary: The agents tasks can be handed to (`saambha agents`, specs/agents.md, API-16).
@@ -1476,25 +1504,63 @@ components:
         description: { type: string }
         schedule: { type: string }
         command: { type: string }
+    TaskCreate:
+      type: object
+      required: [name, schedule]
+      properties:
+        name: { type: string, minLength: 1 }
+        description: { type: string, default: "" }
+        schedule: { type: string, minLength: 1 }
+        prompt: { type: string, minLength: 1 }
+        exec: { type: string, minLength: 1 }
+        agent: { type: [string, "null"] }
+        cwd: { type: [string, "null"] }
+        on: { type: boolean, default: true }
+        catch_up: { type: boolean, default: true }
+    TaskPatch:
+      type: object
+      properties:
+        description: { type: string }
+        schedule: { type: string, minLength: 1 }
+        prompt: { type: string, minLength: 1 }
+        exec: { type: string, minLength: 1 }
+        agent: { type: [string, "null"] }
+        cwd: { type: [string, "null"] }
+        on: { type: boolean }
+        catch_up: { type: boolean }
     TaskListing:
       type: object
-      required: [name, on, running, about, runs, last, subtasks]
+      required: [name, on, running, about, schedule, prompt, exec, agent, cwd, catch_up, next_run_at, runs, last, subtasks]
       properties:
         name: { type: string }
         on: { type: [boolean, "null"] }
         running: { type: boolean }
         about: { $ref: "#/components/schemas/TaskAbout" }
+        schedule: { type: [string, "null"] }
+        prompt: { type: [string, "null"] }
+        exec: { type: [string, "null"] }
+        agent: { type: [string, "null"] }
+        cwd: { type: [string, "null"] }
+        catch_up: { type: [boolean, "null"] }
+        next_run_at: { type: [number, "null"] }
         runs: { type: array, items: { type: string } }
         last: { type: [number, "null"] }
         subtasks: { type: array, items: { type: string } }
     TaskDetail:
       type: object
-      required: [name, on, running, about, runs, last, subtasks]
+      required: [name, on, running, about, schedule, prompt, exec, agent, cwd, catch_up, next_run_at, runs, last, subtasks]
       properties:
         name: { type: string }
         on: { type: [boolean, "null"] }
         running: { type: boolean }
         about: { $ref: "#/components/schemas/TaskAbout" }
+        schedule: { type: [string, "null"] }
+        prompt: { type: [string, "null"] }
+        exec: { type: [string, "null"] }
+        agent: { type: [string, "null"] }
+        cwd: { type: [string, "null"] }
+        catch_up: { type: [boolean, "null"] }
+        next_run_at: { type: [number, "null"] }
         runs:
           type: array
           items:

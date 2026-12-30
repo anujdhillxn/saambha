@@ -1,5 +1,5 @@
-//! Saambha's SQLite database (HIST-1, HIST-2), with the chat history and the artifacts in it: opened as it
-//! is, made if there's none, or brought up to the latest schema.
+//! Saambha's SQLite database (HIST-1, HIST-2), with the chat history, the artifacts and the scheduled tasks
+//! in it: opened as it is, made if there's none, or brought up to the latest schema.
 
 use std::error::Error;
 use std::fs::DirBuilder;
@@ -13,8 +13,8 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tempfile::NamedTempFile;
 
 /// What each schema version adds to the one before, from version 1.
-const SCHEMA: [&str; 4] = [include_str!("database/history.sql"), include_str!("database/artifacts.sql"), include_str!("database/artifact_data.sql"),
-                            include_str!("database/session_points.sql")];
+const SCHEMA: [&str; 5] = [include_str!("database/history.sql"), include_str!("database/artifacts.sql"), include_str!("database/artifact_data.sql"),
+                            include_str!("database/session_points.sql"), include_str!("database/tasks.sql")];
 const VERSION: i64 = SCHEMA.len() as i64;
 /// The oldest SQLite with the schema's STRICT tables (and RETURNING).
 const OLDEST_SQLITE: i32 = 3_037_000;
@@ -179,7 +179,7 @@ pub mod tests {
         let path = dir.path().join("saambha.sqlite3");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let db = Connection::open(path).unwrap();
-        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
+        assert_eq!((version(&db).unwrap(), schema(&db)), (5, published()));
     }
 
     // HIST-1, HIST-2
@@ -197,7 +197,7 @@ pub mod tests {
         }
 
         let db = Connection::open(path).unwrap();
-        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
+        assert_eq!((version(&db).unwrap(), schema(&db)), (5, published()));
     }
 
     // HIST-2
@@ -213,7 +213,7 @@ pub mod tests {
         assert_eq!(open_in(&dir).unwrap().summaries()[0].title, "Music");
 
         let db = Connection::open(&path).unwrap();
-        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
+        assert_eq!((version(&db).unwrap(), schema(&db)), (5, published()));
         let artifacts = crate::artifacts::Artifacts::new(database(dir.path()), 50, || 10.0);
         let kept = artifacts.get("a").unwrap();
         assert_eq!((kept.subtitle.as_str(), &kept.body["text"], kept.data, kept.updated_at, kept.versions), ("Sub", &"x".into(), serde_json::json!({}), 6.0, vec![2, 1]));
@@ -235,7 +235,22 @@ pub mod tests {
         assert_eq!(open_in(&dir).unwrap().point_before("s", 8), Some(None));
 
         let db = Connection::open(&path).unwrap();
-        assert_eq!((version(&db).unwrap(), schema(&db)), (4, published()));
+        assert_eq!((version(&db).unwrap(), schema(&db)), (5, published()));
+        assert_eq!(open_rows(&path), before);
+    }
+
+    // HIST-2
+    #[test]
+    fn a_version_4_database_is_upgraded_with_room_for_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saambha.sqlite3");
+        version_1(&path).execute_batch(&format!("{}{}{} PRAGMA user_version = 4;", SCHEMA[1], SCHEMA[2], SCHEMA[3])).unwrap();
+        let before = open_rows(&path);
+
+        assert_eq!(open_in(&dir).unwrap().summaries()[0].title, "Music");
+
+        let db = Connection::open(&path).unwrap();
+        assert_eq!((version(&db).unwrap(), schema(&db)), (5, published()));
         assert_eq!(open_rows(&path), before);
     }
 
@@ -265,7 +280,7 @@ pub mod tests {
     // HIST-2
     #[test]
     fn a_database_of_another_version_is_refused_by_name_and_left_as_it_is() {
-        for other in [5, -1] {
+        for other in [6, -1] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("saambha.sqlite3");
             open_in(&dir).unwrap().asked("hello", false, "a");

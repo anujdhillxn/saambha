@@ -33,7 +33,11 @@ Without a command it runs Saambha. The commands:
                 refill <id> <exchange> --path <csv> <json|@file>
   picks [--harness <h>] [--model <m>] [--effort <e>]
   watches list | start [--conversation <id>] [--cwd <dir>] <command> | delete <id>
-  tasks list | get <name> | set <name> --on <true|false> | run <name>
+  tasks list | get <name> | delete <name> | run <name>
+        add <name> --schedule <expr> (--prompt <text> [--agent <agent>] | --exec <cmd> [--cwd <dir>])
+            [--description <text>] [--on <true|false>] [--catch-up <true|false>]
+        set <name> [--on <true|false>] [--schedule <expr>] [--description <text>] [--prompt <text>] [--exec <cmd>]
+            [--agent <agent|none>] [--cwd <dir|none>] [--catch-up <true|false>]
   agents
   artifacts list | get <slug> [--version <n>] | refresh <slug> | delete <slug> [--version <n>] | restore <slug> <version>
             set <slug> --title <title> [--subtitle <subtitle>] [--data <file>] [<file>]
@@ -92,7 +96,7 @@ pub fn request(args: &[String], from: &Caller) -> Result<Request, String> {
         "commands" => commands(rest),
         "conversations" => conversations(rest),
         "watches" => watches(rest, from),
-        "tasks" => tasks(rest),
+        "tasks" => tasks(rest, from),
         "artifacts" => artifacts(rest),
         "harnesses" => harnesses(rest),
         "preferences" => preferences(rest, from),
@@ -298,8 +302,8 @@ fn commands(args: &[String]) -> Result<Request, String> {
     }
 }
 
-pub struct Run {
-    pub body: Value,
+struct Run {
+    body: Value,
     json: bool,
 }
 
@@ -307,7 +311,7 @@ const RUN_TEXTS: [&str; 13] = ["agent", "conversation", "parent", "task", "artif
                                "max-turns", "tools", "mcp-servers"];
 const RUN_SWITCHES: [&str; 6] = ["async", "raw", "history", "ui", "interrupt-speech", "typed"];
 
-pub fn run(args: &[String]) -> Result<Run, String> {
+fn run(args: &[String]) -> Result<Run, String> {
     let given = Given::leading(args, &RUN_TEXTS, &RUN_SWITCHES)?;
     let text = given.words.join(" ");
     if text.trim().is_empty() {
@@ -406,13 +410,35 @@ fn watches(args: &[String], from: &Caller) -> Result<Request, String> {
     Ok(given.shown(request, |reply| format!("Watching in the background (id {}): its exit status and output will come back to the conversation.", reply["id"])))
 }
 
-fn tasks(args: &[String]) -> Result<Request, String> {
-    let setting = args.first().is_some_and(|word| word == "set");
-    let given = Given::read(args, &[], if setting { &["on"] } else { &[] })?;
+fn tasks(args: &[String], from: &Caller) -> Result<Request, String> {
+    let (texts, switches): (&[&str], &[&str]) = match args.first().map(String::as_str) {
+        Some("add" | "set") => (&["schedule", "description", "prompt", "exec", "agent", "cwd"], &["on", "catch-up"]),
+        _ => (&[], &[]),
+    };
+    let given = Given::read(args, texts, switches)?;
+    let mut body = Map::new();
+    for (flag, value) in given.flags.iter().filter(|(flag, _)| *flag != "json") {
+        body.insert(flag.replace('-', "_"), match *flag {
+            "agent" => or_none(value, |agent| Ok(json!(agent)))?,
+            "cwd" => or_none(value, |dir| Ok(json!(from.cwd.join(dir))))?,
+            _ if switches.contains(flag) => json!(value == "true"),
+            _ => json!(value),
+        });
+    }
     Ok(match given.words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["list"] => Request::new("GET", at(&["tasks"])),
         ["get", name] => Request::new("GET", at(&["tasks", name])),
-        ["set", name] => Request::new("PATCH", at(&["tasks", name])).with(json!({ "on": given.need("on")? == "true" })),
+        ["add", name] => {
+            given.need("schedule")?;
+            if given.get("prompt").is_some() == given.get("exec").is_some() {
+                return Err("Give what it runs, with either --prompt or --exec".into());
+            }
+            body.insert("name".into(), json!(name));
+            Request::new("POST", at(&["tasks"])).with(body.into())
+        }
+        ["set", _] if body.is_empty() => return Err(format!("Say what to set.\n{}", usage("tasks"))),
+        ["set", name] => Request::new("PATCH", at(&["tasks", name])).with(body.into()),
+        ["delete", name] => Request::new("DELETE", at(&["tasks", name])),
         ["run", name] => Request::new("POST", at(&["tasks", name, "run"])),
         _ => return Err(usage("tasks")),
     })
@@ -789,6 +815,14 @@ mod tests {
             (&["tasks", "list"], "GET", "tasks", Value::Null),
             (&["tasks", "get", "jobs"], "GET", "tasks/jobs", Value::Null),
             (&["tasks", "set", "jobs", "--on", "false"], "PATCH", "tasks/jobs", json!({"on": false})),
+            (&["tasks", "set", "jobs", "--exec", "ls", "--cwd", "sub", "--agent", "none", "--schedule", "@daily", "--catch-up=false"], "PATCH", "tasks/jobs",
+             json!({"exec": "ls", "cwd": "/work/sub", "agent": null, "schedule": "@daily", "catch_up": false})),
+            (&["tasks", "set", "jobs", "--cwd", "none"], "PATCH", "tasks/jobs", json!({"cwd": null})),
+            (&["tasks", "add", "jobs", "--schedule", "0 9 * * *", "--prompt", "Look", "--agent", "scout", "--description", "Jobs", "--on", "false"], "POST", "tasks",
+             json!({"name": "jobs", "schedule": "0 9 * * *", "prompt": "Look", "agent": "scout", "description": "Jobs", "on": false})),
+            (&["tasks", "add", "jobs", "--schedule=@hourly", "--exec", "ls", "--cwd", "/tmp", "--json"], "POST", "tasks",
+             json!({"name": "jobs", "schedule": "@hourly", "exec": "ls", "cwd": "/tmp"})),
+            (&["tasks", "delete", "jobs"], "DELETE", "tasks/jobs", Value::Null),
             (&["tasks", "run", "jobs"], "POST", "tasks/jobs/run", Value::Null),
             (&["agents"], "GET", "agents", Value::Null),
             (&["artifacts", "list"], "GET", "artifacts", Value::Null),
@@ -873,7 +907,8 @@ mod tests {
             (&["conversations", "choose", "c", "1", "--path", "0"], "Say what to choose"),
             (&["conversations", "refill", "c", "1", "--path", "0"], "Usage"), (&["conversations", "refill", "c", "1", "--path", "0", "{"], "The slot isn't JSON"),
             (&["conversations", "refill", "c", "1", "{}"], "Give --path"),
-            (&["tasks", "set", "jobs"], "Give --on"), (&["tasks", "run", "jobs", "--on"], "no flag --on"),
+            (&["tasks", "set", "jobs"], "Say what to set"), (&["tasks", "add", "jobs", "--prompt", "x"], "Give --schedule"), (&["tasks", "add", "--schedule", "@daily", "--prompt", "x"], "Usage: saambha tasks"),
+            (&["tasks", "add", "jobs", "--schedule", "@daily"], "--prompt or --exec"), (&["tasks", "add", "jobs", "--schedule", "@daily", "--prompt", "x", "--exec", "y"], "--prompt or --exec"), (&["tasks", "run", "jobs", "--on"], "no flag --on"),
             (&["artifacts", "set", "a"], "--title"), (&["artifacts", "set", "a", "--title"], "--title needs a value"), (&["artifacts", "list", "a"], "Usage"),
             (&["artifacts", "list", "--title", "T"], "no flag --title"), (&["artifacts", "get", "a", "--version", "x"], "--version"),
             (&["artifacts", "restore", "a"], "Usage"), (&["artifacts", "chats", "a", "select"], "Usage"), (&["artifacts", "rename", "a"], "Usage"),

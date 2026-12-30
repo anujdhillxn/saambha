@@ -26,6 +26,7 @@ use crate::refs::{self, Reply};
 use crate::services::{Services, Source};
 use crate::settings::{HISTORY_KEPT_PAGES, HISTORY_PAGE, Settings, Ssh};
 use crate::status::Activity;
+use crate::tasks::Patch;
 use crate::ui::view::{ArtifactPage, Opening, Span, View, gather};
 use client::Client;
 use remote::Remote;
@@ -450,17 +451,20 @@ impl Server {
     /// Runs the task [name] now, off its schedule.
     pub fn run_task_now(&self, name: &str) {
         match &self.backend {
-            Here(services) => if let Err(e) = services.tasks.run_now(name) {
-                log::error!("Can't run the task {name}: {e}");
-            },
+            Here(services) => {
+                let _in = self.runtime.enter(); // where it runs
+                if let Err(e) = services.run_task_now(name) {
+                    log::error!("Can't run the task {name}: {e}");
+                }
+            }
             There(remote) => remote.run_task(name),
         }
     }
 
-    /// Turns the task [name]'s timer on or off.
+    /// Turns the task [name]'s schedule on or off.
     pub fn set_task_on(&self, name: &str, on: bool) {
         match &self.backend {
-            Here(services) => if let Err(e) = services.tasks.set_on(name, on) {
+            Here(services) => if let Err(e) = services.update_task(name, Patch { on: Some(on), ..Patch::default() }) {
                 log::error!("Can't turn the task {name} {}: {e}", if on { "on" } else { "off" });
             },
             There(remote) => remote.set_task_on(name, on),

@@ -279,7 +279,7 @@ pub mod tests {
     }
 
     pub fn task(name: &str, runs: &[&str]) -> Task {
-        Task { name: name.into(), on: Some(true), runs: runs.iter().map(|s| (*s).into()).collect(), running: false, about: Default::default() }
+        Task { name: name.into(), on: Some(true), runs: runs.iter().map(|s| (*s).into()).collect(), running: false, about: Default::default(), plan: Default::default() }
     }
 
     /// Subtasks, each as its conversation, its agent ("" for a plain one) and its parent.

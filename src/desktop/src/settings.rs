@@ -310,13 +310,9 @@ settings! {
     conversation_file: PathBuf = |_, home: &Path| home.join(".config/saambha/conversation"),
     /// Each harness's session of each conversation: <harness_sessions_dir>/<harness>/<conversation>.
     harness_sessions_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/harness-sessions"),
-    /// Each task's conversation (see tasks.rs).
-    tasks_dir: PathBuf = |_, home: &Path| home.join(".local/share/saambha/tasks"),
-    /// The systemd user timers that run tasks: <task_timers><name>.timer.
-    task_timers: String = |_, _| "saambha-task-".to_string(),
     /// Seconds without use before the next command starts a new conversation.
     conversation_ttl: u64 = |_, _| 3600,
-    /// Every command and reply, shown in the chat panel, and the artifacts: Saambha's SQLite database.
+    /// Every command and reply, shown in the chat panel, the artifacts and the scheduled tasks: Saambha's SQLite database.
     database: PathBuf = |_, home: &Path| home.join(".local/share/saambha/saambha.sqlite3"),
     /// The most recent revisions kept of each artifact, at least 1.
     artifact_max_versions: u64 = |_, _| 50,

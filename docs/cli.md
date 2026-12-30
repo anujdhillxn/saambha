@@ -118,7 +118,9 @@ saambha watches delete <id>
 
 saambha tasks list
 saambha tasks get <name>
-saambha tasks set <name> --on <true|false>
+saambha tasks add <name> --schedule <expr> (--prompt <text> [--agent <agent>] | --exec <cmd> [--cwd <dir>]) [--description <text>] [--on <true|false>] [--catch-up <true|false>]
+saambha tasks set <name> [--on <true|false>] [--schedule <expr>] [--description <text>] [--prompt <text>] [--exec <cmd>] [--agent <agent|none>] [--cwd <dir|none>] [--catch-up <true|false>]
+saambha tasks delete <name>
 saambha tasks run <name>
 ```
 

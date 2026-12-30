@@ -68,8 +68,7 @@ pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
     seed_history(&dir.path().join("saambha.sqlite3"), &history);
     std::fs::write(dir.path().join("conversation"), "current").unwrap();
     // a task that has run twice, with a long name, to list in the sidebar too
-    std::fs::create_dir_all(dir.path().join("tasks")).unwrap();
-    std::fs::write(dir.path().join("tasks/a-task-with-a-rather-long-name.session"), "task-run-1\ntask-run-2\n").unwrap();
+    seed_runs(&dir.path().join("saambha.sqlite3"), "a-task-with-a-rather-long-name", ["task-run-1", "task-run-2"]);
     std::fs::create_dir_all(dir.path().join("agents")).unwrap();
     std::fs::write(dir.path().join("agents/tasks.json"), json!({"agent-task": {"agent": "saambha-code", "parent": "current", "repo": "/repo",
         "rev": "abc", "workspace": {"dir": "/agents/saambha-code/tasks/agent-task", "base": "abc", "writes": [":(top)desktop"]}}}).to_string()).unwrap();
@@ -81,7 +80,7 @@ pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
         ("HARNESS", "builtin".to_string()), ("WORKSPACE", path("")), ("SKILLS_DIR", path("skills")), ("OLLAMA_URL", ollama),
         ("DATABASE", path("saambha.sqlite3")), ("CONVERSATION_FILE", path("conversation")), ("BUILTIN_SESSION_DIR", path("sessions")),
         ("LOG_FILE", path("saambha.log")), ("PREFERENCES_FILE", path("preferences.json")), ("SUBTASKS_FILE", path("subtasks.json")),
-        ("TASKS_DIR", path("tasks")), ("AGENTS_DIR", path("agents")), ("AGENT_REPOS", path("agent-repo")), ("TASK_TIMERS", "saambha-ui-test-no-such-timer-".to_string()),
+        ("AGENTS_DIR", path("agents")), ("AGENT_REPOS", path("agent-repo")),
         ("CLAUDE_BIN", path("no-claude")), ("AGY_BIN", path("no-agy")), ("CODEX_BIN", path("no-codex")), // only the builtin harness to switch to
     ].into_iter().map(|(name, value)| (format!("SAAMBHA_{name}"), value)).collect();
     let settings = Settings::new(Path::new(env!("CARGO_MANIFEST_DIR")), dir.path(), |name| vars.get(name).cloned()).unwrap();
@@ -218,6 +217,15 @@ pub(super) fn seed_history(path: &Path, exchanges: &[String]) {
     }
     db.execute_batch("UPDATE conversations SET first_answered = (SELECT reply <> '' OR details <> '' FROM exchanges \
                       WHERE conversation_id = conversations.id ORDER BY id LIMIT 1)").unwrap();
+}
+
+/// Has the task [name], in the database at [path], have run in [sessions], in place of those it ran in.
+pub(super) fn seed_runs(path: &Path, name: &str, sessions: impl IntoIterator<Item = impl AsRef<str>>) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute("DELETE FROM task_runs WHERE task_name = ?1", [name]).unwrap();
+    for (at, session) in sessions.into_iter().enumerate() {
+        db.execute("INSERT INTO task_runs(task_name, session, created_at) VALUES (?1, ?2, ?3)", rusqlite::params![name, session.as_ref(), at as f64]).unwrap();
+    }
 }
 
 fn check_release(server: &Server, dir: &Path) {

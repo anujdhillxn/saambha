@@ -1,4 +1,4 @@
--- Saambha's database (HIST-1, ART-1): schema version 4 (PRAGMA user_version = 4), foreign_keys ON.
+-- Saambha's database (HIST-1, ART-1, TASK-7): schema version 5 (PRAGMA user_version = 5), foreign_keys ON.
 -- Times are Unix seconds. A conversation's session is its id; an exchange is one command and its answer,
 -- in insertion order by id. automatic marks Saambha's own commands; details is the reply's component JSON;
 -- origin is the conversation a branched exchange was copied from; session_point is where the answer ended in
@@ -46,6 +46,33 @@ CREATE TABLE artifact_versions (
     PRIMARY KEY (slug, version)
 ) STRICT;
 
+-- Scheduled tasks (TASK-7) and their run conversation links (TASK-1, TASK-4).
+-- Each scheduled task defines either a prompt (with optional named agent) or a shell exec command (with optional cwd).
+CREATE TABLE tasks (
+    name        TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    schedule    TEXT NOT NULL,
+    prompt      TEXT,
+    exec        TEXT,
+    agent       TEXT,
+    cwd         TEXT,
+    enabled     INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    catch_up    INTEGER NOT NULL DEFAULT 1 CHECK (catch_up IN (0, 1)),
+    next_run_at REAL,
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    CHECK ((prompt IS NOT NULL AND exec IS NULL) OR (prompt IS NULL AND exec IS NOT NULL))
+) STRICT;
+
+CREATE TABLE task_runs (
+    id         INTEGER PRIMARY KEY,
+    task_name  TEXT NOT NULL,
+    session    TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    UNIQUE (task_name, session)
+) STRICT;
+
 -- Insertion order survives duplicate timestamps and clock adjustments.
 CREATE INDEX exchanges_page ON exchanges(conversation_id, id DESC);
 CREATE INDEX conversations_recent ON conversations(last_at DESC, id ASC);
+CREATE INDEX task_runs_order ON task_runs(task_name, created_at ASC, id ASC);

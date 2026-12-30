@@ -93,7 +93,11 @@ impl Services {
         let mut how = How { source: command.source, speak: command.speak, ui: command.ui, options: command.options, stop, beside: command.beside };
         if let Some(task) = &command.task {
             // On its own, it neither speaks nor cuts speech off.
-            return self.run_task(task, conversation, &command.text, &How { source: Source::Task, speak: false, ..how }).await;
+            let going = self.tasks.start(task);
+            let outcome = self.run_task(task, conversation, &command.text, &How { source: Source::Task, speak: false, ..how }).await;
+            drop(going);
+            self.status.changed();
+            return outcome;
         }
         if command.interrupt_speech {
             self.speaker.stop();

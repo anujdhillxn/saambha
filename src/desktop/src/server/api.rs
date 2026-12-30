@@ -27,7 +27,7 @@ mod command;
 mod conversations;
 mod events;
 mod harnesses;
-mod request;
+pub(crate) mod request;
 mod skills;
 mod tasks;
 
@@ -61,8 +61,8 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/picks", patch(conversations::pick_new))
         .route("/watches", get(tasks::watches).post(tasks::watch))
         .route("/watches/{id}", delete(tasks::unwatch))
-        .route("/tasks", get(tasks::list))
-        .route("/tasks/{name}", get(tasks::get).patch(tasks::set))
+        .route("/tasks", get(tasks::list).post(tasks::create))
+        .route("/tasks/{name}", get(tasks::get).patch(tasks::update).delete(tasks::delete))
         .route("/tasks/{name}/run", post(tasks::run))
         .route("/agents", get(harnesses::agents))
         .route("/harnesses", get(harnesses::list))
@@ -388,7 +388,7 @@ pub mod tests {
             (Method::POST, "/conversations/c1/exchanges/1/check"), (Method::POST, "/conversations/c1/exchanges/1/choose"), (Method::PATCH, "/picks"),
             (Method::POST, "/conversations/c1/exchanges/1/refill"), (Method::GET, "/providers"),
             (Method::GET, "/watches"), (Method::POST, "/watches"), (Method::DELETE, "/watches/1"),
-            (Method::GET, "/tasks"), (Method::GET, "/tasks/a"), (Method::PATCH, "/tasks/a"), (Method::POST, "/tasks/a/run"),
+            (Method::GET, "/tasks"), (Method::GET, "/tasks/a"), (Method::PATCH, "/tasks/a"), (Method::POST, "/tasks"), (Method::DELETE, "/tasks/a"), (Method::POST, "/tasks/a/run"),
             (Method::GET, "/agents"), (Method::GET, "/harnesses"), (Method::GET, "/harnesses/claude/models"), (Method::PATCH, "/harnesses/claude/models/haiku"),
             (Method::GET, "/settings"), (Method::GET, "/preferences"), (Method::PATCH, "/preferences"),
             (Method::POST, "/actions/a.b"), (Method::POST, "/providers/a.b"), (Method::GET, "/refs?path=/a"), (Method::GET, "/logs"),

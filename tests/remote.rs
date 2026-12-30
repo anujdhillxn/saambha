@@ -451,38 +451,14 @@ done
         "{s}: stopped {text}, expected server silence and controls gone, got {} {:?}",get(&a,s,"/status").await,ui.on_screen().await);
 }
 
-/// SRV-5, TASK-3, TASK-4, API-15
+/// SRV-5, TASK-3, TASK-4, TASK-9, TASK-10, API-15, CMD-9
 #[tokio::test]
 async fn task_controls() {
-    use std::os::unix::fs::PermissionsExt;
-    // Only the server has this user service manager. Never trigger a real timer.
-    let work = prepare_work(&[]);
-    let bin = work.path().join("test-bin");
-    std::fs::create_dir(&bin).unwrap();
-    let ctl = bin.join("systemctl");
-    std::fs::write(&ctl, r#"#!/bin/sh
-units="$HOME/.config/systemd/user"
-for unit do :; done
-mkdir -p "$units/timers.target.wants"
-case " $* " in
-  *" enable "*) ln -sf "$units/$unit" "$units/timers.target.wants/$unit";;
-  *" disable "*) rm -f "$units/timers.target.wants/$unit";;
-  *" is-enabled "*|*" is-active "*)
-    test -f "$units/timers.target.wants/$unit" || { echo disabled; exit 1; }
-    echo enabled;;
-  *" start "*) echo "$*" >> "$HOME/started";;
-esac
-"#).unwrap();
-    std::fs::set_permissions(&ctl,std::fs::Permissions::from_mode(0o755)).unwrap();
     let task = word();
-    let units = work.path().join(".config/systemd/user");
-    std::fs::create_dir_all(&units).unwrap();
-    std::fs::write(units.join(format!("saambha-task-{task}.timer")),"[Timer]\nOnCalendar=daily\n").unwrap();
-    std::fs::write(units.join(format!("saambha-task-{task}.service")),"[Service]\nExecStart=/bin/true\n").unwrap();
-    let a = App::server_with_files(work,&[],&["server"]).await;
-    cli(&a,&["commands","run","--task",&task,&word()]);
+    let a = App::server(&[], &[], &["server"]).await;
+    cli(&a,&["tasks","add",&task,"--schedule","@every 24h","--exec",&format!("echo {task} >> \"$HOME/started\"")]);
     let ui = connect(&["--connect",&a.url]).await;
-    let s = "SRV-5: remote timer and Run now";
+    let s = "SRV-5: remote schedule and Run now";
     shown(&ui,"Ready",s).await;
     ui.click_dot().await;
     ui.click("Tasks").await;
@@ -497,8 +473,7 @@ esac
     ui.pick(&task).await;
     let before = a.file("started");
     ui.click("Run now").await;
-    assert!(eventually(async || a.file("started").strip_prefix(&before).is_some_and(|calls| calls.contains(&task)) ||
-        get(&a,s,&path).await["runs"].as_array().is_some_and(|runs| runs.len()>1)).await,
+    assert!(eventually(async || a.file("started").strip_prefix(&before).is_some_and(|calls| calls.contains(&task))).await,
         "{s}: clicked Run now for {task}, expected server task start, got {:?} and {}",a.file("started"),get(&a,s,&path).await);
 }
 mod ssh;
