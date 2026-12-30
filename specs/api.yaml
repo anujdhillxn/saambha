@@ -118,7 +118,7 @@ x-invariants:
     GET /events streams live runtime status snapshots over Server-Sent Events (200, Content-Type:
     text/event-stream, Cache-Control: no-cache, loopback-only under API-2). On connect it immediately emits
     event: status whose data is the GET /status JSON snapshot (API-11), then emits event: status on each
-    status change without polling, and sends periodic SSE comment keepalives while idle.
+    status change, and sends an SSE comment keepalive at least every 20 seconds while idle.
   API-19: >-
     POST /providers/{name}/stream runs any registered <skill>.<provider> (streaming or one-shot) with the
     optional JSON body (default {}) and streams its output over Server-Sent Events (text/event-stream,
@@ -131,16 +131,16 @@ x-invariants:
     Server-Sent Events (text/event-stream, Cache-Control: no-cache). Missing path or a path whose target
     (or parent directory when the file does not exist yet) resolves outside the allowed folders returns 400
     before streaming starts. On connect it immediately emits event: ref with the validated Slot JSON (or
-    event: error with {"detail": "<why>"} if missing, unreadable, or invalid), then watches the file and
-    its parent directory (including atomic renames and recreations) without polling, emitting event: ref on
-    valid updates or event: error when invalid or removed, and stops watching on disconnect.
+    event: error with {"detail": "<why>"} if missing, unreadable, or invalid), then follows changes to the
+    file (including atomic renames and recreations), emitting event: ref on valid updates or event: error
+    when invalid or removed, and stops on disconnect.
   API-21: >-
     GET /logs/stream with optional ?offset=<u64> tails the log file over Server-Sent Events
     (text/event-stream, Cache-Control: no-cache). An invalid offset returns 400 before streaming starts. On
     connect it immediately emits event: log with {"text": "<string>", "offset": <u64>} when initial text is
     present from offset (or the tail backlog when omitted, resetting to 0 after rotation, matching GET
-    /logs), then watches the log file and its parent directory (handling rotation) without polling, emitting
-    event: log for each appended chunk or rotation, and stops watching on disconnect.
+    /logs), then follows the log file (handling rotation), emitting event: log for each appended chunk or
+    rotation, and stops on disconnect.
 paths:
   /commands:
     post:
