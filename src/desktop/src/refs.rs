@@ -11,6 +11,8 @@ use json_blocks::{Component, Resolve, Rules, Slot, saved};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::file_watch::target;
+
 const NESTED: &str = "a ref inside a ref's file: write the component itself there";
 
 /// Where a live ref's slot is filled from, as it's kept with it.
@@ -59,12 +61,21 @@ fn resolve(value: &mut Value, folders: &[PathBuf], rules: &Rules) -> Result<(), 
 
 /// The file at [path], if it's one in [folders].
 pub fn find(path: &str, folders: &[PathBuf]) -> Result<PathBuf, String> {
-    let file = std::fs::canonicalize(path).ok().filter(|file| file.is_file()
-        && folders.iter().filter_map(|place| std::fs::canonicalize(place).ok()).any(|place| file.starts_with(place)));
-    file.ok_or_else(|| {
-        let places = folders.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" or ");
-        format!("a ref's path {path} isn't a file in {places}")
-    })
+    std::fs::canonicalize(path).ok().filter(|file| file.is_file() && within(file, folders)).ok_or_else(|| outside(path, folders))
+}
+
+/// Whether [path], where there may be no file yet, leads into [folders].
+pub fn check(path: &str, folders: &[PathBuf]) -> Result<(), String> {
+    target(Path::new(path)).ok().filter(|file| within(file, folders)).map(|_| ()).ok_or_else(|| outside(path, folders))
+}
+
+fn within(file: &Path, folders: &[PathBuf]) -> bool {
+    folders.iter().filter_map(|place| std::fs::canonicalize(place).ok()).any(|place| file.starts_with(place))
+}
+
+fn outside(path: &str, folders: &[PathBuf]) -> String {
+    let places = folders.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" or ");
+    format!("a ref's path {path} isn't a file in {places}")
 }
 
 /// The slot of a live ref to the file at [path], as it is now: it holds one component, with no refs itself.

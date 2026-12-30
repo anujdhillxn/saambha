@@ -399,6 +399,11 @@ impl Services {
         refs::find(path, &self.ref_folders())
     }
 
+    /// Whether a live ref can point to [path], once there's a file there: why not, if it can't.
+    pub fn check_ref(&self, path: &str) -> Result<(), String> {
+        refs::check(path, &self.ref_folders())
+    }
+
     fn ref_folders(&self) -> Vec<std::path::PathBuf> {
         refs::folders(&self.skills_dir.all(), &self.refs_dir)
     }

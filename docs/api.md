@@ -36,7 +36,8 @@ Responses:
 
 | Method & Path | Description |
 |---|---|
-| `GET /status` | Live runtime snapshot (`ok`, `open`, `new_picks`, `listening`, `speaking`, `model_cold`, `working`, `drafts`, `running`, `waiting`, `unsteerable`, `watching`, `titled`, `artifacts`, `refreshed`, `branch_failures`) |
+| `GET /status` | Live runtime snapshot (`ok`, `open`, `new_picks`, `listening`, `speaking`, `model_cold`, `working`, `drafts`, `running`, `waiting`, `unsteerable`, `watching`, `titled`, `artifacts`, `refreshed`, `changes`, `branch_failures`) |
+| `GET /events` | Server-Sent Events (`text/event-stream`) emitting `event: status` with the full `GET /status` snapshot on connect and when status changes (coalescing rapid bursts to the latest snapshot), plus `: keepalive` comments at least every 20s while idle |
 | `PUT /open` | Set the open conversation (`{"conversation": "<id>"}`) |
 | `DELETE /open` | Close the open conversation so the next command starts a new one |
 | `POST /stop` | Stop active desktop (`ui: true`) commands and desktop speech |
@@ -101,5 +102,8 @@ Responses:
 | `GET /preferences` / `PATCH /preferences` | Read or update `auto_compact`, `roles` (`new_chats`, `titles`, `tasks`), `voice`, and `advanced` (`skills_dir`, `agent_timeout`) |
 | `POST /actions/{name}` | Run registered `<skill>.<action>` with JSON body → `{"output": "<stdout>"}` |
 | `POST /providers/{name}` | Run registered one-shot `<skill>.<provider>` with JSON body → `{"data": <json>}` |
+| `POST /providers/{name}/stream` | Stream any registered `<skill>.<provider>` (streaming or one-shot) over SSE: `event: data` (`{"data": <json>}`), `event: error` (`{"detail": "<why>"}`); stops provider process tree on disconnect (`404`/`422` before streaming) |
 | `GET /refs?path=<file>` | Read and validate a live ref file within allowed skills/refs folders |
+| `GET /refs/stream?path=<file>` | Follow a live ref file (including atomic renames/recreations) over SSE: `event: ref` (`Slot` JSON), `event: error` (`{"detail": "<why>"}`) (`400` before streaming if missing/outside allowed folders) |
 | `GET /logs` | Read log chunk (`?offset=<u64>`) → `{"text": "<string>", "offset": <u64>}` |
+| `GET /logs/stream` | Tail log file (`?offset=<u64>`, handling rotation) over SSE: `event: log` (`{"text": "<string>", "offset": <u64>}`) (`400` before streaming on invalid offset) |

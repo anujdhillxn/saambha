@@ -4,17 +4,25 @@
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
+use tokio::sync::watch;
+
 pub struct OpenConversation {
     path: PathBuf,
     ttl: f64,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
+    changed: watch::Sender<()>,
 }
 
 impl OpenConversation {
     /// Lets a spoken command carry the conversation on only within [ttl] seconds of when it was last opened
     /// or used, by [clock] (seconds since the epoch).
     pub fn new(path: PathBuf, ttl: f64, clock: impl Fn() -> f64 + Send + Sync + 'static) -> OpenConversation {
-        OpenConversation { path, ttl, clock: Box::new(clock) }
+        OpenConversation { path, ttl, clock: Box::new(clock), changed: watch::Sender::default() }
+    }
+
+    /// Told each time one is opened or closed.
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     /// The conversation the chat shows, however long it has gone unused.
@@ -43,11 +51,13 @@ impl OpenConversation {
         if let Err(e) = saved {
             log::error!("Can't keep the open conversation in {}: {e}", self.path.display());
         }
+        self.changed.send_replace(());
     }
 
     /// Closes the open conversation: the chat shows New conversation, and the next command starts one.
     pub fn close(&self) {
         let _ = std::fs::remove_file(&self.path);
+        self.changed.send_replace(());
     }
 }
 

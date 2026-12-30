@@ -219,7 +219,11 @@ impl App {
     }
 
     pub async fn server(history: &[Value], extra: &[(&str, &str)], args: &[&str]) -> App {
-        App::launch(prepare_work(history), "claude", extra, None, false, true, args).await
+        Self::server_with_files(prepare_work(history), extra, args).await
+    }
+
+    pub async fn server_with_files(work: tempfile::TempDir, extra: &[(&str, &str)], args: &[&str]) -> App {
+        App::launch(work, "claude", extra, None, false, true, args).await
             .unwrap_or_else(|e| panic!("SRV-1: {args:?} without display expected HTTPS /status 200; exit {:?}, {}", e.exited, e.report))
     }
 

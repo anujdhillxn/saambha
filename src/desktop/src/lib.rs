@@ -11,6 +11,7 @@ pub mod artifacts;
 pub mod cli;
 pub mod compose;
 pub mod database;
+pub mod file_watch;
 pub mod frontmatter;
 pub mod history;
 pub mod http;

@@ -2,11 +2,14 @@
 //! file. Modules log with the `log` macros; only the composition root calls [configure].
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use log::{LevelFilter, Log, Metadata, Record};
+
+use crate::file_watch::FileWatch;
 
 /// A log file that's rotated before it grows past [max_bytes]: to file.1, file.1 to file.2, and so on,
 /// keeping [backups] of them.
@@ -102,7 +105,7 @@ pub fn level(name: &str) -> LevelFilter {
     name.parse().unwrap_or(LevelFilter::Info)
 }
 
-/// The log file, read a piece at a time by the log window as it grows.
+/// The log file, read a piece at a time as it grows.
 pub struct LogFile {
     path: PathBuf,
     backlog: u64,
@@ -117,7 +120,10 @@ impl LogFile {
     /// [backlog] bytes, from a line start. An offset past the end means the log was rotated since, so it
     /// starts over from the new one's start.
     pub fn read(&self, offset: Option<u64>) -> (String, u64) {
-        let Ok(mut file) = File::open(&self.path) else { return (String::new(), 0) };
+        File::open(&self.path).map_or_else(|_| (String::new(), 0), |mut file| self.read_in(&mut file, offset))
+    }
+
+    fn read_in(&self, file: &mut File, offset: Option<u64>) -> (String, u64) {
         let size = file.metadata().map_or(0, |m| m.len());
         let start = match offset {
             None => size.saturating_sub(self.backlog),
@@ -134,6 +140,66 @@ impl LogFile {
         }
         (String::from_utf8_lossy(&data).into_owned(), size)
     }
+
+    /// Follows the log from what [LogFile::read] gives for [offset]. It's to be asked for on a tokio runtime.
+    pub fn follow(&self, offset: Option<u64>) -> io::Result<Tail> {
+        // Watched before it's read, so what's written meanwhile is told of.
+        let watch = FileWatch::new(&self.path)?;
+        let mut file = File::open(&self.path).ok();
+        let first = file.as_mut().map(|file| self.read_in(file, offset)).filter(|(text, _)| !text.is_empty());
+        Ok(Tail { path: self.path.clone(), watch, file, first })
+    }
+}
+
+/// The log as it's written, across its rotations.
+pub struct Tail {
+    path: PathBuf,
+    watch: FileWatch,
+    /// The one being read, up to its cursor: once it's rotated, till all of it is.
+    file: Option<File>,
+    first: Option<(String, u64)>,
+}
+
+impl Tail {
+    /// Waits for what's written next, or for the log to be started over: the text, and the offset after it.
+    pub async fn next(&mut self) -> io::Result<(String, u64)> {
+        loop {
+            if let Some(piece) = self.first.take().map_or_else(|| self.piece(), |first| Ok(Some(first)))? {
+                return Ok(piece);
+            }
+            self.watch.changed().await?;
+        }
+    }
+
+    fn piece(&mut self) -> io::Result<Option<(String, u64)>> {
+        if let Some(file) = &mut self.file {
+            // Looked at before it's read, as once another is in its place nothing more is written to it.
+            let (now, there) = (file.metadata()?, std::fs::metadata(&self.path).ok());
+            let replaced = there.is_some_and(|there| (there.dev(), there.ino()) != (now.dev(), now.ino()));
+            let emptied = now.len() < file.stream_position()?;
+            if emptied {
+                file.rewind()?;
+            }
+            let (text, end) = rest(file)?;
+            if emptied || !text.is_empty() {
+                return Ok(Some((text, end)));
+            }
+            if !replaced {
+                return Ok(None);
+            }
+        }
+        let Ok(mut file) = File::open(&self.path) else { return Ok(None) };
+        let piece = rest(&mut file)?;
+        self.file = Some(file);
+        Ok(Some(piece))
+    }
+}
+
+/// What [file] holds after its cursor, which is moved to the end, and where that is.
+fn rest(file: &mut File) -> io::Result<(String, u64)> {
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok((String::from_utf8_lossy(&data).into_owned(), file.stream_position()?))
 }
 
 #[cfg(test)]
@@ -245,6 +311,32 @@ mod tests {
         write(&path, "new\n");
 
         assert_eq!(logs.read(Some(offset)), ("new\n".into(), 4));
+    }
+
+    // API-21
+    #[tokio::test]
+    async fn the_log_is_followed_across_rotations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saambha.log");
+        let logs = LogFile::new(path.clone(), 1000);
+        let mut tail = logs.follow(None).unwrap();
+        let mut next = async || tokio::time::timeout(std::time::Duration::from_secs(4), tail.next()).await.expect("more of the log").unwrap();
+
+        write(&path, "one\n");
+        assert_eq!(next().await, ("one\n".into(), 4));
+        write(&path, "two\n");
+        assert_eq!(next().await, ("two\n".into(), 8));
+        // The end of the old one, then the new one, longer than what was read.
+        write(&path, "three\n");
+        std::fs::rename(&path, dir.path().join("saambha.log.1")).unwrap();
+        write(&path, "a longer line than those\n");
+        assert_eq!(next().await, ("three\n".into(), 14));
+        assert_eq!(next().await, ("a longer line than those\n".into(), 25));
+        std::fs::write(&path, "four\n").unwrap();
+        assert_eq!(next().await, ("four\n".into(), 5));
+        std::fs::remove_file(&path).unwrap();
+        write(&path, "five\n");
+        assert_eq!(next().await, ("five\n".into(), 5));
     }
 
     #[test]

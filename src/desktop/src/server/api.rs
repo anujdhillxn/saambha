@@ -25,6 +25,7 @@ type Shared = State<Arc<Services>>;
 mod artifacts;
 mod command;
 mod conversations;
+mod events;
 mod harnesses;
 mod request;
 mod skills;
@@ -40,6 +41,7 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/commands", post(command))
         .route("/commands/{id}", get(command_status).delete(cancel_command))
         .route("/status", get(status))
+        .route("/events", get(events::status))
         .route("/open", put(open).delete(close))
         .route("/restart", post(restart))
         .route("/stop", post(stop))
@@ -69,8 +71,11 @@ pub fn router(services: Arc<Services>) -> Router {
         .route("/preferences", get(harnesses::preferences).patch(harnesses::set_preferences))
         .route("/actions/{name}", post(skills::act))
         .route("/providers/{name}", post(skills::provide))
+        .route("/providers/{name}/stream", post(skills::stream))
         .route("/refs", get(skills::read_ref))
+        .route("/refs/stream", get(skills::follow_ref))
         .route("/logs", get(skills::logs))
+        .route("/logs/stream", get(skills::follow_logs))
         .route("/artifacts", get(artifacts::list))
         .route("/artifacts/{slug}", get(artifacts::get).put(artifacts::put).delete(artifacts::delete))
         .route("/artifacts/{slug}/refresh", post(artifacts::refresh))
@@ -293,16 +298,20 @@ async fn restart(State(s): Shared, request: Result<Json<RestartRequest>, JsonRej
     Ok(Json(json!({ "ok": true, "message": "Restarting once idle" })))
 }
 
-/// What goes on now, what's open, and what a new conversation would run with.
 async fn status(State(s): Shared) -> Json<Value> {
+    Json(snapshot(&s))
+}
+
+/// What goes on now, what's open, and what a new conversation would run with.
+fn snapshot(s: &Services) -> Value {
     let a = s.status.activity();
     let drafts: Map<String, Value> = a.drafts.iter().map(|(id, draft)| (id.clone(), json!({ "component": *draft.component, "saved": draft.saved() }))).collect();
-    Json(json!({
+    json!({
         "ok": true, "open": s.open.shown(), "new_picks": s.harnesses.picks(None), "listening": a.listening, "speaking": a.speaking,
         "model_cold": a.model_cold, "working": a.working, "drafts": drafts, "running": a.running, "waiting": a.waiting,
         "unsteerable": a.unsteerable, "watching": a.watching, "titled": a.titled, "artifacts": a.artifacts, "refreshed": a.refreshed,
-        "branch_failures": a.branch_failures,
-    }))
+        "changes": a.changes, "branch_failures": a.branch_failures,
+    })
 }
 
 #[cfg(test)]
@@ -369,7 +378,7 @@ pub mod tests {
         for (method, path) in [
             (Method::POST, "/listen"), (Method::DELETE, "/listen"), (Method::POST, "/voice"),
             (Method::POST, "/commands"), (Method::GET, "/commands/run-1"), (Method::DELETE, "/commands/run-1"),
-            (Method::GET, "/status"), (Method::PUT, "/open"), (Method::DELETE, "/open"), (Method::POST, "/restart"), (Method::POST, "/stop"),
+            (Method::GET, "/status"), (Method::GET, "/events"), (Method::PUT, "/open"), (Method::DELETE, "/open"), (Method::POST, "/restart"), (Method::POST, "/stop"),
             (Method::POST, "/waiting/1/steer"), (Method::DELETE, "/waiting/1"), (Method::PATCH, "/speech"), (Method::DELETE, "/speech"),
             (Method::GET, "/conversations"), (Method::GET, "/conversations/c1"), (Method::DELETE, "/conversations/c1"),
             (Method::POST, "/conversations/c1/stop"), (Method::POST, "/conversations/c1/branch"), (Method::POST, "/conversations/c1/compact"),
@@ -380,6 +389,7 @@ pub mod tests {
             (Method::GET, "/agents"), (Method::GET, "/harnesses"), (Method::GET, "/harnesses/claude/models"), (Method::PATCH, "/harnesses/claude/models/haiku"),
             (Method::GET, "/settings"), (Method::GET, "/preferences"), (Method::PATCH, "/preferences"),
             (Method::POST, "/actions/a.b"), (Method::POST, "/providers/a.b"), (Method::GET, "/refs?path=/a"), (Method::GET, "/logs"),
+            (Method::POST, "/providers/a.b/stream"), (Method::GET, "/refs/stream?path=/a"), (Method::GET, "/logs/stream"),
             (Method::GET, "/artifacts"), (Method::GET, "/artifacts/a"), (Method::PUT, "/artifacts/a"), (Method::DELETE, "/artifacts/a"),
             (Method::GET, "/artifacts/a/versions/1"), (Method::POST, "/artifacts/a/versions/1/restore"), (Method::POST, "/artifacts/a/refresh"),
             (Method::GET, "/artifacts/a/chats"), (Method::POST, "/artifacts/a/chats"), (Method::PUT, "/artifacts/a/chats/selected"),
@@ -639,7 +649,7 @@ pub mod tests {
         assert_eq!(read(&w, "/status").await, (StatusCode::OK, json!({
             "ok": true, "open": null, "new_picks": {"harness": "builtin", "model": "gemma4:e4b", "effort": "off"}, "listening": false, "speaking": false,
             "model_cold": null, "working": [], "drafts": {}, "running": [], "waiting": [], "unsteerable": {}, "watching": [], "titled": 0,
-            "artifacts": 0, "refreshed": {}, "branch_failures": 0,
+            "artifacts": 0, "refreshed": {}, "changes": 0, "branch_failures": 0,
         })));
     }
 
