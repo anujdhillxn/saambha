@@ -246,7 +246,7 @@ window.overlay {
 .card button.model { padding: var(--space-xxs) var(--space-s); background: none; }
 .card button.model:hover { background: @control; }
 .card button.model:disabled { color: @text_muted; }
-popover.models > contents, popover.menu > contents {
+popover.models > contents, popover.menu > contents, popover.command > contents {
   padding: var(--space-xs);
   border: var(--hairline) solid @border;
   border-radius: var(--radius-field);

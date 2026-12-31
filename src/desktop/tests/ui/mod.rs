@@ -75,7 +75,7 @@ pub(super) fn run() -> std::process::ExitCode {
     dropdown_selection_is_gray();
     switching_during_read();
     let world = world();
-    let checks: [(&str, Check); 58] = [
+    let checks: [(&str, Check); 62] = [
         ("the_conversation_keeps_its_width", the_conversation_keeps_its_width),
         ("the_panel_is_the_size_its_placement_assumes", the_panel_is_the_size_its_placement_assumes),
         ("nothing_overlaps_pokes_out_or_is_cut_off", nothing_overlaps_pokes_out_or_is_cut_off),
@@ -100,6 +100,10 @@ pub(super) fn run() -> std::process::ExitCode {
         ("markdown_tables_are_grids_that_change_in_place", markdown_tables_are_grids_that_change_in_place),
         ("what_is_typed_and_ticked_shows_and_reaches_actions", what_is_typed_and_ticked_shows_and_reaches_actions),
         ("long_intermediate_notes_wrap_inside_the_conversation", long_intermediate_notes_wrap_inside_the_conversation),
+        ("live_activity_wraps_unbroken_text_and_can_be_selected", live_activity_wraps_unbroken_text_and_can_be_selected),
+        ("selections_outlast_activity_updates", selections_outlast_activity_updates),
+        ("a_note_grows_under_a_drag_either_way", a_note_grows_under_a_drag_either_way),
+        ("a_command_shows_whole_on_hover_till_done_with", a_command_shows_whole_on_hover_till_done_with),
         ("the_steps_show_as_they_run_then_fold_away", the_steps_show_as_they_run_then_fold_away),
         ("thinking_indicator_shows_while_working_without_active_step", thinking_indicator_shows_while_working_without_active_step),
         ("running_conversations_are_marked_on_the_right", running_conversations_are_marked_on_the_right),

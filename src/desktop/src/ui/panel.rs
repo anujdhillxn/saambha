@@ -9,7 +9,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::glib;
 
-use crate::status::{Activity, Step, Watching};
+use crate::status::{Activity, Watching};
 use crate::ui::chat;
 use crate::ui::hosts::{Host, Hosts};
 use crate::ui::icon;
@@ -26,6 +26,7 @@ use super::component::{Component, Mounted, Place, Scope};
 use sidebar::{Section, mark_on, mark_pressed};
 pub use toast::{Toast, ToastAction};
 
+mod activity;
 mod artifact_list;
 mod artifact_view;
 mod artifacts;
@@ -455,7 +456,7 @@ impl Panel {
             if !same || history_loaded || draft.is_some() || !chat.draft_saved() {
                 chat.show_draft(draft.cloned());
             }
-            chat.show_working(here);
+            chat.live.show(here, chat.draft.get_visible());
             let watching: Vec<Watching> = current.map(|c| activity.watching_in(c).into_iter().cloned().collect()).unwrap_or_default();
             chat.show_watching(&watching);
         }
@@ -606,7 +607,7 @@ mod tests {
 
     #[test]
     fn needs_view_refresh_skips_mid_run_tool_step_updates() {
-        let step = |what: &str, done: bool| crate::status::Step { note: false, what: what.into(), done };
+        let step = |what: &str, done: bool| crate::status::Step { note: false, command: None, what: what.into(), done };
         let work = |conversation: &str, task: &str, steps: Vec<crate::status::Step>| Work {
             conversation: conversation.into(),
             task: task.into(),

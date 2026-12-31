@@ -38,11 +38,18 @@ pub enum Event {
     /// Something it says, on the way or as its reply.
     Text(String),
     /// A step it takes, a tool it runs, as [step] tells it.
-    ToolUse(String),
+    ToolUse(ToolUse),
     /// Where its session is with its reply in it, which [Assistant::branch] can cut it at.
     Point(String),
     /// What the run took, once it's done, from harnesses that report it.
     Usage(Usage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolUse {
+    pub what: String,
+    /// The whole of the command it runs, if it's one.
+    pub command: Option<String>,
 }
 
 /// What a run took: its price, time and tokens.
@@ -453,7 +460,7 @@ fn skill_in(path: &str) -> Option<&str> {
 
 /// A tool use as the chat lists it: "skill spotify" for a skill (read or called), else the tool and
 /// what it's given, e.g. "bash: pactl list sinks", or the description Claude Code gives its commands.
-pub fn step(tool: &str, args: &Value) -> String {
+pub fn step(tool: &str, args: &Value) -> ToolUse {
     let path = args["path"].as_str().or(args["file_path"].as_str()).unwrap_or_default();
     let skill = match tool {
         "Skill" => args["skill"].as_str(),
@@ -461,17 +468,18 @@ pub fn step(tool: &str, args: &Value) -> String {
         _ => None,
     };
     if let Some(skill) = skill {
-        return format!("skill {skill}");
+        return ToolUse { what: format!("skill {skill}"), command: None };
     }
     let given = ["description", "command", "path", "file_path", "pattern", "query", "url"].into_iter()
         .find_map(|key| args[key].as_str()).map(str::trim).filter(|given| !given.is_empty());
-    match given {
+    let what = match given {
         Some(given) => match given.split_once('\n') {
             Some((first, _)) => format!("{tool}: {} …", first.trim_end()),
             None => format!("{tool}: {given}"),
         },
         None => tool.to_string(),
-    }
+    };
+    ToolUse { what, command: args["command"].as_str().map(str::to_string) }
 }
 
 /// The first line of [stderr] that says something, else that [name] exited with [code].
@@ -488,21 +496,40 @@ pub mod tests {
 
     use super::*;
 
+    impl From<&str> for ToolUse {
+        fn from(what: &str) -> ToolUse {
+            ToolUse { what: what.into(), command: None }
+        }
+    }
+
+    /// The step of a bash [command] of one line.
+    pub fn bash(command: &str) -> Event {
+        Event::ToolUse(ToolUse { what: format!("bash: {command}"), command: Some(command.into()) })
+    }
+
+    // CHAT-5
+    #[test]
+    fn a_step_keeps_the_whole_command_it_runs() {
+        let command = "cat <<EOF > a\nhi\nEOF\n";
+        assert_eq!(step("Bash", &json!({"command": command, "description": "Write a"})).command.as_deref(), Some(command));
+        assert_eq!(step("read", &json!({"path": "/notes.md"})).command, None);
+    }
+
     #[test]
     fn a_step_is_the_tool_and_what_its_given() {
-        assert_eq!(step("bash", &json!({"command": "pactl list sinks", "timeout": 5})), "bash: pactl list sinks");
-        assert_eq!(step("edit", &json!({"path": "notes.md", "edits": []})), "edit: notes.md");
-        assert_eq!(step("Bash", &json!({"command": "pactl list sinks", "description": "List the sinks"})), "Bash: List the sinks");
-        assert_eq!(step("bash", &json!({"command": "cat <<EOF > a\nhi\nEOF"})), "bash: cat <<EOF > a …");
-        assert_eq!(step("TodoWrite", &json!({"todos": []})), "TodoWrite");
+        assert_eq!(step("bash", &json!({"command": "pactl list sinks", "timeout": 5})).what, "bash: pactl list sinks");
+        assert_eq!(step("edit", &json!({"path": "notes.md", "edits": []})).what, "edit: notes.md");
+        assert_eq!(step("Bash", &json!({"command": "pactl list sinks", "description": "List the sinks"})).what, "Bash: List the sinks");
+        assert_eq!(step("bash", &json!({"command": "cat <<EOF > a\nhi\nEOF"})).what, "bash: cat <<EOF > a …");
+        assert_eq!(step("TodoWrite", &json!({"todos": []})).what, "TodoWrite");
     }
 
     #[test]
     fn a_step_into_a_skill_is_the_skill() {
-        assert_eq!(step("read", &json!({"path": "/skills/spotify/SKILL.md"})), "skill spotify");
-        assert_eq!(step("Read", &json!({"file_path": "/skills/spotify/SKILL.md"})), "skill spotify");
-        assert_eq!(step("Skill", &json!({"skill": "spotify"})), "skill spotify");
-        assert_eq!(step("read", &json!({"path": "/notes.md"})), "read: /notes.md");
+        assert_eq!(step("read", &json!({"path": "/skills/spotify/SKILL.md"})).what, "skill spotify");
+        assert_eq!(step("Read", &json!({"file_path": "/skills/spotify/SKILL.md"})).what, "skill spotify");
+        assert_eq!(step("Skill", &json!({"skill": "spotify"})).what, "skill spotify");
+        assert_eq!(step("read", &json!({"path": "/notes.md"})).what, "read: /notes.md");
     }
 
     /// The real agent workspace, in the repo.

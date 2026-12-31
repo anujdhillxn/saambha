@@ -13,12 +13,13 @@ use crate::ui::column::Column;
 use crate::ui::theme;
 
 use crate::listings::task_title;
+use super::activity::LiveActivity;
 use super::drafts::Draft;
 use super::live::{self, Keeper};
 use super::message_bar::{Kind, Message};
 use super::widgets::{bubble, clear, refill, taken};
 use super::window::{Edge, Window};
-use super::{CHAT_BATCH, Component, Panel, PanelState, Scope, Server, Shown, Step, Watching};
+use super::{CHAT_BATCH, Component, Panel, PanelState, Scope, Server, Shown, Watching};
 
 /// The most exchanges the chat holds at a time.
 const KEPT: usize = crate::settings::HISTORY_KEPT_PAGES * crate::settings::HISTORY_PAGE;
@@ -32,8 +33,7 @@ pub(super) struct ChatView {
     /// The messages that wait to run, after those of [window], and why they can't be given to the run going on.
     waiting: gtk::Box,
     waiting_on: RefCell<(Vec<Waiting>, Option<String>)>,
-    pub working: gtk::Box,
-    pub working_on: RefCell<Vec<Step>>,
+    pub(super) live: LiveActivity,
     pub watching: gtk::Box,
     pub watching_on: RefCell<Vec<Watching>>,
     pub window: Rc<RefCell<Window>>,
@@ -146,12 +146,12 @@ struct Chat {
 impl Component<Rc<ChatView>> for Chat {
     fn build(self, scope: Rc<Scope>) -> (gtk::Widget, Rc<ChatView>) {
         let chat = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["chat"]).spacing(theme::SPACE_S).build();
-        let working = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
+        let live = LiveActivity::default();
         let watching = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["steps"]).spacing(theme::SPACE_XS).visible(false).build();
         let draft = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["draft"]).visible(false).build();
         let waiting = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_S).visible(false).build();
         chat.append(&waiting);
-        chat.append(&working);
+        chat.append(&live.root);
         chat.append(&draft);
         chat.append(&watching);
         // Return free pages only once GTK has disposed of the old tree.
@@ -161,7 +161,7 @@ impl Component<Rc<ChatView>> for Chat {
         });
         let root = Column::scrolled(&chat);
         let content = Rc::new(ChatView {
-            server: self.server, state: self.state, chat, draft, showing: Default::default(), waiting, waiting_on: Default::default(), working, watching, working_on: Default::default(), watching_on: Default::default(),
+            server: self.server, state: self.state, chat, draft, showing: Default::default(), waiting, waiting_on: Default::default(), live, watching, watching_on: Default::default(),
             scroller: self.scroller, window: Rc::new(RefCell::new(self.window)), paging: Default::default(), branchable: Cell::default(), scope,
         });
         ChatView::connect(&content);

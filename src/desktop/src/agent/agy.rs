@@ -284,7 +284,7 @@ fn context_window(model: &str, used: usize) -> usize {
 }
 
 /// An agy tool use as the chat lists it, named as the other harnesses' tools are.
-fn tool_step(tool: &str, parameters: &Value) -> String {
+fn tool_step(tool: &str, parameters: &Value) -> super::ToolUse {
     match tool {
         "run_command" => step("bash", &json!({"command": parameters["CommandLine"]})),
         "read_file" | "view_file" => step("read", &json!({"path": parameters["Path"].as_str().or(parameters["AbsolutePath"].as_str())})),
@@ -384,7 +384,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::agent::tests::{Fakes, fake, harness, real_workspace};
+    use crate::agent::tests::{Fakes, bash, fake, harness, real_workspace};
 
     fn agy(fakes: &Fakes) -> Agy {
         Agy { base: harness(fakes, "agy", "gemini-test", "off"), binary: fake("agy"),
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(reply, Answer::Agent(json!({"say": "Switched it"}).to_string()));
         assert!(events.contains(&Event::Delta { start: false, text: "sink to 91.\n".into() }));
         assert!(events.contains(&Event::Text("I will set the default sink to 91.".into())));
-        assert!(events.contains(&Event::ToolUse("bash: pactl set-default-sink 91".into())));
+        assert!(events.contains(&bash("pactl set-default-sink 91")));
     }
 
     #[tokio::test]

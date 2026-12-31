@@ -222,7 +222,7 @@ pub(super) fn working_rows(work: Option<&Work>, drafting: bool) -> Vec<Step> {
         } else {
             "Thinking".to_string()
         };
-        rows.push(Step { note: false, what: label, done: false });
+        rows.push(Step { note: false, command: None, what: label, done: false });
     }
     rows
 }
@@ -284,17 +284,17 @@ mod tests {
     #[test]
     fn working_rows_shows_task_indicator_when_no_steps_yet() {
         let work = Work { conversation: "c1".into(), task: "Thinking".into(), steps: Vec::new() };
-        assert_eq!(working_rows(Some(&work), false), vec![Step { note: false, what: "Thinking".into(), done: false }]);
+        assert_eq!(working_rows(Some(&work), false), vec![Step { note: false, command: None, what: "Thinking".into(), done: false }]);
 
         let compacting = Work { conversation: "c1".into(), task: "Compacting".into(), steps: Vec::new() };
-        assert_eq!(working_rows(Some(&compacting), false), vec![Step { note: false, what: "Compacting".into(), done: false }]);
+        assert_eq!(working_rows(Some(&compacting), false), vec![Step { note: false, command: None, what: "Compacting".into(), done: false }]);
     }
 
     #[test]
     fn working_rows_does_not_duplicate_indicator_while_a_tool_step_runs() {
         let steps = vec![
-            Step { note: false, what: "skill spotify".into(), done: true },
-            Step { note: false, what: "bash: playerctl play".into(), done: false },
+            Step { note: false, command: None, what: "skill spotify".into(), done: true },
+            Step { note: false, command: None, what: "bash: playerctl play".into(), done: false },
         ];
         let work = Work { conversation: "c1".into(), task: "Running bash: playerctl play".into(), steps: steps.clone() };
         assert_eq!(working_rows(Some(&work), false), steps);
@@ -302,12 +302,12 @@ mod tests {
 
     #[test]
     fn working_rows_appends_thinking_indicator_once_all_steps_finish() {
-        let steps = vec![Step { note: false, what: "skill spotify".into(), done: true }];
+        let steps = vec![Step { note: false, command: None, what: "skill spotify".into(), done: true }];
         let work = Work { conversation: "c1".into(), task: "Running skill spotify".into(), steps };
         assert_eq!(working_rows(Some(&work), true), work.steps);
         assert_eq!(working_rows(Some(&work), false), vec![
-            Step { note: false, what: "skill spotify".into(), done: true },
-            Step { note: false, what: "Thinking".into(), done: false },
+            Step { note: false, command: None, what: "skill spotify".into(), done: true },
+            Step { note: false, command: None, what: "Thinking".into(), done: false },
         ]);
     }
 

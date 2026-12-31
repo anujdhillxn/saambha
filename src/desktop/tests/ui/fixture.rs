@@ -104,8 +104,8 @@ pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
             conversation: "current".into(), // the conversation shown
             task: "Running skill spotify, then a few more things that make this line long".into(),
             steps: vec![
-                Step { note: false, what: "skill volume".into(), done: true },
-                Step { note: false, what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
+                Step { note: false, command: None, what: "skill volume".into(), done: true },
+                Step { note: false, command: None, what: "bash: pactl list sinks | grep -A3 'Sink #' and a few more things that make this step long".into(), done: false },
             ],
         }],
         speaking: true,

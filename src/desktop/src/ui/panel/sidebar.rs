@@ -2,13 +2,13 @@ use std::rc::Rc;
 
 use gtk::{glib, prelude::*};
 
-use crate::status::{Watching, Work};
+use crate::status::Watching;
 use crate::ui::icon;
 use crate::ui::theme;
 
 use super::{Panel, Scope, Server, Shown};
-use super::listing::{Mark, working_rows};
-use super::widgets::{fitted, refill, step, watch_row, working_or_stop};
+use super::listing::Mark;
+use super::widgets::{fitted, refill, watch_row, working_or_stop};
 
 /// What the sidebar shows, picked on the rail left of it.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -102,26 +102,6 @@ pub(super) fn row_mark(server: &Server, mark: Mark, sessions: Vec<String>) -> Op
 }
 
 impl super::ChatView {
-    /// Lists live activity under the command: tool steps as the agent takes them, plus a working indicator
-    /// row for the current task (e.g. "Thinking" or "Compacting") when neither a tool nor a draft is active.
-    pub(super) fn show_working(&self, work: Option<&Work>) {
-        let rows = working_rows(work, self.draft.get_visible());
-        if *self.working_on.borrow() == rows {
-            return;
-        }
-        refill(&self.working);
-        for taken in &rows {
-            if taken.note {
-                self.working.append(&fitted(gtk::Label::builder().label(&taken.what).xalign(0.0).hexpand(true)
-                    .wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).build()));
-            } else {
-                self.working.append(&step(&taken.what, taken.done));
-            }
-        }
-        self.working.set_visible(!rows.is_empty());
-        *self.working_on.borrow_mut() = rows;
-    }
-
     /// Lists [watches] running in this conversation, each with a hover-to-stop working indicator; none, and nothing's shown.
     pub(super) fn show_watching(&self, watches: &[Watching]) {
         if *self.watching_on.borrow() == watches {

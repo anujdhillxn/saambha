@@ -37,6 +37,11 @@
   and only appears in the conversation that is running. When switching conversations, live activity and
   watched-command rows switch together with the conversation's messages and never appear under the previous
   conversation's messages before its messages are replaced.
+  Live activity text, including file paths and intermediate notes (CHAT-34), wraps within the panel
+  even for unbroken strings and can be selected and copied. Hovering a command description reveals
+  the full command without a click. The command wraps and stays visible while the pointer moves onto
+  it and while selecting or copying it. Copying preserves original line breaks, not display wraps.
+  Incoming activity updates preserve selections in text that remains present.
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, host switcher, status indicator, pop-out and close
   buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
