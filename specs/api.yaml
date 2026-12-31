@@ -1496,6 +1496,10 @@ components:
         automatic: { type: boolean }
         next: { type: string }
         steps: { type: array, items: { type: string } }
+        step_commands:
+          description: Full commands aligned with steps, null for unavailable commands. Optional when none are available.
+          type: array
+          items: { type: [string, "null"] }
         usage: { type: [object, "null"] }
         origin: { type: string }
     TaskAbout:
