@@ -9,7 +9,8 @@ and a new random phrase for each attempt. Use a disposable paired desktop
 where you can inspect SSH forwarding logs and swap the API certificate.
 
 1. **ANDROID-1:** On each device, check these states in order. For each
-   negative case, try a fresh spoken command and confirm no command reaches
+   negative case, open Saambha and check the message on its connecting
+   screen. Confirm no speech input is offered and no command reaches
    the desktop. On the watch, keep PC Remote enabled on the paired phone
    to check that it cannot substitute for the watch app.
 
