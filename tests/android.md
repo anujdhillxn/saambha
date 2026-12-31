@@ -8,18 +8,32 @@ Run on both a phone and a watch with desktop voice enabled, audible outputs
 and a new random phrase for each attempt. Use a disposable paired desktop
 where you can inspect SSH forwarding logs and swap the API certificate.
 
-1. **ANDROID-1:** Pair PC Remote and approve the Saambha SSH tunnel only.
-   Keep Air Mouse unavailable. Check all app screens and menus, including
+1. **ANDROID-1:** On each device, check these states in order. For each
+   negative case, try a fresh spoken command and confirm no command reaches
+   the desktop. On the watch, keep PC Remote enabled on the paired phone
+   to check that it cannot substitute for the watch app.
+
+   - With PC Remote absent on the device under test, expect Saambha to
+     say that PC Remote is not installed.
+   - Install PC Remote on that device. Pair it and approve the device once
+     on the desktop for a list of ports including 8765. Turn off the Saambha
+     switch in PC Remote. Expect Saambha to say it is turned off in PC Remote.
+   - Turn on the Saambha switch without changing desktop approval. Proceed
+     to step 2.
+
+   Keep Air Mouse unavailable. Check all Saambha screens and menus, including
    the reply screen below, for the absence of pointer controls.
-2. **ANDROID-1, ANDROID-2:** Speak “Repeat [phrase]”. Confirm the SSH forward
-   targets desktop 127.0.0.1:8765 and the app sends HTTPS POST /commands
+2. **ANDROID-1, ANDROID-2:** Speak “Repeat [phrase]”. Confirm PC Remote on
+   that same device opens the SSH forward to desktop 127.0.0.1:8765
+   and Saambha sends HTTPS POST /commands
    directly through it to the desktop API, without a relay service. Check
    the phrase in desktop chat and compare the app reply with the desktop
    reply. On phone, expect phone speech and desktop silence. On watch,
    expect desktop speech.
-3. **ANDROID-1:** Revoke tunnel approval, disconnect existing sessions and
-   try another phrase. Expect no command at the desktop. Restore approval
-   and repeat step 2.
+3. **ANDROID-1:** Revoke desktop approval for this device, disconnect
+   existing sessions and
+   try another phrase. Expect no command at the desktop. Reapprove the device for the same
+   port list and repeat step 2.
 4. **ANDROID-1:** Keep SSH approved and the paired CA unchanged. Force a new
    TLS connection for each trial. Present otherwise valid API certificates:
    - Correct hostname, signed by a different CA trusted by the device OS.
