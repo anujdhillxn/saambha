@@ -177,8 +177,13 @@ pub(super) async fn exchanges(State(s): Shared, Id(id): Id<String>, query: RawQu
 }
 
 fn exchange(Entry { id, time, said, reply, details, session: _, automatic, next, steps, usage, origin }: &Entry) -> Value {
-    json!({ "id": id, "time": time, "said": said, "reply": reply, "details": details, "ui": saved::from_json(details), "automatic": automatic,
-            "next": next, "steps": steps, "usage": usage, "origin": origin })
+    let whats: Vec<&str> = steps.iter().map(|step| step.what.as_str()).collect();
+    let mut exchange = json!({ "id": id, "time": time, "said": said, "reply": reply, "details": details, "ui": saved::from_json(details), "automatic": automatic,
+            "next": next, "steps": whats, "usage": usage, "origin": origin });
+    if steps.iter().any(|step| step.command.is_some()) {
+        exchange["step_commands"] = steps.iter().map(|step| step.command.as_deref()).collect();
+    }
+    exchange
 }
 
 /// The exchange [exchange] of the conversation [id], if it's there.
@@ -249,7 +254,7 @@ mod tests {
 
     use super::super::tests::{ask, read, send, soon};
     use super::*;
-    use crate::agent::Context;
+    use crate::agent::{Context, ToolUse};
     use crate::services::fakes::{World, run_task, start, subtask, world};
 
     const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
@@ -321,6 +326,18 @@ mod tests {
         assert_eq!(send(&w, Method::PATCH, &format!("{path}/picks"), json!({ "harness": "builtin" })).await.0, BAD);
         assert_eq!(ask(&w, Method::DELETE, &path).await, ok());
         assert_eq!(read(&w, &path).await.0, NOT_FOUND);
+    }
+
+    // CHAT-44
+    #[test]
+    fn an_exchange_gives_the_commands_its_steps_have() {
+        let mut entry = Entry { steps: vec!["read: a".into(), ToolUse { what: "Bash: Build".into(), command: Some("make\nmake install".into()) }], ..Entry::exchange(1.0, "hi", "Hello", "", "s1") };
+        let given = exchange(&entry);
+        assert_eq!((&given["steps"], &given["step_commands"]), (&json!(["read: a", "Bash: Build"]), &json!([null, "make\nmake install"])));
+
+        entry.steps.pop();
+        let given = exchange(&entry);
+        assert_eq!((&given["steps"], given.get("step_commands")), (&json!(["read: a"]), None));
     }
 
     // API-13

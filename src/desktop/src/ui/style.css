@@ -231,6 +231,8 @@ window.overlay {
   font-size: var(--text-small);
   color: @text_muted;
 }
+.card .steps button.copy { padding: 0; color: @text_muted; }
+.card .steps button.copy:hover, .card .steps button.copy:focus-visible { background: @control; color: @text; }
 .steps .done { color: @ready; }
 .empty { color: @text_faint; }
 

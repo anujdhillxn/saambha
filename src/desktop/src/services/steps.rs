@@ -110,7 +110,7 @@ impl StepTracker {
     /// What the run in [harness] took, to keep with the reply.
     pub(super) fn taken(self, harness: &str) -> Took {
         Took {
-            steps: self.steps.into_inner().unwrap().rows.into_iter().filter(|step| !step.note).map(|step| step.what).collect(),
+            steps: self.steps.into_inner().unwrap().rows.into_iter().filter(|step| !step.note).map(|step| ToolUse { what: step.what, command: step.command }).collect(),
             usage: self.usage.into_inner().unwrap(),
             point: self.point.into_inner().unwrap().map(|at| Point { harness: harness.into(), at }),
         }
@@ -150,20 +150,20 @@ mod tests {
         }
         assert_eq!(rows().iter().map(|s| (s.what.as_str(), s.note)).collect::<Vec<_>>(),
             [("Checking files", true), ("read", false), ("Found it", true), ("edit", false)]);
-        assert_eq!(tracker.taken("claude").steps, ["read", "edit"]);
+        assert_eq!(tracker.taken("claude").steps, ["read".into(), "edit".into()]);
         status.done("c1");
         assert!(status.activity().work_in("c1").is_none());
     }
 
-    // CHAT-5
+    // CHAT-5, CHAT-44
     #[test]
-    fn a_step_shows_with_its_whole_command_but_is_kept_without() {
+    fn a_step_shows_and_is_kept_with_its_whole_command() {
         let status = Arc::new(Status::new());
         let tracker = StepTracker::new(status.clone(), "c1");
         let command = Some("make\nmake install".to_string());
         tracker.on_event(Event::ToolUse(ToolUse { what: "Bash: Build".into(), command: command.clone() }));
-        assert_eq!(status.activity().work_in("c1").unwrap().steps, [Step { note: false, what: "Bash: Build".into(), command, done: false }]);
-        assert_eq!(tracker.taken("claude").steps, ["Bash: Build"]);
+        assert_eq!(status.activity().work_in("c1").unwrap().steps, [Step { note: false, what: "Bash: Build".into(), command: command.clone(), done: false }]);
+        assert_eq!(tracker.taken("claude").steps, [ToolUse { what: "Bash: Build".into(), command }]);
     }
 
     // CHAT-33
@@ -197,7 +197,7 @@ mod tests {
         tracker.on_event(Event::Point("p1".into()));
         let Took { steps, usage, point } = tracker.taken("claude");
         assert_eq!(point, Some(Point { harness: "claude".into(), at: "p1".into() }));
-        assert_eq!(steps, vec!["bash: cargo test"]);
+        assert_eq!(steps, ["bash: cargo test".into()]);
         let usage = usage.expect("accumulated usage");
         assert!((usage.cost_usd - 0.12).abs() < 1e-9);
         assert!((usage.seconds - 132.8).abs() < 1e-9);

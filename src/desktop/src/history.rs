@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::agent::Usage;
 use crate::agent::reply::Reply;
+use crate::agent::{ToolUse, Usage};
 use crate::database::Database;
 
 /// A command and its reply (none yet while it runs).
@@ -29,7 +29,7 @@ pub struct Entry {
     /// The command offered next (see reply::Reply).
     pub next: String,
     /// The steps the agent took on the way to the reply.
-    pub steps: Vec<String>,
+    pub steps: Vec<ToolUse>,
     /// What the run took, if the harness said.
     pub usage: Option<Usage>,
     /// The conversation this exchange was had in, if it's a copy made by branching.
@@ -53,7 +53,7 @@ pub struct Point {
 /// What a run leaves with its reply.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Took {
-    pub steps: Vec<String>,
+    pub steps: Vec<ToolUse>,
     pub usage: Option<Usage>,
     pub point: Option<Point>,
 }
@@ -98,6 +98,32 @@ impl Page {
     }
 }
 
+/// A step as steps_json has it: its description, with the whole command if it ran one.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum KeptStep {
+    Described(String),
+    Command { what: String, command: String },
+}
+
+impl From<ToolUse> for KeptStep {
+    fn from(ToolUse { what, command }: ToolUse) -> KeptStep {
+        match command {
+            Some(command) => KeptStep::Command { what, command },
+            None => KeptStep::Described(what),
+        }
+    }
+}
+
+impl From<KeptStep> for ToolUse {
+    fn from(step: KeptStep) -> ToolUse {
+        match step {
+            KeptStep::Described(what) => ToolUse { what, command: None },
+            KeptStep::Command { what, command } => ToolUse { what, command: Some(command) },
+        }
+    }
+}
+
 pub struct ChatHistory {
     db: Arc<Database>,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
@@ -136,7 +162,8 @@ impl ChatHistory {
     /// Keeps [reply] to the exchange [id] in [conversation], and what it [took]. One whose conversation was
     /// deleted meanwhile isn't kept.
     pub fn answered(&self, conversation: &str, id: i64, reply: &Reply, took: Took) -> bool {
-        let steps = serde_json::to_string(&took.steps).expect("steps as JSON");
+        let steps: Vec<KeptStep> = took.steps.into_iter().map(KeptStep::from).collect();
+        let steps = serde_json::to_string(&steps).expect("steps as JSON");
         let usage = took.usage.map(|usage| serde_json::to_string(&usage).expect("usage as JSON"));
         let point = took.point.map(|point| serde_json::to_string(&point).expect("a point as JSON")).unwrap_or_default();
         let kept = self.db.write(|tx| {
@@ -350,7 +377,7 @@ fn entry(row: &rusqlite::Row, session: &str) -> rusqlite::Result<Entry> {
         reply: row.get(4)?,
         details: row.get(5)?,
         next: row.get(6)?,
-        steps: json(&row.get::<_, String>(7)?, "steps").unwrap_or_default(),
+        steps: json::<Vec<KeptStep>>(&row.get::<_, String>(7)?, "steps").unwrap_or_default().into_iter().map(ToolUse::from).collect(),
         usage: row.get::<_, Option<String>>(8)?.and_then(|usage| json(&usage, "usage")),
         origin: row.get(9)?,
         session: session.into(),
@@ -387,8 +414,8 @@ mod tests {
 
             assert_eq!(shown.iter().map(|e| e.reply.as_str()).collect::<Vec<_>>(), ["Odd", "Fine"], "{steps} {usage:?}");
             let expected_steps: &[&str] = if usage.is_some() { &["skill spotify"] } else { &[] };
-            assert_eq!((shown[0].steps.as_slice(), &shown[0].usage), (&expected_steps.iter().map(|s| s.to_string()).collect::<Vec<_>>()[..], &None));
-            assert_eq!(shown[1].steps, ["skill spotify"]);
+            assert_eq!((shown[0].steps.as_slice(), &shown[0].usage), (&expected_steps.iter().map(|s| ToolUse::from(*s)).collect::<Vec<_>>()[..], &None));
+            assert_eq!(shown[1].steps, ["skill spotify".into()]);
         }
     }
 
@@ -642,17 +669,23 @@ mod tests {
         assert_eq!(history.forwards("c1", 0, None, 30), Page::default());
     }
 
+    // HIST-1, CHAT-44
     #[test]
-    fn keeps_the_steps_taken() {
+    fn keeps_the_steps_taken_with_their_whole_commands() {
         let dir = tempfile::tempdir().unwrap();
         let (history, _) = history(&dir);
 
+        let build = ToolUse { what: "Bash: Build".into(), command: Some("make\nmake install\n".into()) };
+        let steps = vec!["skill spotify".into(), build];
         let id = history.asked("play music", false, "s1");
         history.answered("s1", id, &reply("Playing", ""), Took {
-            steps: vec!["skill spotify".into(), "bash: spotify play".into()], usage: Some(Usage { cost_usd: 0.01, ..Usage::default() }), point: None,
+            steps: steps.clone(), usage: Some(Usage { cost_usd: 0.01, ..Usage::default() }), point: None,
         });
 
-        assert_eq!(history.entries()[0].steps, ["skill spotify", "bash: spotify play"]);
+        history.branch("s1", "s2", None);
+        for session in ["s1", "s2"] {
+            assert_eq!(history.page(session, None, 1).entries[0].steps, steps);
+        }
         assert_eq!(history.entries()[0].usage, Some(Usage { cost_usd: 0.01, ..Usage::default() }));
     }
 

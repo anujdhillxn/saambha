@@ -1,17 +1,17 @@
 use super::*;
 
 /// Every problem under [widget]: children overlapping in a row or column, poking out of what holds
-/// them (but what scrolls, which is bigger than its window on purpose), and text cut off.
+/// them (but what scrolls or fades out, which is bigger than its place on purpose), and text cut off.
 pub(super) fn walk(widget: &gtk::Widget, card: &gtk::Widget, problems: &mut Vec<String>) {
     if widget.is::<gtk::Scrollbar>() {
         return; // GTK lays out its own parts, the slider a pixel past its trough
     }
     let children = shown_children(widget);
     let outer = bounds(widget, card);
-    let scrolls = widget.is::<gtk::ScrolledWindow>() || widget.is::<gtk::Viewport>();
+    let exceeds = widget.is::<gtk::ScrolledWindow>() || widget.is::<gtk::Viewport>() || widget.type_().name() == "SaambhaFadedLabel";
     for child in &children {
         let inner = bounds(child, card);
-        if !scrolls && !within(&inner, &outer) {
+        if !exceeds && !within(&inner, &outer) {
             problems.push(format!("{} ({}) pokes out of {} ({})", name(child), show(&inner), name(widget), show(&outer)));
         }
         if let Some(label) = child.downcast_ref::<gtk::Label>() {

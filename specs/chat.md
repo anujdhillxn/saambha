@@ -37,11 +37,19 @@
   and only appears in the conversation that is running. When switching conversations, live activity and
   watched-command rows switch together with the conversation's messages and never appear under the previous
   conversation's messages before its messages are replaced.
-  Live activity text, including file paths and intermediate notes (CHAT-34), wraps within the panel
-  even for unbroken strings and can be selected and copied. Hovering a command description reveals
-  the full command without a click. The command wraps and stays visible while the pointer moves onto
-  it and while selecting or copying it. Copying preserves original line breaks, not display wraps.
-  Incoming activity updates preserve selections in text that remains present.
+  Live activity follows CHAT-44. Incoming updates preserve selections in text that remains present.
+- **CHAT-44** Live activity (including notes and paths) and the expanded steps of completed turns
+  have selectable, copyable text. Long lines do not wrap or widen the panel. Hovering a command
+  description shows the command without a click. Overflowing lines, including in the hover view,
+  fade smoothly into the background at the right edge like conversation titles, before any Copy
+  button, without ellipses, wrapping or horizontal scrolling. The command stays visible while
+  moving onto it and while selecting or copying it.
+  Hovering a row shows a keyboard-accessible *Copy* button fixed at its right edge without shifting
+  the layout. It stays reachable while moving to the button or the command view. One click copies
+  the complete command when available, otherwise the complete row text, including offscreen text
+  and original line breaks. Copying a selection with Ctrl+C copies just that selection.
+  Completed steps retain available commands across conversation switches and restarts (HIST-1).
+  Steps saved with only a description show and copy that text without inventing a command.
 - **CHAT-6** The chat's header bar (sidebar toggle, conversation title, host switcher, status indicator, pop-out and close
   buttons) spans the full width of the card and window above both the sidebar and the conversation, at
   a compact window title-bar height (36 pixels). Its sidebar toggle button aligns horizontally with the
@@ -329,7 +337,7 @@
   always keeps there: at the right end of the user's message, and the left end of a reply. It covers no message,
   and scrolls with its own, out of view too. The pointer can go from a message to its buttons without them going. Showing and hiding it moves nothing else.
   Each button has a tooltip and accessible name and works from the keyboard. Steps, times,
-  live activity and a live draft have none. The chat beside an artifact (ART-15) has the same.
+  live activity and a live draft have no message bar (see CHAT-44 for row copying). The chat beside an artifact (ART-15) has the same.
   - The user's message has *Copy*, *Use again*, which adds its text to the input, unsent, after any there, and
     *Branch from here* (CHAT-41).
   - A message that waits (CHAT-38) has *Steer*, *Edit*, *Copy* and *Remove*.

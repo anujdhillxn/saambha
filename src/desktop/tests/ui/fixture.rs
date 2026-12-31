@@ -36,7 +36,7 @@ pub(super) fn world_with(seed: impl FnOnce(&Path)) -> World {
              &json!({"type": "text", "text": "Merge joins the branches with a merge commit.\n\nRebase replays your commits on top of the other branch.\n\n\
                  | | Merge | Rebase |\n|---|:-:|--:|\n| History | Kept, with a commit that joins both of the branches | Rewritten |\n\nEither way the code is the same."}).to_string(), "earlier"),
         json!({"time": 1_796_100_000.0, "said": "play some music", "reply": "Playing Starboy.", "session": "current",
-               "steps": ["skill spotify", "bash: playerctl --player=spotify open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"],
+               "steps": ["skill spotify", {"what": "bash: Open the playlist that was asked for in the player that's running", "command": TAKEN_COMMAND}],
                "usage": {"cost_usd": 0.042, "seconds": 3.2, "turns": 2, "input_tokens": 10, "output_tokens": 300,
                          "cache_read_tokens": 20000, "cache_write_tokens": 900}}).to_string(),
         said(1_796_100_060.0, "and a much longer request that has to wrap over a few lines of the bubble it's in", "Done.", "", "current"),
@@ -198,6 +198,9 @@ fn check_first_run(server: &Server, dir: &Path) {
     assert_eq!(saved["advanced"]["skills_dir"], skills.display().to_string());
     assert!(skills.is_dir(), "finishing creates the skills folder");
 }
+
+/// The command of a step of the shown conversation's first reply.
+pub(super) const TAKEN_COMMAND: &str = "playerctl --player=spotify \\\n  open spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
 
 /// Writes [exchanges] (each as JSON: time, said, reply, details, session, automatic, steps, usage) into
 /// a new database at [path], as any program in its schema could.

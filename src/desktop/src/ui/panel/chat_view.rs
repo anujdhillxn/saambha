@@ -17,7 +17,7 @@ use super::activity::LiveActivity;
 use super::drafts::Draft;
 use super::live::{self, Keeper};
 use super::message_bar::{Kind, Message};
-use super::widgets::{bubble, clear, refill, taken};
+use super::widgets::{bubble, clear, refill};
 use super::window::{Edge, Window};
 use super::{CHAT_BATCH, Component, Panel, PanelState, Scope, Server, Shown, Watching};
 
@@ -523,7 +523,7 @@ impl ChatView {
         Some(match row {
             Row::When(time) => gtk::Label::builder().label(time).css_classes(["when"]).build().upcast(),
             Row::Said(text) => bubble("said", &text).upcast(),
-            Row::Steps(steps, usage) => taken(&steps, usage.as_ref()).upcast(),
+            Row::Steps(steps, usage) => self.live.taken(steps, usage.as_ref()).upcast(),
             Row::Reply(text) => bubble("reply", &text).upcast(),
             Row::Details(text, exchange) => {
                 let component = saved::from_json(&text)?;

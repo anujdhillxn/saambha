@@ -21,7 +21,7 @@ use super::{Feed, Harness};
 use crate::BoxFuture;
 use crate::agent::harnesses::Role;
 use crate::agent::preferences::{AutoCompact, Pair, Picks, Properties, Voice};
-use crate::agent::{Context, Usage};
+use crate::agent::{Context, ToolUse, Usage};
 use crate::agents::team::Worker;
 use crate::agents::Agent;
 use crate::agent::sandbox::Limits;
@@ -175,6 +175,8 @@ struct Exchange {
     automatic: bool,
     next: String,
     steps: Vec<String>,
+    #[serde(default)]
+    step_commands: Vec<Option<String>>,
     usage: Option<Usage>,
     origin: String,
 }
@@ -182,8 +184,11 @@ struct Exchange {
 impl Exchanges {
     /// Them as a page of [session].
     fn page(self, session: &str) -> Page {
-        let entry = |Exchange { id, time, said, reply, details, automatic, next, steps, usage, origin }|
-            Entry { id, time, said, reply, details, session: session.into(), automatic, next, steps, usage, origin };
+        let entry = |Exchange { id, time, said, reply, details, automatic, next, steps, step_commands, usage, origin }| {
+            let commands = step_commands.into_iter().chain(std::iter::repeat(None));
+            let steps = steps.into_iter().zip(commands).map(|(what, command)| ToolUse { what, command }).collect();
+            Entry { id, time, said, reply, details, session: session.into(), automatic, next, steps, usage, origin }
+        };
         Page { entries: self.entries.into_iter().map(entry).collect(), earlier: self.earlier, later: self.later }
     }
 }
@@ -1085,6 +1090,8 @@ pub mod tests {
     use tokio::runtime::Runtime;
 
     use super::*;
+    use crate::agent::reply::plain;
+    use crate::history::Took;
     use crate::server::api::router;
     use crate::server::api::tests::soon;
     use crate::server::https;
@@ -1228,6 +1235,22 @@ pub mod tests {
         remote.delete_conversation("conv-1");
         assert_eq!(shows(&remote).await.listings.len(), 1);
         assert!(!w.services.history.has("conv-1"));
+    }
+
+    // SRV-5, CHAT-44
+    #[tokio::test]
+    async fn the_steps_taken_there_come_with_their_commands() {
+        let w = world();
+        let steps = ["skill spotify".into(), ToolUse { what: "Bash: Build".into(), command: Some("make\nmake install".into()) }];
+        for steps in [&steps[..], &steps[..1]] {
+            let id = w.services.history.asked("hello", false, "s1");
+            w.services.history.answered("s1", id, &plain("Hello"), Took { steps: steps.to_vec(), ..Took::default() });
+        }
+        let (_host, remote) = connected(&w).await;
+
+        let entries = remote.page("s1", String::new()).await.unwrap().entries;
+
+        assert_eq!(entries.iter().map(|entry| &entry.steps[..]).collect::<Vec<_>>(), [&steps[..], &steps[..1]]);
     }
 
     // SRV-5

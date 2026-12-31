@@ -7,6 +7,8 @@
   in that schema holds, however it was written, and keeps every change across restarts.
   An exchange whose `steps_json` or `usage_json` Saambha can't read shows without its steps or usage;
   the rest of its conversation shows as usual.
+  Saved tool steps retain their descriptions and any full commands for CHAT-44. Description-only
+  histories remain readable. Exchanges excluded from history do not persist commands.
 - **HIST-2** A database Saambha can't use (not SQLite, or of any schema version other than HIST-1's) stops
   startup with an error naming the file, and is left as it was.
 - **HIST-4** A conversation opens at its latest messages. Scrolling up reveals the complete history

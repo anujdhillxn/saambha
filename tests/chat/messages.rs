@@ -103,11 +103,11 @@ async fn copy(app:&App,message:&str)->String {
     clipboard(app,message)
 }
 
-fn clipboard(app:&App,message:&str)->String {
+pub(super) fn clipboard(app:&App,message:&str)->String {
     let mut cmd=std::process::Command::new("/usr/bin/python3");
     app.apply_display_env(&mut cmd);
     let out=cmd.args(["-c","import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk,Gdk; print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text(),end='')"]).output().unwrap();
-    assert!(out.status.success(),"CHAT-40: reading clipboard after copying {message:?}: {out:?}");
+    assert!(out.status.success(),"CHAT-40, CHAT-44: reading clipboard after copying {message:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).into()
 }
 

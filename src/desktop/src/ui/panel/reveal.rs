@@ -15,7 +15,7 @@ pub(super) struct RowState {
     /// Whether focus is on the row or one of its controls, moved there by the keyboard: focus a click
     /// leaves behind doesn't keep the controls shown once the pointer goes.
     focused: bool,
-    /// Whether the row's menu is open.
+    /// Whether the row's popover (its menu, or its command shown whole) is open.
     pub(super) open: bool,
     /// Whether the focus in the row came by a click, so focus coming back to it (as its menu closes,
     /// by a key or not) isn't the keyboard's either; it ends as focus leaves the row or a key moves it.
@@ -59,9 +59,9 @@ impl RowState {
     }
 }
 
-/// Whether a row's menu button shows: while the row is pointed at or its menu open, and while the
+/// Whether a row's menu or *Copy* button shows: while the row is pointed at or its popover open, and while the
 /// keyboard is on it, so it can be reached without a pointer.
-pub(super) fn menu_shown(row: RowState) -> bool {
+pub(super) fn controls_shown(row: RowState) -> bool {
     row.hovered || row.focused || row.open
 }
 
@@ -82,7 +82,7 @@ pub(super) struct Reveal {
 
 impl Reveal {
     /// Follows [row], as the pointer and keyboard come and go; the row's controllers keep it.
-    pub(super) fn on(row: &gtk::ListBoxRow) -> Rc<Reveal> {
+    pub(super) fn on(row: &impl IsA<gtk::Widget>) -> Rc<Reveal> {
         let reveal = Rc::new(Reveal::default());
         let motion = gtk::EventControllerMotion::new();
         motion.connect_contains_pointer_notify(glib::clone!(#[strong] reveal, move |motion| {
@@ -155,7 +155,7 @@ pub(super) fn row_menu(reveal: &Rc<Reveal>, name: &str, items: impl Fn(&gtk::Pop
         reveal.set(|row| row.open = true);
         menu.popup();
     }));
-    reveal.then(glib::clone!(#[weak] button, move |row| button.set_visible(menu_shown(row))));
+    reveal.then(glib::clone!(#[weak] button, move |row| button.set_visible(controls_shown(row))));
     button
 }
 
@@ -178,14 +178,14 @@ mod tests {
     #[test]
     fn a_rows_menu_shows_while_pointed_at_focused_or_open() {
         let row = |hovered, focused, open| RowState { hovered, focused, open, ..RowState::default() };
-        assert!(!menu_shown(row(false, false, false)));
-        assert!(menu_shown(row(true, false, false)));
-        assert!(menu_shown(row(false, true, false)));
-        assert!(menu_shown(row(false, false, true)), "kept while its menu is open, the pointer gone to it");
+        assert!(!controls_shown(row(false, false, false)));
+        assert!(controls_shown(row(true, false, false)));
+        assert!(controls_shown(row(false, true, false)));
+        assert!(controls_shown(row(false, false, true)), "kept while its menu is open, the pointer gone to it");
     }
 
     #[test]
-    fn only_keyboard_focus_keeps_a_rows_menu_shown() {
+    fn only_keyboard_focus_keeps_a_rows_controls_shown() {
         let mut row = RowState::default();
         let click = |row: &mut RowState, takes_focus: bool| {
             row.press();
@@ -195,27 +195,27 @@ mod tests {
             row.pressed();
         };
         row.focus_in();
-        assert!(menu_shown(row), "tabbed into");
+        assert!(controls_shown(row), "tabbed into");
         click(&mut row, false);
         row.open = true;
         row.focus_out();
         row.open = false;
         row.focus_in();
-        assert!(!menu_shown(row), "focus back from a menu clicked open while tabbed into, closed by a key");
+        assert!(!controls_shown(row), "focus back from a menu clicked open while tabbed into, closed by a key");
         row.focus_key();
-        assert!(menu_shown(row), "tabbed within the clicked row");
+        assert!(controls_shown(row), "tabbed within the clicked row");
         row.focus_out();
         click(&mut row, true);
-        assert!(!menu_shown(row), "clicked into");
+        assert!(!controls_shown(row), "clicked into");
         row.focus_key();
-        assert!(menu_shown(row), "tabbed within the row clicked into");
+        assert!(controls_shown(row), "tabbed within the row clicked into");
         click(&mut row, false);
-        assert!(!menu_shown(row), "clicked while tabbed into, so off the row it hides");
+        assert!(!controls_shown(row), "clicked while tabbed into, so off the row it hides");
         row.focus_out();
         let mut row = RowState::default();
         click(&mut row, false);
         row.focus_in();
-        assert!(menu_shown(row), "tabbed into after a click there that never took focus");
+        assert!(controls_shown(row), "tabbed into after a click there that never took focus");
         let mut row = RowState { open: true, ..RowState::default() };
         click(&mut row, true);
         row.focus_key();

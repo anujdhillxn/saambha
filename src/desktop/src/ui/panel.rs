@@ -36,6 +36,7 @@ mod composer;
 mod conversations;
 mod drafts;
 mod faded;
+mod faded_label;
 mod finder;
 mod header;
 mod host_switcher;

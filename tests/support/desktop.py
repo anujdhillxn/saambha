@@ -305,21 +305,15 @@ from gi.repository import Gtk, Gdk
 print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text(), end="")"""
         print(subprocess.check_output([sys.executable, "-c", read], text=True, timeout=4), end="")
         return 0
-    if command in ("hover-activity", "drag-activity", "wrapped-activity", "activity-height"):
+    if command in ("fade-activity", "hover-activity", "drag-activity", "visible-activity"):
         activate(pid, root)
         for i in range(root.get_child_count()):
             window = root.get_child_at_index(i)
             for node in showing(window):
-                if args[0] not in (node.get_name() or ""):
+                if node.get_role_name() in BUTTONS or args[0] not in (node.get_name() or ""):
                     continue
                 box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
                 size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
-                if command == "activity-height":
-                    if box.height > 0:
-                        print(box.height)
-                        Atspi.generate_mouse_event(0, 0, "abs")
-                        return 0
-                    continue
                 print("label", box.x, box.y, box.width, box.height)
                 viewport = None
                 at = x_window(pid, size.width, size.height)
@@ -341,22 +335,80 @@ print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text(), end="")"""
                 if command == "hover-activity":
                     Atspi.generate_mouse_event(x + min(28, box.width // 2), y + 8, "abs")
                     return 0
+                if command == "fade-activity":
+                    from screen import Shot, diff
+                    from Xlib import X, display
+                    from Xlib.ext import xtest
+
+                    # Sample the overflowing first line, excluding the Copy control.
+                    right = x + box.width
+                    if viewport:
+                        right = min(right, x + viewport.x + viewport.width - box.x)
+                    if args[1] == "row":
+                        for button in showing(window):
+                            if button.get_name() == "Copy" and button.get_role_name() in BUTTONS:
+                                b = button.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                                if b.y < box.y + box.height and b.y + b.height > box.y:
+                                    right = min(right, at[0] + b.x)
+                    height = box.height // len(args[0].splitlines())
+                    Atspi.generate_mouse_event(x + 28, y + height // 2, "abs")
+                    time.sleep(.4)
+
+                    def profile():
+                        shot = Shot(None)
+                        if not (0 <= x < right - 60 and right <= shot.w and 0 <= y < y + height <= shot.h):
+                            return []
+                        cols = [[shot.px(i, j) for j in range(y, y + height)] for i in range(x, right)]
+                        bg = collections.Counter(p for col in cols for p in col).most_common(1)[0][0]
+                        return [max(diff(p, bg) for p in col) for col in cols]
+
+                    peak = profile()
+                    full = max(peak, default=0)
+                    end = max((i + 1 for i, v in enumerate(peak) if v > full * .08), default=0)
+                    print("width, ink end, full contrast, trailing contrast", len(peak), end, full, peak[-48:])
+                    if full < 60 or end < max(40, len(peak) - 40):
+                        return 1
+                    last = max(peak[end-6:end])
+                    if last >= .6 * full or last >= max(peak[end-40:end-12]):
+                        return 1
+                    # A horizontal wheel notch must not move the text.
+                    d = display.Display()
+                    xtest.fake_input(d, X.ButtonPress, 7)
+                    xtest.fake_input(d, X.ButtonRelease, 7)
+                    d.sync()
+                    d.close()
+                    time.sleep(.35)
+                    after = profile()
+                    print("contrast after horizontal wheel", after[-48:])
+                    return 0 if peak == after else 1
                 if not viewport:
                     continue
-                print("panel or popup", viewport.x, viewport.y, viewport.width, viewport.height,
-                      "two-line height", args[1])
-                if (box.height <= int(args[1]) or box.x < viewport.x
-                        or box.x + box.width > viewport.x + viewport.width
-                        or box.y < viewport.y or box.y + box.height > viewport.y + viewport.height):
+                print("panel or popup", viewport.x, viewport.y, viewport.width, viewport.height)
+                if box.y < viewport.y or box.y + box.height > viewport.y + viewport.height:
                     continue
-                if command == "wrapped-activity":
+                if command == "visible-activity":
                     return 0
+                # Count painted lines before selection adds a highlight. Sample the
+                # leading text, clear of the right-edge fade and Copy button.
+                from fade import count_lines
+                from screen import Shot, TEXT, diff
+                shot = Shot(None)
+                right = min(x + box.width, x + viewport.x + viewport.width - box.x, shot.w)
+                if not (0 <= x < right and 0 <= y < y + box.height <= shot.h):
+                    continue
+                rows = [[shot.px(i, j) for i in range(x, x + (right - x) // 2)]
+                        for j in range(y, y + box.height)]
+                bg = collections.Counter(p for row in rows for p in row).most_common(1)[0][0]
+                lines = count_lines(any(diff(p, bg) > TEXT for p in row) for row in rows)
+                print("painted lines", lines, "source lines", len(args[0].splitlines()))
+                if lines != len(args[0].splitlines()):
+                    continue
                 Atspi.generate_mouse_event(x + 1, y + 7, "abs")
                 time.sleep(.25)
                 Atspi.generate_mouse_event(x + 1, y + 7, "b1p")
                 for n in range(1, 13):
                     time.sleep(.025)
-                    end = x + (box.width - 2) * n // 12, y + (box.height - 6) * n // 12
+                    end = x + min(150, viewport.width - 2) * n // 12, y + (box.height - 6) * n // 12
                     Atspi.generate_mouse_event(*end, "abs")
                 Atspi.generate_mouse_event(*end, "b1r")
                 return 0

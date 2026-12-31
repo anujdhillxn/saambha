@@ -355,36 +355,6 @@ fn check_draft_updates(world: &World) -> Result<(), String> {
     Ok(())
 }
 
-/// CHAT-34: A live note wraps without widening the conversation.
-pub(super) fn long_intermediate_notes_wrap_inside_the_conversation(world: &World) -> Result<(), String> {
-    let width = main_side(world).width();
-    let what = "I'm checking the output of the command. ".repeat(20);
-    world.panel.show(Some(&Activity {
-        working: vec![Work {
-            conversation: "current".into(),
-            task: "Thinking".into(),
-            steps: vec![Step { note: true, command: None, what: what.clone(), done: true }],
-        }],
-        ..Activity::default()
-    }));
-    wait_for(|| world.panel.settled(), "live note to show");
-    show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
-
-    let label = all(&world.card, "steps").iter()
-        .flat_map(shown_children)
-        .filter_map(|row| row.downcast::<gtk::Label>().ok())
-        .find(|label| label.label().as_str() == what)
-        .ok_or("missing live note")?;
-    let note = bounds(&label, &main_widget(world));
-    let lines = label.layout().line_count();
-    world.panel.show(Some(&world.busy));
-    wait_for(|| world.panel.settled(), "busy state restored");
-    if note.x() < -EPSILON || note.x() + note.width() > width + EPSILON || lines < 2 {
-        return Err(format!("live note at {note:?} didn't wrap within conversation width {width}"));
-    }
-    Ok(())
-}
-
 fn show_steps(world: &World, steps: Vec<Step>) {
     world.panel.update_status(&Activity {
         working: vec![Work { conversation: "current".into(), task: "Thinking".into(), steps }],
@@ -400,6 +370,20 @@ fn live_text(world: &World, what: &str) -> gtk::Label {
         .find(|label| label.label() == what).unwrap_or_else(|| panic!("no live {what:?}"))
 }
 
+/// The row [text], one of its lines, is in.
+fn row_of(text: &gtk::Label) -> gtk::Widget {
+    text.parent().and_then(|faded| faded.parent()).expect("a row")
+}
+
+/// The row's *Copy* button, if it shows.
+fn copy_in(row: &gtk::Widget) -> Option<gtk::Button> {
+    button(row, "Copy").filter(|copy| copy.is_mapped()).and_downcast()
+}
+
+fn copied(text: &gtk::Label) -> String {
+    glib::MainContext::default().block_on(text.clipboard().read_text_future()).unwrap().unwrap().into()
+}
+
 fn step(what: &str, command: Option<&str>, done: bool) -> Step {
     Step { note: false, what: what.into(), command: command.map(Into::into), done }
 }
@@ -408,24 +392,129 @@ fn note(what: &str) -> Step {
     Step { note: true, what: what.into(), command: None, done: true }
 }
 
-// CHAT-5
-pub(super) fn live_activity_wraps_unbroken_text_and_can_be_selected(world: &World) -> Result<(), String> {
-    let path = format!("read: /{}", "unbroken".repeat(40));
-    let said = "x".repeat(300);
+/// CHAT-44: long lines, live and in a reply's steps, stay one line each and fade out before the room for *Copy*, on
+/// their own, as wide as the conversation leaves them.
+pub(super) fn long_activity_lines_fade_unwrapped(world: &World) -> Result<(), String> {
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map"); // it's painted only then
+    let listed = find(&world.card, "sidebar").unwrap().get_visible();
+    show_listing(world, listed);
+    let width = main_side(world).width();
+    let long = "x".repeat(300);
+    let (path, said) = (format!("read: /{}", "unbroken".repeat(40)), format!("Short\n{long}\nShort"));
     show_steps(world, vec![note(&said), step(&path, None, false)]);
-    show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    show_listing(world, listed);
     let mut problems = Vec::new();
-    for what in [&said, &path] {
+    if main_side(world).width() != width {
+        problems.push(format!("the conversation went from {width} to {} wide", main_side(world).width()));
+    }
+    for (what, lines) in [(&said, 3), (&path, 1)] {
         let label = live_text(world, what);
-        if !label.is_selectable() || label.layout().line_count() < 2 || label.layout().is_ellipsized() {
-            problems.push(format!("{what:?} isn't wrapped whole and selectable"));
+        let layout = label.layout();
+        if !label.is_selectable() || layout.line_count() != lines || layout.is_ellipsized() {
+            problems.push(format!("{what:?} isn't {lines} whole, selectable lines"));
+        }
+        let faded = label.parent().unwrap();
+        let (text, copy) = (bounds(&faded, &world.card), bounds(&row_of(&label).last_child().unwrap(), &world.card));
+        if (copy.x() - text.x() - text.width() - theme::GAP as f32).abs() > EPSILON {
+            problems.push(format!("{what:?} doesn't end a gap before the room for Copy: {text:?}, {copy:?}"));
+        }
+        let edge = faded.width() - 3;
+        for line in 0..lines {
+            let height = faded.height() / lines;
+            let (start, end) = (painted(&faded, 0..edge / 2, line * height, height), painted(&faded, edge..edge + 3, line * height, height));
+            if start < 150 || end > 40 {
+                problems.push(format!("line {line} of {what:?} is painted {start} at its start and {end} at its end"));
+            }
         }
     }
     walk(&world.card, &world.card, &mut problems);
-    show_steps(world, Vec::new());
     world.panel.show(Some(&world.busy));
     wait_for(|| world.panel.settled(), "busy state restored");
+    world._window.set_visible(false);
     report(problems)
+}
+
+/// The most opaque [widget] paints in the [columns] of the [height] rows from [top].
+fn painted(widget: &gtk::Widget, columns: std::ops::Range<i32>, top: i32, height: i32) -> u8 {
+    let snapshot = gtk::Snapshot::new();
+    widget.parent().unwrap().snapshot_child(widget, &snapshot);
+    let at = widget.compute_point(&widget.parent().unwrap(), &graphene::Point::zero()).unwrap();
+    let mut pixels = gtk::cairo::ImageSurface::create(gtk::cairo::Format::A8, columns.len() as i32, height).unwrap();
+    {
+        let context = gtk::cairo::Context::new(&pixels).unwrap();
+        context.translate(-f64::from(at.x()) - f64::from(columns.start), -f64::from(at.y()) - f64::from(top));
+        snapshot.to_node().unwrap().draw(&context);
+    }
+    pixels.data().unwrap().iter().copied().max().unwrap()
+}
+
+/// CHAT-44: pointing at a row, live or of a reply's steps, shows its *Copy* without moving anything, which copies its
+/// whole command, or else its text.
+pub(super) fn a_rows_copy_copies_it_whole(world: &World) -> Result<(), String> {
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
+    if !saambha::ui::x11::is_x11(&world._window) { return Ok(()) }
+    let away = find(&world.card, "header").unwrap();
+    let whole = "cat <<EOF > a\nb\nEOF\n";
+    let said = format!("First\n{}", "x".repeat(300));
+    let check = |row: &gtk::Widget, copies: &str| {
+        point_at(&away);
+        wait_for(|| copy_in(row).is_none(), "Copy to go");
+        let places = || shown_children(row).iter().map(|part| show(&bounds(part, row))).collect::<Vec<_>>();
+        let (before, height) = (places(), row.height());
+        point_at(row);
+        wait_for(|| copy_in(row).is_some(), "Copy");
+        run_for(Duration::from_millis(50));
+        let copy = copy_in(row).unwrap();
+        assert_eq!((&places()[..before.len()], row.height()), (&before[..], height), "Copy moves its row");
+        assert!(within(&bounds(&copy, row), &bounds(row, row)), "Copy pokes out of its row");
+        point_at(&copy);
+        run_for(Duration::from_millis(600));
+        assert!(copy.is_mapped(), "Copy goes as it's pointed at");
+        copy.emit_clicked();
+        assert_eq!(copied(&first_of(row).unwrap()), copies);
+    };
+    show_steps(world, vec![note(&said), step("Bash: Write a", Some(whole), true)]);
+    world.panel.focus(); // off the rows, whose Copy it'd show
+    run_for(Duration::from_millis(100));
+    check(&row_of(&live_text(world, &said)), &said);
+    check(&row_of(&live_text(world, "Bash: Write a")), whole);
+
+    let label = live_text(world, &said);
+    point_at(&away);
+    label.grab_focus();
+    wait_for(|| copy_in(&row_of(&label)).is_some(), "Copy, by keyboard");
+    assert!(copy_in(&row_of(&label)).unwrap().is_focusable());
+    label.select_region(0, 0);
+    world.panel.focus();
+
+    // The steps of the reply on top, one kept with its command and one without.
+    show_steps(world, Vec::new());
+    scroll_to_the_top(world);
+    let taken = all(&world.card, "steps").into_iter().find_map(|steps| steps.downcast::<gtk::Expander>().ok()).unwrap();
+    taken.set_expanded(true);
+    wait_for(|| taken.child().is_some_and(|list| list.is_mapped() && list.height() > 0), "the steps taken");
+    let chat = find(&main_widget(world), "chat").unwrap();
+    let view = chat.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().unwrap();
+    view.vadjustment().set_value(f64::from(bounds(&taken, &chat).y()));
+    run_for(Duration::from_millis(300));
+    let rows = shown_children(&taken.child().unwrap());
+    check(&rows[0], "skill spotify");
+    check(&rows[1], TAKEN_COMMAND);
+    let text = first_of::<gtk::Label>(&rows[1]).unwrap();
+    point_at(&text);
+    let command = || rows[1].last_child().and_downcast::<gtk::Popover>().filter(|popover| popover.is_mapped()).and_then(|popover| first_of::<gtk::Label>(popover.upcast_ref()));
+    wait_for(|| command().is_some(), "the command of a step taken");
+    assert_eq!(command().unwrap().label(), TAKEN_COMMAND);
+    point_at(&away);
+    wait_for(|| command().is_none(), "the command to go");
+    taken.set_expanded(false);
+    run_for(Duration::from_millis(300));
+    view.vadjustment().set_value(view.vadjustment().upper()); // back to what's live
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    Ok(())
 }
 
 // CHAT-5
@@ -442,8 +531,8 @@ pub(super) fn selections_outlast_activity_updates(world: &World) -> Result<(), S
     live_text(world, "read: a").select_region(0, 4);
     show_steps(world, vec![note("Checking files"), note("Found"), step("read: a", None, true), step("read: b", None, false)]);
     assert_eq!(live_text(world, "read: a").selection_bounds(), Some((0, 4)), "a step's, as it's done");
-    let row = live_text(world, "read: a").parent().unwrap();
-    assert!(find(&row, "done").is_some() && find(&row, "working").is_none() && row.observe_children().n_items() == 2);
+    let row = row_of(&live_text(world, "read: a"));
+    assert!(find(&row, "done").is_some() && find(&row, "working").is_none() && row.observe_children().n_items() == 3);
     world.panel.show(Some(&world.busy));
     wait_for(|| world.panel.settled(), "busy state restored");
     Ok(())
@@ -515,8 +604,7 @@ pub(super) fn a_command_shows_whole_on_hover_till_done_with(world: &World) -> Re
     run_for(Duration::from_millis(500));
     let described = live_text(world, "Bash: Write a");
     let command = |of: &gtk::Label| {
-        let row = of.parent().unwrap();
-        row.last_child().and_downcast::<gtk::Popover>().filter(|popover| popover.is_mapped()).and_then(|popover| first_of::<gtk::Label>(popover.upcast_ref()))
+        row_of(of).last_child().and_downcast::<gtk::Popover>().filter(|popover| popover.is_mapped()).and_then(|popover| first_of::<gtk::Label>(popover.upcast_ref()))
     };
     assert!(command(&described).is_none(), "shown before it's pointed at");
 
@@ -524,13 +612,14 @@ pub(super) fn a_command_shows_whole_on_hover_till_done_with(world: &World) -> Re
     wait_for(|| command(&described).is_some(), "the command");
     let text = command(&described).unwrap();
     assert_eq!(text.label(), whole);
-    run_for(Duration::from_millis(100));
-    assert!(text.is_selectable() && text.layout().line_count() > 3, "the command isn't wrapped");
-    assert!(text.width() <= described.parent().unwrap().width() && text.height() >= text.layout().pixel_size().1, "the command is cut off: {}x{} of {:?} in a row {} wide", text.width(), text.height(), text.layout().pixel_size(), described.parent().unwrap().width());
+    wait_for(|| text.width() > 0, "the command's layout");
+    assert!(text.is_selectable() && text.layout().line_count() == 3, "the command is wrapped");
+    let faded = text.parent().unwrap();
+    assert!(faded.width() <= row_of(&described).width() && text.width() > faded.width(), "the command is {} wide in {}", text.width(), faded.width());
     let shown_height = text.ancestor(gtk::ScrolledWindow::static_type()).unwrap().height();
     assert!(shown_height >= text.height().min(theme::MODEL_LIST_HEIGHT), "{shown_height} of {} shown", text.height());
 
-    point_at(&text);
+    point_at(&faded);
     run_for(Duration::from_millis(600));
     assert!(command(&described).is_some(), "gone as the pointer moves onto it");
     text.select_region(0, 14);
@@ -540,8 +629,7 @@ pub(super) fn a_command_shows_whole_on_hover_till_done_with(world: &World) -> Re
     assert!(command(&described).is_some(), "gone while some of it is selected");
     assert_eq!(text.selection_bounds(), Some((0, 14)));
     text.emit_copy_clipboard();
-    let copied = glib::MainContext::default().block_on(text.clipboard().read_text_future()).unwrap().unwrap();
-    assert_eq!(copied, "cat <<EOF > a\n");
+    assert_eq!(copied(&text), "cat <<EOF > a\n");
 
     let other = live_text(world, "Bash: Build");
     // The first command may cover the other's description, so it's put away first.
@@ -551,7 +639,7 @@ pub(super) fn a_command_shows_whole_on_hover_till_done_with(world: &World) -> Re
     point_at(&other);
     wait_for(|| command(&other).is_some(), "the other command");
     show_steps(world, Vec::new());
-    assert!(other.parent().and_then(|row| row.parent()).is_none(), "its row outlives its run");
+    assert!(other.parent().and_then(|faded| faded.parent()).and_then(|row| row.parent()).is_none(), "its row outlives its run");
     point_at(&away);
     world.panel.show(Some(&world.busy));
     wait_for(|| world.panel.settled(), "busy state restored");
