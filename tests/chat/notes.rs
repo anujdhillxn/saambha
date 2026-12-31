@@ -91,3 +91,60 @@ async fn live_notes_follow_tools_and_conversations() {
             "CHAT-34: intermediate note {text:?} should not be saved as a chat message or spoken; got {:?}, {:?}",app.history(),app.spoken());
     }
 }
+
+async fn point_activity(app: &App, action: &str, target: &str, baseline: &str) -> String {
+    let height = std::cell::RefCell::new(String::new());
+    let seen = std::cell::RefCell::new(String::new());
+    assert!(eventually(async || {
+        let out = desktop(app.pid(), &[action, target, baseline]).await;
+        height.replace(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        seen.replace(format!("{out:?}"));
+        out.status.success()
+    }).await, "CHAT-5: expected {action} on {target:?}; when checking wrapping, label must exceed the two-line baseline {baseline:?} and fit its panel or popup; got {seen:?}, screen {:?}", app.on_screen().await);
+    height.into_inner()
+}
+
+async fn copied(app: &App, expected: &str, when: &str) {
+    let out = desktop(app.pid(), &["copy-selection"]).await;
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected,
+        "CHAT-5: {when}; dragged across wrapped activity and pressed Ctrl+C; expected original line breaks, got {out:?}");
+}
+
+/// CHAT-5, CHAT-34
+#[tokio::test]
+async fn activity_selection_survives_updates_and_hover_command_is_copyable() {
+    let titles = Model::start(Answer::Fail).await;
+    let app = streaming(&titles.url).await;
+    let here = app.device(HERE);
+    let request = tokio::spawn(async move { here.post("/commands", Some(json!({"text":word()}))).await });
+    // Measure two short source lines in each widget, with the same font and padding.
+    let short_note = format!("/tmp/{}\n{}", word(), word());
+    step(&app, 1, 1, 1, "DONE", json!({"text_delta":short_note})).await;
+    let note_height = point_activity(&app, "activity-height", &short_note, "").await;
+    let short_marker = word();
+    let short_line = format!("echo {short_marker}\necho {}", word());
+    let short_tool = json!({"tool_name":"run_command","tool_info":{"name":"run_command",
+        "parameters":{"CommandLine":short_line,"Description":short_marker}}});
+    step(&app, 1, 2, 2, "ACTIVE", short_tool.clone()).await;
+    point_activity(&app, "hover-activity", &short_marker, "").await;
+    let command_height = point_activity(&app, "activity-height", &short_line, "").await;
+    step(&app, 1, 3, 2, "DONE", short_tool).await;
+
+    let note = format!("/tmp/{}\n{}", word().repeat(36), word());
+    step(&app, 1, 4, 3, "DONE", json!({"text_delta":note})).await;
+    point_activity(&app, "drag-activity", &note, &note_height).await;
+
+    let marker = word();
+    let line = format!("echo {marker} {}\necho {}", word().repeat(36), word());
+    let tool = json!({"tool_name":"run_command","tool_info":{"name":"run_command",
+        "parameters":{"CommandLine":line,"Description":marker}}});
+    step(&app, 1, 5, 4, "ACTIVE", tool.clone()).await;
+    assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&marker))).await,
+        "CHAT-5: sent {tool}; expected live command description; got {:?}", app.on_screen().await);
+    copied(&app, &note, "after a new tool appeared").await;
+    point_activity(&app, "hover-activity", &marker, "").await;
+    point_activity(&app, "drag-activity", &line, &command_height).await;
+    copied(&app, &line, "after hovering the command description and moving onto the full command").await;
+    point_activity(&app, "wrapped-activity", &line, &command_height).await;
+    request.abort();
+}

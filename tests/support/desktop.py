@@ -288,6 +288,79 @@ def main(pid, command, *args):
         return 1
     root.set_cache_mask(Atspi.Cache.NONE)
     root.clear_cache()
+    if command == "copy-selection":
+        from Xlib import X, XK, display
+        from Xlib.ext import xtest
+        d = display.Display()
+        ctrl = d.keysym_to_keycode(XK.XK_Control_L)
+        for event, key in [(X.KeyPress, ctrl), (X.KeyPress, d.keysym_to_keycode(ord("c"))),
+                           (X.KeyRelease, d.keysym_to_keycode(ord("c"))), (X.KeyRelease, ctrl)]:
+            xtest.fake_input(d, event, key)
+        d.sync()
+        d.close()
+        time.sleep(.15)
+        read = """import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk
+print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text(), end="")"""
+        print(subprocess.check_output([sys.executable, "-c", read], text=True, timeout=4), end="")
+        return 0
+    if command in ("hover-activity", "drag-activity", "wrapped-activity", "activity-height"):
+        activate(pid, root)
+        for i in range(root.get_child_count()):
+            window = root.get_child_at_index(i)
+            for node in showing(window):
+                if args[0] not in (node.get_name() or ""):
+                    continue
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                size = window.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                if command == "activity-height":
+                    if box.height > 0:
+                        print(box.height)
+                        Atspi.generate_mouse_event(0, 0, "abs")
+                        return 0
+                    continue
+                print("label", box.x, box.y, box.width, box.height)
+                viewport = None
+                at = x_window(pid, size.width, size.height)
+                if not at:
+                    continue
+                x, y = at[0] + box.x, at[1] + box.y
+                # GTK reports popover offsets relative to the anchor, not the X popup.
+                parent = node.get_parent()
+                while parent and parent != window:
+                    b = parent.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                    if viewport is None and parent.get_role_name() == "scroll pane":
+                        viewport = b
+                    popup = x_window(pid, b.width, b.height)
+                    if popup and popup != at:
+                        x, y = popup[0] + box.x - b.x, popup[1] + box.y - b.y
+                        viewport = b
+                        break
+                    parent = parent.get_parent()
+                if command == "hover-activity":
+                    Atspi.generate_mouse_event(x + min(28, box.width // 2), y + 8, "abs")
+                    return 0
+                if not viewport:
+                    continue
+                print("panel or popup", viewport.x, viewport.y, viewport.width, viewport.height,
+                      "two-line height", args[1])
+                if (box.height <= int(args[1]) or box.x < viewport.x
+                        or box.x + box.width > viewport.x + viewport.width
+                        or box.y < viewport.y or box.y + box.height > viewport.y + viewport.height):
+                    continue
+                if command == "wrapped-activity":
+                    return 0
+                Atspi.generate_mouse_event(x + 1, y + 7, "abs")
+                time.sleep(.25)
+                Atspi.generate_mouse_event(x + 1, y + 7, "b1p")
+                for n in range(1, 13):
+                    time.sleep(.025)
+                    end = x + (box.width - 2) * n // 12, y + (box.height - 6) * n // 12
+                    Atspi.generate_mouse_event(*end, "abs")
+                Atspi.generate_mouse_event(*end, "b1r")
+                return 0
+        return 1
     if command == "sensitive":
         for node in everything(root):
             if node.get_name() == args[0] and node.get_role_name() in BUTTONS:

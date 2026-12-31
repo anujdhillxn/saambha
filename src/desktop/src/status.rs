@@ -48,6 +48,9 @@ pub enum State {
 pub struct Step {
     pub note: bool,
     pub what: String,
+    /// The whole of the command it runs, if it's one: [what] only describes it, or has its first line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     pub done: bool,
 }
 
@@ -359,7 +362,7 @@ mod tests {
         let status = Status::new();
         status.set_task("c1", "Thinking");
         status.set_task("c2", "Thinking");
-        let step = Step { note: false, what: "skill spotify".into(), done: false };
+        let step = Step { note: false, command: None, what: "skill spotify".into(), done: false };
 
         status.set_task("c1", "Running skill spotify");
         status.set_steps("c1", vec![step.clone()]);
@@ -379,7 +382,7 @@ mod tests {
         let status = Status::new();
         status.set_runs(vec!["c1".into()], vec![], Default::default());
         status.set_task("c1", "Running bash");
-        status.set_steps("c1", vec![Step { note: false, what: "bash: ls".into(), done: false }]);
+        status.set_steps("c1", vec![Step { note: false, command: None, what: "bash: ls".into(), done: false }]);
 
         status.done("c1");
         let work = status.activity().work_in("c1").cloned().expect("still working on queued run");
@@ -394,7 +397,7 @@ mod tests {
     #[test]
     fn set_steps_creates_work_if_none_is_present() {
         let status = Status::new();
-        let step = Step { note: false, what: "bash: pwd".into(), done: false };
+        let step = Step { note: false, command: None, what: "bash: pwd".into(), done: false };
         status.set_steps("c1", vec![step.clone()]);
         assert_eq!(status.activity().work_in("c1").map(|w| w.steps.clone()), Some(vec![step]));
     }

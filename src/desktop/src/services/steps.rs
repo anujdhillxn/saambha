@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use crate::agent::{Event, Usage};
+use crate::agent::{Event, ToolUse, Usage};
 use crate::history::{Point, Took};
 use crate::status::{Status, Step};
 
@@ -68,7 +68,7 @@ impl StepTracker {
                 if *streaming_note {
                     steps.last_mut().unwrap().what.push_str(&text);
                 } else if prose(&buffer) {
-                    steps.push(Step { note: true, what: buffer.trim_start().into(), done: true });
+                    steps.push(Step { note: true, command: None, what: buffer.trim_start().into(), done: true });
                     *streaming_note = true;
                 } else if !start {
                     return;
@@ -78,19 +78,19 @@ impl StepTracker {
                 log::info!("STREAM text: {text:?}");
                 move_on();
                 if self.status.is_some() && prose(&text) && !*streaming_note {
-                    steps.push(Step { note: true, what: text, done: true });
+                    steps.push(Step { note: true, command: None, what: text, done: true });
                 }
                 *streaming_note = false;
                 self.show(|status| status.set_task(&self.conversation, "Thinking"));
             }
-            Event::ToolUse(tool) => {
-                log::info!("STREAM tool: {tool}");
+            Event::ToolUse(ToolUse { what, command }) => {
+                log::info!("STREAM tool: {what}");
                 move_on();
-                self.show(|status| status.set_task(&self.conversation, &format!("Running {tool}")));
+                self.show(|status| status.set_task(&self.conversation, &format!("Running {what}")));
                 *streaming_note = false;
                 self.stream.send_replace(String::new()); // else a redraw still due brings the draft back
                 self.show(|status| status.draft(&self.conversation, None));
-                steps.push(Step { note: false, what: tool, done: false });
+                steps.push(Step { note: false, what, command, done: false });
             }
         }
         self.show(|status| status.set_steps(&self.conversation, steps.clone()));
@@ -153,6 +153,17 @@ mod tests {
         assert_eq!(tracker.taken("claude").steps, ["read", "edit"]);
         status.done("c1");
         assert!(status.activity().work_in("c1").is_none());
+    }
+
+    // CHAT-5
+    #[test]
+    fn a_step_shows_with_its_whole_command_but_is_kept_without() {
+        let status = Arc::new(Status::new());
+        let tracker = StepTracker::new(status.clone(), "c1");
+        let command = Some("make\nmake install".to_string());
+        tracker.on_event(Event::ToolUse(ToolUse { what: "Bash: Build".into(), command: command.clone() }));
+        assert_eq!(status.activity().work_in("c1").unwrap().steps, [Step { note: false, what: "Bash: Build".into(), command, done: false }]);
+        assert_eq!(tracker.taken("claude").steps, ["Bash: Build"]);
     }
 
     // CHAT-33

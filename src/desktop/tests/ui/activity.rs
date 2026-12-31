@@ -79,7 +79,7 @@ pub(super) fn activity_waits_for_conversation_switch(world: &World) -> Result<()
         working: vec![Work {
             conversation: "current".into(),
             task: "Working".into(),
-            steps: vec![Step { note: false, what: "bash: cargo test".into(), done: false }],
+            steps: vec![Step { note: false, command: None, what: "bash: cargo test".into(), done: false }],
         }],
         watching: vec![Watching { id: 1, conversation: "current".into(), command: "gh pr checks --watch".into() }],
         ..Activity::default()
@@ -224,7 +224,7 @@ pub(super) fn thinking_indicator_shows_while_working_without_active_step(world: 
         working: vec![Work {
             conversation: "current".into(),
             task: "Thinking".into(),
-            steps: vec![Step { note: false, what: "skill spotify".into(), done: true }],
+            steps: vec![Step { note: false, command: None, what: "skill spotify".into(), done: true }],
         }],
         ..Activity::default()
     });
@@ -363,7 +363,7 @@ pub(super) fn long_intermediate_notes_wrap_inside_the_conversation(world: &World
         working: vec![Work {
             conversation: "current".into(),
             task: "Thinking".into(),
-            steps: vec![Step { note: true, what: what.clone(), done: true }],
+            steps: vec![Step { note: true, command: None, what: what.clone(), done: true }],
         }],
         ..Activity::default()
     }));
@@ -382,5 +382,178 @@ pub(super) fn long_intermediate_notes_wrap_inside_the_conversation(world: &World
     if note.x() < -EPSILON || note.x() + note.width() > width + EPSILON || lines < 2 {
         return Err(format!("live note at {note:?} didn't wrap within conversation width {width}"));
     }
+    Ok(())
+}
+
+fn show_steps(world: &World, steps: Vec<Step>) {
+    world.panel.update_status(&Activity {
+        working: vec![Work { conversation: "current".into(), task: "Thinking".into(), steps }],
+        ..Activity::default()
+    });
+    wait_for(|| world.panel.settled(), "live activity to show");
+}
+
+fn live_text(world: &World, what: &str) -> gtk::Label {
+    let live = all(&world.card, "steps").into_iter().filter(|steps| !steps.is::<gtk::Expander>());
+    live.flat_map(|steps| std::iter::successors(steps.first_child(), |row| row.next_sibling()))
+        .filter_map(|row| first_of::<gtk::Label>(&row))
+        .find(|label| label.label() == what).unwrap_or_else(|| panic!("no live {what:?}"))
+}
+
+fn step(what: &str, command: Option<&str>, done: bool) -> Step {
+    Step { note: false, what: what.into(), command: command.map(Into::into), done }
+}
+
+fn note(what: &str) -> Step {
+    Step { note: true, what: what.into(), command: None, done: true }
+}
+
+// CHAT-5
+pub(super) fn live_activity_wraps_unbroken_text_and_can_be_selected(world: &World) -> Result<(), String> {
+    let path = format!("read: /{}", "unbroken".repeat(40));
+    let said = "x".repeat(300);
+    show_steps(world, vec![note(&said), step(&path, None, false)]);
+    show_listing(world, find(&world.card, "sidebar").unwrap().get_visible());
+    let mut problems = Vec::new();
+    for what in [&said, &path] {
+        let label = live_text(world, what);
+        if !label.is_selectable() || label.layout().line_count() < 2 || label.layout().is_ellipsized() {
+            problems.push(format!("{what:?} isn't wrapped whole and selectable"));
+        }
+    }
+    walk(&world.card, &world.card, &mut problems);
+    show_steps(world, Vec::new());
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    report(problems)
+}
+
+// CHAT-5
+pub(super) fn selections_outlast_activity_updates(world: &World) -> Result<(), String> {
+    // Only one text is selected at a time, as each selection is the display's.
+    show_steps(world, vec![note("Checking")]);
+    live_text(world, "Checking").select_region(2, 6);
+    show_steps(world, vec![note("Checking files")]);
+    assert_eq!(live_text(world, "Checking files").selection_bounds(), Some((2, 6)), "a note's, as it grows");
+    live_text(world, "Thinking").select_region(0, 5);
+    show_steps(world, vec![note("Checking files"), note("Found")]);
+    assert_eq!(live_text(world, "Thinking").selection_bounds(), Some((0, 5)), "the task's, as a note comes above it");
+    show_steps(world, vec![note("Checking files"), note("Found"), step("read: a", None, false)]);
+    live_text(world, "read: a").select_region(0, 4);
+    show_steps(world, vec![note("Checking files"), note("Found"), step("read: a", None, true), step("read: b", None, false)]);
+    assert_eq!(live_text(world, "read: a").selection_bounds(), Some((0, 4)), "a step's, as it's done");
+    let row = live_text(world, "read: a").parent().unwrap();
+    assert!(find(&row, "done").is_some() && find(&row, "working").is_none() && row.observe_children().n_items() == 2);
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    Ok(())
+}
+
+/// Moves the pointer to the middle of [widget], as a hand would.
+fn point_at(widget: &impl IsA<gtk::Widget>) {
+    point_within(widget, 0.5);
+}
+
+/// Moves the pointer to [across] of [widget]'s width, in the middle of its height.
+fn point_within(widget: &impl IsA<gtk::Widget>, across: f32) {
+    use gdk4_x11::{X11Display, X11Surface, x11::xlib};
+
+    let native = widget.native().unwrap();
+    let surface = native.surface().unwrap();
+    let (left, top) = native.surface_transform();
+    let at = widget.compute_point(&native, &graphene::Point::new(widget.width() as f32 * across, widget.height() as f32 / 2.0)).unwrap();
+    let display = surface.display().downcast::<X11Display>().unwrap();
+    let window = surface.downcast::<X11Surface>().unwrap().xid();
+    let x = xlib::Xlib::open().unwrap();
+    // SAFETY: the display and the mapped window are live.
+    unsafe {
+        for nudge in [1, 0] { // moving even if it's there
+            (x.XWarpPointer)(display.xdisplay(), 0, window, 0, 0, 0, 0, at.x() as i32 + left as i32 + nudge, at.y() as i32 + top as i32);
+        }
+        (x.XFlush)(display.xdisplay());
+    }
+}
+
+fn run_for(time: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < time {
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// CHAT-5
+pub(super) fn a_note_grows_under_a_drag_either_way(world: &World) -> Result<(), String> {
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
+    if !saambha::ui::x11::is_x11(&world._window) { return Ok(()) }
+    for (across, moved) in [(0.0, (3, 6)), (1.0, (2, 7))] {
+        show_steps(world, vec![note("Checking")]);
+        run_for(Duration::from_millis(100));
+        let said = live_text(world, "Checking");
+        point_within(&said, across);
+        said.select_region(2, 6);
+        show_steps(world, vec![note("Checking files")]);
+        said.emit_move_cursor(gtk::MovementStep::VisualPositions, 1, true);
+        assert_eq!(said.selection_bounds(), Some(moved), "the end by the pointer isn't the one that moves");
+    }
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
+    Ok(())
+}
+
+// CHAT-5
+pub(super) fn a_command_shows_whole_on_hover_till_done_with(world: &World) -> Result<(), String> {
+    world._window.present();
+    wait_for(|| world._window.is_mapped(), "window to map");
+    if !saambha::ui::x11::is_x11(&world._window) { return Ok(()) }
+    let away = find(&world.card, "header").unwrap(); // clear of where the command shows
+    point_at(&away);
+    let whole = format!("cat <<EOF > a\n{}\nEOF", "unbroken".repeat(40));
+    let steps = |done| vec![step("Bash: Write a", Some(&whole), done), step("Bash: Build", Some("make"), true), step("read: b", None, done)];
+    show_steps(world, steps(false));
+    run_for(Duration::from_millis(500));
+    let described = live_text(world, "Bash: Write a");
+    let command = |of: &gtk::Label| {
+        let row = of.parent().unwrap();
+        row.last_child().and_downcast::<gtk::Popover>().filter(|popover| popover.is_mapped()).and_then(|popover| first_of::<gtk::Label>(popover.upcast_ref()))
+    };
+    assert!(command(&described).is_none(), "shown before it's pointed at");
+
+    point_at(&described);
+    wait_for(|| command(&described).is_some(), "the command");
+    let text = command(&described).unwrap();
+    assert_eq!(text.label(), whole);
+    run_for(Duration::from_millis(100));
+    assert!(text.is_selectable() && text.layout().line_count() > 3, "the command isn't wrapped");
+    assert!(text.width() <= described.parent().unwrap().width() && text.height() >= text.layout().pixel_size().1, "the command is cut off: {}x{} of {:?} in a row {} wide", text.width(), text.height(), text.layout().pixel_size(), described.parent().unwrap().width());
+    let shown_height = text.ancestor(gtk::ScrolledWindow::static_type()).unwrap().height();
+    assert!(shown_height >= text.height().min(theme::MODEL_LIST_HEIGHT), "{shown_height} of {} shown", text.height());
+
+    point_at(&text);
+    run_for(Duration::from_millis(600));
+    assert!(command(&described).is_some(), "gone as the pointer moves onto it");
+    text.select_region(0, 14);
+    show_steps(world, steps(true));
+    point_at(&away);
+    run_for(Duration::from_millis(600));
+    assert!(command(&described).is_some(), "gone while some of it is selected");
+    assert_eq!(text.selection_bounds(), Some((0, 14)));
+    text.emit_copy_clipboard();
+    let copied = glib::MainContext::default().block_on(text.clipboard().read_text_future()).unwrap().unwrap();
+    assert_eq!(copied, "cat <<EOF > a\n");
+
+    let other = live_text(world, "Bash: Build");
+    // The first command may cover the other's description, so it's put away first.
+    text.select_region(0, 0);
+    point_at(&away);
+    wait_for(|| command(&described).is_none(), "the command to go");
+    point_at(&other);
+    wait_for(|| command(&other).is_some(), "the other command");
+    show_steps(world, Vec::new());
+    assert!(other.parent().and_then(|row| row.parent()).is_none(), "its row outlives its run");
+    point_at(&away);
+    world.panel.show(Some(&world.busy));
+    wait_for(|| world.panel.settled(), "busy state restored");
     Ok(())
 }

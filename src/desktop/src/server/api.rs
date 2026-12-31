@@ -526,8 +526,8 @@ pub mod tests {
 
         call(&w, Method::POST, "/commands", Some(json!({"text": "play music"})), local()).await;
 
-        let step = |done| Step { note: false, what: "skill spotify".into(), done };
-        assert_eq!(*w.assistant.steps.lock().unwrap(), [vec![step(false)], vec![step(true), Step { note: true, what: "You said: play music".into(), done: true }]]);
+        let step = |done| Step { note: false, command: None, what: "skill spotify".into(), done };
+        assert_eq!(*w.assistant.steps.lock().unwrap(), [vec![step(false)], vec![step(true), Step { note: true, command: None, what: "You said: play music".into(), done: true }]]);
         assert_eq!(w.services.history.entries()[0].steps, ["skill spotify"]);
         assert!(w.services.status.activity().working.is_empty());
     }

@@ -213,7 +213,7 @@ pub(super) fn working_or_stop(stoppable: bool) -> gtk::Button {
 pub(super) fn taken(steps: &[String], usage: Option<&Usage>) -> gtk::Expander {
     let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).margin_top(theme::SPACE_S).build();
     for what in steps {
-        list.append(&step(what, true));
+        list.append(&step(what));
     }
     let count = match steps.len() {
         1 => "1 step".to_string(),
@@ -228,9 +228,19 @@ pub(super) fn taken(steps: &[String], usage: Option<&Usage>) -> gtk::Expander {
     gtk::Expander::builder().label_widget(&label).child(&list).css_classes(["steps"]).build()
 }
 
-/// A step: a check once it's done, the working indicator while it runs. The marks share one width, so the steps'
-/// text lines up.
-pub(super) fn step(what: &str, done: bool) -> gtk::Box {
+/// A step taken, folded away with the others of its reply.
+fn step(what: &str) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(theme::GAP).build();
+    row.append(&step_mark(true));
+    let text = fitted(gtk::Label::builder().label(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
+    tooltip::set(&text, what);
+    row.append(&text);
+    row
+}
+
+/// A step's mark: a check once it's done, the working indicator while it runs. All share one width, so the
+/// steps' text lines up.
+pub(super) fn step_mark(done: bool) -> gtk::CenterBox {
     let mark: gtk::Widget = match done {
         true => icon::new(icon::DONE).upcast(),
         false => working::indicator().upcast(),
@@ -238,13 +248,7 @@ pub(super) fn step(what: &str, done: bool) -> gtk::Box {
     if done {
         mark.add_css_class("done");
     }
-    let slot = gtk::CenterBox::builder().center_widget(&mark).width_request(theme::ICON).valign(gtk::Align::Center).build();
-    let row = gtk::Box::builder().spacing(theme::GAP).build();
-    row.append(&slot);
-    let text = fitted(gtk::Label::builder().label(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
-    tooltip::set(&text, what);
-    row.append(&text);
-    row
+    gtk::CenterBox::builder().center_widget(&mark).width_request(theme::ICON).valign(gtk::Align::Start).build()
 }
 
 /// A background command being watched: a working indicator that turns into a stop button on hover, beside the

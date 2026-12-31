@@ -474,7 +474,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::agent::tests::{Fakes, fake, harness};
+    use crate::agent::tests::{Fakes, bash, fake, harness};
 
     fn codex_with(fakes: &Fakes, base: Harness) -> Codex {
         let auth = fakes.dir.path().join("user-codex/auth.json");
@@ -509,7 +509,7 @@ mod tests {
         let (reply, events) = ask(&codex(&fakes), "c1", "play music").await;
 
         assert_eq!(reply, Answer::Agent(r#"{"say":"You said: play music"}"#.into()));
-        assert_eq!(&events[..2], [Event::ToolUse("bash: ls skills".into()), Event::Text("Looking at the skills.".into())]);
+        assert_eq!(&events[..2], [bash("ls skills"), Event::Text("Looking at the skills.".into())]);
         let [_, _, Event::Delta { start: true, .. }, Event::Point(_), Event::Usage(got)] = &events[..] else { panic!("expected one step, commentary and usage: {events:?}") };
         assert_eq!(Usage { seconds: 0.0, ..got.clone() },
             Usage { turns: 1, input_tokens: 10, output_tokens: 20, cache_read_tokens: 3000, cache_write_tokens: 5, ..Usage::default() });

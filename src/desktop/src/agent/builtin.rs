@@ -316,7 +316,7 @@ mod tests {
     use super::*;
     use crate::agent::preferences::Preferences;
     use crate::agent::sessions::Sessions;
-    use crate::agent::tests::{Fakes, harness};
+    use crate::agent::tests::{Fakes, bash, harness};
     use chat::ChatError;
 
     /// A model that says what it's scripted to, then "You said: <the last thing the user said>"; or, set
@@ -615,7 +615,7 @@ mod tests {
         let (reply, events) = ask(&builtin(&fakes, chat.clone()), "move the sound").await;
 
         assert_eq!(reply, Answer::Agent("Switched it".into()));
-        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), Event::ToolUse("bash: echo 91".into()), Event::Text("Switched it".into()), Event::Point("point-1".into())]);
+        assert_eq!(events, [Event::Text("I will set the default sink to 91.".into()), bash("echo 91"), Event::Text("Switched it".into()), Event::Point("point-1".into())]);
         assert_eq!(chat.last_messages()[3]["content"], "91");
     }
 
