@@ -13,7 +13,6 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tempfile::NamedTempFile;
 
 const SCHEMA: &str = include_str!("database.sql");
-/// The schema's version, as the database keeps it.
 const VERSION: i64 = 5;
 /// The oldest SQLite with the schema's STRICT tables (and RETURNING).
 const OLDEST_SQLITE: i32 = 3_037_000;
@@ -128,9 +127,21 @@ pub mod tests {
         Ok(ChatHistory::new(Arc::new(Database::open(&dir.path().join("saambha.sqlite3"), &tuning())?), || 10.0))
     }
 
+    /// The tables and indexes in [db], as SQLite keeps them.
+    fn schema(db: &Connection) -> Vec<(String, String, Option<String>)> {
+        db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name").unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    fn published() -> Vec<(String, String, Option<String>)> {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../specs/saambha.sql")).unwrap()).unwrap();
+        schema(&db)
+    }
+
     // HIST-1
     #[test]
-    fn a_fresh_profile_starts_empty_and_keeps_its_changes() {
+    fn a_fresh_profile_starts_empty_in_the_published_schema_and_keeps_its_changes() {
         let dir = tempfile::tempdir().unwrap();
         let history = open_in(&dir).unwrap();
         assert!(history.summaries().is_empty());
@@ -142,7 +153,7 @@ pub mod tests {
         let path = dir.path().join("saambha.sqlite3");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let db = Connection::open(path).unwrap();
-        assert_eq!(version(&db).unwrap(), 5);
+        assert_eq!((version(&db).unwrap(), schema(&db)), (5, published()));
     }
 
     // HIST-1
