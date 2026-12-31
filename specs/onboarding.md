@@ -21,10 +21,9 @@ one download to a typed reply without opening a terminal. Only one working AI co
   Bubblewrap is optional. Its absence never blocks setup or ordinary chat. Named agents default to
   sandboxed and cannot run without isolation unless the user explicitly disables it for that agent
   on *Settings*'s *Agents* page (AGENT-11 through AGENT-14).
-- **DIST-4** Reinstalling or upgrading preserves conversations, preferences, skills, sign-ins, voice
-  assets, models and certificates. An interrupted upgrade leaves the previous app runnable.
-  A working installation opens normally after an upgrade. If a source installation owns the launcher
-  or login service, setup identifies it and asks before replacing it. Declining leaves it untouched.
+- **DIST-4** Reinstalling keeps conversations, preferences, skills, sign-ins, voice assets, models and
+  certificates. An interrupted install leaves the previous app runnable. If a source installation owns the
+  launcher or login service, setup identifies it and asks before replacing it. Declining leaves it untouched.
 - **DIST-5** Contributors run `./dev-setup.sh` from the repository root.
   It installs missing development and test dependencies, builds and restarts the app, explains
   privileged steps before requesting them and preserves existing settings and keys on repeat runs.
@@ -123,4 +122,3 @@ one download to a typed reply without opening a terminal. Only one working AI co
 | Two agents with sandboxing available | Run one in each mode. Verify path and network restrictions for the sandboxed agent and separate worktrees and histories for both. Re-enable protection and verify it on follow-up. |
 | Login startup enabled, then disabled | Log in after each change. See one running instance, then none until manual launch. |
 | Card and pop-out window with the sidebar closed | Open the Settings gear by keyboard. Copy the running version offline. Change the default model and verify the open conversation and draft stay intact. Restart and verify the new default in a fresh chat. |
-| Existing user with saved chats | Upgrade, change a setting in Settings and verify previous conversations work. |

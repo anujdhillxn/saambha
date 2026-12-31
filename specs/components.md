@@ -70,8 +70,7 @@ How the chat draws the components of a reply (see the `ui-components` built-in s
   `"inputs"` (an object mapping each requested `id` to its current value in that message's state, or all
   state values when `"inputs"` is omitted), and `"source"` (the triggering component's serialized
   JSON—optional empty fields on checks and cards may be omitted—with `"done"` reflecting the current checked
-  state for checks and cards). For a card's check, `"source"` is the whole card. A saved message whose card
-  holds `"action"` and `"inputs"` beside its `"check"` displays, and runs them as the check's.
+  state for checks and cards). For a card's check, `"source"` is the whole card.
 - **COMP-10** In an artifact, any value in the `body` may refer to its `data` as `$<name>` or `${<name>}`, with a
   dotted path into it (`$board.applied`, `${item.company}`), alongside interactive components' IDs (COMP-8).
   A value that is exactly one reference takes what it refers to with its type (`"done": "$item.done"` is a
