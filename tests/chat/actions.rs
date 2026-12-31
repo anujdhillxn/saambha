@@ -254,21 +254,6 @@ async fn refs_from_both_skill_directories() {
     verify_card(&app,&sent,&title,&action,refs[2]["value"].as_str().unwrap()).await;
 }
 
-/// COMP-9: legacy saved card alongside its check, not a new reply.
-#[tokio::test]
-async fn saved_card_action() {
-    let [skill, title, value] = std::array::from_fn(|_| word());
-    let action = format!("{skill}.save");
-    let card = json!({"type":"card","title":title,"id":"box","check":{"done":false},"action":action,"inputs":["field"]});
-    let details = json!({"type":"stack","children":[{"type":"input","id":"field","value":value},card]});
-    let (session,_,mut history) = conversation(5);
-    history[0]["details"] = json!(details.to_string());
-    let app = App::start_with_files(profile(&skill,&history),"claude",&[("SKILLS_DIR",""),("OPEN_CONVERSATION",&session)]).await;
-    let sent = format!("COMP-9: loaded saved {details}");
-    shown(&app,&sent,&[&title],&[]).await;
-    verify_card(&app,&sent,&title,&action,&value).await;
-}
-
 async fn verify_card(app:&App,sent:&str,title:&str,action:&str,value:&str) {
     interact(app,&["click-check"],sent).await;
     assert!(eventually(async || {

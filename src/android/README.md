@@ -21,12 +21,12 @@ cd src/android
 ```
 
 Install the appropriate APK in `{mobile,wear}/build/outputs/apk/debug/`.
-The existing application IDs are preserved. Each phone and watch also needs
-PC Remote's own app, signed with the same key as these (debug builds from one
-machine are). Pair in PC Remote once per device: that covers the ports of all
-its apps, Saambha's 8765 included, which each declares as `com.pcremote.PORT`
-in its manifest. Leave Saambha turned on there, then test a command. Without
-PC Remote, or with Saambha turned off in it, the clients say so.
+Each phone and watch also needs PC Remote's own app, signed with the same key
+as these (debug builds from one machine are). Pair in PC Remote once per
+device: that covers the ports of all its apps, Saambha's 8765 included, which
+each declares as `com.pcremote.PORT` in its manifest. Leave Saambha turned on
+there, then test a command. Without PC Remote, or with Saambha turned off in
+it, the clients say so.
 
 The clients POST to `https://127.0.0.1:8765/commands` through the tunnel, so
 Saambha must listen on its default port. The phone speaks its reply locally;
