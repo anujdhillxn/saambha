@@ -14,7 +14,6 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <!-- The desktop port PC Remote's app opens a tunnel to for this app. -->
         <meta-data android:name="com.pcremote.PORT" android:value="8765" />
 
         <activity
