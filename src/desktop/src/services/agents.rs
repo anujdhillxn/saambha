@@ -143,7 +143,7 @@ mod tests {
         let running = Step { note: false, command: None, what: "skill spotify".into(), done: false };
         assert_eq!(*w.agent.steps.lock().unwrap(), [vec![running.clone()], vec![Step { done: true, ..running }, Step { note: true, command: None, what: "You said: Turn strangers away".into(), done: true }]]);
         let exchange = w.services.history.entries().into_iter().find(|e| e.session == task).unwrap();
-        assert_eq!(exchange.steps, ["skill spotify"]);
+        assert_eq!(exchange.steps, ["skill spotify".into()]);
     }
 
     #[tokio::test]

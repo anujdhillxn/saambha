@@ -528,7 +528,7 @@ pub mod tests {
 
         let step = |done| Step { note: false, command: None, what: "skill spotify".into(), done };
         assert_eq!(*w.assistant.steps.lock().unwrap(), [vec![step(false)], vec![step(true), Step { note: true, command: None, what: "You said: play music".into(), done: true }]]);
-        assert_eq!(w.services.history.entries()[0].steps, ["skill spotify"]);
+        assert_eq!(w.services.history.entries()[0].steps, ["skill spotify".into()]);
         assert!(w.services.status.activity().working.is_empty());
     }
 

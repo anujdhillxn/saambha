@@ -3,7 +3,7 @@
 
 use gtk::glib::DateTime;
 
-use crate::agent::{Context, Usage};
+use crate::agent::{Context, ToolUse, Usage};
 use crate::agent::preferences::AutoCompact;
 use crate::history::Entry;
 use crate::ui::theme;
@@ -15,7 +15,7 @@ pub enum Row {
     When(String),
     Said(String),
     /// The steps taken on the way to the reply, and what the run took.
-    Steps(Vec<String>, Option<Usage>),
+    Steps(Vec<ToolUse>, Option<Usage>),
     Reply(String),
     /// A reply's details, and its exchange (to change them by).
     Details(String, i64),

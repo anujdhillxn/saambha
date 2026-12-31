@@ -92,59 +92,129 @@ async fn live_notes_follow_tools_and_conversations() {
     }
 }
 
-async fn point_activity(app: &App, action: &str, target: &str, baseline: &str) -> String {
-    let height = std::cell::RefCell::new(String::new());
+async fn point_activity(app: &App, action: &str, target: &str) {
     let seen = std::cell::RefCell::new(String::new());
     assert!(eventually(async || {
-        let out = desktop(app.pid(), &[action, target, baseline]).await;
-        height.replace(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        let out = desktop(app.pid(), &[action, target]).await;
         seen.replace(format!("{out:?}"));
         out.status.success()
-    }).await, "CHAT-5: expected {action} on {target:?}; when checking wrapping, label must exceed the two-line baseline {baseline:?} and fit its panel or popup; got {seen:?}, screen {:?}", app.on_screen().await);
-    height.into_inner()
+    }).await, "CHAT-44: expected {action} on {target:?}; when checking wrapping, painted lines must match source lines without soft wraps; got {seen:?}, screen {:?}", app.on_screen().await);
 }
 
 async fn copied(app: &App, expected: &str, when: &str) {
     let out = desktop(app.pid(), &["copy-selection"]).await;
     assert_eq!(String::from_utf8_lossy(&out.stdout), expected,
-        "CHAT-5: {when}; dragged across wrapped activity and pressed Ctrl+C; expected original line breaks, got {out:?}");
+        "CHAT-5, CHAT-44: {when}; dragged across unwrapped activity and pressed Ctrl+C; expected original line breaks, got {out:?}");
 }
 
-/// CHAT-5, CHAT-34
+/// CHAT-5, CHAT-34, CHAT-44
 #[tokio::test]
 async fn activity_selection_survives_updates_and_hover_command_is_copyable() {
     let titles = Model::start(Answer::Fail).await;
     let app = streaming(&titles.url).await;
     let here = app.device(HERE);
     let request = tokio::spawn(async move { here.post("/commands", Some(json!({"text":word()}))).await });
-    // Measure two short source lines in each widget, with the same font and padding.
-    let short_note = format!("/tmp/{}\n{}", word(), word());
-    step(&app, 1, 1, 1, "DONE", json!({"text_delta":short_note})).await;
-    let note_height = point_activity(&app, "activity-height", &short_note, "").await;
-    let short_marker = word();
-    let short_line = format!("echo {short_marker}\necho {}", word());
-    let short_tool = json!({"tool_name":"run_command","tool_info":{"name":"run_command",
-        "parameters":{"CommandLine":short_line,"Description":short_marker}}});
-    step(&app, 1, 2, 2, "ACTIVE", short_tool.clone()).await;
-    point_activity(&app, "hover-activity", &short_marker, "").await;
-    let command_height = point_activity(&app, "activity-height", &short_line, "").await;
-    step(&app, 1, 3, 2, "DONE", short_tool).await;
-
     let note = format!("/tmp/{}\n{}", word().repeat(36), word());
-    step(&app, 1, 4, 3, "DONE", json!({"text_delta":note})).await;
-    point_activity(&app, "drag-activity", &note, &note_height).await;
+    step(&app, 1, 1, 1, "DONE", json!({"text_delta":note})).await;
+    point_activity(&app, "hover-activity", &note).await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    point_activity(&app, "drag-activity", &note).await;
 
     let marker = word();
     let line = format!("echo {marker} {}\necho {}", word().repeat(36), word());
     let tool = json!({"tool_name":"run_command","tool_info":{"name":"run_command",
         "parameters":{"CommandLine":line,"Description":marker}}});
-    step(&app, 1, 5, 4, "ACTIVE", tool.clone()).await;
+    step(&app, 1, 2, 2, "ACTIVE", tool.clone()).await;
     assert!(eventually(async || app.on_screen().await.iter().any(|s| s.contains(&marker))).await,
         "CHAT-5: sent {tool}; expected live command description; got {:?}", app.on_screen().await);
     copied(&app, &note, "after a new tool appeared").await;
-    point_activity(&app, "hover-activity", &marker, "").await;
-    point_activity(&app, "drag-activity", &line, &command_height).await;
+    point_activity(&app, "hover-activity", &marker).await;
+    point_activity(&app, "drag-activity", &line).await;
     copied(&app, &line, "after hovering the command description and moving onto the full command").await;
-    point_activity(&app, "wrapped-activity", &line, &command_height).await;
+    point_activity(&app, "visible-activity", &line).await;
     request.abort();
+}
+
+async fn row_copy(app: &App, marker: &str, expected: &str, phase: &str) {
+    app.pointer_away().await;
+    point_activity(app, "hover-activity", marker).await;
+    let case = format!("CHAT-37, CHAT-44: {phase}, hovered {marker:?}, expected row Copy for {expected:?}");
+    assert!(eventually(async || {
+        let labels = app.on_screen().await;
+        labels.iter().any(|s| s == "Copy") && !labels.iter().any(|s|
+            matches!(s.as_str(), "Branch from here" | "Use again" | "Steer" | "Edit" | "Remove"))
+    }).await, "{case} without message actions; saw {:?}", app.on_screen().await);
+    let (target, kind) = if marker == expected { (marker, "row") } else { (expected, "command") };
+    if kind == "command" {
+        point_activity(app, "hover-activity", target).await;
+    }
+    let fade = desktop(app.pid(), &["fade-activity", target, kind]).await;
+    assert!(fade.status.success(),
+        "{case}; expected overflowing {kind} to fade before Copy without ellipsis or horizontal scrolling; got {fade:?}");
+    for action in ["walk-to-button", "click"] {
+        let out = desktop(app.pid(), &[action, "Copy"]).await;
+        assert!(out.status.success(), "{case}; {action} failed: {out:?}, {:?}", app.on_screen().await);
+    }
+    assert!(eventually(async || messages::clipboard(app, marker) == expected).await,
+        "{case}; clipboard held {:?}", messages::clipboard(app, marker));
+}
+
+/// CHAT-5, CHAT-37, CHAT-44, HIST-1, API-13
+#[tokio::test]
+async fn row_copy_retains_full_command() {
+    let titles = Model::start(Answer::Fail).await;
+    let app = streaming(&titles.url).await;
+    let prompt = word();
+    app.type_in_chat(&prompt).await;
+    let note = format!("/tmp/{}\n{}", word().repeat(36), word());
+    step(&app, 1, 1, 1, "DONE", json!({"text_delta":note})).await;
+    let marker = word();
+    let line = format!("echo {marker} {}\necho {}", word().repeat(36), word());
+    let tool = json!({"tool_name":"run_command","tool_info":{"name":"run_command",
+        "parameters":{"CommandLine":line,"Description":marker}}});
+    step(&app, 1, 2, 2, "ACTIVE", tool.clone()).await;
+    row_copy(&app, &marker, &line, "live").await;
+    row_copy(&app, &note, &note, "live note").await;
+    step(&app, 1, 3, 2, "DONE", tool).await;
+    let answer = word();
+    let response = json!({"say":word(),"reply":{"type":"text","text":answer}});
+    step(&app, 1, 4, 3, "DONE", json!({"text_delta":response.to_string()})).await;
+    finish(&app, 1, 5, &response).await;
+    shown(&app, &prompt, &[&answer], &["Stop"]).await;
+    let session = app.history()[0]["session"].as_str().unwrap().to_owned();
+    completed_copy(&app, &session, &marker, &line, "completed").await;
+    let app = app.restart(&[("OPEN_CONVERSATION", &session)]).await;
+    shown(&app, &prompt, &[&answer], &["Stop"]).await;
+    completed_copy(&app, &session, &marker, &line, "after restart").await;
+}
+
+async fn completed_copy(app: &App, session: &str, marker: &str, line: &str, phase: &str) {
+    let path = format!("/conversations/{session}/exchanges");
+    let (status, page) = app.device(HERE).get(&path).await;
+    let exchange = &page["entries"][0];
+    assert!(exchange["steps"].as_array().is_some_and(|s| s.len() == 1 && s[0].as_str().is_some_and(|v| v.contains(marker)))
+        && exchange["step_commands"] == json!([line]),
+        "API-13, HIST-1: {phase} GET {path}, expected description {marker} aligned with command {line:?}; got {status} {page}");
+    let _ = desktop(app.pid(), &["click-prefix", "1 step"]).await;
+    row_copy(app, marker, line, phase).await;
+}
+
+/// HIST-1, CHAT-44, CHAT-37, API-13
+#[tokio::test]
+async fn description_only_history_copies_the_original_step() {
+    let session = word();
+    let description = format!("Read /tmp/{}", word().repeat(36));
+    let answer = word();
+    let history = json!({"session":session,"time":1700000000,"said":word(),"reply":answer,
+        "steps":[description]});
+    let app = App::start("claude", &[("OPEN_CONVERSATION", &session)], &[history]).await;
+    shown(&app, &session, &[&answer], &[]).await;
+    let path = format!("/conversations/{session}/exchanges");
+    let (status, page) = app.device(HERE).get(&path).await;
+    let exchange = &page["entries"][0];
+    assert!(exchange["steps"] == json!([description])
+        && exchange.get("step_commands").is_none_or(|v| v == &json!([null])),
+        "API-13, HIST-1: GET {path} expected {description:?} with absent commands or [null], got {status} {page}");
+    let _ = desktop(app.pid(), &["click-prefix", "1 step"]).await;
+    row_copy(&app, &description, &description, "description-only history").await;
 }

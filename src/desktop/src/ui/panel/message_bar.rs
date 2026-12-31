@@ -3,16 +3,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
 use crate::ui::icon;
-use super::widgets::{clear, icon_button};
-
-/// How long *Copy* shows it copied.
-const COPIED: Duration = Duration::from_millis(1200);
+use super::widgets::{clear, copy, icon_button};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Kind {
@@ -274,9 +270,7 @@ impl MessageBar {
     }
 
     fn copy(&self, message: &Message, button: &gtk::Button) {
-        self.pane.clipboard().set_text(&(self.text)(message));
-        button.set_child(Some(&icon::new(icon::DONE)));
-        glib::timeout_add_local_once(COPIED, glib::clone!(#[weak] button, move || button.set_child(Some(&icon::new(icon::COPY)))));
+        copy(button, &(self.text)(message));
     }
 }
 

@@ -116,8 +116,8 @@ pub const EDGE: i32 = SPACE_XL;
 pub const GAP: i32 = SPACE_M;
 /// How far in an agent's task is listed from the conversation that started it.
 pub const NEST: i32 = SPACE_L;
-/// How far from its right edge a sidebar title too long for its row fades out.
-pub const TITLE_FADE: i32 = 2 * SPACE_XL;
+/// How far from its right edge a line too long for its place fades out.
+pub const LINE_FADE: i32 = 2 * SPACE_XL;
 pub const ICON: i32 = 16;
 /// A sidebar row's time line, as tall as the controls revealed on it, so revealing them keeps the row's height.
 pub const ROW_CONTROL: i32 = ICON + 2 * SPACE_XXS;

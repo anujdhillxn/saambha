@@ -1,18 +1,21 @@
 //! The chat panel's own widgets: its header bars, buttons and menu items, the context bar, and the
-//! messages and steps in a conversation.
+//! messages in a conversation.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{glib, pango};
 use json_blocks_gtk::{markdown, tooltip};
 
-use crate::agent::Usage;
 use crate::ui::chat;
 use crate::ui::icon;
 use crate::ui::theme;
 use crate::ui::working;
+
+/// How long a *Copy* button shows it copied.
+const COPIED: Duration = Duration::from_millis(1200);
 
 /// A bubble's widest, roughly, in characters.
 const BUBBLE_CHARS: i32 = 40;
@@ -188,6 +191,13 @@ pub(super) fn icon_button(strokes: icon::Strokes, tooltip: &str) -> gtk::Button 
     gtk::Button::builder().child(&icon::new(strokes)).css_classes(["icon"]).tooltip_text(tooltip).build()
 }
 
+/// Copies [text], as [button], a *Copy* button, then shows.
+pub(super) fn copy(button: &gtk::Button, text: &str) {
+    button.clipboard().set_text(text);
+    button.set_child(Some(&icon::new(icon::DONE)));
+    glib::timeout_add_local_once(COPIED, glib::clone!(#[weak] button, move || button.set_child(Some(&icon::new(icon::COPY)))));
+}
+
 /// A working indicator that, if [stoppable], fades into a stop button under the pointer, and stays one once it's
 /// clicked; otherwise the pointer passes through it.
 pub(super) fn working_or_stop(stoppable: bool) -> gtk::Button {
@@ -207,48 +217,6 @@ pub(super) fn working_or_stop(stoppable: bool) -> gtk::Button {
     }));
     button.add_controller(hover);
     button
-}
-
-/// A reply's [steps], folded into one line that opens to list them.
-pub(super) fn taken(steps: &[String], usage: Option<&Usage>) -> gtk::Expander {
-    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(theme::SPACE_XS).margin_top(theme::SPACE_S).build();
-    for what in steps {
-        list.append(&step(what));
-    }
-    let count = match steps.len() {
-        1 => "1 step".to_string(),
-        n => format!("{n} steps"),
-    };
-    // the count on the left, how long the run took on the right, with the rest of what it took on hover
-    let label = gtk::Box::builder().hexpand(true).build();
-    label.append(&gtk::Label::builder().label(count).hexpand(true).xalign(0.0).build());
-    if let Some(usage) = usage {
-        label.append(&gtk::Label::builder().label(chat::duration(usage)).tooltip_text(chat::took(usage)).build());
-    }
-    gtk::Expander::builder().label_widget(&label).child(&list).css_classes(["steps"]).build()
-}
-
-/// A step taken, folded away with the others of its reply.
-fn step(what: &str) -> gtk::Box {
-    let row = gtk::Box::builder().spacing(theme::GAP).build();
-    row.append(&step_mark(true));
-    let text = fitted(gtk::Label::builder().label(what).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
-    tooltip::set(&text, what);
-    row.append(&text);
-    row
-}
-
-/// A step's mark: a check once it's done, the working indicator while it runs. All share one width, so the
-/// steps' text lines up.
-pub(super) fn step_mark(done: bool) -> gtk::CenterBox {
-    let mark: gtk::Widget = match done {
-        true => icon::new(icon::DONE).upcast(),
-        false => working::indicator().upcast(),
-    };
-    if done {
-        mark.add_css_class("done");
-    }
-    gtk::CenterBox::builder().center_widget(&mark).width_request(theme::ICON).valign(gtk::Align::Start).build()
 }
 
 /// A background command being watched: a working indicator that turns into a stop button on hover, beside the
