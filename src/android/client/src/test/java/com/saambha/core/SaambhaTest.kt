@@ -76,6 +76,13 @@ class SaambhaTest {
         assertEquals(0, desktop.requestCount)
     }
 
+    // ANDROID-2
+    @Test fun waitsForTheReplyWithoutALimit() {
+        val client = tunnelClient(Tunnel(), trusting(ca.certificate.encoded))
+        assertEquals(0, client.readTimeoutMillis)
+        assertEquals(0, client.callTimeoutMillis)
+    }
+
     @Test fun failuresAndRedirectsAreErrors() {
         serveAs("127.0.0.1")
         for (status in listOf(500, 307)) {

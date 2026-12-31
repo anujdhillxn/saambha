@@ -60,7 +60,7 @@ internal fun tunnelClient(sockets: SocketFactory, trust: X509TrustManager): OkHt
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false) // a command sent twice could run twice
-        .readTimeout(130, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.SECONDS) // none: a command can take days, and hanging up cancels it
         .build()
 }
 
