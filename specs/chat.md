@@ -40,8 +40,9 @@
   Live activity follows CHAT-44. Incoming updates preserve selections in text that remains present.
 - **CHAT-44** Live activity (including notes and paths) and the expanded steps of completed turns
   have selectable, copyable text. Long lines do not wrap or widen the panel. Hovering a command
-  description reveals its full command without a click. Overflowing text, including in the hover
-  view, is readable by horizontal scrolling without soft wraps. The command stays visible while
+  description shows the command without a click. Overflowing lines, including in the hover view,
+  fade smoothly into the background at the right edge like conversation titles, before any Copy
+  button, without ellipses, wrapping or horizontal scrolling. The command stays visible while
   moving onto it and while selecting or copying it.
   Hovering a row shows a keyboard-accessible *Copy* button fixed at its right edge without shifting
   the layout. It stays reachable while moving to the button or the command view. One click copies
