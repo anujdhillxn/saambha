@@ -322,6 +322,7 @@ paths:
                             properties:
                               note: { type: boolean }
                               what: { type: string }
+                              command: { type: string, description: Full command for a live command step. }
                               done: { type: boolean }
                   drafts:
                     type: object
