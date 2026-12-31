@@ -27,7 +27,7 @@ import com.pcremote.core.ThemeColors
 import kotlin.concurrent.thread
 
 /**
- * Shows only a spinner while connecting to the saambha server (scan + pair if needed); pull down
+ * Shows only a spinner while connecting to the saambha server; pull down
  * to retry if that fails. Then: tap the mascot, speak (the phone's own speech recognition), and the
  * words go to saambha. The reply is shown and spoken on the phone.
  */

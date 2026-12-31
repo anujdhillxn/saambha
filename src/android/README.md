@@ -1,9 +1,10 @@
 # Saambha Android
 
 The phone and Wear OS clients for the Saambha desktop API. The client module
-owns the HTTPS requests, the command payload and reply handling. PC Remote
-supplies discovery, pairing and the SSH tunnel. These clients have no mouse
-controls.
+owns the HTTPS requests, the command payload and reply handling. The PC Remote
+app on the same device holds its key, finds and pairs with the desktop, and
+supplies the SSH tunnel; its library connects the clients to it. These clients
+have no mouse controls.
 
 Use JDK 17 and Android SDKs 34 and 35. Clone pc-remote next to this
 repository, or supply `-PpcRemoteDir=/path/to/pc-remote` to Gradle. The
@@ -20,8 +21,13 @@ cd src/android
 ```
 
 Install the appropriate APK in `{mobile,wear}/build/outputs/apk/debug/`.
-The existing application IDs are preserved. Pair each device with PC Remote
-and approve its tunnel to the desktop's port 8765, then test a command. The
-clients POST to `https://127.0.0.1:8765/commands` through the tunnel, so
+The existing application IDs are preserved. Each phone and watch also needs
+PC Remote's own app, signed with the same key as these (debug builds from one
+machine are). Pair in PC Remote once per device: that covers the ports of all
+its apps, Saambha's 8765 included, which each declares as `com.pcremote.PORT`
+in its manifest. Leave Saambha turned on there, then test a command. Without
+PC Remote, or with Saambha turned off in it, the clients say so.
+
+The clients POST to `https://127.0.0.1:8765/commands` through the tunnel, so
 Saambha must listen on its default port. The phone speaks its reply locally;
 watch commands request desktop speech.

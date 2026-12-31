@@ -24,7 +24,7 @@ import com.saambha.core.Saambha
 import kotlin.concurrent.thread
 
 /**
- * Shows only a spinner while connecting (scan + pair if needed); pull down to retry if that fails.
+ * Shows only a spinner while connecting; pull down to retry if that fails.
  * Once connected it opens speech input, sends the words to saambha, and shows the reply.
  */
 class MainActivity : Activity() {
