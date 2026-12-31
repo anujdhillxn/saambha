@@ -1,40 +1,11 @@
 //! A component as the host keeps it, in JSON, and what using it changes there.
 
-use serde::Deserialize;
-use serde_json::Value;
-
 use crate::component::{Component, Slot};
 use crate::tree::TOO_DEEP;
 
 /// The component [json] holds, if any.
 pub fn from_json(json: &str) -> Option<Component> {
-    serde_json::from_str(json).ok().or_else(|| from_older(json))
-}
-
-/// The component [json] holds, kept when a card's "action" and "inputs" were beside its "check".
-fn from_older(json: &str) -> Option<Component> {
-    Component::deserialize(updated(serde_json::from_str(json).ok()?)).ok()
-}
-
-/// A component's JSON [root], however long it's been kept, as it's written today.
-pub fn updated(mut root: Value) -> Value {
-    let mut pending = vec![&mut root];
-    while let Some(value) = pending.pop() {
-        match value {
-            Value::Object(object) => {
-                // Text under this name is a field's.
-                if object.get("check").is_some_and(Value::is_object) {
-                    for name in ["action", "inputs"] {
-                        if let Some(its) = object.remove(name) { object["check"][name] = its; }
-                    }
-                }
-                pending.extend(object.values_mut());
-            }
-            Value::Array(items) => pending.extend(items),
-            _ => {}
-        }
-    }
-    root
+    serde_json::from_str(json).ok()
 }
 
 /// Plain text for clients that cannot draw the components in [json].
@@ -114,21 +85,6 @@ mod tests {
 
     use super::*;
     use crate::testing;
-
-    // COMP-9
-    #[test]
-    fn a_message_kept_with_a_cards_action_beside_its_check_has_it_in_it() {
-        let card = |rest: &str| format!(r#"{{"type":"card","title":"A","fields":{{"action":"x","check":"y"}},{rest}}}"#);
-        let within = |card: &str| format!(r#"{{"type":"stack","direction":"vertical","children":[{{"type":"list","items":["x",{card}]}},{{"type":"ref","to":"x","snapshot":{card}}}]}}"#);
-        let now = within(&card(r#""id":"a","check":{"done":false,"action":"jobs.mark","inputs":["a"]}"#));
-
-        let older = from_json(&within(&card(r#""id":"a","check":{"done":false},"action":"jobs.mark","inputs":["a"]"#)));
-
-        assert!(older.is_some());
-        assert_eq!(older, from_json(&now));
-        let ticked = set_done(r#"{"type":"card","title":"A","check":{"done":false},"action":"jobs.mark"}"#, &[], true);
-        assert_eq!(ticked.as_deref(), Some(r#"{"type":"card","title":"A","check":{"done":true,"action":"jobs.mark"}}"#));
-    }
 
     #[test]
     fn a_slot_is_refilled_in_place() {

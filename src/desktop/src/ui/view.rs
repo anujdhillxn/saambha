@@ -65,7 +65,7 @@ impl ArtifactPage {
             Some(older) => (older.title, older.subtitle, older.body, older.data, older.version),
             None => (latest.title, latest.subtitle, latest.body, latest.data, latest.version),
         };
-        let body = json_blocks::Layout::new(json_blocks::saved::updated(body));
+        let body = json_blocks::Layout::new(body);
         let data = json_blocks::Definitions::read(&data, &body).inspect_err(|why| log::warn!("Can't read the data of the artifact {}: {why}", latest.slug)).ok()?;
         Some(ArtifactPage { slug: latest.slug, title, subtitle, body, data, version, versions: latest.versions })
     }

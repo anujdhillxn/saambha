@@ -520,29 +520,6 @@ async fn switching_rapidly_shows_the_last_pick_once() {
         "{what}; expected last pick to stay shown once (indices in {replies:?}); saw {:?}", app.on_screen().await);
 }
 
-/// HIST-2
-#[tokio::test]
-async fn v1_upgrades_in_place_with_uncheckpointed_history() {
-    let seeded = exchanges(18);
-    let work = prepare_work(&seeded);
-    let dir = work.path().join(".local/share/saambha");
-    std::fs::create_dir_all(&dir).unwrap();
-    let new = dir.join("saambha.sqlite3");
-    let source = work.path().join(HISTORY_DATABASE);
-    let db = rusqlite::Connection::open(&source).unwrap();
-    db.execute_batch("DROP TABLE task_runs; DROP TABLE tasks; ALTER TABLE exchanges DROP COLUMN session_point; DROP TABLE artifact_versions; DROP TABLE artifacts; PRAGMA user_version=1;
-        PRAGMA journal_mode=WAL; UPDATE exchanges SET reply='pending' WHERE id=(SELECT max(id) FROM exchanges);").unwrap();
-    let expected = read_history(&source);
-    for suffix in ["", "-wal", "-shm"] {
-        std::fs::copy(work.path().join(format!("{HISTORY_DATABASE}{suffix}")), dir.join(format!("saambha.sqlite3{suffix}"))).unwrap();
-    }
-    drop(db);
-    let what = "v1 saambha.sqlite3 with last reply in WAL";
-    let _app = start(work, &[("DATABASE", "")], what).await;
-    assert_eq!(schema_problem(&new), None, "HIST-2: {what}; expected migrated v5 saambha.sqlite3");
-    check_kept("HIST-2", what, &expected, &read_history(&new));
-}
-
 /// HIST-1
 #[tokio::test]
 async fn database_overrides_default_path() {
@@ -558,56 +535,25 @@ async fn database_overrides_default_path() {
         "HIST-1: with a populated default database, expected SAAMBHA_DATABASE reply {}, saw {:?}", seeded[0]["reply"], _app.on_screen().await);
 }
 
-/// HIST-1, HIST-2, ART-1, ART-2
+/// HIST-2
 #[tokio::test]
-async fn v2_keeps_every_revision_and_history() {
-    migrate(2).await;
-}
-
-/// HIST-1, HIST-2
-#[tokio::test]
-async fn v3_keeps_every_revision_and_history() {
-    migrate(3).await;
-}
-
-/// HIST-1, HIST-2
-#[tokio::test]
-async fn v4_keeps_every_revision_and_history() {
-    migrate(4).await;
-}
-
-async fn migrate(version:u8) {
-    let seeded = exchanges(5);
-    let work = prepare_work(&seeded);
-    let path = work.path().join(HISTORY_DATABASE);
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("DROP TABLE task_runs; DROP TABLE tasks; PRAGMA user_version=4;").unwrap();
-    if version<4 { db.execute_batch("ALTER TABLE exchanges DROP COLUMN session_point; PRAGMA user_version=3;").unwrap(); }
-    if version==2 { db.execute_batch("ALTER TABLE artifact_versions DROP COLUMN data_json;
-        CREATE INDEX artifact_versions_latest ON artifact_versions(slug,version DESC);
-        PRAGMA user_version=2;").unwrap(); }
-    let slug = word();
-    db.execute("INSERT INTO artifacts VALUES (?,2,123)", [&slug]).unwrap();
-    let titles = [word(),word()];
-    for (i,title) in titles.iter().enumerate() {
-        db.execute("INSERT INTO artifact_versions(slug,version,title,subtitle,body_json,created_at) VALUES (?,?,?,'',?,123)",
-            rusqlite::params![slug,i+1,title,json!({"type":"text","text":title}).to_string()]).unwrap();
-    }
-    let data=if version>=3 {json!({"note":word()})} else {json!({})};
-    if version>=3 {
-        db.execute("UPDATE artifact_versions SET data_json=?", [data.to_string()]).unwrap();
-    }
-    drop(db);
-    let app = start(work,&[],&format!("v{version} with two revisions")).await;
-    assert_eq!(schema_problem(&path),None,"HIST-2: expected v{version} {slug} migrated to v5");
-    let unknown=rusqlite::Connection::open(&path).unwrap()
-        .query_row("SELECT count(*) FROM exchanges WHERE session_point=''",[],|r|r.get::<_,usize>(0));
-    assert!(matches!(unknown,Ok(n) if n==seeded.len()),
-        "HIST-2: expected all {} v{version} exchanges to have unknown session points, got {unknown:?}",seeded.len());
-    check_kept("HIST-2",&format!("v{version} migration"),&seeded,&read_history(&path));
-    for (suffix,title) in [("/versions/1",&titles[0]),("/versions/2",&titles[1]),("",&titles[1])] {
-        let (status,got) = app.device(HERE).get(&format!("/artifacts/{slug}{suffix}")).await;
-        assert!(status==200 && got["title"]==*title && got["body"]["text"]==*title && got["data"]==data,
-            "HIST-2 ART-2: migrated {slug}{suffix}; expected 200, {title} and data {data}; got {status} {got}");
+async fn older_history_schemas_stop_startup() {
+    for version in 1..=4 {
+        let work = prepare_work(&exchanges(5));
+        let path = work.path().join(HISTORY_DATABASE);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE task_runs; DROP TABLE tasks;").unwrap();
+        if version < 4 {
+            db.execute_batch("ALTER TABLE exchanges DROP COLUMN session_point;").unwrap();
+        }
+        if version == 1 {
+            db.execute_batch("DROP TABLE artifact_versions; DROP TABLE artifacts;").unwrap();
+        } else if version == 2 {
+            db.execute_batch("ALTER TABLE artifact_versions DROP COLUMN data_json;
+                CREATE INDEX artifact_versions_latest ON artifact_versions(slug,version DESC);").unwrap();
+        }
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        refused(&format!("started with a populated v{version} history database"), std::fs::read(path).unwrap()).await;
     }
 }
