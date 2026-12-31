@@ -29,3 +29,12 @@ where you can inspect SSH forwarding logs and swap the API certificate.
    For each, speak a fresh command. Confirm the SSH forward opens but TLS
    fails before any HTTP request reaches the API. Restore the original
    certificate and repeat step 2 to confirm recovery.
+
+5. **ANDROID-2:** Set the desktop agent timeout to 10 minutes. On each
+   device, speak “Wait four minutes, then reply with [phrase]”. Time the
+   command at the desktop and confirm the agent stays active for over
+   three minutes and finishes before the timeout. If it replies too early,
+   repeat with a longer task. Without retrying, check that the app keeps
+   waiting past three minutes with no timeout or error and shows the
+   eventual desktop reply. Verify speech as in step 2. Restore the previous
+   agent timeout after testing both devices.
