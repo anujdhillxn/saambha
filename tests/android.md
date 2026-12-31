@@ -1,17 +1,31 @@
 # Android and Wear OS device checks
 
-The phone/watch case in e2e.rs starts at the desktop HTTPS endpoint. It
-doesn't exercise PC Remote, microphone input, client UI or device audio.
+Reuse the loopback TLS and phone/watch command tests in e2e.rs for the
+desktop endpoint. They don't check the SSH route, Android TLS validation,
+microphone, client UI or device audio.
 
-Run on both a phone and a watch with the desktop voice enabled. Use a quiet
-desktop, audible outputs and a new random phrase for each attempt.
+Run on both a phone and a watch with desktop voice enabled, audible outputs
+and a new random phrase for each attempt. Use a disposable paired desktop
+where you can inspect SSH forwarding logs and swap the API certificate.
 
-1. **ANDROID-1:** Pair PC Remote with the desktop. Enable only the Saambha
-   grant, leaving Air Mouse unavailable. Inspect the app's screens and menus,
-   including the reply screen below: expect no pointer controls.
-2. **ANDROID-1, ANDROID-2:** Speak “Repeat [phrase]” into the app. Check the
-   paired desktop chat for that command. Compare the reply shown in the app
-   with the desktop reply. On phone, listen for the reply on the phone and
-   silence on the desktop. On watch, listen for the reply on the desktop.
-3. **ANDROID-1:** Revoke the Saambha grant and try a fresh phrase. Expect
-   no new command at the desktop. Restore the grant and repeat step 2.
+1. **ANDROID-1:** Pair PC Remote and approve the Saambha SSH tunnel only.
+   Keep Air Mouse unavailable. Check all app screens and menus, including
+   the reply screen below, for the absence of pointer controls.
+2. **ANDROID-1, ANDROID-2:** Speak “Repeat [phrase]”. Confirm the SSH forward
+   targets desktop 127.0.0.1:8765 and the app sends HTTPS POST /commands
+   directly through it to the desktop API, without a relay service. Check
+   the phrase in desktop chat and compare the app reply with the desktop
+   reply. On phone, expect phone speech and desktop silence. On watch,
+   expect desktop speech.
+3. **ANDROID-1:** Revoke tunnel approval, disconnect existing sessions and
+   try another phrase. Expect no command at the desktop. Restore approval
+   and repeat step 2.
+4. **ANDROID-1:** Keep SSH approved and the paired CA unchanged. Force a new
+   TLS connection for each trial. Present otherwise valid API certificates:
+   - Correct hostname, signed by a different CA trusted by the device OS.
+   - Signed by the paired desktop CA, but with SANs excluding the TLS host
+     (e.g. only DNS:wrong.invalid).
+
+   For each, speak a fresh command. Confirm the SSH forward opens but TLS
+   fails before any HTTP request reaches the API. Restore the original
+   certificate and repeat step 2 to confirm recovery.
