@@ -2,20 +2,29 @@
 
 Because having bloated software is no longer an excuse in the era of AI.
 
-Saambha is a highly optimized agentic harness for the Linux desktop: a single native Rust process that drives agents, their tools and skills, background subtasks and voice, and idles at 21 MB of memory and 0% CPU. Talk to it or type to it—it opens apps, plays music, tweaks settings, sets reminders, answers questions, and learns new skills as you go.
+Saambha is a native Rust AI assistant and agent harness for Linux: rich interactive chat, live dashboards, scheduled tasks, background agents, and local voice in a single process idling at 21 MB of memory and 0% CPU. Talk to it, type to it, or switch to a Saambha running on another machine over SSH.
+
+![Saambha chat with live tool steps, charts, cards, and interactive choices](docs/images/chat.png)
 
 ## What it does
 
-- **Always a click or key away.** A small dot floats above your windows. Click it for chat, pop it out into a window (`F11` for fullscreen), or press `Super+C` to speak.
-- **Local voice, only when you use it.** Speech-to-text (`whisper.cpp`) and speech output (`piper`) start for each turn and exit when done—nothing sits around burning CPU.
-- **Bring any AI.** Run Saambha's built-in agent with local models via Ollama, or plug in [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google/docs/cli), or [Codex CLI](https://developers.openai.com/codex/cli). Switch harnesses, models, or effort mid-conversation and carry your history across.
-- **Hands work to other agents.** Subtasks run in the background in conversations of their own and report back when done. A repo can define its own agents, each limited to the paths it may read and change, working in a sandboxed copy.
-- **Keeps what's worth keeping.** Artifacts are live boards and documents of their own, in the chat's sidebar: an agent or a script writes them with `saambha artifacts`, every version can be brought back, and each has chats of its own beside it to ask for changes in, or conversations you link to it.
-- **Learns new skills.** Skills are plain folders with a `SKILL.md` in your own git repo—or just ask Saambha to learn something and it writes the skill itself.
+- **Always a click or key away.** A small dot floats above your windows—click it for chat, pop it out into a window (`F11` for fullscreen), or press `Super+C` to speak (local `whisper.cpp` and `piper` run only while you use them).
+- **Bring any AI, on any machine.** Use local models via Ollama or plug in [Claude Code](https://claude.com/claude-code), [Antigravity CLI](https://antigravity.google/docs/cli), or [Codex CLI](https://developers.openai.com/codex/cli). Switch harnesses, models, or effort mid-conversation, branch or steer runs in flight, and switch between local and remote machines over SSH from the header.
+- **Rich UI & live artifacts.** Replies stream live with charts, tables, cards, checklists, forms, and clickable choices—and you can keep live, versioned dashboards and documents in the sidebar with dedicated side chats right beside them.
+- **Autonomous background work.** Run scheduled tasks on a timer, watch long-running commands until they finish, or hand work to background subtasks and sandboxed repo agents.
+- **Learns new skills.** Add skills as plain folders in your own git repo—with interactive actions and live data—or ask Saambha to learn something and it writes the skill itself.
+
+### Live artifacts & side chats
+
+![Versioned Homelab Monitor artifact with KPI cards, bar chart, formatted table, and dedicated side chat](docs/images/artifact.png)
+
+### Scheduled tasks & autonomous runs
+
+![Scheduled tasks view showing daily bug-hunt schedule, Run now control, and run history](docs/images/tasks.png)
 
 ## Optimized end to end
 
-Saambha runs all day, so its launch time, memory, idle CPU and wakeups are all kept to a minimum. Measured on the same Linux machine (installed binary/package size, launch-to-ready time, and idle PSS memory, CPU, wakeups/s, threads, and open files after settling for 10 seconds—Saambha left alone on the desktop, each CLI sitting at its prompt without user MCP servers):
+Saambha runs all day, so launch time, memory, idle CPU, and wakeups are kept to a minimum. Measured on the same Linux machine after settling for 10 seconds idle:
 
 | | Saambha (builtin) | Claude Code | Codex CLI | Antigravity CLI | pi |
 |---|---|---|---|---|---|
@@ -37,31 +46,19 @@ Download the `.deb` (Ubuntu / Pop!_OS 24.04, amd64) or `.tar.gz` (x86-64) from [
 sudo apt install ./saambha_0.1_amd64.deb
 ```
 
-Launch Saambha from your applications menu (or run `saambha`). First launch walks you through picking an AI harness, voice devices, and login startup; everything else is in **Settings** (the gear icon).
+Launch Saambha from your applications menu or run `saambha`. First launch walks you through picking an AI harness, voice devices, and login startup.
 
-### Use a Saambha running elsewhere
+### Remote machines
 
-Switch between machines from the host button in the chat's header, which shows the active host (your computer’s hostname when local). Choose **+ Add host** and enter an SSH destination (`[user@]host`), with a name, port or program there if you like, then pick it. Everything shown is then that machine's, till you pick another; those you add are kept for next time. If one can't be reached, a message says why and the one shown stays.
-
-It needs Saambha installed there and SSH access with a key, to a host `ssh` already knows (connect once in a terminal first). It starts the server there if it isn't running, which goes on when you switch away or quit, and reconnects by itself when the connection drops.
-
-To show the Saambha on another machine from the start, and run nothing else on this one:
+Switch between machines from the host button in the header bar (**+ Add host**)—Saambha starts the remote server over SSH if needed and reconnects automatically—or launch straight into one:
 
 ```bash
 saambha --ssh <[user@]host>
 ```
 
-Add `--remote-port <port>` or `--remote-bin <path>` if Saambha's port or program there isn't the usual one, and `--ssh-bin <path>` for an `ssh` of your own.
-
-For a server you reach some other way, give its address and a copy of its `ca.pem`:
-
-```bash
-saambha --connect https://localhost:8766 --ca ca.pem
-```
+See [CLI & headless server](docs/cli.md) for headless servers, custom SSH flags, and direct `--connect` setups.
 
 ### Build from source
-
-Contributors can install missing dependencies, build, and start the desktop app with:
 
 ```bash
 ./dev-setup.sh
@@ -69,5 +66,5 @@ Contributors can install missing dependencies, build, and start the desktop app 
 
 ## Docs
 
-- [CLI & headless server](docs/cli.md) — running `saambha server`, building without GTK (`--no-default-features`), and all CLI subcommands.
-- [Local HTTPS API](docs/api.md) — endpoints, loopback TLS auth, and OpenAPI schema reference.
+- [CLI & headless server](docs/cli.md) — `saambha server`, headless builds, remote options, and all CLI subcommands.
+- [Local HTTPS API](docs/api.md) — endpoints, loopback TLS auth, and OpenAPI schema.

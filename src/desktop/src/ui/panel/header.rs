@@ -90,7 +90,7 @@ impl Component<Bar> for Header {
         let (host, ()) = self.hosts.build(scope);
         let controls = [icon_button(icon::MINIMIZE, "Minimize"), icon_button(icon::MAXIMIZE, "Maximize"), icon_button(icon::QUIT, "Close the window")];
         let mut parts: Vec<gtk::Widget> = vec![list_button.clone().upcast(), named.upcast(), restore.clone().upcast(), versions.clone().upcast(),
-            chat.clone().upcast(), host, doing.clone().upcast(), pop.clone().upcast(), close.clone().upcast()];
+            host, doing.clone().upcast(), chat.clone().upcast(), pop.clone().upcast(), close.clone().upcast()];
         parts.extend(controls.iter().map(|button| button.clone().upcast()));
         let header = bar(&parts);
         let [minimize, maximize, quit] = &controls;
