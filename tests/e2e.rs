@@ -10,16 +10,43 @@ use support::{App, HERE, LAN, eventually, running};
 
 const HARNESSES: [&str; 2] = ["agy", "claude"];
 
-/// API-1, API-2
+/// API-1, API-2, API-8, API-9
 #[tokio::test]
-async fn only_clients_trusting_our_ca_on_localhost_can_connect() {
+async fn local_api_access_errors_and_restart() {
     let app = App::start("claude", &[], &[]).await;
+    let local = app.device(HERE);
 
-    assert!(reqwest::get(format!("{}/status", app.url)).await.is_err()); // the system's trust store only
-    assert_eq!(app.device(HERE).get("/status").await.0, StatusCode::OK);
+    let result = reqwest::get(format!("{}/status", app.url)).await;
+    assert!(result.is_err(), "API-1: GET /status with system trust only; expected TLS failure, got {result:?}");
+    assert_eq!(local.get("/status").await.0, StatusCode::OK, "API-1: trusted local GET /status should succeed");
     assert_loopback_listener(&app);
     // API-2: non-localhost peers are refused.
-    assert_eq!(app.device(LAN).get("/status").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(app.device(LAN).get("/status").await.0, StatusCode::FORBIDDEN,
+        "API-2: LAN GET /status should be refused");
+
+    let path = format!("/{}", support::word());
+    let (status, reply) = local.get(&path).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "API-8: GET {path}; expected 404, got {status} {reply}");
+    for path in ["/command", "/watch", "/reset", "/subtasks", "/subtasks/continue"] {
+        let body = json!({"text": support::word(), "parent": support::word()});
+        let (status, reply) = local.post(path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "API-8: POST {path} {body}; expected removed route 404, got {status} {reply}");
+    }
+    let body = json!({"speak": "none"});
+    let (status, reply) = local.post("/commands", Some(body.clone())).await;
+    let detail = reply["detail"].as_str().unwrap_or_default().to_lowercase();
+    // Ignore punctuation and filler words in e.g. “missing field `text`” or “text is required”.
+    let words: Vec<_> = detail.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|w| !matches!(*w, "" | "the" | "field" | "is" | "a")).collect();
+    let missing_text = words.windows(2).any(|pair| matches!(pair,
+        ["missing" | "required", "text"] | ["text", "missing" | "required"]));
+    assert!(status == StatusCode::UNPROCESSABLE_ENTITY && missing_text,
+        "API-8: POST /commands {body}; expected 422 with detail explaining missing text, got {status} {reply}");
+
+    let body = json!({"args": []});
+    let (status, reply) = local.post("/restart", Some(body.clone())).await;
+    assert!(status == StatusCode::OK && reply["ok"] == true,
+        "API-9: local POST /restart {body}; expected 200 and ok=true, got {status} {reply}");
 }
 
 /// API-3, API-4, ANDROID-1, ANDROID-2 (desktop endpoint only; see android.md)
@@ -244,39 +271,4 @@ fn assert_loopback_listener(app: &App) {
     let localhost = u32::from_ne_bytes(HERE);
     assert_eq!(listeners, [format!("{localhost:08X}:{port:04X}")],
         "API-2: started on port {port}; expected only 127.0.0.1; /proc listeners: {listeners:?}");
-}
-
-/// API-8
-#[tokio::test]
-async fn unknown_path_and_invalid_command_explain_the_error() {
-    let app = App::start("claude", &[], &[]).await;
-    let local = app.device(HERE);
-    let path = format!("/{}", support::word());
-    let (status, reply) = local.get(&path).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "API-8: GET {path}; expected 404, got {status} {reply}");
-    for path in ["/command", "/watch", "/reset", "/subtasks", "/subtasks/continue"] {
-        let body = json!({"text": support::word(), "parent": support::word()});
-        let (status, reply) = local.post(path, Some(body.clone())).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "API-8: POST {path} {body}; expected removed route 404, got {status} {reply}");
-    }
-    let body = json!({"speak": "none"});
-    let (status, reply) = local.post("/commands", Some(body.clone())).await;
-    let detail = reply["detail"].as_str().unwrap_or_default().to_lowercase();
-    // Ignore punctuation and filler words in e.g. “missing field `text`” or “text is required”.
-    let words: Vec<_> = detail.split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| !matches!(*w, "" | "the" | "field" | "is" | "a")).collect();
-    let missing_text = words.windows(2).any(|pair| matches!(pair,
-        ["missing" | "required", "text"] | ["text", "missing" | "required"]));
-    assert!(status == StatusCode::UNPROCESSABLE_ENTITY && missing_text,
-        "API-8: POST /commands {body}; expected 422 with detail explaining missing text, got {status} {reply}");
-}
-
-/// API-9
-#[tokio::test]
-async fn local_restart_is_accepted() {
-    let app = App::start("claude", &[], &[]).await;
-    let body = json!({"args": []});
-    let (status, reply) = app.device(HERE).post("/restart", Some(body.clone())).await;
-    assert!(status == StatusCode::OK && reply["ok"] == true,
-        "API-9: local POST /restart {body}; expected 200 and ok=true, got {status} {reply}");
 }
