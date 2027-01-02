@@ -39,6 +39,17 @@ async fn validate_and_reschedule(a:&App){
  }
  }
  request(a,S,"DELETE",&path,Value::Null,200).await;
+
+ let seconds = 4_294_967_296_u64;
+ let body = json!({"name":n, "on":true, "schedule":format!("@every {seconds}s"), "prompt":word()});
+ let earliest = now().floor() + seconds as f64;
+ let task = request(a, "TASK-8", "POST", "/tasks", body.clone(), 200).await;
+ let latest = now().ceil() + seconds as f64;
+ assert!(
+     task["on"] == true && task["next_run_at"].as_f64().is_some_and(|at| (earliest..=latest).contains(&at)),
+     "TASK-8: POST /tasks {body} expected enabled task with next_run_at in {earliest}..={latest}, got {task}"
+ );
+ request(a,S,"DELETE",&path,Value::Null,200).await;
 }
 
 /// TASK-7, TASK-8, TASK-9, TASK-10, API-15, CMD-9

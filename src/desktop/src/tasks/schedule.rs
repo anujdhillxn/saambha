@@ -1,5 +1,7 @@
 //! When a scheduled task runs (TASK-8): a cron expression in local time, or an interval.
 
+use std::str::FromStr;
+
 /// The slots of a cron expression are looked for this far ahead: 29 February can be eight years away.
 const FURTHEST_DAYS: i64 = 8 * 366;
 const MINUTE: i64 = 60;
@@ -42,7 +44,7 @@ impl Schedule {
     pub fn parse(text: &str) -> Result<Schedule, String> {
         let text = text.trim();
         if let Some(interval) = text.strip_prefix("@every ") {
-            return every(interval.trim()).map(|(count, unit)| Schedule::Every(count * unit))
+            return every(interval.trim()).and_then(|(count, unit)| count.checked_mul(unit)).map(Schedule::Every)
                 .ok_or_else(|| format!("{text:?} isn't an interval: use @every <N><s|m|h>, of at least 1s"));
         }
         let fields: Vec<&str> = expanded(text).split_whitespace().collect();
@@ -125,11 +127,11 @@ fn every(interval: &str) -> Option<(u64, u64)> {
         'h' => HOUR as u64,
         _ => return None,
     };
-    let count = u64::from(number(&interval[..interval.len() - 1])?);
+    let count = number(&interval[..interval.len() - 1])?;
     (count > 0).then_some((count, unit))
 }
 
-fn number(text: &str) -> Option<u32> {
+fn number<T: FromStr>(text: &str) -> Option<T> {
     text.chars().all(|c| c.is_ascii_digit()).then(|| text.parse().ok())?
 }
 
@@ -168,7 +170,7 @@ pub fn words(schedule: &str) -> String {
         ["0", "*", "*", "*", "*"] => Some("Hourly".into()),
         [minutes, "*", "*", "*", "*"] => step(minutes, 60).map(|step| each(step, "minute")),
         ["0", hours, "*", "*", "*"] if hours.starts_with('*') => step(hours, 24).map(|step| each(step, "hour")),
-        [minute, hour, "*", "*", "*"] => number(minute).zip(number(hour)).map(|(minute, hour)| format!("Daily at {hour:02}:{minute:02}")),
+        [minute, hour, "*", "*", "*"] => number::<u32>(minute).zip(number::<u32>(hour)).map(|(minute, hour)| format!("Daily at {hour:02}:{minute:02}")),
         _ => None,
     };
     common.unwrap_or_else(|| schedule.to_string())
@@ -266,8 +268,21 @@ mod tests {
 
     // TASK-8
     #[test]
+    fn intervals_go_up_to_what_64_bits_of_seconds_hold() {
+        for (text, seconds) in [("@every 4294967296s", 1 << 32), ("@every 4294967296m", 60 << 32), ("@every 18446744073709551615s", u64::MAX),
+                                ("@every 307445734561825860m", u64::MAX - 15), ("@every 5124095576030431h", u64::MAX - 15)] {
+            assert_eq!(Schedule::parse(text), Ok(Schedule::Every(seconds)), "{text}");
+        }
+        for text in ["@every 18446744073709551616s", "@every 307445734561825861m", "@every 5124095576030432h"] {
+            assert!(Schedule::parse(text).is_err(), "{text:?} is taken");
+        }
+        assert_eq!(words("@every 4294967296s"), "Every 4294967296 seconds");
+    }
+
+    // TASK-8
+    #[test]
     fn wrong_schedules_are_refused() {
-        for text in ["", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * 32 * *", "* * * 13 *", "* * * * 8", "*/0 * * * *", "5/10 * * * *",
+        for text in ["", "* * * *", "* * * * * *", "60 * * * *", "4294967296 * * * *", "*/4294967296 * * * *", "* 24 * * *", "* * 0 * *", "* * 32 * *", "* * * 13 *", "* * * * 8", "*/0 * * * *", "5/10 * * * *",
                      "9-5 * * * *", "1, * * * *", "+5 * * * *", "-5 * * * *", "a * * * *", "* * * mon *", "@yearly", "@every", "@every 5", "@every 0s", "@every -1s", "@every 5d", "@every é",
                      "@every 1.5h"] {
             assert!(Schedule::parse(text).is_err(), "{text:?} is taken");
